@@ -1,8 +1,12 @@
 //! Scene reconstruction follows guest resources and logical present sources.
 mod admission;
 mod color;
+mod compute;
+mod cone;
 mod consumer;
 mod graph;
+mod parameters;
+mod resources;
 mod views;
 pub(in crate::native::replay) use graph::Launch;
 
@@ -17,6 +21,7 @@ pub(super) struct State {
     frame: u64,
     captured: Option<Captured>,
     resolved: Option<Resolved>,
+    cone: Option<cone::Cone>,
     rejected: HashSet<&'static str>,
     trace: graph::Trace,
 }
@@ -24,15 +29,13 @@ pub(super) struct State {
 struct Captured {
     owner: u64,
     image: u64,
-    color_cut: u64,
+    color_cut: Option<u64>,
     extent: [u32; 2],
     _leases: Vec<crate::texture_lifetime::Leases>,
 }
 
 struct Resolved {
     output: vk::SceneOutput,
-    views: std::collections::HashMap<u64, u64>,
-    command: super::image_consumer::CommandKey,
     source_generation: u64,
     consumed: bool,
 }
@@ -102,20 +105,14 @@ impl Executor {
             && !self.scene.resolved.as_ref().is_some_and(|r| r.consumed)
         {
             return Err(Error::Unsupported(format!(
-                "FSR frame {} on queue {queue:#x} captured HDR/depth/camera but found no proven normalized scene-to-canvas consumer; no downblit or guest reconstruction bypass is allowed",
+                "FSR frame {} on queue {queue:#x} captured HDR/depth/camera but did not complete its full-canvas postprocess lineage; no downblit or guest reconstruction bypass is allowed",
                 self.scene.frame,
             )));
         }
+        if let Some(cone) = self.scene.cone.take() {
+            self.retire_scene_cone(cone)?;
+        }
         if let Some(resolved) = self.scene.resolved.take() {
-            // Ordinary view/image retirement follows the last actual guest
-            // descriptor use, not merely the earlier FSR producer's receipt.
-            for view in resolved.views.into_values() {
-                if view != resolved.output.view {
-                    self.gpu
-                        .destroy_texture_view(view)
-                        .map_err(Error::Renderer)?;
-                }
-            }
             self.gpu
                 .destroy_texture_view(resolved.output.view)
                 .map_err(Error::Renderer)?;
@@ -124,9 +121,11 @@ impl Executor {
                 .map_err(Error::Renderer)?;
         }
         if let Some(captured) = self.scene.captured.take() {
-            self.gpu
-                .destroy_texture(captured.color_cut)
-                .map_err(Error::Renderer)?;
+            if let Some(color_cut) = captured.color_cut {
+                self.gpu
+                    .destroy_texture(color_cut)
+                    .map_err(Error::Renderer)?;
+            }
             if !self.operation_textures.residency_pinned(captured.owner)
                 && !self.image_consumers.visibility_pinned(captured.owner)
             {
@@ -135,14 +134,6 @@ impl Executor {
         }
         self.scene.frame = self.scene.frame.checked_add(1).ok_or(Error::Argument)?;
         Ok(())
-    }
-
-    pub(in crate::native::replay) fn scene_draw_complete(&mut self) {
-        if let Some(resolved) = self.scene.resolved.as_mut() {
-            if self.command_cursor == Some(resolved.command) {
-                resolved.consumed = true;
-            }
-        }
     }
 
     fn scene_image(&self, attached: AttachedTexture) -> Result<(u64, u64), Error> {

@@ -106,6 +106,26 @@ impl Executor {
             let mut roots = [0; n::STAGE_COUNT];
             roots[n::Stage::Compute.native_index()] = shader.root;
             self.refresh_gpu_texture_sources(runtime)?;
+            let scene_companion = self.prepare_scene_compute(
+                runtime,
+                source,
+                &shader,
+                groups,
+                indirect,
+                &mut transients,
+            )?;
+            // Companion roots can have a different private span-map shape.
+            // Execute the original generic product, never its old root variant.
+            let scene_pipeline = if scene_companion.is_some() {
+                Some(
+                    self.native_pipelines
+                        .get(base)
+                        .copied()
+                        .ok_or(Error::Argument)?,
+                )
+            } else {
+                None
+            };
             self.begin_visual_compute_capture(runtime, &shader, id, groups, indirect)?;
             let scene_graph = self.snapshot_scene_operation(
                 runtime,
@@ -125,6 +145,16 @@ impl Executor {
                     &shader.images,
                 )
                 .map_err(Error::Renderer)?;
+            if scene_companion.is_some() {
+                self.guest_operation_recorded = true;
+            }
+            if let Some(companion) = scene_companion {
+                self.record_scene_compute(
+                    runtime,
+                    companion,
+                    scene_pipeline.ok_or(Error::Argument)?,
+                )?;
+            }
             self.complete_visual_capture_operation(id, &shader.image_writes)?;
             self.producer_native_sources = vec![(n::Stage::Compute, shader.identity)];
             self.capture_native_pipeline(

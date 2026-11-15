@@ -1,96 +1,111 @@
-//! Replace one proven scene reader, never a guest reconstruction operation.
+//! Reconstruct after the original in-place HDR effects, before tone/composite.
+use super::cone::Cone;
 use super::*;
-use crate::native::replay::graphics::Snapshot;
-use shader::native as n;
+use crate::native::replay::{
+    graphics::Snapshot,
+    native_shader::{Prepared, fork::Fork},
+};
+use shader::native::{self as n, ScenePostprocessStage as Stage};
 use std::collections::HashMap;
 use vk::graphics as g;
 
+pub(in crate::native::replay) struct Composite {
+    stages: Vec<Prepared>,
+    images: Vec<g::ImageBinding>,
+    color: g::ColorTarget,
+    output: [u32; 2],
+}
+
 impl Executor {
-    pub(in crate::native::replay) fn resolve_scene_for_draw(
+    pub(in crate::native::replay) fn prepare_scene_composite(
         &mut self,
         runtime: &Runtime,
         state: &Snapshot,
         fragment: Option<&n::Source>,
-        extent: v::Extent2D,
-        images: &mut [g::ImageBinding],
-    ) -> Result<(), Error> {
-        let Some(captured) = &self.scene.captured else {
-            return Ok(());
-        };
+        stages: &[Prepared],
+        packet: &g::DrawPacket<'_>,
+        transients: &mut Vec<u64>,
+    ) -> Result<Option<Composite>, Error> {
         let Some(fragment) = fragment else {
-            return Ok(());
+            return Ok(None);
         };
+        if self.scene_stage(fragment)? != Some(Stage::Composite) {
+            return Ok(None);
+        }
+        let captured = self.scene.captured.as_ref().ok_or(Error::Argument)?;
+        let (image, input) = (captured.image, captured.extent);
+        if !packet
+            .images
+            .iter()
+            .filter_map(|binding| binding.view)
+            .any(|view| self.scene_view_image(view).ok() == Some(image))
+        {
+            return Ok(None);
+        }
         let output = self.scene.output.ok_or(Error::Argument)?;
-        let command = self.command_cursor.ok_or(Error::Argument)?;
-        let canvas = state
-            .viewport
-            .map_or([extent.width, extent.height] == output, |view| {
-                view.x == 0.0
-                    && view.y == 0.0
-                    && view.width == output[0] as f32
-                    && view.height == output[1] as f32
-            });
-        if self
-            .scene
-            .resolved
-            .as_ref()
-            .is_some_and(|r| r.consumed || r.command != command)
-            || !canvas
-            || extent.width < output[0]
-            || extent.height < output[1]
-            || state.scissor.is_some_and(|clip| {
-                clip.x > 0
-                    || clip.y > 0
-                    || i64::from(clip.x) + i64::from(clip.width) < i64::from(output[0])
-                    || i64::from(clip.y) + i64::from(clip.height) < i64::from(output[1])
+        if packet.depth.is_some()
+            || packet.colors.len() != 1
+            || packet.area.offset != v::Offset2D::default()
+            || [packet.area.extent.width, packet.area.extent.height] != input
+            || packet.viewport.x != 0.0
+            || packet.viewport.width != input[0] as f32
+            || !((packet.viewport.y == 0.0 && packet.viewport.height == input[1] as f32)
+                || (packet.viewport.y == input[1] as f32
+                    && packet.viewport.height == -(input[1] as f32)))
+            || packet.scissor.offset != v::Offset2D::default()
+            || [packet.scissor.extent.width, packet.scissor.extent.height] != input
+            || stages.iter().any(|stage| {
+                stage.artifact.interface.global_access & n::ACCESS_WRITE != 0
+                    || !stage.image_writes.is_empty()
             })
         {
-            return Ok(());
-        }
-        let (image, color_cut, input) = (captured.image, captured.color_cut, captured.extent);
-        let Some(targets) = &state.targets else {
-            return Ok(());
-        };
-        // This must be a real scene-to-canvas reader, not framebuffer feedback
-        // or another same-extent pass in the guest's HDR processing chain.
-        for attached in targets
-            .color
-            .iter()
-            .take(targets.count as usize)
-            .chain(std::iter::once(&targets.depth))
-            .flatten()
-        {
-            if self.scene_image(*attached)?.1 == image {
-                return Ok(());
-            }
-        }
-        let Some(views) = self.scene_reader_views(runtime, fragment, image)? else {
-            return Ok(());
-        };
-        let owner = self.scene.captured.as_ref().ok_or(Error::Argument)?.owner;
-        let texture = self.textures.get(&owner).ok_or(Error::Object(owner))?;
-        if texture.id != image {
-            return Err(Error::Argument);
-        }
-        let generation = self
-            .gpu
-            .texture_write_generation(color_cut)
-            .map_err(Error::Renderer)?;
-        if self
-            .scene
-            .resolved
-            .as_ref()
-            .is_some_and(|r| r.source_generation != generation)
-        {
             return Err(Error::Unsupported(
-                "immutable scene color cut changed while its consumer was suspended".into(),
+                "scene composite is not a full, side-effect-free HDR colour draw".into(),
+            ));
+        }
+        self.scene_known_bindings(runtime, fragment)?;
+        let mut cone = self.scene.cone.take().unwrap_or_default();
+        let result = self.scene_composite_resources(
+            runtime, state, stages, packet, input, output, image, &mut cone, transients,
+        );
+        self.scene.cone = Some(cone);
+        result.map(Some)
+    }
+
+    fn scene_composite_resources(
+        &mut self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        stages: &[Prepared],
+        packet: &g::DrawPacket<'_>,
+        input: [u32; 2],
+        output: [u32; 2],
+        image: u64,
+        cone: &mut Cone,
+        transients: &mut Vec<u64>,
+    ) -> Result<Composite, Error> {
+        if cone.next != Stage::Composite {
+            return Err(Error::Unsupported(
+                "scene composite repeated after its private lineage advanced".into(),
             ));
         }
         if self.scene.resolved.is_none() {
+            // All earlier guest in-place HDR effects have now recorded. Freeze
+            // these texels before their B10 storage becomes the RGB9E5 alias.
+            let color_cut = self.snapshot_scene_color(image, input)?;
+            self.scene
+                .captured
+                .as_mut()
+                .ok_or(Error::Argument)?
+                .color_cut = Some(color_cut);
             let output_ids = vk::SceneOutput {
                 image: self.id()?,
                 view: self.id()?,
             };
+            let generation = self
+                .gpu
+                .texture_write_generation(color_cut)
+                .map_err(Error::Renderer)?;
             let scene = self
                 .gpu
                 .resolve_scene(color_cut, self.scene.frame, output_ids)
@@ -98,90 +113,203 @@ impl Executor {
             self.record_scene_status(runtime, scene.status, scene.sealed)?;
             self.scene.resolved = Some(Resolved {
                 output: output_ids,
-                views: HashMap::new(),
-                command,
                 source_generation: generation,
                 consumed: false,
             });
-            eprintln!(
-                "nvn: FSR scene resolved frame={} source={image} input={input:?} output={output:?} consumer={command:?}; original normalized shader, tone/composite and UI retained",
-                self.scene.frame
+            cone.resources.map_external(
+                image,
+                output_ids.image,
+                v::Format::R16G16B16A16_SFLOAT,
+                output,
+                true,
             );
         }
-        self.scene_output_views(views)?;
-        let replacements = &self.scene.resolved.as_ref().ok_or(Error::Argument)?.views;
-        let mut replaced = 0;
-        for binding in images {
-            if binding.binding / n::IMAGE_BINDING_STRIDE == n::Stage::Fragment.native_index() as u32
-                && let Some(replacement) = binding.view.and_then(|view| replacements.get(&view))
-            {
-                if binding.storage_write != Some(false) {
-                    return Err(
-                        Error::Argument.context("scene replacement reached a writable image")
-                    );
-                }
-                binding.view = Some(*replacement);
-                replaced += 1;
-            }
-        }
-        if replaced == 0 {
+        let captured = self.scene.captured.as_ref().ok_or(Error::Argument)?;
+        let generation = self
+            .gpu
+            .texture_write_generation(captured.color_cut.ok_or(Error::Argument)?)
+            .map_err(Error::Renderer)?;
+        if generation
+            != self
+                .scene
+                .resolved
+                .as_ref()
+                .ok_or(Error::Argument)?
+                .source_generation
+        {
             return Err(Error::Unsupported(
-                "qualified scene reader had no matching live native descriptor".into(),
+                "immutable pre-tone HDR cut changed during suspension".into(),
             ));
         }
-        Ok(())
+        let original = packet.colors[0].view.ok_or(Error::Argument)?;
+        let target = self.scene_view_image(original)?;
+        if target == image {
+            return Err(Error::Unsupported(
+                "scene tone/composite unexpectedly aliases its HDR input".into(),
+            ));
+        }
+        self.scene_private_image(
+            &mut cone.resources,
+            target,
+            v::Format::B10G11R11_UFLOAT_PACK32,
+            output,
+            &[],
+        )?;
+        let color = g::ColorTarget {
+            view: Some(
+                self.scene_private_view(&mut cone.resources, original)?
+                    .ok_or(Error::Argument)?,
+            ),
+            clear: packet.colors[0].clear,
+        };
+        let mut replacements = HashMap::new();
+        for binding in packet.images {
+            if let Some(view) = binding.view
+                && let Some(private) = self.scene_private_view(&mut cone.resources, view)?
+            {
+                replacements.insert(view, private);
+            }
+        }
+        if replacements.is_empty() {
+            return Err(Error::Argument);
+        }
+        let mut private_stages = Vec::new();
+        for stage in stages {
+            let source = self.native_scene_stage_source(runtime, state, stage.artifact.stage)?;
+            let stage_images: HashMap<_, _> = replacements
+                .iter()
+                .filter(|(view, _)| {
+                    stage
+                        .images
+                        .iter()
+                        .any(|binding| binding.view == Some(**view))
+                })
+                .map(|(view, private)| (*view, *private))
+                .collect();
+            private_stages.push(self.fork_native_shader(
+                runtime,
+                &source,
+                stage,
+                Fork {
+                    words: &[],
+                    spans: &[],
+                    images: &stage_images,
+                    private_writes: Some(Stage::Composite),
+                    canonical_output: false,
+                    dispatch_groups: None,
+                },
+                transients,
+            )?);
+        }
+        let images = private_stages
+            .iter()
+            .flat_map(|stage| &stage.images)
+            .map(|image| g::ImageBinding {
+                binding: image.binding,
+                element: image.element,
+                view: image.view,
+                sampler: image.sampler,
+                storage_write: image.storage_write,
+            })
+            .collect();
+        Ok(Composite {
+            stages: private_stages,
+            images,
+            color,
+            output,
+        })
     }
 
-    fn scene_reader_views(
+    fn native_scene_stage_source(
+        &self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        stage: n::Stage,
+    ) -> Result<std::sync::Arc<n::Source>, Error> {
+        state
+            .programs
+            .iter()
+            .flatten()
+            .filter_map(|serial| runtime.programs.get(serial))
+            .flat_map(|program| &program.stages)
+            .filter_map(|entry| entry.native.as_ref())
+            .find(|source| source.info().is_ok_and(|info| info.stage == stage))
+            .cloned()
+            .ok_or(Error::Argument)
+    }
+
+    pub(in crate::native::replay) fn record_scene_composite(
         &mut self,
         runtime: &Runtime,
-        source: &n::Source,
-        image: u64,
-    ) -> Result<Option<HashMap<u64, v::ComponentMapping>>, Error> {
-        let analysis = source.analysis().map_err(admission::scene_shader_error)?;
-        if analysis
-            .images
-            .iter()
-            .any(|usage| usage.kind != n::ImageKind::Sampled)
-        {
-            self.scene
-                .reject("scene-to-canvas reader has storage-image effects");
-            return Ok(None);
-        }
-        let handles = self.known_native_image_handles(runtime, source, &analysis)?;
-        if handles.iter().any(Option::is_none) {
-            self.scene
-                .reject("scene-to-canvas reader has an opaque or unavailable handle");
-            return Ok(None);
-        }
-        let Some(pool) = self.images.texture_pool else {
-            return Ok(None);
+        composite: Composite,
+        packet: &g::DrawPacket<'_>,
+        fixed: Option<&g::NativeGraphicsState>,
+        primitive: i32,
+    ) -> Result<(), Error> {
+        let output = v::Extent2D {
+            width: composite.output[0],
+            height: composite.output[1],
         };
-        let mut views = HashMap::new();
-        for (usage, handle) in analysis.images.iter().zip(handles) {
-            let handle = handle.ok_or(Error::Argument)?;
-            let Some(attached) = runtime.texture_descriptor(pool, handle & 0xfffff)? else {
-                continue;
-            };
-            // Preparing original native resources has already admitted every
-            // candidate. Resolve again only to recheck its live owner/view.
-            let (view, format, _) = self.native_texture_view(runtime, attached, false, false)?;
-            if self.scene_image(attached)?.1 != image {
-                continue;
-            }
-            if usage.kind != n::ImageKind::Sampled
-                || usage.comparison
-                || format != v::Format::B10G11R11_UFLOAT_PACK32
-                || !Self::scene_view_is_whole(runtime, attached)?
-                || !source
-                    .normalized_base_sample(usage)
-                    .map_err(admission::scene_shader_error)?
-            {
-                self.scene.reject("scene reader queries/fetches/offsets or otherwise depends on source texel resolution");
-                return Ok(None);
-            }
-            views.insert(view, self.scene_hdr_components(attached, view)?);
+        let area = v::Rect2D {
+            offset: v::Offset2D::default(),
+            extent: output,
+        };
+        let packet = g::DrawPacket {
+            shading_rate: packet.shading_rate,
+            pipeline: packet.pipeline,
+            buffers: packet.buffers,
+            images: &composite.images,
+            vertices: packet.vertices,
+            index: packet.index.as_ref().map(|index| g::IndexBuffer {
+                buffer: index.buffer,
+                offset: index.offset,
+                size: index.size,
+                kind: index.kind,
+            }),
+            colors: std::slice::from_ref(&composite.color),
+            depth: None,
+            area,
+            viewport: v::Viewport {
+                y: if packet.viewport.height < 0.0 {
+                    output.height as f32
+                } else {
+                    0.0
+                },
+                width: output.width as f32,
+                height: (output.height as f32).copysign(packet.viewport.height),
+                ..packet.viewport
+            },
+            scissor: area,
+            count: packet.count,
+            instances: packet.instances,
+            first: packet.first,
+            vertex_offset: packet.vertex_offset,
+            first_instance: packet.first_instance,
+            indirect: packet.indirect,
+        };
+        let mut roots = [0; n::STAGE_COUNT];
+        let mut uses = Vec::new();
+        for stage in &composite.stages {
+            roots[stage.artifact.stage.native_index()] = stage.root;
+            uses.extend_from_slice(&stage.uses);
         }
-        Ok((!views.is_empty()).then_some(views))
+        self.gpu
+            .draw_native(&packet, &roots, &uses, fixed)
+            .map_err(Error::Renderer)?;
+        let facts = std::sync::Arc::new(super::super::storage_fault::GraphicsLaunch::new(
+            &packet, primitive, None,
+        ));
+        let faults: Vec<_> = composite
+            .stages
+            .iter()
+            .map(|stage| {
+                let mut fault = stage.fault.clone();
+                fault.graphics_launch(facts.clone());
+                fault
+            })
+            .collect();
+        self.record_storage_fault_checks(runtime, &faults)?;
+        self.scene.cone.as_mut().ok_or(Error::Argument)?.next = Stage::TileClassify;
+        Ok(())
     }
 }

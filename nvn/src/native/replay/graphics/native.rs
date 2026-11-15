@@ -252,13 +252,6 @@ impl Executor {
             timing.advance("render-state");
             let scissor = self.device_scissor(state, targets.area)?;
             let shading_rate = self.graphics_shading_rate_selected(runtime, state, selected)?;
-            self.resolve_scene_for_draw(
-                runtime,
-                state,
-                fragment,
-                targets.area.extent,
-                &mut images,
-            )?;
             let packet = g::DrawPacket {
                 shading_rate,
                 pipeline,
@@ -278,6 +271,19 @@ impl Executor {
                 first_instance: draw.first_instance,
                 indirect,
             };
+            let scene_composite = self.prepare_scene_composite(
+                runtime,
+                state,
+                fragment,
+                &stages,
+                &packet,
+                &mut transients,
+            )?;
+            if scene_composite.is_some() && mesh.is_some() {
+                return Err(Error::Unsupported(
+                    "scene composite cannot be a mesh launch".into(),
+                ));
+            }
             let audit = self.audit.begin(pipeline, || format!(
                 "op=native-draw sources={:02x?} programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} indirect={indirect:?} area={:?} guest_viewport={viewport:?} viewport={:?} scissor={scissor:?} color_word={:#x} blend_constants={:?} channel_mask={:#x} discard={} color_formats={:?} depth_format={:?} stencil_format={:?} color_views={:?} output_masks={masks:x?} sample_mask={:#x} alpha_to_coverage={} blend_words={:x?} depth_word={:#x} polygon_word={:#x}",
                 stages.iter().map(|stage| (stage.artifact.stage, stage.identity)).collect::<Vec<_>>(),
@@ -337,6 +343,16 @@ impl Executor {
                 self.gpu
                     .draw_native(&packet, &roots, &uses, fixed_state.as_ref())
                     .map_err(Error::Renderer)?;
+                if let Some(composite) = scene_composite {
+                    self.guest_operation_recorded = true;
+                    self.record_scene_composite(
+                        runtime,
+                        composite,
+                        &packet,
+                        fixed_state.as_ref(),
+                        draw.primitive,
+                    )?;
+                }
             }
             self.audit.phase(audit, "native-draw-record", true);
             timing.advance("ownership-fault-tickets");
@@ -365,7 +381,6 @@ impl Executor {
             self.textures_written(runtime, &targets.written)?;
             self.finish_visual_operation_capture(runtime)?;
             self.note_draw_recorded(mesh.is_some());
-            self.scene_draw_complete();
             Ok(())
         })();
         timing.advance("transient-retirement");
