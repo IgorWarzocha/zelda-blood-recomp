@@ -86,17 +86,19 @@ class VerifiedFiles:
         self.database.commit()
         self.database.close()
 
-    def remember(self, path, digest, stamp):
-        if identity(path.stat()) != stamp:
+    def remember(self, path, digest, stamp, *, follow=True):
+        current = path.stat(follow_symlinks=follow)
+        if not stat.S_ISREG(current.st_mode) or identity(current) != stamp:
             raise ValueError(f"file changed before receipt publication: {path}")
         self.database.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)",
                               (str(path.relative_to(self.root)), json.dumps(stamp), digest))
         if self.index is not None:
             self.index[str(path.relative_to(self.root))] = (json.dumps(stamp), digest)
 
-    def digest(self, path, check=lambda: None, advance=lambda size, hashed: None, follow=False):
+    def digest(self, path, check=lambda: None, advance=lambda size, hashed: None, follow=False,
+               *, observed=None, single_pass=False):
         check()
-        before = path.stat(follow_symlinks=follow)
+        before = observed if observed is not None else path.stat(follow_symlinks=follow)
         if not stat.S_ISREG(before.st_mode):
             raise ValueError(f"not a regular verified file: {path}")
         stamp = identity(before)
@@ -118,8 +120,10 @@ class VerifiedFiles:
                 if identity(os.fstat(source.fileno())) != stamp:
                     raise ValueError(f"file changed while hashing: {path}")
             digest = hasher.hexdigest()
-            self.remember(path, digest, stamp)
-        if identity(path.stat(follow_symlinks=follow)) != stamp:
+            self.remember(path, digest, stamp, follow=follow)
+        # Explicit immutable selections need one observation on a receipt hit.
+        # Changed bytes retain both fd guards and remember's named-file guard.
+        if not single_pass and identity(path.stat(follow_symlinks=follow)) != stamp:
             raise ValueError(f"file changed during validation: {path}")
         return {"identity": stamp, "sha256": digest}
 
@@ -186,6 +190,72 @@ def validate(root, records, mode, selected=None):
     parents.validate(allow_additions=selected is not None)
 
 
+def input_manifest(records):
+    if isinstance(records, dict):
+        entries = records.items()
+    elif isinstance(records, list):
+        entries = ((record["path"], record) for record in records)
+    else:
+        raise ValueError("input comparison requires an exact manifest")
+    result = {}
+    for name, record in entries:
+        digest = record.get("sha256")
+        if (not isinstance(name, str) or not isinstance(digest, str) or
+                len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
+            raise ValueError("input comparison requires path/SHA256 records")
+        if name in result and result[name] != digest:
+            raise ValueError("conflicting input comparison records")
+        result[name] = digest
+    return result
+
+
+def compare_inputs(root, records, check=lambda: None, progress=lambda facts: None):
+    """Probe only selected names, using this machine's inode receipts, never the sender's."""
+    selected = input_manifest(records)
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    parents = Parents(root)
+    parents.directory(root)
+    # Indexed point lookups deliberately avoid loading unrelated cache receipts.
+    cache = VerifiedFiles(root)
+    facts = dict(files_done=0, files_total=len(selected), bytes_done=0,
+                 bytes_total=0, bytes_total_known=False, hashed_bytes=0)
+    result = {}
+    missing_directories = set()
+    try:
+        progress(dict(facts))
+        def advance(size, hashed):
+            facts["bytes_done"] += size
+            facts["hashed_bytes"] += size if hashed else 0
+            progress(dict(facts))
+        for name in sorted(selected):
+            check()
+            path = relative_target(root, name)
+            observed = None
+            if not any(parent in missing_directories for parent in path.parents):
+                try:
+                    parents.directory(path.parent)
+                except FileNotFoundError as error:
+                    # Probe an absent directory only once, not once per child.
+                    missing_directories.add(Path(error.filename))
+                else:
+                    try:
+                        observed = path.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass  # Missing selected files are transfer dependencies.
+            if observed is not None:
+                result[name] = cache.digest(path, check, advance, observed=observed, single_pass=True)
+            facts["files_done"] += 1
+            progress(dict(facts))
+        parents.validate(allow_additions=True)
+        facts["bytes_total"] = facts["bytes_done"]
+        facts["bytes_total_known"] = True
+        progress(dict(facts))
+        return result
+    finally:
+        cache.close()
+
+
 def main():
     action, root, mode, manifest = sys.argv[1:5]
     root = Path(root)
@@ -198,9 +268,11 @@ def main():
         if streaming and (now - last >= 0.25 or facts["files_done"] == facts["files_total"]):
             print(json.dumps(dict(kind="verification-progress", **facts)), flush=True)
             last = now
-    def emit(records):
-        print(json.dumps(dict(kind="snapshot", files=records) if streaming else records), flush=True)
-    if action == "snapshot-existing":
+    def emit(records, envelope=False):
+        print(json.dumps(dict(kind="snapshot", files=records) if streaming or envelope else records), flush=True)
+    if action == "compare-inputs":
+        emit(compare_inputs(root, selected, progress=progress), envelope=True)
+    elif action == "snapshot-existing":
         root.mkdir(parents=True, exist_ok=True)
         parents = Parents(root)
         def exists(name):
