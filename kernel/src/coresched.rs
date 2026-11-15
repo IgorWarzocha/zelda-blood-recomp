@@ -99,23 +99,23 @@ impl crate::Kernel {
 
     pub(crate) fn core_grant(&mut self, core: CoreId) -> Result<(), KernelError> {
         let candidates = self.core_waiters(core)?;
-        let priorities = self.priorities(candidates.iter().copied())?;
-        let mut best: Option<(u8, u64, ThreadId)> = None;
-        for id in candidates {
-            let prio = priorities.get(id)?;
-            let seq = self.thread(id)?.core_seq;
-            let win = match best {
-                None => true,
-                Some((best_prio, best_seq, _)) => {
-                    prio < best_prio || (prio == best_prio && seq < best_seq)
+        let id = match candidates.as_slice() {
+            [] => return Ok(()),
+            // Donation can only rank alternatives. One eligible recipient is
+            // authoritative without allocating priorities or reading mutexes.
+            [id] => *id,
+            _ => {
+                let priorities = self.priorities(candidates.iter().copied())?;
+                let mut best: Option<(u8, u64, ThreadId)> = None;
+                for &id in &candidates {
+                    let prio = priorities.get(id)?;
+                    let seq = self.thread(id)?.core_seq;
+                    if best.is_none_or(|old| (prio, seq) < (old.0, old.1)) {
+                        best = Some((prio, seq, id));
+                    }
                 }
-            };
-            if win {
-                best = Some((prio, seq, id));
+                best.expect("multiple eligible core waiters").2
             }
-        }
-        let Some((_, _, id)) = best else {
-            return Ok(());
         };
         self.native_wake(id);
         self.cores.dequeue(id);

@@ -130,24 +130,11 @@ impl crate::Kernel {
         }
         if !failed {
             if count == 1 {
-                let mut best: Option<(u8, u64, ThreadId)> = None;
-                for id in self.address_waiters.ids(addr) {
-                    let thread = self.thread(id)?;
-                    let candidate = (thread.priority.raw(), thread.wait.seq, id);
-                    if best.is_none_or(|old| (candidate.0, candidate.1) < (old.0, old.1)) {
-                        best = Some(candidate);
-                    }
-                }
-                if let Some((_, _, id)) = best {
+                if let Some(id) = self.best_of(self.address_waiters.ids(addr))? {
                     self.wake(id, 0)?;
                 }
             } else {
-                let mut candidates = Vec::with_capacity(waiting);
-                for id in self.address_waiters.ids(addr) {
-                    let thread = self.thread(id)?;
-                    candidates.push((thread.priority.raw(), thread.wait.seq, id));
-                }
-                candidates.sort_unstable_by_key(|&(priority, seq, _)| (priority, seq));
+                let candidates = self.ordered_waiters(self.address_waiters.ids(addr), waiting)?;
                 let limit = if count <= 0 { waiting } else { count as usize };
                 for (_, _, id) in candidates.into_iter().take(limit) {
                     self.wake(id, 0)?;

@@ -23,6 +23,7 @@ mod hostsvc;
 pub mod id;
 mod life;
 mod lock;
+mod lock_queue;
 mod lookup;
 mod native;
 mod object_id;
@@ -79,7 +80,7 @@ pub struct Kernel {
     pub(crate) native_wakes: Vec<ThreadId>,
     pub(crate) timers: timers::Timers,
     pub(crate) address_waiters: address_queue::AddressQueue,
-    pub(crate) lock_waiters: address_queue::AddressQueue,
+    pub(crate) lock_waiters: lock_queue::LockQueue,
     pub(crate) condvar_waiters: address_queue::AddressQueue,
     pub(crate) sync_waiters: sync_queue::SyncQueue,
     pub(crate) progress: progress::ProgressQueue,
@@ -112,7 +113,7 @@ impl Kernel {
             native_wakes: Vec::new(),
             timers: timers::Timers::default(),
             address_waiters: address_queue::AddressQueue::default(),
-            lock_waiters: address_queue::AddressQueue::default(),
+            lock_waiters: lock_queue::LockQueue::default(),
             condvar_waiters: address_queue::AddressQueue::default(),
             sync_waiters: sync_queue::SyncQueue::default(),
             progress: progress::ProgressQueue::default(),

@@ -50,14 +50,6 @@ impl AddressQueue {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = u64> + '_ {
-        self.0.keys().copied()
-    }
-
     pub fn len(&self, address: u64) -> usize {
         self.0
             .get(&address)
