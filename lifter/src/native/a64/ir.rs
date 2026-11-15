@@ -37,9 +37,25 @@ pub enum Expr {
     Nzcv,
     Tmp(u8),
     Op(Op, Vec<Expr>),
-    Load { size: u8, addr: Box<Expr> },
+    Load {
+        size: u8,
+        addr: Box<Expr>,
+    },
+    AtomicLoad {
+        size: u8,
+        addr: Box<Expr>,
+    },
+    AtomicCas {
+        size: u8,
+        addr: Box<Expr>,
+        expected: Box<Expr>,
+        value: Box<Expr>,
+    },
     SysReg(SysReg),
-    V { reg: u8, hi: bool },
+    V {
+        reg: u8,
+        hi: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +71,11 @@ pub enum Stmt {
         value: Expr,
     },
     Store {
+        size: u8,
+        addr: Expr,
+        value: Expr,
+    },
+    AtomicStore {
         size: u8,
         addr: Expr,
         value: Expr,

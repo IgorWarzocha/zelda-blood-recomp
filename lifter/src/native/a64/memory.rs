@@ -80,6 +80,9 @@ pub(super) fn load_store(pc: u64, w: u32) -> Option<Vec<Stmt>> {
     let bytes = 1u8 << size;
 
     if field(w, 24, 6) == 0b001000 {
+        if let Some(ordered) = super::ordered::load_store(w) {
+            return Some(ordered);
+        }
         let (o2, l, o1) = (field(w, 23, 1), field(w, 22, 1), field(w, 21, 1));
         let rs = field(w, 16, 5) as u8;
         let rt2 = field(w, 10, 5);
@@ -102,19 +105,6 @@ pub(super) fn load_store(pc: u64, w: u32) -> Option<Vec<Stmt>> {
                         hi: c(0),
                         status: rs,
                     });
-                }
-            }
-            (1, 0) => {
-                if l == 1 {
-                    out.push(Stmt::Let(1, load(bytes, t(0))));
-                    wz(&mut out, rt, t(1));
-                } else {
-                    out.push(Stmt::Store {
-                        size: bytes,
-                        addr: t(0),
-                        value: rz(rt),
-                    });
-                    out.push(Stmt::Fence);
                 }
             }
             (0, 1) if size == 2 => {
