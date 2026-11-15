@@ -101,18 +101,19 @@ impl GameRenderer {
         window_extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
-        self.present_on_host(id, crop, window_extent, overlay, true)
+        self.present_on_host(id, crop, window_extent, overlay, true, false)
     }
 
-    /// The guest frame boundary was recorded with this immutable source copy.
-    pub fn present_retained_overlay(
+    /// Consume an immutable source whose guest frame boundary was already
+    /// recorded. The host owner retains it through its last physical read.
+    pub fn present_owned_retained_overlay(
         &mut self,
         id: u64,
         crop: vk::Rect2D,
         window_extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
-        self.present_on_host(id, crop, window_extent, overlay, false)
+        self.present_on_host(id, crop, window_extent, overlay, false, true)
     }
 
     fn present_host_image_overlay(

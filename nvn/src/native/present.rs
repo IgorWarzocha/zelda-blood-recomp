@@ -120,14 +120,6 @@ impl Runtime {
             ),
             None => renderer.present(self, attached, crop, overlay.as_ref()),
         };
-        let retired = if result.is_ok() {
-            match retained {
-                Some(retained) => renderer.retire_present_source(retained.source),
-                None => Ok(()),
-            }
-        } else {
-            Ok(())
-        };
         self.window_extent = previous_extent;
         self.renderer = Some(renderer);
         let (outcome, source) = result.map_err(|error| {
@@ -136,7 +128,6 @@ impl Runtime {
                 u64_at(&bytes, 80)
             ))
         })?;
-        retired?;
         present.retained = None;
         // Select before waiting: an armed diagnostic is not itself a GPU
         // consumer. Ordinals advance once for each real resolved source.

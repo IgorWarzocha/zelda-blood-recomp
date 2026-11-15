@@ -78,6 +78,7 @@ impl GameRenderer {
         extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
         frame_boundary: bool,
+        owned_source: bool,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
         self.lifetime.check_device_faults()?;
         if self.host_presenter.is_none() {
@@ -90,14 +91,36 @@ impl GameRenderer {
             self.frame_timing.invalidate_interleaved_present();
         }
         let gpu_frame_ns = self.frame_timing.completed_ns();
-        let copy = self.graphics.vacant_texture_id().ok_or(Error::Memory)?;
-        self.copy_present_source(id, copy)?;
-        let submitted = self.flush_recorded()?.ok_or(Error::Phase)?.submitted();
-        let texture = self.graphics.images.remove(&copy).ok_or(Error::Missing)?;
+        let retained = if owned_source {
+            if self.graphics.image_view_owners.contains(id) {
+                return Err(Error::Phase);
+            }
+            id
+        } else {
+            let copy = self.graphics.vacant_texture_id().ok_or(Error::Memory)?;
+            self.copy_present_source(id, copy)?;
+            copy
+        };
+        self.flush_recorded()?;
+        let image = self.graphics.images.get(&retained).ok_or(Error::Missing)?;
+        // Follow this image's actual producer, not a later unrelated submission.
+        let submitted = self
+            .image_handoff_submission(image.handle)
+            .ok_or(Error::Phase)?;
+        let texture = self
+            .graphics
+            .images
+            .remove(&retained)
+            .ok_or(Error::Missing)?;
         self.dependencies
             .forget(crate::gpu::game::dependencies::Resource::Image(
                 texture.handle,
             ));
+        self.submissions.image_uses.remove(&texture.handle);
+        platform::frame_trace::event(
+            "present_handoff",
+            format_args!("source={id} owned_source={owned_source} submitted={submitted:?}"),
+        );
         let (reply, receiver) = mpsc::sync_channel(1);
         let frame = Frame {
             texture,

@@ -97,12 +97,6 @@ impl Executor {
             })
     }
 
-    pub(in crate::native) fn retire_present_source(&mut self, source: Source) -> Result<(), Error> {
-        self.gpu
-            .destroy_texture(source.image)
-            .map_err(Error::Renderer)
-    }
-
     fn present_source(
         &self,
         runtime: &Runtime,
@@ -172,8 +166,10 @@ impl Executor {
         let [width, height] = source.host_extent;
         let extent = v::Extent2D { width, height };
         let result = if retained {
+            // This private copy has passed its guest fault/completion boundary.
+            // Transfer its owner instead of copying it again for host redraws.
             self.gpu
-                .present_retained_overlay(source.image, crop, extent, overlay)
+                .present_owned_retained_overlay(source.image, crop, extent, overlay)
         } else {
             self.gpu
                 .present_guest_overlay(source.image, crop, extent, overlay)

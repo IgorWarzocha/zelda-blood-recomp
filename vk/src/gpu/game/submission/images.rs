@@ -4,6 +4,25 @@ use crate::Error;
 use ash::vk;
 
 impl GameRenderer {
+    /// After sealing/submitting all uses, an absent image footprint means its
+    /// actual last use already retired. Its checked prefix remains a GPU queue
+    /// dependency even though the per-image receipt no longer exists.
+    pub(in crate::gpu::game) fn image_handoff_submission(
+        &self,
+        image: vk::Image,
+    ) -> Option<super::Submitted> {
+        self.submissions
+            .image_uses
+            .get(&image)
+            .copied()
+            .or_else(|| {
+                (self.submissions.completed != 0).then_some(super::Submitted {
+                    owner: self.lifetime.owner,
+                    value: self.submissions.completed,
+                })
+            })
+    }
+
     pub(in crate::gpu::game) fn note_image_uses(
         &mut self,
         command: vk::CommandBuffer,
