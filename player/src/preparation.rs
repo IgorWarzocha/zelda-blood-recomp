@@ -124,17 +124,39 @@ fn paint(values: &BTreeMap<String, String>, seconds: f64, cancelling: bool) -> V
         "failed" => "Check the preparation log, then try again.".into(),
         "incomplete" => "Some shaders could not be prepared. Check the preparation log.".into(),
         "done" | "cancelled" => String::new(),
-        _ if cancelling => "Stopping workers…".into(),
+        _ if cancelling => "Stopping workers".into(),
         _ => match completed.zip(total) {
             Some((done, total)) if done <= total => format!(
-                "Work examined  {done} / {total}  ·  {:.0}%",
+                "{} / {} ({:.0}%)",
+                grouped(done),
+                grouped(total),
                 100.0 * done as f64 / total as f64
             ),
-            _ => values.get("detail").cloned().unwrap_or_default(),
+            _ => match status {
+                "connecting" => "Connecting to compiler",
+                "producer-check" => "Checking shader compiler",
+                "building" => "Building shader compiler",
+                "mirroring" => "Reading shader inputs",
+                "discovering" => "Scanning shaders",
+                _ => "",
+            }
+            .into(),
         },
     };
     centered(&font, &mut pixels, 293, &subtitle, [144, 154, 153, 255]);
     pixels
+}
+
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut output = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index != 0 && (digits.len() - index) % 3 == 0 {
+            output.push(',');
+        }
+        output.push(digit);
+    }
+    output
 }
 
 fn centered(font: &Font, pixels: &mut [u8], y: i32, text: &str, color: [u8; 4]) {
