@@ -30,8 +30,8 @@ def arguments(parser):
 def validate(parser, args):
     whole = args.frame_causal_whole_seconds
     if whole is not None:
-        if not args.frame_causal_manual or not 1 <= whole <= 120:
-            parser.error("--frame-causal-whole-seconds requires --frame-causal-manual and 1-120 seconds")
+        if args.mode != "performance" or not args.frame_causal_manual or not 1 <= whole <= 120:
+            parser.error("--frame-causal-whole-seconds requires performance mode, --frame-causal-manual and 1-120 seconds")
         budget = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
         if budget < whole + 2:
             parser.error("--seconds must be at least --frame-causal-whole-seconds + 2 for actual GPU-result draining")
