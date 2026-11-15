@@ -99,7 +99,7 @@ def main():
     ctl_write = os.open(ctl_path, os.O_RDWR | os.O_NONBLOCK)
     ack_read = os.open(ack_path, os.O_RDWR | os.O_NONBLOCK)
     command = ["sudo", "-n", "perf", "record", "-p", str(args.pid), "-e", "cpu-clock:u",
-               "-F", "499", "--call-graph", "dwarf,16384", "-k", "mono",
+               "-F", "999", "--call-graph", "dwarf,4096", "-k", "mono",
                "-D", "-1", "--control", f"fifo:{ctl_path},{ack_path}",
                "-o", str(output / "perf.data")]
     evidence["command"] = command
