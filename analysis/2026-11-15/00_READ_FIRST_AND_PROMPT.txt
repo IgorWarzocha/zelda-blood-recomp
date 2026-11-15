@@ -196,7 +196,7 @@ are history, not evidence for instruction-to-frame attribution.
 ===== SOURCE_GUIDE.md =====
 # Current Rust source guide
 
-Paths below are relative to `original source paths in this export. The original `SOURCE-MAP.md` is a
+Paths below are original repository paths. Their contents are delimited by FILE markers in source exports 01 through 06. The original `SOURCE-MAP.md` is a
 historical C-port handoff and contains stale machine and baseline information.
 Use this guide for the current Rust checkout.
 

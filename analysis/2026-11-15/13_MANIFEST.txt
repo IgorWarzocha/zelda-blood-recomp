@@ -9281,8 +9281,8 @@
   "files": [
     {
       "name": "00_READ_FIRST_AND_PROMPT.txt",
-      "bytes": 14796,
-      "sha256": "90cc123b2ee72d29af19cb206ba4e99d2097496dfedcf1795fc4ae5a8d8a4f92"
+      "bytes": 14850,
+      "sha256": "f43c1cfcad40ce56d6257622d82bb9fdfbe6728fa324f650a9f258587858e052"
     },
     {
       "name": "01_SOURCE_RUNTIME_KERNEL_MEMORY.txt",
