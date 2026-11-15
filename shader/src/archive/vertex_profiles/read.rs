@@ -1,6 +1,6 @@
 use super::super::{
-    Error,
     container::{pointer, span, u32},
+    Error,
 };
 
 pub(super) fn half(data: &[u8], at: usize) -> Result<u16, Error> {

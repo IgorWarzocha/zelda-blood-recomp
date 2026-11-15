@@ -1,9 +1,9 @@
 //! Shape-owned material/vertex joins. No scan for coincidental magic bytes.
 use super::super::{
-    Error,
     container::{pointer, span, u32},
+    Error,
 };
-use super::{Material, read::*};
+use super::{read::*, Material};
 use std::collections::BTreeMap;
 
 pub(super) fn parse(asset: &str, data: &[u8]) -> Result<Vec<Material>, Error> {
@@ -40,8 +40,12 @@ pub(super) fn parse(asset: &str, data: &[u8]) -> Result<Vec<Material>, Error> {
             }
             let mat = materials + mat_index * 0xb0;
             let vertex = vertices + vertex_index * 0x58;
+            let vertex_record = span(data, vertex, 0x58)?;
+            // Shipped material-only models can reserve an entirely empty
+            // vertex record. It declares no formats, never implicit Float IO.
+            let empty_vertex = vertex_record.iter().all(|&byte| byte == 0);
             if span(data, mat, 4)? != b"FMAT"
-                || span(data, vertex, 4)? != b"FVTX"
+                || (&vertex_record[..4] != b"FVTX" && !empty_vertex)
                 || pointer(data, shape + 0x10)? != vertex
             {
                 return Err(Error("shape material/vertex ownership mismatch".into()));

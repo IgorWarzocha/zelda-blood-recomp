@@ -1,0 +1,2 @@
+- BFRES 10 and FSHA 9 use the reserved-zero ResDict header, not `_DIC`. Validate its declared count, node bounds and names; do not reject shipped dictionaries using an older format signature.
+- A shape-owned, entirely zero FVTX record supplies no vertex formats. Keep absent locations absent and let the compiler reject consumed unknown slots; never turn material-only placeholders into Float inputs.
