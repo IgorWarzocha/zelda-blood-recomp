@@ -103,6 +103,27 @@ The detile workspace change retained 18,986 of its first 32,768 source feeds,
 avoiding 51.28 GB of logical copies. That demonstrates reuse, not a measured
 frame-rate improvement. No playable forest or 60 FPS acceptance was obtained.
 
+Igor requested an alternate intro comparison using New Game. Run `173236`
+reused the exact `8536fb98` executable from `172506` while the next lookahead
+change was being implemented. After inspecting New Game and its overwrite
+warning, the original save and transaction were archived and all 16 file
+checksums verified before confirming Start. The original files were restored
+and verified after the game exited. Save bytes and that archive remain private.
+
+The alternate castle-tapestry intro rendered correctly. At 176 seconds it
+delivered about 25.3 movie FPS and 25.2 guest FPS. Later observations reached
+about 33 to 34 FPS, still below full speed. All 94 compute and 404 graphics
+pipelines remained installed, with zero live cold CPU shader jobs and zero
+queued live driver compilation jobs throughout this run. This exposes movie
+slowdown without concurrent shader compilation. Per-process DRM graphics-engine
+time advanced by 36.1% of wall time over seconds 150 to 176. The final replay
+thread was waiting in the host pump. The runner deliberately interrupted at
+about 268 seconds, with the movie still progressing. Read-only device telemetry
+covered the first guest-present minute, not the later alternate movie interval.
+This contrast does not establish decoder, guest CPU or GPU dependency ownership
+of the lost time. The separate live compilation feed work remains necessary for
+forest loading. No playable forest or 60 FPS acceptance was obtained here.
+
 ## Offline preparation and recovery
 
 The `131932` offline run used frozen producer `b3f4ead8` and compiler
