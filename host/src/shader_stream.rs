@@ -1,5 +1,9 @@
 //! Server entry into normal discovery and progressively published CPU products.
-use std::{collections::HashMap, path::PathBuf, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::Instant,
+};
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
     if args.len() != 3 {
@@ -67,7 +71,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     };
     let romfs = PathBuf::from(&args[1]);
     let cache = PathBuf::from(&args[2]);
-    let scope = match value("scope")? {
+    let mut scope = match value("scope")? {
         "archive" => nvn::native::NativePreparationScope::Archive,
         "known" => {
             let manifest = PathBuf::from(&args[0]).with_file_name("source-files.tsv");
@@ -84,8 +88,23 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let started = Instant::now();
     let mut pulse = Instant::now();
     let prepared_plan = discovery_plan()?;
-    if prepared_plan.is_some() && !matches!(scope, nvn::native::NativePreparationScope::Archive) {
+    let selection = input_selection()?;
+    if prepared_plan.is_some() && !scope.is_archive() {
         return Err("discovery plan requires archive preparation scope".into());
+    }
+    match (prepared_plan.is_some(), selection) {
+        (true, Some((recipe_files, graphics_keys))) => {
+            scope = nvn::native::NativePreparationScope::PreparedArchive {
+                recipe_files,
+                graphics_keys,
+            };
+        }
+        (false, None) => {}
+        _ => {
+            return Err(
+                "prepared archive requires both checked discovery plan and input selection".into(),
+            );
+        }
     }
     let assets = if let Some((path, expected)) = prepared_plan {
         let inventory = shader::archive::vertex_profiles::persistence::load_plan(
@@ -99,7 +118,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             path.display()
         );
         Some(inventory)
-    } else if matches!(scope, nvn::native::NativePreparationScope::Archive) {
+    } else if scope.is_archive() {
         Some(
             super::shader_preparation::prepare_shader_sources_with_assets(
                 &romfs,
@@ -154,6 +173,69 @@ fn discovery_plan() -> Result<Option<(PathBuf, [u8; 32])>, String> {
             Err("discovery plan requires paired path and expected SHA256 environment fields".into())
         }
     }
+}
+
+type InputSelection = (Vec<PathBuf>, Vec<[u8; 32]>);
+
+/// Pin retained typed jobs to the selected desktop inputs. Old server products
+/// remain reusable outputs, never authority to add jobs to this execution.
+fn input_selection() -> Result<Option<InputSelection>, String> {
+    let path = std::env::var_os("ZELDA_OFFLINE_INPUT_SELECTION");
+    let expected = std::env::var_os("ZELDA_OFFLINE_INPUT_SELECTION_SHA256");
+    let (path, expected) = match (path, expected) {
+        (None, None) => return Ok(None),
+        (Some(path), Some(expected)) if !path.is_empty() => (path, expected),
+        _ => {
+            return Err(
+                "input selection requires paired path and expected SHA256 environment fields"
+                    .into(),
+            );
+        }
+    };
+    let expected = expected.to_str().ok_or("non-UTF8 input selection digest")?;
+    let expected = digest(expected).map_err(|_| "invalid input selection SHA256")?;
+    let bytes = std::fs::read(path).map_err(|e| format!("input selection: {e}"))?;
+    if shader::native::preparation_digest(&bytes) != expected {
+        return Err("input selection SHA256 mismatch".into());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| "non-UTF8 input selection")?;
+    let mut recipes = HashSet::new();
+    let mut graphics = HashSet::new();
+    for line in text.lines() {
+        let (kind, value) = line
+            .split_once('\t')
+            .ok_or("invalid input selection field")?;
+        match kind {
+            "compute" => {
+                let key = value
+                    .strip_prefix("native-direct/")
+                    .and_then(|s| s.strip_suffix(".compute"))
+                    .ok_or("invalid selected compute path")?;
+                if key.len() != 16
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err("invalid selected compute path".into());
+                }
+                if !recipes.insert(PathBuf::from(value)) {
+                    return Err("duplicate selected compute path".into());
+                }
+            }
+            "graphics" => {
+                let key = digest(value).map_err(|_| "invalid selected graphics key")?;
+                if !graphics.insert(key) {
+                    return Err("duplicate selected graphics key".into());
+                }
+            }
+            _ => return Err("unsupported input selection field".into()),
+        }
+    }
+    let mut recipe_files: Vec<_> = recipes.into_iter().collect();
+    let mut graphics_keys: Vec<_> = graphics.into_iter().collect();
+    recipe_files.sort_unstable();
+    graphics_keys.sort_unstable();
+    Ok(Some((recipe_files, graphics_keys)))
 }
 
 pub(crate) fn graphics_device(
