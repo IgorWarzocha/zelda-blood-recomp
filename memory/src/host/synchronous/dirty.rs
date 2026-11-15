@@ -44,6 +44,25 @@ impl DirtyRanges {
             .collect()
     }
 
+    /// Exact gaps in this ledger, without visiting individual pages.
+    pub(super) fn gaps(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut gaps = Vec::new();
+        if start >= end {
+            return gaps;
+        }
+        let mut at = start;
+        for (&lo, &hi) in self.0.range(self.overlap_start(start)..end) {
+            if at < lo {
+                gaps.push((at, lo));
+            }
+            at = hi.min(end);
+        }
+        if at < end {
+            gaps.push((at, end));
+        }
+        gaps
+    }
+
     /// Remove exactly this interval while retaining every outside page.
     pub(super) fn remove(&mut self, start: u64, end: u64) {
         if start >= end {

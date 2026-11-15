@@ -73,8 +73,8 @@ impl CpuMemoryCopy {
             };
             self.pins = Some([source, destination]);
             // Host epochs precede any permission release. The history owner
-            // preserves full batches and admits only newly saved, unguarded
-            // destination pages; ordinary copies add no permission ioctl.
+            // preserves full batches and admits unguarded synchronous
+            // destination runs; already-writable pages need no ioctl.
             memory.host.mark_cpu_dirty(self.dst.get(), self.size as u64);
             memory
                 .host

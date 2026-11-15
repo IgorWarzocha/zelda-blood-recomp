@@ -28,10 +28,7 @@ struct PreservedPage<'a> {
     owners: Vec<&'a Arc<ReadGeneration>>,
 }
 
-fn preserve_batch(
-    pages: &mut Vec<PreservedPage<'_>>,
-    preserved: &mut Vec<(u64, u64)>,
-) -> io::Result<()> {
+fn preserve_batch(pages: &mut Vec<PreservedPage<'_>>) -> io::Result<()> {
     {
         let mut copies: Vec<_> = pages
             .iter_mut()
@@ -45,11 +42,6 @@ fn preserve_batch(
         let bytes = Arc::new(page.bytes);
         for owner in page.owners {
             owner.save(page.page, bytes.clone())?;
-        }
-        if let Some((_, end)) = preserved.last_mut().filter(|(_, end)| *end == page.page) {
-            *end += PAGE_SIZE;
-        } else {
-            preserved.push((page.page, page.page + PAGE_SIZE));
         }
     }
     Ok(())
@@ -119,9 +111,9 @@ impl Synchronous {
 
     /// Preserving history is not a CPU store. GPU arming/publication must not
     /// remove WP or manufacture native dirty epochs before real CPU access.
-    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<Vec<(u64, u64)>> {
+    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<()> {
         if size == 0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let end = addr
             .checked_add(size)
@@ -139,14 +131,13 @@ impl Synchronous {
             }
         }
         if needed.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         // The index changes only after a successful original-page copy under
         // this history lock. Fully saved generations require no page walk or
         // per-page mutex/search on later GPU arms and canonical mutations.
         merge(&mut needed);
         let mut copies = Vec::with_capacity(READ_BATCH_LIMIT);
-        let mut preserved = Vec::new();
         for (first, end) in needed {
             for (lo, hi, sync) in self.spans(first, end) {
                 if !sync {
@@ -173,14 +164,13 @@ impl Synchronous {
                             owners,
                         });
                         if copies.len() == READ_BATCH_LIMIT {
-                            preserve_batch(&mut copies, &mut preserved)?;
+                            preserve_batch(&mut copies)?;
                         }
                     }
                 }
             }
         }
-        preserve_batch(&mut copies, &mut preserved)?;
-        Ok(preserved)
+        preserve_batch(&mut copies)
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
@@ -276,26 +266,34 @@ impl CpuGuard {
     }
 
     pub(super) fn preserve_generations(&self, addr: u64, size: u64) -> io::Result<()> {
-        self.state()?.sync.preserve(addr, size).map(|_| ())
+        self.state()?.sync.preserve(addr, size)
     }
 
     /// A pinned host copy will store through guest PTEs after releasing
-    /// AddressSpace. Preserve in batches, then avoid a second WP fault for
-    /// precisely the pages this call saved. Other callers keep preservation
-    /// independent of CPU write admission.
+    /// AddressSpace. Preserve history, then admit its unguarded synchronous
+    /// destination pages in runs instead of faulting the copy on each page.
     pub(super) fn preserve_copy_write(&self, addr: u64, size: u64) -> io::Result<()> {
-        let mut state = self.state()?;
-        let preserved = state.sync.preserve(addr, size)?;
-        let mut writable = Vec::new();
-        for (start, end) in preserved {
-            writable.extend(state.pages.gaps(start, end));
+        if size == 0 {
+            return Ok(());
         }
-        // Capture re-arms WP under this same lock before publishing its new
-        // generation. Every existing WP-release path first preserves history.
-        // Newly saved pages therefore select real COW work, while ordinary
-        // copies add no permission ioctl. Dirtiness alone is not that proof:
-        // older dirty records can survive a newer capture's WP re-arming.
-        for (start, end) in writable {
+        let end = round_end(
+            addr.checked_add(size)
+                .ok_or_else(|| io::Error::other("CPU copy write overflow"))?,
+        )?;
+        let mut state = self.state()?;
+        state.sync.preserve(addr, size)?;
+        let mut protected = Vec::new();
+        for (lo, hi, synchronous) in state.sync.spans(addr & !(PAGE_SIZE - 1), end) {
+            if synchronous {
+                for (start, end) in state.sync.writable.gaps(lo, hi) {
+                    protected.extend(state.pages.gaps(start, end));
+                }
+            }
+        }
+        // Captures, permission changes and GPU revocation update this ledger
+        // under the same owner. Already-writable pages need no ioctl, even if
+        // old dirty records remain. Saved history alone says nothing about WP.
+        for (start, end) in protected {
             // Account stores before WP release, including any partially
             // successful ioctl. Retain history and dirtiness on failure; no
             // copy executes and no GPU guard or missing PTE is released here.
