@@ -21,11 +21,14 @@ impl Executor {
     ) -> Result<ComputeStep, Error> {
         let mut transients = Vec::new();
         let result = (|| {
+            let product =
+                self.native_shader_product(runtime, source, n::Specialization::default())?;
+            self.native_compute_pipeline(runtime, &product.product)?;
             let mut shader = self.prepare_native_shader(
                 runtime,
                 serial,
                 source,
-                ProductInput::Fresh(n::Specialization::default()),
+                ProductInput::Preflight(product),
                 indirect.is_none().then_some(groups),
                 &mut transients,
             )?;
@@ -36,8 +39,6 @@ impl Executor {
                 .fault
                 .native_launch(self, runtime, groups, indirect, indirect_guest)?;
             let base = shader.compute_key.as_ref().ok_or(Error::Argument)?;
-            self.native_pipelines
-                .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
             self.native_pipelines.poll_variants(&mut self.gpu)?;
             let mut options = pipeline::compute_options(self.gpu.native_capabilities());
             options.specialization = self
@@ -52,26 +53,9 @@ impl Executor {
                 let generic = if let Some(&id) = self.native_pipelines.get(base) {
                     id
                 } else {
-                    let permit = self
-                        .native_pipelines
-                        .reserve_required(&mut self.gpu, base)?;
-                    self.reclaim_compute_headroom(runtime, shader.artifact.spirv.len())?;
-                    let id = self.id()?;
-                    eprintln!(
-                        "nvn: REQUIRED exact generic compute pipeline prepare id={id} prepared_exact_key=false source={:02x?} words={} local={:?}",
-                        shader.identity,
-                        shader.artifact.spirv.len(),
-                        shader.artifact.local_size
-                    );
-                    let generic_options = pipeline::compute_options(self.gpu.native_capabilities());
-                    let signal = self.native_pipelines.submit_required_compute(
-                        permit,
-                        base.clone(),
-                        id,
-                        shader.product.clone(),
-                        generic_options,
-                    )?;
-                    return Err(Error::NativeCompilationPending(signal));
+                    // Resource preparation may refresh a typed product after an
+                    // ordered input copy. Its new exact key needs its own PSO.
+                    self.native_compute_pipeline(runtime, &shader.product)?
                 };
                 if let Some(permit) = self.native_pipelines.reserve_variant(&mut self.gpu, &key)? {
                     let id = self.id()?;
@@ -184,5 +168,38 @@ impl Executor {
             }
         }
         result
+    }
+
+    fn native_compute_pipeline(
+        &mut self,
+        runtime: &Runtime,
+        product: &Arc<metadata::Product>,
+    ) -> Result<u64, Error> {
+        let base = product.compute_key.as_ref().ok_or(Error::Argument)?;
+        self.native_pipelines
+            .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
+        if let Some(&id) = self.native_pipelines.get(base) {
+            return Ok(id);
+        }
+        let permit = self
+            .native_pipelines
+            .reserve_required(&mut self.gpu, base)?;
+        self.reclaim_compute_headroom(runtime, product.artifact.spirv.len())?;
+        let id = self.id()?;
+        eprintln!(
+            "nvn: REQUIRED exact generic compute pipeline prepare id={id} prepared_exact_key=false source={:02x?} words={} local={:?}; immutable product preflight before live resource preparation",
+            product.identity,
+            product.artifact.spirv.len(),
+            product.artifact.local_size
+        );
+        let options = pipeline::compute_options(self.gpu.native_capabilities());
+        let signal = self.native_pipelines.submit_required_compute(
+            permit,
+            base.clone(),
+            id,
+            product.clone(),
+            options,
+        )?;
+        Err(Error::NativeCompilationPending(signal))
     }
 }

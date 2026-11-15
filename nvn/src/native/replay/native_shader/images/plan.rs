@@ -22,8 +22,21 @@ pub(in crate::native::replay::native_shader) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn finish(&mut self, runtime: &Runtime, stage: n::Stage) -> Result<(), Error> {
+    pub(super) fn finish(
+        &mut self,
+        runtime: &Runtime,
+        stage: n::Stage,
+        sampled_capacity: u32,
+    ) -> Result<(), Error> {
         self.dependencies.finish(runtime)?;
+        sampled_capacities(&mut self.specializations, sampled_capacity);
+        for (spec, entries) in self.specializations.iter().zip(&mut self.entries) {
+            entries.resize_with(spec.count as usize, || Entry {
+                handle: u32::MAX,
+                attached: None,
+                access: 0,
+            });
+        }
         self.declarations =
             resources::declarations(stage, &self.specializations, &self.samplers).into();
         self.map = self
@@ -37,7 +50,13 @@ impl Plan {
                     .map(|(element, entry)| n::ImageMapEntry {
                         guest_handle: entry.handle,
                         binding: spec.binding,
-                        element: element as u32,
+                        // No guest texture handle can name a capacity slot.
+                        // Retain an invalid element even for a corrupt sentinel lookup.
+                        element: if entry.handle == u32::MAX {
+                            u32::MAX
+                        } else {
+                            element as u32
+                        },
                     })
             })
             .collect();

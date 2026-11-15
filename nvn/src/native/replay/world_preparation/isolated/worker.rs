@@ -91,13 +91,10 @@ pub(super) fn run() -> Result<(), String> {
             println!("artifact\t{}", hex(&artifact.fingerprint));
         }
         "recipe" => {
-            let index = token
-                .parse::<usize>()
-                .map_err(|_| "invalid native recipe index")?;
-            let recipes = native_shader::recipes::Recipes::open(root)
+            let recipes = native_shader::recipes::Recipes::open_selected(root, &[token.into()])
                 .map_err(|e| format!("{e:?}"))?
                 .take_pending();
-            let recipe = recipes.get(index).ok_or("native recipe index missing")?;
+            let recipe = recipes.first().ok_or("native recipe missing")?;
             let variant = variants::compile(root, recipe, target, fault, &mut compiler)?;
             println!("compute\t{}", hex(&variant.artifact.fingerprint));
         }

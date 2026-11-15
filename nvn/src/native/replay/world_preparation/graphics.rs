@@ -1,7 +1,7 @@
 //! Rebuild actual graphics artifacts concurrently with compute/driver preparation.
 use super::*;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
@@ -34,6 +34,7 @@ impl Session {
         let worker_jobs = jobs.clone();
         let caps = owner.gpu.native_capabilities();
         let target = CpuPreparationTarget::from(caps);
+        let sampled_capacity = owner.gpu.native_sampled_capacity_limit(true);
         let compiler = owner.native_compiler.fork_worker();
         let root = root.to_path_buf();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -46,17 +47,24 @@ impl Session {
                 .min(12)
                 .min(total);
             let next = AtomicUsize::new(0);
+            let claimed = Mutex::new(HashSet::new());
             let (tx, rx) = mpsc::sync_channel(workers.max(1) * 2);
             let started = Instant::now();
             let cancel = worker_cancel.as_ref();
+            let locality = if isolated::live_compilation_is_local() {
+                "local-bounded"
+            } else {
+                "existing-server-session"
+            };
             eprintln!(
-                "nvn: graphics artifact preparation start known_requests={total} workers={workers} CPU=local-bounded concurrent_compute=true driver_jobs=0 current_device_facts=true"
+                "nvn: graphics artifact preparation start known_requests={total} workers={workers} CPU={locality} sampled_capacity_limit={sampled_capacity} concurrent_compute=true driver_jobs=0 current_device_facts=true"
             );
             std::thread::scope(|scope| {
                 let mut handles = Vec::new();
                 for _ in 0..workers {
                     let next = &next;
                     let requests = &requests;
+                    let claimed = &claimed;
                     let root = &root;
                     let tx = tx.clone();
                     let mut compiler = compiler.fork_worker();
@@ -83,14 +91,26 @@ impl Session {
                                 } else {
                                     caps.subgroup_size
                                 };
-                                drop(source);
+                                let mut spec = request.for_device(
+                                    subgroup,
+                                    target.dynamic_texture_offsets,
+                                    target.cooperative_matrix,
+                                    target.preserved_float16,
+                                    target.denorm_flush_32,
+                                );
+                                native_shader::images::sampled_capacities(
+                                    &mut spec.images,
+                                    sampled_capacity,
+                                );
                                 isolated::graphics(
                                     root,
                                     &request,
+                                    source,
+                                    spec,
                                     target,
-                                    subgroup,
                                     &mut compiler,
                                     cancel,
+                                    claimed,
                                 )
                             });
                             if tx.send(result).is_err() {
@@ -102,14 +122,19 @@ impl Session {
                 }
                 drop(tx);
                 let mut rebuilt = 0;
+                let mut shared = 0;
                 let mut failure = None;
                 // Drain independently of the owner consuming remote compute products.
                 // Otherwise graphics results could fill a window and block both paths.
                 for result in rx {
                     match result {
-                        Ok(cold) => {
+                        Ok(outcome) => {
                             worker_ready.fetch_add(1, Ordering::Release);
-                            rebuilt += usize::from(cold);
+                            match outcome {
+                                isolated::GraphicsOutcome::Warm => (),
+                                isolated::GraphicsOutcome::Rebuilt => rebuilt += 1,
+                                isolated::GraphicsOutcome::Shared => shared += 1,
+                            }
                         }
                         Err(error) => {
                             if failure.is_none() {
@@ -138,8 +163,8 @@ impl Session {
                     return Err("graphics artifact preparation incomplete or cancelled".into());
                 }
                 eprintln!(
-                    "nvn: graphics artifact preparation complete ready={ready} rebuilt={rebuilt} warm={} elapsed_ms={} driver_jobs=0; exact compiler store products only, live resources and unforeseen variants remain live",
-                    ready - rebuilt,
+                    "nvn: graphics artifact preparation complete ready={ready} rebuilt={rebuilt} coalesced={shared} warm={} elapsed_ms={} driver_jobs=0; exact compiler store products only, live resources and unforeseen variants remain live",
+                    ready - rebuilt - shared,
                     started.elapsed().as_millis()
                 );
                 Ok(compilers)

@@ -3,7 +3,7 @@ use super::*;
 use crate::native::replay::world_preparation;
 
 pub(in crate::native::replay) struct StageProduct {
-    pub(super) product: Arc<metadata::Product>,
+    pub(in crate::native::replay) product: Arc<metadata::Product>,
     pub(super) image_plan: Arc<images::Plan>,
     pub(super) banks: Banks,
 }

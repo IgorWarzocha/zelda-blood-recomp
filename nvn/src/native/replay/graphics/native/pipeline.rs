@@ -1,5 +1,6 @@
 //! Exact native source specialisations share the real fixed-function recipe.
 use super::*;
+use std::borrow::Cow;
 #[path = "capture_spirv.rs"]
 mod capture_spirv;
 #[path = "fragment_capture.rs"]
@@ -17,7 +18,9 @@ impl g::ShaderWordSource for ProductWords {
     }
 }
 
-pub(super) fn glyph_capture_selected(stages: &[Prepared]) -> bool {
+pub(super) fn glyph_capture_selected<'a>(
+    stages: impl ExactSizeIterator<Item = &'a Arc<native_shader::metadata::Product>>,
+) -> bool {
     const VERTEX: [u8; 32] = [
         0xe1, 0x61, 0x8e, 0x54, 0x5e, 0xe1, 0x7f, 0x86, 0x54, 0xce, 0xec, 0x43, 0x06, 0xca, 0xac,
         0x63, 0xf0, 0x35, 0x97, 0x6d, 0x66, 0x57, 0x04, 0x0d, 0x62, 0xc1, 0x25, 0xe0, 0x2a, 0x52,
@@ -28,13 +31,16 @@ pub(super) fn glyph_capture_selected(stages: &[Prepared]) -> bool {
         0xbf, 0x26, 0x08, 0xbe, 0x57, 0xc9, 0x10, 0x69, 0xdb, 0x15, 0x23, 0xa6, 0x84, 0xd3, 0xc6,
         0xd5, 0x2f,
     ];
-    stages.len() == 2
-        && stages
-            .iter()
-            .any(|stage| stage.artifact.stage == n::Stage::Vertex && stage.identity == VERTEX)
-        && stages
-            .iter()
-            .any(|stage| stage.artifact.stage == n::Stage::Fragment && stage.identity == FRAGMENT)
+    if stages.len() != 2 {
+        return false;
+    }
+    let (vertex, fragment) = stages.fold((false, false), |(vertex, fragment), stage| {
+        (
+            vertex || stage.artifact.stage == n::Stage::Vertex && stage.identity == VERTEX,
+            fragment || stage.artifact.stage == n::Stage::Fragment && stage.identity == FRAGMENT,
+        )
+    });
+    vertex && fragment
 }
 
 impl Executor {
@@ -44,94 +50,62 @@ impl Executor {
         runtime: &Runtime,
         state: &Snapshot,
         primitive: i32,
-        stages: &[Prepared],
-        recipe: &recipe::Recipe,
+        plan: &preflight::Plan,
+        state_specialization: Option<Arc<[vk::NativeStageSpecialization]>>,
         formats: &[v::Format],
         depth: v::Format,
         stencil: v::Format,
         bindings: &[v::VertexInputBindingDescription],
         attributes: &[v::VertexInputAttributeDescription],
-        masks: &[u32; 8],
         shading: g::ShadingRateState,
         mesh: bool,
-        samples: u32,
         capture_address: Option<u64>,
     ) -> Result<(u64, Option<g::NativeGraphicsState>, Option<CapturedModules>), Error> {
-        if capture_address.is_some() && (mesh || !glyph_capture_selected(stages)) {
+        let recipe = &plan.recipe;
+        let stages = &recipe.products;
+        if capture_address.is_some() && (mesh || !glyph_capture_selected(stages.iter())) {
             return Err(Error::FrameDump(
                 "shader output capture requires the exact glyph vertex/fragment pair".into(),
             ));
         }
-        let dynamic = self.gpu.native_dynamic_graphics_supported();
-        let draw_state = if dynamic {
-            let (raster, depth_state) = self.graphics_fixed_state(
-                state,
-                super::super::enums::topology(primitive)?,
-                depth,
-                stencil,
-                mesh,
-            )?;
-            Some(g::NativeGraphicsState {
-                raster,
-                depth: depth_state,
-                sample_mask: state.sample_mask,
-                alpha_to_coverage: state.alpha_to_coverage,
-                negative_one_to_one: self.depth_minus_w,
-                blend_constants: state.blend_color,
-            })
-        } else {
-            None
-        };
-        let caps = self.gpu.native_capabilities();
+        let draw_state = plan.fixed_state;
         let flags = recipe.flags;
-        let mut options = vk::NativePipelineOptions {
-            rasterization_samples: samples,
-            subgroup32: caps.subgroup32_stages & flags,
-            patch_control_points: if flags.intersects(
-                v::ShaderStageFlags::TESSELLATION_CONTROL
-                    | v::ShaderStageFlags::TESSELLATION_EVALUATION,
-            ) {
-                state.patch_size
-            } else {
-                0
-            },
-            ..Default::default()
+        let mut options = plan.options.clone();
+        let base = &plan.key;
+        let live_state = state_specialization.is_some();
+        if let Some(state_specialization) = state_specialization {
+            options.specialization = self
+                .native_pipelines
+                .specialize(base, state_specialization)?;
+        }
+        let key = if options.specialization.is_empty() {
+            Cow::Borrowed(base)
+        } else {
+            Cow::Owned(
+                base.clone()
+                    .with_specialization(options.specialization.clone()),
+            )
         };
-        let base = key::graphics(
-            state,
-            primitive,
-            recipe,
-            formats,
-            depth,
-            stencil,
-            bindings,
-            attributes,
-            masks,
-            shading,
-            mesh,
-            &options,
-            native_shader::pipeline::Device::new(caps, dynamic, self.gpu.supports_provoking_last()),
-            self.depth_minus_w,
-        );
-        let state_specialization: Arc<[_]> = stages
-            .iter()
-            .map(|stage| stage.state_specialization.clone())
-            .collect();
-        options.specialization = self
-            .native_pipelines
-            .specialize(&base, state_specialization)?;
-        let key = base
-            .clone()
-            .with_specialization(options.specialization.clone());
         let mut generic = None;
         if capture_address.is_none() {
-            self.native_pipelines
-                .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
-            self.native_pipelines.poll_variants(&mut self.gpu)?;
+            if plan.ready.is_none() {
+                self.native_pipelines
+                    .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
+            }
+            if live_state {
+                self.native_pipelines.poll_variants(&mut self.gpu)?;
+            }
+            if options.specialization.is_empty() {
+                if let Some(id) = plan.ready {
+                    return Ok((id, draw_state, None));
+                }
+            }
             if let Some(&id) = self.native_pipelines.get(&key) {
                 return Ok((id, draw_state, None));
             }
-            generic = self.native_pipelines.get(&base).copied();
+            generic = plan
+                .ready
+                .or_else(|| self.native_pipelines.get(base).copied());
             if let Some(id) = generic {
                 if !self.native_pipelines.wants_variant(&key) {
                     return Ok((id, draw_state, None));
@@ -143,7 +117,7 @@ impl Executor {
         let required = if capture_address.is_none() && generic.is_none() {
             Some(
                 self.native_pipelines
-                    .reserve_required(&mut self.gpu, &base)?,
+                    .reserve_required(&mut self.gpu, base)?,
             )
         } else {
             None
@@ -183,7 +157,7 @@ impl Executor {
                         captured_fragment = Some(words.clone());
                         words.into()
                     }
-                    _ => g::ShaderWords::retain(ProductWords(stage.product.clone())),
+                    _ => g::ShaderWords::retain(ProductWords(stage.clone())),
                 };
                 Ok(g::PreparationShaderStage {
                     stage: native_shader::flags(stage.artifact.stage),
@@ -204,7 +178,7 @@ impl Executor {
             attributes,
             self.depth_minus_w,
             mesh,
-            masks,
+            &recipe.masks,
             shading,
         )?;
         if let Some(permit) = required {
@@ -214,7 +188,7 @@ impl Executor {
             match job.with_spec(|spec| self.gpu.install_native_graphics(id, spec, probe_options)) {
                 Ok(()) => {
                     drop(permit);
-                    self.native_pipelines.insert(base, id);
+                    self.native_pipelines.insert(base.clone(), id);
                     self.native_pipeline_counts[1] += 1;
                     eprintln!(
                         "nvn: required native graphics cache READY id={id}; owner-installed without cold compilation"
@@ -229,12 +203,14 @@ impl Executor {
                 runtime,
                 platform::memory::CompilationPermit::driver_headroom(words),
             )?;
-            let signal = self
-                .native_pipelines
-                .submit_required(permit, base, job, options)?;
+            let signal =
+                self.native_pipelines
+                    .submit_required(permit, base.clone(), job, options)?;
             return Err(Error::NativeCompilationPending(signal));
         }
         if generic.is_none() {
+            let samples = options.rasterization_samples;
+            let dynamic = draw_state.is_some();
             eprintln!(
                 "nvn: original Ampere graphics pipeline create id={id} stages={flags:?} sources={:02x?} samples={samples} dynamic_fixed={dynamic}",
                 stages
@@ -259,7 +235,7 @@ impl Executor {
             job.id = self.id()?;
             self.native_pipelines.submit_variant(
                 permit,
-                key,
+                key.into_owned(),
                 native_shader::pipeline::VariantJob::Graphics {
                     recipe: job,
                     options,
@@ -278,9 +254,10 @@ impl Executor {
     }
 }
 
-pub(super) fn final_selector(stages: &[Prepared]) -> shading_rate::Selector {
+pub(super) fn final_selector<'a>(
+    stages: impl Iterator<Item = &'a Arc<native_shader::metadata::Product>>,
+) -> shading_rate::Selector {
     stages
-        .iter()
         .filter_map(|stage| match stage.artifact.stage {
             n::Stage::Mesh => Some((4, stage)),
             n::Stage::Geometry => Some((3, stage)),
@@ -298,9 +275,10 @@ pub(super) fn final_selector(stages: &[Prepared]) -> shading_rate::Selector {
         })
 }
 
-pub(super) fn mesh_primitive(stages: &[Prepared]) -> Result<i32, Error> {
+pub(super) fn mesh_primitive<'a>(
+    mut stages: impl Iterator<Item = &'a Arc<native_shader::metadata::Product>>,
+) -> Result<i32, Error> {
     let stage = stages
-        .iter()
         .find(|stage| stage.artifact.stage == n::Stage::Mesh)
         .ok_or(Error::Argument)?;
     let words = &stage.artifact.spirv;

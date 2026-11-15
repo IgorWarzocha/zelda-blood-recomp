@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 const LIMIT: usize = 4096;
 
 pub(super) struct Recipe {
-    _products: Vec<Arc<metadata::Product>>,
+    pub products: Vec<Arc<metadata::Product>>,
     pub stages: Arc<[p::Stage]>,
     pub flags: v::ShaderStageFlags,
     pub declarations: Arc<[g::DescriptorBinding]>,
@@ -16,6 +16,20 @@ pub(super) struct Recipe {
     pub mesh_primitive: Result<i32, Error>,
     pub has_fragment: bool,
     pub lower_fragment_origin: Result<(), Error>,
+}
+
+impl Recipe {
+    pub(super) fn matches<'a>(
+        &self,
+        products: impl ExactSizeIterator<Item = &'a Arc<metadata::Product>>,
+    ) -> bool {
+        self.products.len() == products.len()
+            && self
+                .products
+                .iter()
+                .zip(products)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+    }
 }
 
 #[derive(Default)]
@@ -28,11 +42,11 @@ pub(in crate::native::replay) struct Recipes {
 }
 
 impl Recipes {
-    pub(super) fn get(&mut self, stages: &[Prepared]) -> Arc<Recipe> {
-        let key: Vec<_> = stages
-            .iter()
-            .map(|stage| stage.product.identity())
-            .collect();
+    pub(super) fn get<'a>(
+        &mut self,
+        stages: impl Iterator<Item = &'a Arc<metadata::Product>> + Clone,
+    ) -> Arc<Recipe> {
+        let key: Vec<_> = stages.clone().map(|stage| stage.identity()).collect();
         self.requests += 1;
         let recipe = if let Some(recipe) = self.entries.get(&key) {
             self.hits += 1;
@@ -40,7 +54,7 @@ impl Recipes {
         } else {
             let mut inputs = Ok(shader::Locations::default());
             if let Some(vertex) = stages
-                .iter()
+                .clone()
                 .find(|stage| stage.artifact.stage == n::Stage::Vertex)
             {
                 for input in &vertex.artifact.interface.inputs {
@@ -58,7 +72,7 @@ impl Recipes {
                 }
             }
             let fragment = stages
-                .iter()
+                .clone()
                 .find(|stage| stage.artifact.stage == n::Stage::Fragment);
             let mut masks = [0; 8];
             if let Some(fragment) = fragment {
@@ -69,25 +83,25 @@ impl Recipes {
                 }
             }
             let recipe = Arc::new(Recipe {
-                _products: stages.iter().map(|stage| stage.product.clone()).collect(),
+                products: stages.clone().cloned().collect(),
                 stages: stages
-                    .iter()
+                    .clone()
                     .map(|stage| p::Stage::new(&stage.artifact))
                     .collect::<Vec<_>>()
                     .into(),
                 flags: stages
-                    .iter()
+                    .clone()
                     .fold(v::ShaderStageFlags::empty(), |flags, stage| {
                         flags | native_shader::flags(stage.artifact.stage)
                     }),
                 declarations: stages
-                    .iter()
+                    .clone()
                     .flat_map(|stage| stage.declarations.iter().copied())
                     .collect::<Vec<_>>()
                     .into(),
                 inputs,
                 masks,
-                selector: pipeline::final_selector(stages),
+                selector: pipeline::final_selector(stages.clone()),
                 mesh_primitive: pipeline::mesh_primitive(stages),
                 has_fragment: fragment.is_some(),
                 lower_fragment_origin: fragment.map_or(Ok(()), |stage| {

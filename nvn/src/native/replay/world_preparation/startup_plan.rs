@@ -10,12 +10,12 @@ pub(in crate::native::replay) struct Plan {
 impl Plan {
     pub fn inspect(
         root: &Path,
+        recipes: &[native_shader::recipes::Recipe],
         caps: vk::NativeCapabilities,
         fault: Option<[u8; 32]>,
         compiler: &mut n::Compiler,
         mut progress: impl FnMut(usize, usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        let recipes = native_shader::recipes::Recipes::open(root)?.take_pending();
         let target = CpuPreparationTarget::from(caps);
         let mut cold = 0;
         for (index, recipe) in recipes.iter().enumerate() {
@@ -32,7 +32,7 @@ impl Plan {
         }
         let mut files = Vec::new();
         if cold != 0 {
-            for recipe in &recipes {
+            for recipe in recipes {
                 files.extend(
                     n::Source::native_files(root, &recipe.identity).map_err(Error::Unsupported)?,
                 );

@@ -2,7 +2,7 @@
 //! Persist requests, not compiler output, guest handles, roots or resource data.
 use super::*;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -109,6 +109,36 @@ impl Recipes {
 
     pub(in crate::native::replay) fn take_pending(&mut self) -> Vec<Recipe> {
         std::mem::take(&mut self.pending)
+    }
+
+    pub(in crate::native::replay) fn pending(&self) -> &[Recipe] {
+        &self.pending
+    }
+
+    pub(in crate::native::replay) fn prepare_sampled_capacities(
+        &mut self,
+        limit: u32,
+    ) -> Result<(), Error> {
+        if limit == 0 {
+            return Ok(());
+        }
+        let pending = self.take_pending();
+        let previous = pending.len();
+        let mut selected = BTreeMap::new();
+        for mut recipe in pending {
+            if images::sampled_capacities(&mut recipe.spec.images, limit) {
+                // Publish the transformed exact input before the existing server
+                // manifest names it. Old occupancy recipes remain valid records.
+                self.record(recipe.identity, &recipe.spec)?;
+            }
+            selected.entry(recipe.file()?).or_insert(recipe);
+        }
+        self.pending = selected.into_values().collect();
+        eprintln!(
+            "nvn: retained compute descriptor capacities requests={previous} prepared={} sampled_limit={limit}; exact padded ABI, original records retained",
+            self.pending.len(),
+        );
+        Ok(())
     }
 
     pub(in crate::native::replay) fn record(

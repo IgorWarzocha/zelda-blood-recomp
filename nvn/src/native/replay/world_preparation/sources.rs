@@ -128,7 +128,7 @@ pub(super) fn compile_filtered(
                     let (digest, result) = if let Some(recipe) = recipes.get(index) {
                         let begin = Instant::now();
                         eprintln!("nvn: known native compute begin worker={worker} recipe={index} source={:02x?}", recipe.identity);
-                        let result = super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::recipe(root, index, recipe, target, fault_source, &mut compiler, cancel)).map(Outcome::Compute);
+                        let result = super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::recipe(root, recipe, target, fault_source, &mut compiler, cancel)).map(Outcome::Compute);
                         eprintln!("nvn: known native compute end worker={worker} recipe={index} source={:02x?} success={} elapsed_ms={}", recipe.identity, result.is_ok(), begin.elapsed().as_millis());
                         (recipe.identity, result)
                     } else {
