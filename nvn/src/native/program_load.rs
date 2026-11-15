@@ -82,7 +82,8 @@ impl Runtime {
         object[0x68..0x70].copy_from_slice(&serial.to_le_bytes());
         self.write(address, &object)?;
         self.programs.insert(serial, Program { stages });
-        for stage in &self.programs[&serial].stages {
+        let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
+        for stage in &program.stages {
             if let Some(source) = &stage.native {
                 source.queue_analysis();
             }
