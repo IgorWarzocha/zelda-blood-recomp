@@ -23,6 +23,11 @@ pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     // Admit the actual CPU operands before either dispatch path, retaining
     // their reservation through callbacks and the complete SDK operation.
     let access = reserve_cpu_access(cpu, &ranges)?;
+    let access = active::with_rest(|rest| rest.cpu_graphics.record_admitted(name, cpu, access))
+        .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
+    let Some(access) = access else {
+        return Ok(());
+    };
     access.run(|| invoke_inner(name, cpu)).map_err(fault)?
 }
 
@@ -54,10 +59,10 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     }
     let registers = cpu.x;
     let call_error = |detail: nvn::native::Error| invocation_error(name, &registers, detail);
-    // CPU value APIs retain their admitted operands. Register-only recording
-    // emits the same typed Body under Runtime's shared command-store lock,
-    // without frontend/capture admission. Neither class owns resource lifecycle,
-    // callbacks or completion; recording reads no guest pointers.
+    // CPU value APIs and recording retain any admitted operands. Recording
+    // emits typed bodies under Runtime's shared command-store lock without
+    // frontend/capture admission. Resource lifecycle, callbacks and completion
+    // remain with their ordinary owners.
     if active::with_rest(|rest| rest.cpu_graphics.invoke(name, cpu)).map_err(&call_error)? {
         return Ok(());
     }
