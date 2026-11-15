@@ -53,6 +53,12 @@ impl Intervals {
         self.tree.latest(ranges, excluded)
     }
 
+    /// Return complete owner envelopes, not clipped intersections. Image
+    /// publication can touch every texel in each selected retained owner.
+    pub(super) fn overlapping_ranges(&self, ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        self.tree.overlapping_ranges(ranges)
+    }
+
     pub(super) fn has_other_epoch(&self, excluded: Option<u64>) -> bool {
         self.epochs.len()
             > usize::from(excluded.is_some_and(|epoch| self.epochs.contains_key(&epoch)))

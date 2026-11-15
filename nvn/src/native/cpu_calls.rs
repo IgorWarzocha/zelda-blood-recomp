@@ -77,6 +77,31 @@ impl CpuApi {
         invoke_cpu(&self.memory, name, cpu)
     }
 
+    /// Consume an admitted operand through the typed read-only recorder.
+    /// `Some` returns the unchanged reservation for the ordinary API path.
+    /// Recording captures bytes but publishes no new CPU value. Submission,
+    /// event release and mapped flush still start fresh source observations.
+    pub fn record_admitted(
+        &self,
+        name: &str,
+        cpu: &cpu::Cpu,
+        access: super::CpuAccess,
+    ) -> Result<Option<super::CpuAccess>, Error> {
+        let Ok(Some(plan)) = super::record_operands::prepare(name, &cpu.x) else {
+            return Ok(Some(access));
+        };
+        access.recording_read().run(|| {
+            super::record_memory::capture(
+                &self.commands,
+                &CpuMemory(&self.memory),
+                name,
+                &cpu.x,
+                plan,
+            )
+        })??;
+        Ok(None)
+    }
+
     /// Register operands and bounded CPU captures share the command-buffer
     /// owner used by lifecycle operations. Pointer captures require the caller's
     /// complete `cpu_operand_ranges` admission before taking that owner.

@@ -43,10 +43,7 @@ impl CpuAccessReservations {
                         .is_some_and(|base| overlaps(range, (base, base.saturating_add(span.size))))
                 })
             });
-            let image = state
-                .resident_textures
-                .values()
-                .any(|&image| overlaps(range, image));
+            let image = state.resident_textures.latest([range], None).is_some();
             if semantic.is_some() || publication.is_some() || counter || image {
                 trace(address, "producer-visibility-required");
                 return Ok(None);

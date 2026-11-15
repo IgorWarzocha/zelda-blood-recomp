@@ -19,6 +19,8 @@ pub struct CpuAccess {
     pub(super) coordinator: Arc<Coordinator>,
     pub(super) id: u64,
     pub(super) epoch: Option<ReplayEpoch>,
+    initial_visibility: bool,
+    publish_on_release: bool,
 }
 
 impl CpuAccess {
@@ -30,11 +32,22 @@ impl CpuAccess {
         self.epoch
     }
 
+    /// Only a typed CPU-read implementation may select this release effect.
+    /// It still excludes writers and wakes them after the actual read.
+    pub(in crate::native) fn recording_read(mut self) -> Self {
+        self.publish_on_release = false;
+        self
+    }
+
     /// The reservation stays live through body, which must not wait on replay.
     /// Host copies run outside the frontend lock; short SDK operand reads may
     /// run under it. Neither holds a coordinator guard during memory access.
     pub fn run<T>(self, body: impl FnOnce() -> T) -> Result<T, Error> {
-        {
+        if self.epoch.is_none() {
+            // The live token excludes every later overlapping destination.
+            // Only completion can change `after`, and only toward readiness.
+            self.coordinator.healthy()?;
+        } else {
             let state = self.coordinator.lock()?;
             state.healthy()?;
             let access = state.accesses.get(&self.id).ok_or(Error::Argument)?;
@@ -53,14 +66,16 @@ impl CpuAccess {
 
 impl Drop for CpuAccess {
     fn drop(&mut self) {
-        self.coordinator
-            .cpu_publication
-            .try_update(
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-                |n| n.checked_add(1),
-            )
-            .expect("CPU source publication exhausted");
+        if self.publish_on_release {
+            self.coordinator
+                .cpu_publication
+                .try_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |n| n.checked_add(1),
+                )
+                .expect("CPU source publication exhausted");
+        }
         // Poison stays visible to every waiter; do not turn failed ownership
         // into admission. Drop must still wake a writer to report that failure.
         if let Ok(mut state) = self.coordinator.state.lock() {
@@ -80,12 +95,11 @@ impl Runtime {
         state.healthy()?;
         if let Some(span) = span.filter(|span| span.cpu_address.is_some()) {
             let base = span.cpu_address.unwrap();
-            state.resident_textures.insert(
-                serial,
-                (base, base.checked_add(span.size).ok_or(Error::Argument)?),
-            );
+            let end = base.checked_add(span.size).ok_or(Error::Argument)?;
+            state.resident_textures.release_epoch(serial);
+            state.resident_textures.insert(serial, base, end);
         } else {
-            state.resident_textures.remove(&serial);
+            state.resident_textures.release_epoch(serial);
         }
         Ok(())
     }
@@ -100,12 +114,10 @@ impl Runtime {
         let state = access.coordinator.lock()?;
         state.healthy()?;
         let access = state.accesses.get(&access.id).ok_or(Error::Argument)?;
-        Ok(access.ranges.iter().any(|&cpu| {
-            state
-                .resident_textures
-                .values()
-                .any(|&image| overlaps(cpu, image))
-        }))
+        Ok(state
+            .resident_textures
+            .latest(access.ranges.iter().copied(), None)
+            .is_some())
     }
 
     pub(in crate::native::asynchronous) fn cpu_access_ranges(
@@ -216,6 +228,21 @@ impl CpuAccessReservations {
             .intervals
             .latest(ranges.iter().copied(), None)
             .map(ReplayEpoch);
+        // Establish visibility while publishing this exact reservation. New
+        // GPU writes must pass the same owner before arming pages or creating
+        // dirty image ownership. Retained image transfers preserve their old
+        // backing coverage, so a clean verdict remains valid until token drop.
+        let initial_visibility = epoch.is_some()
+            || self.guard.as_ref().is_some_and(|guard| {
+                ranges
+                    .iter()
+                    .any(|&(start, end)| guard.overlaps(start, end - start))
+            })
+            || (self.resident_visibility
+                && state
+                    .resident_textures
+                    .latest(ranges.iter().copied(), None)
+                    .is_some());
         let id = state.next_access.checked_add(1).ok_or(Error::Argument)?;
         state.next_access = id;
         state.accesses.insert(
@@ -230,6 +257,8 @@ impl CpuAccessReservations {
             coordinator: self.coordinator.clone(),
             id,
             epoch,
+            initial_visibility,
+            publish_on_release: true,
         })
     }
 
@@ -238,6 +267,10 @@ impl CpuAccessReservations {
     pub fn cpu_access_needs_visibility(&self, access: &CpuAccess) -> Result<bool, Error> {
         if !Arc::ptr_eq(&self.coordinator, &access.coordinator) {
             return Err(Error::Argument);
+        }
+        if !access.initial_visibility {
+            self.coordinator.healthy()?;
+            return Ok(false);
         }
         let state = self.coordinator.lock()?;
         state.healthy()?;
@@ -250,11 +283,9 @@ impl CpuAccessReservations {
                     .any(|&(start, end)| guard.overlaps(start, end - start))
             })
             || (self.resident_visibility
-                && access.ranges.iter().any(|&cpu| {
-                    state
-                        .resident_textures
-                        .values()
-                        .any(|&image| overlaps(cpu, image))
-                })))
+                && state
+                    .resident_textures
+                    .latest(access.ranges.iter().copied(), None)
+                    .is_some()))
     }
 }

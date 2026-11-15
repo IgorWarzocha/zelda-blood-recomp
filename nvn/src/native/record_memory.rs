@@ -11,6 +11,17 @@ pub(super) fn record(
     let Some(plan) = record_operands::prepare(name, x)? else {
         return Ok(false);
     };
+    capture(commands, memory, name, x, plan)?;
+    Ok(true)
+}
+
+pub(super) fn capture(
+    commands: &CommandStore,
+    memory: &CpuMemory<'_>,
+    name: &str,
+    x: &[u64; 32],
+    plan: record_operands::Plan,
+) -> Result<(), Error> {
     let record_operands::Plan { kind, source } = plan;
     commands.capture_with(
         x[0],
@@ -42,7 +53,7 @@ pub(super) fn record(
                     }));
                 }
             }
-            Ok(true)
+            Ok(())
         },
     )
 }

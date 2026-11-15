@@ -46,6 +46,9 @@ impl ReplayWork {
                 }
             }
             let epoch = entry.epoch.ok_or(Error::Argument)?;
+            // Lookahead may return selected heads without executing them. A
+            // parked wait belongs to its queue until this actual admission.
+            self.runtime.set_replay_event_wait(entry.queue, None)?;
             let trace = platform::frame_trace::Span::begin(
                 "replay_job",
                 format_args!(
@@ -99,7 +102,13 @@ impl ReplayWork {
             retained_bytes = retained_bytes.saturating_add(recorded.1.retained_bytes());
             let next = recorded.1.continue_allowed()
                 && matches!(entry.job.kind, Kind::Commands { .. })
-                && retained_bytes < MAX_RETAINED_BYTES;
+                && retained_bytes < MAX_RETAINED_BYTES
+                && !self
+                    .runtime
+                    .renderer
+                    .as_ref()
+                    .ok_or(Error::Argument)?
+                    .recording_attention_pending(&self.runtime);
             staged.push(recorded);
             if !next {
                 break;

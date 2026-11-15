@@ -196,7 +196,7 @@ impl Executor {
                     // Keep the actual command budget and useful-work clock;
                     // every GPU operation/event remains its own replay boundary.
                     if self.finish_queued_input_operation()
-                        || self.recording_slice_reached(pending.cursor - first)
+                        || self.recording_slice_reached(runtime, pending.cursor - first)
                     {
                         return Ok(ReplayProgress::Yielded);
                     }
@@ -327,7 +327,7 @@ impl Executor {
                 }
                 if self.finish_queued_input_operation()
                     || release
-                    || self.recording_slice_reached(pending.cursor - first)
+                    || self.recording_slice_reached(runtime, pending.cursor - first)
                 {
                     return Ok(ReplayProgress::Yielded);
                 }

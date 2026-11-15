@@ -180,6 +180,10 @@ impl Shadow {
             baseline.gpu.write(lo - page..hi - page, gpu)?;
             if let Some(proof) = applied.proof {
                 baseline.ownership_proof = Some(proof);
+                state
+                    .page_index
+                    .ownership
+                    .insert(page..page + baseline.canonical.len());
             }
             let ranges = &mut published[owner];
             if let Some(last) = ranges
@@ -191,9 +195,8 @@ impl Shadow {
                 ranges.push((lo as u64, (hi - lo) as u64));
             }
         }
-        for (_, page, _, _) in &fragments {
-            state.pages.get_mut(page).ok_or(Error::Argument)?.proof = None;
-        }
+        let observed: Vec<_> = group.iter().map(|item| item.range.clone()).collect();
+        self.invalidate_page_observations(state, &observed);
         // Publish versions in original destination order before retaining a
         // fresh source envelope which may span several adjacent publications.
         for ranges in &published {
@@ -226,6 +229,7 @@ impl Shadow {
             }
             if cursor == owned.len() || owned[cursor].start >= end {
                 baseline.ownership_proof = None;
+                state.page_index.ownership.remove(&(*page..end));
             }
         }
         timing.resource(

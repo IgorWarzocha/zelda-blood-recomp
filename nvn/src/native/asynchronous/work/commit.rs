@@ -143,6 +143,9 @@ impl Runtime {
             &done.parts.events,
             present_window,
         )?;
+        if let ReplayProgress::Waiting(wait) = done.progress {
+            self.set_replay_event_wait(entry.queue, Some(wait))?;
+        }
         self.observe_submitted_events(
             entry.queue,
             &entry.job,

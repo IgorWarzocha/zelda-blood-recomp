@@ -50,7 +50,7 @@ impl Runtime {
             state.healthy()?;
             state.destinations.extend_ranges(&mut ranges);
             state.publications.extend_cpu_ranges(&mut ranges);
-            ranges.extend(state.resident_textures.values().copied());
+            state.resident_textures.extend_ranges(&mut ranges);
         }
         // Shadow completion can publish through the coordinator. Snapshot its
         // identities first, then consult real retained owners without that lock.
@@ -120,8 +120,8 @@ impl Runtime {
                     .is_some()
                 || state
                     .resident_textures
-                    .values()
-                    .any(|&image| ranges.iter().any(|&range| overlaps(range, image)))
+                    .latest(ranges.iter().copied(), None)
+                    .is_some()
             {
                 return Ok(false);
             }

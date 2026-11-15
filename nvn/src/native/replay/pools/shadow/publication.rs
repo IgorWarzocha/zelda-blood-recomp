@@ -14,27 +14,13 @@ impl Shadow {
             "owned-page-selection",
         );
         timing.resource(self.span.serial, self.span.size);
-        let mut touched = std::mem::take(&mut state.touched);
+        let touched = std::mem::take(&mut state.touched);
         let reads = state.entry_inputs.take_reads();
         state.input_generation = state
             .input_generation
             .checked_add(1)
             .ok_or(Error::Argument)?;
-        union(&mut touched);
         let mut uploads = Vec::new();
-        let page = ::memory::PAGE_SIZE as usize;
-        let base = self.span.cpu_address.unwrap_or(0) as usize;
-        let mut pages = Vec::new();
-        for range in touched {
-            let mut lo = self.page_start(range.start);
-            while lo < range.end {
-                let hi = (lo + page - (base + lo) % page).min(self.span.size as usize);
-                pages.push(lo..hi);
-                lo = hi;
-            }
-        }
-        pages.sort_unstable_by_key(|p| p.start);
-        pages.dedup_by_key(|p| p.start);
         let mut owned: Vec<_> = state
             .writers
             .iter()
@@ -42,8 +28,9 @@ impl Shadow {
             .map(|w| w.range.clone())
             .collect();
         union(&mut owned);
-        let (pages, skipped) = super::entry_inputs::select_pages(state, pages, reads, &owned);
-        report_owned_pages(skipped);
+        let plan = self.input_pages(state, touched, reads, &owned);
+        let pages = plan.reads;
+        report_owned_pages(plan.skipped_owned);
         // Fully owned pages consume no CPU bytes in this prologue. Keep their
         // ORIGINAL ownership proof: publication still detects illegal native
         // stores, including ABA. Queued CPU copies retain their own seeds.
@@ -93,6 +80,9 @@ impl Shadow {
                 let next_proof = page.proof.take();
                 let range = &page.range;
                 let current = &bytes[range.start - start..range.end - start];
+                state
+                    .page_index
+                    .observation(range.clone(), next_proof.is_some());
                 let Some(baseline) = state.pages.get_mut(&range.start) else {
                     // Initialize only actually exposed pages, never allocation
                     // holes. The two baselines still own separate byte storage.
@@ -105,6 +95,7 @@ impl Shadow {
                             ownership_proof: None,
                         },
                     );
+                    state.page_index.complete.insert(range.clone());
                     for part in uncovered(range.clone(), &blocked) {
                         append_upload(
                             &mut uploads,
@@ -124,16 +115,9 @@ impl Shadow {
         timing.advance("input-baselines-and-ownership");
         self.prepare_unclaimed_inputs(state)?;
         if matches!(self.backing, BackingLease::Guest { .. }) {
-            // Overlapping new writers need the same original page proof. Visit
-            // their exact union once; keep every recorded writer/ticket intact.
-            let mut pending: Vec<_> = state
-                .writers
-                .iter()
-                .filter(|writer| !writer.submitted)
-                .map(|writer| writer.range.clone())
-                .collect();
-            union(&mut pending);
-            for range in pending {
+            // Only pages missing a frozen proof need a new assignment. The
+            // interval index contains no proof and cannot refresh an old one.
+            for range in plan.ownership {
                 let mut lo = range.start;
                 while lo < range.end {
                     let page = self.page_start(lo);
@@ -142,6 +126,10 @@ impl Shadow {
                         baseline.ownership_proof = Some(baseline.proof.clone().ok_or_else(|| {
                             Error::Unsupported("asynchronous canonical GPU writer requires native CPU write observation".into())
                         })?);
+                        state
+                            .page_index
+                            .ownership
+                            .insert(page..page + baseline.canonical.len());
                     }
                     lo = (page + baseline.canonical.len()).min(range.end);
                 }
@@ -150,16 +138,8 @@ impl Shadow {
         // Protected queued bytes did not consume this observation's CPU value.
         // Do not acknowledge it for a later command after protection expires.
         // Writer ownership proofs above remain frozen independently.
-        let State {
-            pages,
-            queued_inputs,
-            ..
-        } = state;
-        for range in queued_inputs.ranges() {
-            for (_, baseline) in pages.range_mut(self.page_start(range.start)..range.end) {
-                baseline.proof = None;
-            }
-        }
+        let protected = state.queued_inputs.ranges().to_vec();
+        self.invalidate_page_observations(state, &protected);
         Ok(uploads)
     }
 
