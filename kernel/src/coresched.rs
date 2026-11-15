@@ -98,24 +98,36 @@ impl crate::Kernel {
     }
 
     pub(crate) fn core_grant(&mut self, core: CoreId) -> Result<(), KernelError> {
-        let candidates = self.core_waiters(core)?;
-        let id = match candidates.as_slice() {
-            [] => return Ok(()),
-            // Donation can only rank alternatives. One eligible recipient is
-            // authoritative without allocating priorities or reading mutexes.
-            [id] => *id,
-            _ => {
-                let priorities = self.priorities(candidates.iter().copied())?;
-                let mut best: Option<(u8, u64, ThreadId)> = None;
-                for &id in &candidates {
-                    let prio = priorities.get(id)?;
-                    let seq = self.thread(id)?.core_seq;
-                    if best.is_none_or(|old| (prio, seq) < (old.0, old.1)) {
-                        best = Some((prio, seq, id));
+        let mut first = None;
+        let mut candidates = Vec::new();
+        for &id in &self.cores.wait {
+            if self.thread(id)?.affinity.allows(core) {
+                if let Some(first) = first {
+                    if candidates.is_empty() {
+                        candidates.push(first);
                     }
+                    candidates.push(id);
+                } else {
+                    first = Some(id);
                 }
-                best.expect("multiple eligible core waiters").2
             }
+        }
+        let Some(first) = first else { return Ok(()) };
+        // Donation can only rank alternatives. Retain no candidate vector for
+        // a single recipient, but validate every queued waiter before granting.
+        let id = if candidates.is_empty() {
+            first
+        } else {
+            let priorities = self.priorities(candidates.iter().copied())?;
+            let mut best: Option<(u8, u64, ThreadId)> = None;
+            for &id in &candidates {
+                let prio = priorities.get(id)?;
+                let seq = self.thread(id)?.core_seq;
+                if best.is_none_or(|old| (prio, seq) < (old.0, old.1)) {
+                    best = Some((prio, seq, id));
+                }
+            }
+            best.expect("multiple eligible core waiters").2
         };
         self.native_wake(id);
         self.cores.dequeue(id);
