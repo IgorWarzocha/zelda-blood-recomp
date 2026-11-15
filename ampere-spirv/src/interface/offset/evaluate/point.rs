@@ -1,6 +1,11 @@
 //! Dense, epoch-marked point execution: no maps or allocations per invocation.
 use super::*;
 
+pub(super) struct Table {
+    axes: Vec<(usize, u32, usize)>,
+    values: Vec<Option<u32>>,
+}
+
 impl ScalarEvaluator {
     pub(super) fn next_point(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
@@ -10,61 +15,98 @@ impl ScalarEvaluator {
         }
     }
 
-    pub(super) fn point(&mut self, id: usize) -> Option<u32> {
+    pub(super) fn point<const CACHE: bool>(&mut self, id: usize) -> Option<u32> {
         if self.point_epochs[id] == self.epoch {
             return Some(self.point_values[id]);
         }
-        // A node's ordered dependency coordinates identify the same point even
-        // when its caller enumerates a different Cartesian domain. CB words and
-        // geometry are immutable for this session; independent choices have
-        // distinct variable IDs. This table is not a whole-expression cache.
-        let mut index = 0usize;
-        let mut count = 1usize;
-        for &variable in &self.plan.nodes[id].variables {
-            let (min, max) = self.variable_ranges[variable]??;
-            let offset = self.variable_values[variable].checked_sub(min)?;
-            if offset > max - min {
-                return None;
-            }
-            index = index.checked_add(usize::try_from(offset).ok()?.checked_mul(count)?)?;
-            count =
-                count.checked_mul(usize::try_from(u64::from(max) - u64::from(min) + 1).ok()?)?;
-            if count > MAX_POINTS {
-                return None;
-            }
-        }
-        if self.point_tables[id].is_none() {
-            self.point_tables[id] = Some(vec![None; count]);
-        }
-        if let Some(value) = self.point_tables[id].as_ref()?[index] {
+        let operation = self.plan.nodes[id].operation;
+        let terminal = match operation {
+            Operation::Constant(value) => Some(value),
+            Operation::Cbuf(slot) => Some(self.words[slot]??),
+            Operation::Variable(variable) => Some(self.variable_values[variable]),
+            _ => None,
+        };
+        if let Some(value) = terminal {
             self.point_values[id] = value;
             self.point_epochs[id] = self.epoch;
             return Some(value);
         }
-        let value = match self.plan.nodes[id].operation {
+        let index = if CACHE {
+            Some(self.point_index(id)?)
+        } else {
+            None
+        };
+        if let Some(index) = index {
+            if let Some(value) = self.point_tables[id].as_ref()?.values[index] {
+                self.point_values[id] = value;
+                self.point_epochs[id] = self.epoch;
+                return Some(value);
+            }
+        }
+        let value = match operation {
             Operation::Constant(value) => value,
             Operation::Cbuf(slot) => self.words[slot]??,
             Operation::Variable(variable) => self.variable_values[variable],
-            Operation::Binary(op, a, b) => exact(op, self.point(a)?, self.point(b)?),
-            Operation::Float(op, source) => unary(op, self.point(source)?)?,
-            Operation::Compare(cmp, signed, a, b) => {
-                comparison(cmp, signed, self.point(a)?, self.point(b)?)
+            Operation::Binary(op, a, b) => {
+                exact(op, self.point::<CACHE>(a)?, self.point::<CACHE>(b)?)
             }
+            Operation::Float(op, source) => unary(op, self.point::<CACHE>(source)?)?,
+            Operation::Compare(cmp, signed, a, b) => comparison(
+                cmp,
+                signed,
+                self.point::<CACHE>(a)?,
+                self.point::<CACHE>(b)?,
+            ),
             Operation::Select { variable, yes, no } => {
-                self.point(if self.variable_values[variable] == 0 {
+                self.point::<CACHE>(if self.variable_values[variable] == 0 {
                     no
                 } else {
                     yes
                 })?
             }
             Operation::Conditional { condition, yes, no } => {
-                let choice = self.point(condition)?;
-                self.point(if choice == 0 { no } else { yes })?
+                let choice = self.point::<CACHE>(condition)?;
+                self.point::<CACHE>(if choice == 0 { no } else { yes })?
             }
         };
         self.point_values[id] = value;
         self.point_epochs[id] = self.epoch;
-        self.point_tables[id].as_mut()?[index] = Some(value);
+        if let Some(index) = index {
+            self.point_tables[id].as_mut()?.values[index] = Some(value);
+        }
         Some(value)
+    }
+
+    fn point_index(&mut self, id: usize) -> Option<usize> {
+        // Geometry and variable bounds are immutable throughout this evaluator.
+        // Admit each subdomain once, retaining distinct independent variables.
+        if self.point_tables[id].is_none() {
+            let mut count = 1usize;
+            let mut axes = Vec::with_capacity(self.plan.nodes[id].variables.len());
+            for &variable in &self.plan.nodes[id].variables {
+                let (min, max) = self.variable_ranges[variable]??;
+                axes.push((variable, min, count));
+                count = count
+                    .checked_mul(usize::try_from(u64::from(max) - u64::from(min) + 1).ok()?)?;
+                if count > MAX_POINTS {
+                    return None;
+                }
+            }
+            self.point_tables[id] = Some(Table {
+                axes,
+                values: vec![None; count],
+            });
+        }
+        let table = self.point_tables[id].as_ref()?;
+        // All point callers assign coordinates from those admitted domains.
+        // A child's axes are a subset of its caller's correlated coordinates.
+        let index = table
+            .axes
+            .iter()
+            .map(|&(variable, min, stride)| {
+                (self.variable_values[variable] - min) as usize * stride
+            })
+            .sum();
+        (index < table.values.len()).then_some(index)
     }
 }
