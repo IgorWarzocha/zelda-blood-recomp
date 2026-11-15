@@ -202,6 +202,31 @@ frame trace ended, so they cannot establish sample-to-ticket attribution.
 Thread-level correlations must remain labelled as such. The two windows are
 retained privately for analysis. Safe raw run evidence accompanies both runs.
 
+The attempted `194320` alignment also failed. The parent published the run path
+to the watcher late, so profiling began after the traced frames. Moving a scene
+checkpoint earlier did not fix that manual handoff. `profile_causal.py` now
+launches the ordinary unprivileged runner itself and enables official perf
+events before creating the manual causal trigger. Privilege is limited to perf
+and returning ownership of its private data file.
+
+The first controller attempt at `194921` stopped before triggering because its
+acknowledgement parser omitted perf's terminating NUL byte. `f39ad444` fixes the
+protocol boundary using the official five-byte acknowledgement. The `195213`
+attempt then recorded 18,254 raw instruction-pointer samples without reported
+loss. Their measured monotonic bounds fully enclose the bounded frame trace.
+This establishes actual overlap, rather than inferring it from process startup.
+
+The aligned join identifies CPU replay work inside the long replay intervals,
+including Vulkan dependency access sorting and buffer-range bookkeeping.
+Thirteen and fifteen sampled instructions fell inside the two inspected replay
+windows. This is not a driver-wait attribution. Separate producer starvation
+windows had very few CPU samples and explicit guest parking, so a CPU hot-loop
+claim would be unsupported. Owners are tracing the actual wait and wake boundary
+while implementing the measured dependency-bookkeeping cut. No 60 FPS result is
+claimed from this diagnostic capture. Failed attempts and successful run logs
+are published alongside safe summaries. Raw samples and causal records remain
+private.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup

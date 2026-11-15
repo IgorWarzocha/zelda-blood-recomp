@@ -1,0 +1,182 @@
+{
+  "schema": 1,
+  "captured_at": "2026-11-15T19:49:58.079407+00:00",
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zelda_cpu.slice/zelda_cpu-rundc96567419cb4068b5afc8c89885b03d.slice",
+    "values": {
+      "memory.current": 4962381824,
+      "memory.peak": 4962381824,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655447040,
+      "memory.max": 25172721664,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 1,
+        "frozen": 0
+      }
+    },
+    "cpu": {
+      "cpu.max": "120000 10000",
+      "cpu.stat": {
+        "usage_usec": 136869637,
+        "user_usec": 119457714,
+        "system_usec": 17411923,
+        "nice_usec": 17827,
+        "core_sched.force_idle_usec": 0,
+        "nr_periods": 3695,
+        "nr_throttled": 238,
+        "throttled_usec": 1374823,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 1847017472,
+      "file": 2910212096,
+      "kernel": 187424768,
+      "kernel_stack": 2211840,
+      "pagetables": 174592000,
+      "sec_pagetables": 0,
+      "percpu": 73008,
+      "sock": 0,
+      "shmem": 2901336064,
+      "file_mapped": 2901323776,
+      "file_dirty": 7663616,
+      "file_writeback": 0,
+      "inactive_anon": 0,
+      "active_anon": 4762947584,
+      "inactive_file": 8794112,
+      "active_file": 0,
+      "unevictable": 139264,
+      "slab_reclaimable": 7495544,
+      "slab_unreclaimable": 2983136
+    },
+    "errors": {}
+  },
+  "finite_or_unreadable_ancestors": [
+    {
+      "path": "/user.slice/user-1000.slice/user@1000.service/zelda_cpu.slice",
+      "values": {
+        "memory.current": 9797824512,
+        "memory.peak": 23396794368,
+        "memory.swap.current": 0,
+        "memory.swap.peak": 0,
+        "memory.high": "max",
+        "memory.max": "max",
+        "memory.swap.high": "max",
+        "memory.swap.max": "max"
+      },
+      "counters": {
+        "memory.events": {
+          "low": 0,
+          "high": 253837,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "sock_throttled": 0
+        },
+        "memory.events.local": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "sock_throttled": 0
+        },
+        "memory.swap.events": {
+          "high": 0,
+          "max": 0,
+          "fail": 0
+        },
+        "cgroup.events": {
+          "populated": 1,
+          "frozen": 0
+        }
+      },
+      "cpu": {
+        "cpu.max": "120000 10000",
+        "cpu.stat": {
+          "usage_usec": 24784832324,
+          "user_usec": 21820979506,
+          "system_usec": 2963852817,
+          "nice_usec": 576598,
+          "core_sched.force_idle_usec": 0,
+          "nr_periods": 114322,
+          "nr_throttled": 19858,
+          "throttled_usec": 368517011,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        }
+      },
+      "stat_bytes": {
+        "anon": 1847017472,
+        "file": 7679709184,
+        "kernel": 253632512,
+        "kernel_stack": 2211840,
+        "pagetables": 174592000,
+        "sec_pagetables": 0,
+        "percpu": 108432,
+        "sock": 0,
+        "shmem": 2901336064,
+        "file_mapped": 3132215296,
+        "file_dirty": 7663616,
+        "file_writeback": 0,
+        "inactive_anon": 0,
+        "active_anon": 4762947584,
+        "inactive_file": 4729847808,
+        "active_file": 48443392,
+        "unevictable": 139264,
+        "slab_reclaimable": 73560472,
+        "slab_unreclaimable": 3001632
+      },
+      "errors": {}
+    }
+  ],
+  "ancestors_truncated": false,
+  "host": {
+    "meminfo_bytes": {
+      "MemTotal": 33563631616,
+      "MemAvailable": 10646781952,
+      "SwapTotal": 33562816512,
+      "SwapFree": 28271157248
+    },
+    "errors": {}
+  },
+  "meaning": "Values/stat are bytes; counters are counts. Stat categories overlap. Ancestor counters include other workloads; compare with the first sample.",
+  "slice": "zelda_cpu-rundc96567419cb4068b5afc8c89885b03d.slice",
+  "supervisor_pid": 2655296,
+  "elapsed_seconds": 37.099698183003056,
+  "sample_interval_seconds": 1.0,
+  "scope": "aggregate run slice: build, preparation, transport and game",
+  "peak_meaning": "highest sampled memory.current, not the exact kernel memory.peak composition",
+  "sample_kind": "sampled-peak"
+}
