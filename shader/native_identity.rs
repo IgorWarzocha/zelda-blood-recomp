@@ -17,16 +17,6 @@ pub fn identity() -> String {
         }
     }
     let mut files = Vec::new();
-    // Receipt classification/decoding can change independently of emitted
-    // SPIR-V. Invalidate only these inexpensive receipts, not compiled code.
-    let receipt = Path::new("src/native/eligibility.rs");
-    println!("cargo:rerun-if-changed={}", receipt.display());
-    let receipt_id: String =
-        crate::sha256::sha256(&fs::read(receipt).expect("read eligibility receipt implementation"))
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-    println!("cargo:rustc-env=ZELDA_ELIGIBILITY_STORE_ID={receipt_id}");
     collect(Path::new("../ampere-spirv/src"), &mut files);
     collect(Path::new("src/native"), &mut files);
     // Hash emission, ABI and serialization, not preparation APIs, cache owners
