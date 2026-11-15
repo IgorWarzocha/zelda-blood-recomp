@@ -4,10 +4,13 @@ use crate::native::asynchronous::CapturedInputPart;
 use crate::native::{ReplayEpoch, virtual_pool::Span};
 use std::collections::HashMap;
 use std::sync::Arc;
+mod retained;
 
 type Command = (u64, u64, usize);
+type Cut = (u64, u64);
 
 struct Read {
+    cut: Cut,
     address: u64,
     span: Span,
     pool_serial: u64,
@@ -21,6 +24,31 @@ struct Read {
 }
 
 impl Read {
+    fn copied(
+        &mut self,
+        copies: &[(Span, &[u8])],
+        before: &crate::native::range_versions::Versions,
+        after: &crate::native::range_versions::Versions,
+    ) -> Result<bool, Error> {
+        if !copies
+            .iter()
+            .all(|&(span, bytes)| self.unchanged_by_copy(span, bytes))
+        {
+            return Ok(false);
+        }
+        if self.copies.is_some()
+            && copies
+                .iter()
+                .any(|(span, _)| self.span.serial == span.serial)
+        {
+            if self.copies != Some(before.version(self.span.offset, self.span.size)?) {
+                return Ok(false);
+            }
+            self.copies = Some(after.version(self.span.offset, self.span.size)?);
+        }
+        Ok(true)
+    }
+
     fn unchanged_by_copy(&self, span: Span, bytes: &[u8]) -> bool {
         let coordinates = if self.span.serial == span.serial {
             Some((self.span.offset, span.offset))
@@ -61,6 +89,7 @@ impl Read {
 #[derive(Default)]
 pub(in crate::native::replay) struct Reads {
     commands: HashMap<Command, HashMap<(u64, u64), Read>>,
+    retained: retained::Sources,
     requested: u64,
     resolved: u64,
     unavailable: u64,
@@ -93,8 +122,13 @@ impl Reads {
         Ok(())
     }
 
-    pub(in crate::native::replay) fn finish(&mut self, command: Command) {
-        self.commands.remove(&command);
+    pub(in crate::native::replay) fn finish(&mut self, command: Command) -> Result<(), Error> {
+        if let Some(reads) = self.commands.remove(&command) {
+            for read in reads.into_values() {
+                self.retained.insert(read)?;
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::native::replay) fn invalidate_inputs(
@@ -110,21 +144,7 @@ impl Reads {
         for (owner, reads) in &mut self.commands {
             let mut removed = Vec::new();
             for (key, read) in reads.iter_mut() {
-                let mut keep = copies
-                    .iter()
-                    .all(|&(span, bytes)| read.unchanged_by_copy(span, bytes));
-                if keep
-                    && read.copies.is_some()
-                    && copies
-                        .iter()
-                        .any(|(span, _)| read.span.serial == span.serial)
-                {
-                    let old = before.version(read.span.offset, read.span.size)?;
-                    keep = read.copies == Some(old);
-                    if keep {
-                        read.copies = Some(after.version(read.span.offset, read.span.size)?);
-                    }
-                }
+                let keep = read.copied(copies, before, after)?;
                 restart |= !keep && command == Some(*owner);
                 if !keep {
                     removed.push(*key);
@@ -134,6 +154,7 @@ impl Reads {
                 reads.remove(&key);
             }
         }
+        self.retained.invalidate_inputs(copies, before, after)?;
         Ok(restart)
     }
 }
@@ -164,10 +185,16 @@ impl Executor {
         Ok(())
     }
 
-    fn native_pointer_read_current(&self, runtime: &Runtime, read: &Read) -> Result<bool, Error> {
-        if !runtime
-            .gpu_pool(read.address)
-            .is_ok_and(|pool| pool.serial == read.pool_serial && pool.generation == read.generation)
+    fn native_pointer_read_current(
+        &self,
+        runtime: &Runtime,
+        read: &Read,
+        cut: Option<Cut>,
+    ) -> Result<bool, Error> {
+        if Some(read.cut) != cut
+            || !runtime.gpu_pool(read.address).is_ok_and(|pool| {
+                pool.serial == read.pool_serial && pool.generation == read.generation
+            })
             || runtime.native_content_version(read.span.serial, read.span.offset, read.span.size)?
                 != read.version
         {
@@ -186,20 +213,29 @@ impl Executor {
         &self,
         runtime: &Runtime,
         range: Range,
+        spans: &[Span],
     ) -> Result<Vec<CapturedInputPart>, Error> {
-        let Some(reads) = self
-            .command_cursor
-            .and_then(|command| self.native_pointer_reads.commands.get(&command))
+        let Some(cut) = runtime
+            .queued_input_revision()?
+            .map(|(ticket, cpu, _, _)| (ticket, cpu))
         else {
             return Ok(Vec::new());
         };
+        let reads = self
+            .command_cursor
+            .and_then(|command| self.native_pointer_reads.commands.get(&command));
         let mut parts = Vec::new();
-        for (&(address, size), read) in reads {
+        for read in reads
+            .into_iter()
+            .flat_map(|reads| reads.values())
+            .chain(self.native_pointer_reads.retained.at(cut, spans))
+        {
+            let (address, size) = (read.address, read.span.size);
             let lo = address.max(range.address);
             let hi = address
                 .saturating_add(size)
                 .min(range.address.saturating_add(range.size));
-            if lo >= hi || !self.native_pointer_read_current(runtime, read)? {
+            if lo >= hi || !self.native_pointer_read_current(runtime, read, Some(cut))? {
                 continue;
             }
             if let Some(bytes) = &read.bytes {
@@ -219,7 +255,7 @@ impl Executor {
             let count = USED.fetch_add(1, Ordering::Relaxed) + 1;
             if count.is_power_of_two() {
                 eprintln!(
-                    "nvn: consumer-local ordered scalar GPU sources={count} command={:?} address={:#x} bytes={} fragments={}; fault-checked immutable output, exact mapping/native/copy lineage, no CPU authority",
+                    "nvn: packet-cut ordered scalar GPU sources={count} command={:?} address={:#x} bytes={} fragments={}; fault-checked immutable output, exact CPU-acquire/mapping/native/copy lineage, no CPU authority",
                     self.command_cursor,
                     range.address,
                     range.size,
@@ -246,7 +282,10 @@ impl Executor {
         else {
             return Ok(None);
         };
-        if !self.native_pointer_read_current(runtime, read)? {
+        let cut = runtime
+            .queued_input_revision()?
+            .map(|(ticket, cpu, _, _)| (ticket, cpu));
+        if !self.native_pointer_read_current(runtime, read, cut)? {
             return Ok(None);
         }
         Ok(read
@@ -366,6 +405,10 @@ impl Executor {
                 }])
                 .map_err(Error::Renderer)?;
             let epoch = runtime.active_replay_epoch()?;
+            let cut = runtime
+                .queued_input_revision()?
+                .map(|(ticket, cpu, _, _)| (ticket, cpu))
+                .ok_or(Error::Argument)?;
             self.native_pointer_reads
                 .commands
                 .entry(command)
@@ -373,6 +416,7 @@ impl Executor {
                 .insert(
                     (range.address, range.size),
                     Read {
+                        cut,
                         address: range.address,
                         span: *span,
                         pool_serial: pool.serial,

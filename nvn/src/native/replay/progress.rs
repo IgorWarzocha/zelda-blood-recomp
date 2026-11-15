@@ -318,7 +318,7 @@ impl Executor {
                     }
                 }
                 self.native_pointer_reads
-                    .finish((queue, sequence, pending.cursor));
+                    .finish((queue, sequence, pending.cursor))?;
                 self.finish_texture_command((queue, sequence, pending.cursor));
                 pending.cursor += 1;
                 if release {
