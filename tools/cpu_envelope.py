@@ -6,8 +6,8 @@ import subprocess
 
 
 COMMON = "zelda_cpu.slice"
-PERIOD_USEC = 5_000
-PERIOD_PROPERTY = "CPUQuotaPeriodSec=5ms"
+PERIOD_USEC = 10_000
+PERIOD_PROPERTY = "CPUQuotaPeriodSec=10ms"
 
 
 def child_slice(kind, token):

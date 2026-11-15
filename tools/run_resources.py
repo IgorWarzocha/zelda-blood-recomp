@@ -83,7 +83,7 @@ def enter(percent, entrypoint=None):
         if actual == 'max' or int(actual) != expected:
             raise RuntimeError(f"run-owned {filename} was not applied: {actual}")
     print(f"CPU budget: {percent:g}% of {budget['available_cpus']} available CPUs "
-          f"({budget['cpu_equivalents']:g} CPU equivalents), 5ms quota period, shared across the entire run",
+          f"({budget['cpu_equivalents']:g} CPU equivalents), 10ms quota period, shared across the entire run",
           flush=True)
     print(f"Memory budget: high={budget['memory_high_bytes']} "
           f"max={budget['memory_max_bytes']} swap_max={budget['memory_swap_max_bytes']} bytes; "
