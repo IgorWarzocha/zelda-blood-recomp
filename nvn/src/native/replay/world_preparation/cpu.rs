@@ -5,6 +5,7 @@ mod candidates;
 mod claims;
 mod coverage;
 mod graphics;
+mod input_inventory;
 mod publication;
 mod stream;
 pub use stream::stream_native_cpu;

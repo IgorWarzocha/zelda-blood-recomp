@@ -73,7 +73,7 @@ pub(super) fn run(
         candidates.len()
     );
     if matches!(scope, NativePreparationScope::Archive) {
-        inventory(root, receipts)?;
+        inventory(root, &digests, &recipes, &graphics_keys, receipts)?;
     }
     write(
         receipts,

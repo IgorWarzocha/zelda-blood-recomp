@@ -1,70 +1,16 @@
 //! Checksummed offline inventory publication and JSON receipts.
 use super::stream::failure;
 use super::*;
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
-pub(super) fn inventory(root: &Path, receipts: &mut dyn Write) -> Result<(), Error> {
-    let mut batch = Vec::new();
-    add(
-        root,
-        root.join("native-programs.inventory"),
-        &mut batch,
-        receipts,
-    )?;
-    for directory in ["originals", "provenance", "native-direct"] {
-        let base = root.join(directory);
-        if !base.exists() {
-            continue;
-        }
-        let mut pending = vec![base];
-        while let Some(directory) = pending.pop() {
-            for entry in fs::read_dir(directory).map_err(|e| failure(e.to_string()))? {
-                let entry = entry.map_err(|e| failure(e.to_string()))?;
-                let kind = entry.file_type().map_err(|e| failure(e.to_string()))?;
-                if kind.is_symlink() {
-                    return Err(failure("source inventory contains a symlink"));
-                }
-                if kind.is_dir() {
-                    pending.push(entry.path());
-                } else if kind.is_file() && entry.path().extension().is_none_or(|e| e != "tmp") {
-                    add(root, entry.path(), &mut batch, receipts)?;
-                }
-            }
-        }
-    }
-    flush(&mut batch, receipts)
-}
-
-pub(super) fn add(
+pub(super) fn inventory(
     root: &Path,
-    path: PathBuf,
-    batch: &mut Vec<(PathBuf, [u8; 32])>,
+    digests: &[[u8; 32]],
+    recipes: &[native_shader::recipes::Recipe],
+    graphics: &[[u8; 32]],
     receipts: &mut dyn Write,
 ) -> Result<(), Error> {
-    let data = fs::read(&path).map_err(|e| failure(format!("{}: {e}", path.display())))?;
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|e| failure(e.to_string()))?
-        .to_owned();
-    batch.push((relative, n::preparation_digest(&data)));
-    if batch.len() == 256 {
-        flush(batch, receipts)?;
-    }
-    Ok(())
-}
-
-fn flush(batch: &mut Vec<(PathBuf, [u8; 32])>, receipts: &mut dyn Write) -> Result<(), Error> {
-    if !batch.is_empty() {
-        write(
-            receipts,
-            &format!(
-                "{{\"kind\":\"inventory-files\",\"files\":{}}}",
-                file_list(batch)?
-            ),
-        )?;
-        batch.clear();
-    }
-    Ok(())
+    super::input_inventory::publish(root, digests, recipes, graphics, receipts)
 }
 
 pub(super) fn file_list(files: &[(PathBuf, [u8; 32])]) -> Result<String, Error> {
