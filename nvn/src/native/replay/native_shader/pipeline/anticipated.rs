@@ -35,10 +35,17 @@ impl Pipelines {
         if self.entries.contains_key(key)
             || self.required_contains(key)
             || self.anticipated.failed.contains_key(key)
-            || self.anticipated.pending.len() >= 3
             || self.anticipated.pending.iter().any(|job| &job.key == key)
         {
             return Ok(None);
+        }
+        if self.anticipated.pending.len() >= 3 {
+            // Retain this future command for a real slot release instead of
+            // dropping a known recipe. Any returned prediction can free a slot;
+            // lookahead also observes the other completion signals below.
+            return Err(Error::NativeCompilationPending(
+                self.anticipated.pending[0].signal.clone(),
+            ));
         }
         let mut compiler = gpu
             .begin_live_native_preparation()
@@ -151,6 +158,13 @@ impl Pipelines {
                 _ => unreachable!(),
             }
         }
+    }
+
+    pub(in crate::native::replay) fn anticipated_progress_ready(&self) -> bool {
+        self.anticipated
+            .pending
+            .iter()
+            .any(|job| job.signal.load(Ordering::Acquire))
     }
 
     pub(super) fn require_anticipated(&mut self, key: &Key) -> Result<(), Error> {

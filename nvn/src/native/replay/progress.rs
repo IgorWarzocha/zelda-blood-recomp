@@ -103,6 +103,10 @@ impl Executor {
             && !self
                 .native_pipelines
                 .required_memory_pressure(runtime.reclamation_generation())
+            && !self.native_pipelines.anticipated_progress_ready()
+            && !pending.lookahead.as_ref().is_some_and(|window| {
+                window.needs_attention(pending.cursor, pending.commands.len())
+            })
         {
             return Ok(false);
         }
@@ -173,6 +177,14 @@ impl Executor {
             self.poll_image_consumers(runtime)?;
             self.retire_pools(runtime)?;
             if pending.compilation.is_some() {
+                // Service immutable future work independently of the parked
+                // consumer. No guest cursor, resource or completion advances.
+                self.anticipate_submission(
+                    runtime,
+                    &pending.commands,
+                    pending.cursor,
+                    &mut pending.lookahead,
+                );
                 if let Some(required) = self
                     .native_pipelines
                     .take_required_memory_pressure(runtime.reclamation_generation())

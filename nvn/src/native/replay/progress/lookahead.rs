@@ -16,12 +16,21 @@ struct Waiting {
 }
 
 pub(super) struct Window {
-    origin: usize,
     cursor: usize,
-    discovered: usize,
     stopped: bool,
     bindings: Box<QueueState>,
     waiting: Vec<Waiting>,
+}
+
+impl Window {
+    pub(super) fn needs_attention(&self, current: usize, commands: usize) -> bool {
+        self.waiting
+            .iter()
+            .any(|entry| entry.cursor > current && entry.signal.load(Ordering::Acquire))
+            || (!self.stopped
+                && self.cursor < commands.min(current.saturating_add(1025))
+                && self.waiting.len() < 16)
+    }
 }
 
 impl Executor {
@@ -37,31 +46,29 @@ impl Executor {
             .is_none_or(|window| current >= window.cursor)
         {
             *retained = Some(Window {
-                origin: current,
                 cursor: current + 1,
-                discovered: 0,
                 stopped: false,
                 bindings: Box::new(QueueState::bindings(self)),
                 waiting: Vec::new(),
             });
         }
         let window = retained.as_mut().unwrap();
-        if window.origin != current {
-            window.origin = current;
-            window.discovered = 0;
-        }
         let mut original = QueueState::bindings(self);
         original.swap(self);
         let started = std::time::Instant::now();
         let end = commands.len().min(current.saturating_add(1025));
         let mut operations = 0;
+        let driver_progress = self.native_pipelines.anticipated_progress_ready();
         self.native_pipelines
             .poll_anticipated(&mut self.gpu, &mut self.native_pipeline_counts);
         window.waiting.retain(|entry| entry.cursor > current);
         let mut at = 0;
         while at < window.waiting.len() {
             let entry = &mut window.waiting[at];
-            if !entry.signal.load(Ordering::Acquire) {
+            // A different prediction may finish before the slot donor this
+            // command first observed. Refill on any actual driver return, not
+            // just that first signal, without treating it as this job's result.
+            if !driver_progress && !entry.signal.load(Ordering::Acquire) {
                 at += 1;
                 continue;
             }
@@ -75,16 +82,16 @@ impl Executor {
                 entry.signal = signal.clone();
                 at += 1;
             } else {
-                window.waiting.swap_remove(at);
+                window.waiting.remove(at);
             }
-            if started.elapsed() >= std::time::Duration::from_millis(8) {
+            if operations >= 16 || started.elapsed() >= std::time::Duration::from_millis(8) {
                 break;
             }
         }
         window.bindings.swap(self);
         while !window.stopped
             && window.cursor < end
-            && window.discovered < 16
+            && operations < 16
             && window.waiting.len() < 16
             && started.elapsed() < std::time::Duration::from_millis(8)
         {
@@ -119,7 +126,6 @@ impl Executor {
                         });
                     }
                     operations += 1;
-                    window.discovered += 1;
                 }
                 Body::SignalEvent(_)
                 | Body::WaitEvent(_)
