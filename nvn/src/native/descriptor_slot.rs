@@ -19,10 +19,6 @@ pub(super) enum Value {
 pub(super) struct Registration {
     pub value: Value,
     _texture_lease: crate::texture_lifetime::Leases,
-    epoch: u64,
-    object: u64,
-    pool: DescriptorPoolRef,
-    index: u32,
 }
 impl Registration {
     pub(super) fn texture(&self) -> Option<AttachedTexture> {
@@ -30,20 +26,6 @@ impl Registration {
             Value::Texture(t) => Some(t),
             Value::Sampler(_) => None,
         }
-    }
-    pub(super) fn describe(&self) -> String {
-        let kind = match self.value {
-            Value::Texture(t) => format!("texture serial {}", t.serial.value()),
-            Value::Sampler(_) => "sampler".into(),
-        };
-        format!(
-            "{kind}, epoch {}, object {:#x}, pool {:#x}/{}, index {}",
-            self.epoch,
-            self.object,
-            self.pool.addr.value(),
-            self.pool.count,
-            self.index
-        )
     }
 }
 
@@ -149,21 +131,11 @@ impl Runtime {
     }
     pub(super) fn register_descriptor(
         &mut self,
-        object: u64,
         pool: DescriptorPoolRef,
         index: u32,
         value: Value,
     ) -> Result<(), Error> {
         let key = self.descriptor_key(pool, index)?;
-        let epoch = self
-            .descriptor_epoch
-            .try_update(
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-                |epoch| epoch.checked_add(1),
-            )
-            .map_err(|_| Error::Argument)?
-            + 1;
         let unchanged = self.descriptors.insert_with_equivalence(
             key,
             Registration {
@@ -172,15 +144,11 @@ impl Runtime {
                     Value::Sampler(_) => None,
                 }),
                 value,
-                epoch,
-                object,
-                pool,
-                index,
             },
             |old, new| old.value == new.value,
         );
         // This is semantic definition reuse only. The new registration still
-        // owns its exact lease/provenance; mappings and actual bytes stay live.
+        // owns its exact semantic lease; mappings and actual bytes stay live.
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static REGISTRATIONS: AtomicU64 = AtomicU64::new(0);
         static REPEATS: AtomicU64 = AtomicU64::new(0);
@@ -203,49 +171,5 @@ impl Runtime {
             .descriptors
             .get(&key)
             .and_then(|registration| registration.texture()))
-    }
-    pub(super) fn descriptor_missing(
-        &self,
-        kind: &str,
-        pool: DescriptorPoolRef,
-        index: u32,
-    ) -> Error {
-        let key = self.descriptor_key(pool, index);
-        let slot_bytes = pool
-            .addr
-            .value()
-            .checked_add(u64::from(index) * 32)
-            .ok_or(Error::Argument)
-            .and_then(|address| self.gpu_read(address, 32))
-            .map(|bytes| {
-                bytes
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            });
-        let mut nearby = Vec::new();
-        let mut existing = None;
-        if let Ok(key) = key {
-            existing = self.descriptors.get(&key).map(|r| r.describe());
-            let mut entries: Vec<_> = self
-                .descriptors
-                .iter()
-                .filter(|(k, _)| k.storage == key.storage)
-                .collect();
-            entries.sort_unstable_by_key(|(k, _)| k.offset.abs_diff(key.offset));
-            nearby = entries
-                .into_iter()
-                .take(3)
-                .map(|(k, r)| format!("{k:?}: {}", r.describe()))
-                .collect();
-        }
-        Error::Unsupported(format!(
-            "unregistered {kind} descriptor {index}; pool={:#x}/{}, key={key:?}, slot_bytes={slot_bytes:?}, occupying={existing:?}, live_registration_epoch={}, registered_slots={}, nearest={nearby:?}",
-            pool.addr.value(),
-            pool.count,
-            self.descriptor_epoch
-                .load(std::sync::atomic::Ordering::Acquire),
-            self.descriptors.len()
-        ))
     }
 }

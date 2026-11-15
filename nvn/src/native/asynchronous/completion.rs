@@ -180,7 +180,6 @@ impl Runtime {
         runtime.programs = self.programs.clone();
         runtime.textures = self.textures.clone();
         runtime.descriptors = self.descriptors.clone();
-        runtime.descriptor_epoch = self.descriptor_epoch.clone();
         runtime.virtual_pools = self.virtual_pools.clone();
         runtime.asynchronous.visibility = self.asynchronous.visibility.clone();
         runtime.asynchronous.storage_sources = self.asynchronous.storage_sources.clone();

@@ -45,7 +45,6 @@ impl Runtime {
                 let serial = self.texture_serial(x[2])?;
                 let view = self.read_view(x[3])?;
                 self.register_descriptor(
-                    x[0],
                     pool,
                     index,
                     Value::Texture(AttachedTexture {
@@ -71,7 +70,7 @@ impl Runtime {
                     }
                     sampler[4..48].try_into().unwrap()
                 };
-                self.register_descriptor(x[0], pool, index, Value::Sampler(parameters))?;
+                self.register_descriptor(pool, index, Value::Sampler(parameters))?;
             }
             _ => return Err(Error::Unsupported(name.into())),
         }

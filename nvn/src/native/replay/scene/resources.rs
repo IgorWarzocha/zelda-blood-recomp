@@ -21,10 +21,6 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    pub(super) fn image(&self, original: u64) -> Option<u64> {
-        self.images.get(&original).map(|mapping| mapping.image)
-    }
-
     /// External outputs keep their existing owner; only derived views belong here.
     pub(super) fn map_external(
         &mut self,

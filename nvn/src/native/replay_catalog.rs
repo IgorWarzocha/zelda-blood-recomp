@@ -123,11 +123,4 @@ impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
             .collect::<Vec<_>>()
             .into_iter()
     }
-    pub(super) fn len(&self) -> usize {
-        self.0
-            .read()
-            .expect("NVN definition catalog poisoned")
-            .entries
-            .len()
-    }
 }
