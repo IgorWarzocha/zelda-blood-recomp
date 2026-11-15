@@ -1,0 +1,27 @@
+   Compiling memory v0.0.0 (/home/igorw/Documents/zelda-rust/memory)
+   Compiling shader v0.0.0 (/home/igorw/Documents/zelda-rust/shader)
+   Compiling audio v0.0.0 (/home/igorw/Documents/zelda-rust/audio)
+   Compiling input v0.0.0 (/home/igorw/Documents/zelda-rust/input)
+   Compiling vk v0.0.0 (/home/igorw/Documents/zelda-rust/vk)
+   Compiling kernel v0.0.0 (/home/igorw/Documents/zelda-rust/kernel)
+   Compiling player v0.0.0 (/home/igorw/Documents/zelda-rust/player)
+   Compiling ipc v0.0.0 (/home/igorw/Documents/zelda-rust/ipc)
+   Compiling nvn v0.0.0 (/home/igorw/Documents/zelda-rust/nvn)
+   Compiling host v0.0.0 (/home/igorw/Documents/zelda-rust/host)
+error[E0282]: type annotations needed
+   --> host/src/media_calls/video_codec.rs:200:32
+    |
+200 |         let attempt = |packet, allow_wait| {
+    |                                ^^^^^^^^^^
+...
+203 |                 if !allow_wait && !decoder.can_submit_without_wait() {
+    |                    ----------- type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+200 |         let attempt = |packet, allow_wait: /* Type */| {
+    |                                          ++++++++++++
+
+For more information about this error, try `rustc --explain E0282`.
+error: could not compile `host` (bin "host") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...

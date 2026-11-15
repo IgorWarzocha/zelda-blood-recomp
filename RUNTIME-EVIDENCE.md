@@ -109,6 +109,28 @@ of that handoff cost, not an isolated FPS improvement. The decoder remained
 supplied with two ready pictures. General producer and replay costs remain.
 Safe raw evidence accompanies this run. Its full causal trace remains private.
 
+The `d6ebc6fe` gate passed in 44.02 seconds with zero warnings after correcting
+closure argument inference in the ready-submit path. Run `190250` combined
+ready-submit admission, checked CPU-copy setup, contained same-operation CPU
+input reuse and a shorter CPU quota period. Both the run and shared parent
+verified `cpu.max=120000 10000`, preserving the 12 CPU-equivalent ceiling.
+The 40-second movie ended normally. Inspected moon and title captures showed
+14.8 and 32.6 movie FPS. Early samples remained around 14 to 21 FPS, with later
+samples around 44 FPS. Neither historical 48 FPS recovery nor 60 FPS is established.
+
+The quota change is retained for its observed scheduling effect. Replay samples
+of at least 10 ms ending in the last 10 ms of each 100 ms period fell from
+25 of 51 to 4 of 27. This combined comparison is not isolated FPS evidence.
+The run accumulated 2,689 throttled periods and 29,219,112 throttled microseconds.
+Those are cgroup accounting values, not elapsed wall time lost. The older run
+did not retain CPU throttling counters, so their reduction cannot be claimed.
+
+The contained-input reuse receipt appeared in the actual game. Sixteen media
+submit calls totalled 1.628 ms, compared with 14.418 ms in the previous capture,
+with no scheduler parks inside submit or acquire. Decoder lookahead stayed
+supplied. Kernel memory peaked at 5,392,764,928 bytes with no memory-high or OOM
+events. Safe logs, quota snapshots and selected captures accompany the run.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup
