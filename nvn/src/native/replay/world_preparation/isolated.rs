@@ -157,6 +157,43 @@ pub(super) enum GraphicsOutcome {
     Shared,
 }
 
+pub(super) fn asset_candidate(
+    source: n::Source,
+    spec: &n::Specialization,
+    target: CpuPreparationTarget,
+    compiler: &mut n::Compiler,
+    cancel: &AtomicBool,
+) -> Result<GraphicsOutcome, String> {
+    if compiler
+        .load_prepared(&source, spec)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Ok(GraphicsOutcome::Warm);
+    }
+    let weight = n::cold_source_bytes(&source);
+    let (root, token) = compiler
+        .persist_candidate_request(&source, spec)
+        .map_err(|e| e.to_string())?;
+    drop(source);
+    let exact_target = CpuPreparationTarget {
+        compute_subgroup_size: spec.subgroup_size,
+        ..target
+    };
+    let reply = process::run(
+        &root,
+        "candidate",
+        &hex(&token),
+        exact_target,
+        None,
+        weight,
+        cancel,
+    )?;
+    let source = n::ColdRequest::load_candidate(&root, &token)?.load_source(&root)?;
+    checked_artifact(compiler, &source, spec, &reply, "artifact\t")?;
+    Ok(GraphicsOutcome::Rebuilt)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn graphics(
     root: &Path,

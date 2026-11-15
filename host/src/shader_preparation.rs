@@ -8,7 +8,26 @@ pub fn prepare_shader_sources(
     cache: &Path,
     progress: &mut dyn FnMut(usize, usize) -> Result<(), nvn::native::Error>,
 ) -> Result<(), nvn::native::Error> {
+    discover(romfs, cache, progress, false).map(|_| ())
+}
+
+pub fn prepare_shader_sources_with_assets(
+    romfs: &Path,
+    cache: &Path,
+    progress: &mut dyn FnMut(usize, usize) -> Result<(), nvn::native::Error>,
+) -> Result<shader::archive::vertex_profiles::Inventory, nvn::native::Error> {
+    discover(romfs, cache, progress, true)?.ok_or(nvn::native::Error::Argument)
+}
+
+fn discover(
+    romfs: &Path,
+    cache: &Path,
+    progress: &mut dyn FnMut(usize, usize) -> Result<(), nvn::native::Error>,
+    with_assets: bool,
+) -> Result<Option<shader::archive::vertex_profiles::Inventory>, nvn::native::Error> {
     use nvn::native::Error;
+    use shader::archive::vertex_profiles::{Assets, selected};
+    let mut assets = with_assets.then(Assets::default);
     let failure =
         |detail: String| Error::Unsupported(format!("shader archive preparation: {detail}"));
     let mut rom =
@@ -35,6 +54,7 @@ pub fn prepare_shader_sources(
             || path.ends_with(".blarc")
             || path.ends_with(".vsetb.byml.zs")
             || path.ends_with(".esetb.zs")
+            || (with_assets && selected(path))
         {
             archives.push((path.to_owned(), size));
         }
@@ -82,15 +102,27 @@ pub fn prepare_shader_sources(
     };
     let mut completed = 0;
     if let Some((path, size)) = dictionary {
+        let bytes = read(&mut rom, &path, size)?;
         discovery
-            .dictionaries(&read(&mut rom, &path, size)?)
+            .dictionaries(&bytes)
             .map_err(|err| failure(format!("{path}: {}", err.0)))?;
+        if let Some(assets) = &mut assets {
+            assets.dictionaries(&bytes).map_err(|err| failure(err.0))?;
+        }
         completed += 1;
         progress(completed, total)?;
     }
     for (path, size) in archives {
         eprintln!("shader: discovering RomFS archive {path}");
         let data = read(&mut rom, &path, size)?;
+        if let Some(assets) = &mut assets {
+            assets
+                .ingest_with_progress(&path, &data, &mut || {
+                    progress(completed, total)
+                        .map_err(|err| shader::archive::Error(format!("asset progress: {err:?}")))
+                })
+                .map_err(|err| failure(err.0))?;
+        }
         discovery
             .ingest_with_progress(&path, &data, &mut || {
                 progress(completed, total)
@@ -106,5 +138,5 @@ pub fn prepare_shader_sources(
                 .map_err(|err| shader::archive::Error(format!("loading progress: {err:?}")))
         })
         .map_err(|err| failure(err.0))?;
-    Ok(())
+    Ok(assets.map(Assets::finish))
 }

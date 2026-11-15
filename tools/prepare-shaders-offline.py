@@ -76,6 +76,7 @@ def run(args, resume=None):
                       whole_title_ready=ready,
                       **{key: session.progress.get(key) for key in (
                           "completed_jobs", "graphics_artifacts", "generic_graphics_artifacts",
+                          "candidate_artifacts", "candidate_cache_hits",
                           "declared_programs", "declared_stages", "unresolved_declarations")})
         report["producer_revision"] = (session.directory / "source-revision").read_text().strip()
     except (Cancelled, KeyboardInterrupt):

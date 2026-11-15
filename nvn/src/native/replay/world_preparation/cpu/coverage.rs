@@ -12,12 +12,15 @@ struct SourceState {
     detail: Option<String>,
     archive_artifact: Option<[u8; 32]>,
     retained: BTreeSet<[u8; 32]>,
+    candidates: BTreeSet<[u8; 32]>,
 }
 
 pub(super) struct Coverage {
     inventory: shader::archive::SourceInventory,
     sources: BTreeMap<[u8; 32], SourceState>,
     requests: Vec<String>,
+    asset_metadata: String,
+    asset_products: Vec<String>,
     whole_title: bool,
     target: CpuPreparationTarget,
     graphics: Option<graphics::Device>,
@@ -73,6 +76,8 @@ impl Coverage {
             inventory,
             sources,
             requests: Vec::new(),
+            asset_metadata: "null".into(),
+            asset_products: Vec::new(),
             whole_title,
             target,
             graphics,
@@ -95,6 +100,37 @@ impl Coverage {
         state.eligibility = Some(eligibility.into());
         state.archive_artifact = artifact;
         state.detail = detail;
+    }
+
+    pub(super) fn assets(&mut self, candidates: &candidates::Candidates) {
+        self.asset_metadata = candidates.metadata();
+    }
+
+    pub(super) fn candidate_artifact(
+        &mut self,
+        identity: [u8; 32],
+        originals: &[[u8; 32]],
+        profiles: &[usize],
+        fingerprint: [u8; 32],
+        warm: bool,
+    ) {
+        for source in originals {
+            self.sources
+                .entry(*source)
+                .or_default()
+                .candidates
+                .insert(fingerprint);
+        }
+        self.asset_products.push(format!("{{\"candidate\":{},\"status\":\"checked-artifact-not-selected\",\"fingerprint\":{},\"warm\":{warm},\"profiles\":{profiles:?},\"originals\":[{}]}}",
+            string(&hex(&identity)), string(&hex(&fingerprint)), originals.iter().map(|s| string(&hex(s))).collect::<Vec<_>>().join(",")));
+    }
+
+    pub(super) fn candidate_unavailable(&mut self, identity: [u8; 32], detail: &str) {
+        self.asset_products.push(format!(
+            "{{\"candidate\":{},\"status\":\"unavailable\",\"detail\":{}}}",
+            string(&hex(&identity)),
+            string(detail)
+        ));
     }
 
     pub(super) fn artifact(
@@ -166,6 +202,9 @@ impl Coverage {
                     Some("compiled") => {
                         "compiled-source-only-variant; runtime-typed-variants-not-enumerated"
                     }
+                    Some("typed") if !state.candidates.is_empty() && state.retained.is_empty() => {
+                        "asset-declared-vertex-candidates-compiled; selected-runtime-variants-unresolved"
+                    }
                     Some("typed") if state.retained.is_empty() => {
                         "exact-graphics-interface-image-sampler-facts-required; no-retained-typed-artifact"
                     }
@@ -175,10 +214,11 @@ impl Coverage {
                     Some("unavailable") => "compiler-source-eligibility-failure",
                     _ => "source-not-examined",
                 };
-                declarations.push(format!("{{\"program_index\":{program_index},\"program\":{},\"stage_index\":{stage_index},\"stage\":{},\"source\":{},\"archive_artifact\":{},\"retained_artifacts_using_source\":[{}],\"unresolved_class\":{},\"detail\":{}}}",
+                declarations.push(format!("{{\"program_index\":{program_index},\"program\":{},\"stage_index\":{stage_index},\"stage\":{},\"source\":{},\"archive_artifact\":{},\"retained_artifacts_using_source\":[{}],\"asset_candidate_artifacts_using_source\":[{}],\"unresolved_class\":{},\"detail\":{}}}",
                     string(&program.name), string(&format!("{:?}", stage.stage)), string(&hex(&stage.source)),
                     state.archive_artifact.as_ref().map_or_else(|| "null".into(), |a| string(&hex(a))),
                     state.retained.iter().map(|a| string(&hex(a))).collect::<Vec<_>>().join(","),
+                    state.candidates.iter().map(|a| string(&hex(a))).collect::<Vec<_>>().join(","),
                     string(class), state.detail.as_deref().map_or_else(|| "null".into(), string)));
             }
         }
@@ -187,7 +227,7 @@ impl Coverage {
             |(s, cap)| (format!("{:?}", s), cap.to_string()),
         );
         let text = format!(
-            "{{\"version\":1,\"scope\":{},\"compiler\":{},\"optimize\":{},\"work\":{},\"producer_revision\":{},\"inventory_sha256\":{},\"archive_discovery_id\":{},\"fault_source\":{},\"producer_completed\":{complete},\"whole_title_graphics_ready\":false,\"compiled_declared_source_variants\":{},\"unresolved_declarations\":{},\"target\":{{\"compute_subgroup\":{},\"dynamic_offsets\":{},\"cooperative_matrix\":{},\"preserved_float16\":{},\"denorm_flush_32\":{},\"graphics_subgroups_v_tc_te_g_f_c_t_m\":{subgroups},\"sampled_capacity_limit\":{sampled}}},\"declarations\":[{}],\"retained_requests\":[{}]}}\n",
+            "{{\"version\":2,\"scope\":{},\"compiler\":{},\"optimize\":{},\"work\":{},\"producer_revision\":{},\"inventory_sha256\":{},\"archive_discovery_id\":{},\"fault_source\":{},\"producer_completed\":{complete},\"whole_title_graphics_ready\":false,\"compiled_declared_source_variants\":{},\"unresolved_declarations\":{},\"target\":{{\"compute_subgroup\":{},\"dynamic_offsets\":{},\"cooperative_matrix\":{},\"preserved_float16\":{},\"denorm_flush_32\":{},\"graphics_subgroups_v_tc_te_g_f_c_t_m\":{subgroups},\"sampled_capacity_limit\":{sampled}}},\"declarations\":[{}],\"retained_requests\":[{}],\"asset_vertex_inventory\":{},\"asset_vertex_products\":[{}]}}\n",
             string(if self.whole_title {
                 "current-archive-declarations"
             } else {
@@ -214,7 +254,9 @@ impl Coverage {
             self.target.preserved_float16,
             self.target.denorm_flush_32,
             declarations.join(","),
-            self.requests.join(",")
+            self.requests.join(","),
+            self.asset_metadata,
+            self.asset_products.join(",")
         );
         n::publish_preparation_record(&root.join(&self.path), text.as_bytes()).map_err(fail)?;
         Ok((self.path.clone(), n::preparation_digest(text.as_bytes())))

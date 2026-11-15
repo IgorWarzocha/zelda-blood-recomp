@@ -83,16 +83,24 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     };
     let started = Instant::now();
     let mut pulse = Instant::now();
-    if matches!(scope, nvn::native::NativePreparationScope::Archive) {
-        super::shader_preparation::prepare_shader_sources(&romfs, &cache, &mut |done, total| {
-            if pulse.elapsed().as_secs() >= 5 {
-                eprintln!("prepare-shaders: remote normal discovery={done}/{total}");
-                pulse = Instant::now();
-            }
-            Ok(())
-        })
-        .map_err(|e| format!("remote normal discovery: {e:?}"))?;
-    }
+    let assets = if matches!(scope, nvn::native::NativePreparationScope::Archive) {
+        Some(
+            super::shader_preparation::prepare_shader_sources_with_assets(
+                &romfs,
+                &cache,
+                &mut |done, total| {
+                    if pulse.elapsed().as_secs() >= 5 {
+                        eprintln!("prepare-shaders: remote normal discovery={done}/{total}");
+                        pulse = Instant::now();
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| format!("remote normal discovery: {e:?}"))?,
+        )
+    } else {
+        None
+    };
     eprintln!(
         "prepare-shaders: discovery_ms={} execution_target={target:?} compiler={}; CPU-only producer",
         started.elapsed().as_millis(),
@@ -106,6 +114,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         target,
         fault,
         graphics,
+        assets,
         &mut claims,
         &mut output,
     )

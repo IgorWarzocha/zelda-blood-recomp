@@ -10,7 +10,7 @@ class Broker:
         self.directory = directory
         self.compiler = inventory["compiler"]
         self.work = inventory["work"]
-        self.total = inventory["sources"] + inventory["recipes"] + inventory.get("graphics", 0)
+        self.total = inventory["sources"] + inventory["recipes"] + inventory.get("graphics", 0) + inventory.get("candidates", 0)
         self.claims = []
         self.sequence = dict(desktop=0, server=0)
         self.active = dict(desktop=None, server=None)

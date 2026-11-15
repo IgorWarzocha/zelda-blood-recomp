@@ -10,7 +10,7 @@ import time
 
 
 EXCLUDED = {"native-artifacts", "native-eligibility", "native-offline-coverage",
-            "native-preparation-outcomes"}
+            "native-preparation-outcomes", "native-candidate-requests"}
 
 
 def identity(value):

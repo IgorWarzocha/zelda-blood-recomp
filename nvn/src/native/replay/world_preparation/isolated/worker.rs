@@ -39,12 +39,20 @@ pub(super) fn run() -> Result<(), String> {
     owner.set_directory(root);
     let mut compiler = owner.fork_worker();
     match kind {
-        "exact" | "exact-record" => {
-            let request = n::ColdRequest::load(root, &digest(token)?)?;
+        "exact" | "exact-record" | "candidate" => {
+            let identity = digest(token)?;
+            let request = if kind == "candidate" {
+                n::ColdRequest::load_candidate(root, &identity)?
+            } else {
+                n::ColdRequest::load(root, &identity)?
+            };
             let source = request.load_source(root)?;
-            let artifact = compiler
-                .compile(&source, &request.specialization)
-                .map_err(|e| e.to_string())?;
+            let artifact = if kind == "candidate" {
+                compiler.compile_candidate(&source, &request.specialization)
+            } else {
+                compiler.compile(&source, &request.specialization)
+            }
+            .map_err(|e| e.to_string())?;
             if kind == "exact-record" {
                 let (_, key) = compiler
                     .prepared_record(&source, &request.specialization)

@@ -95,13 +95,17 @@ fn run() -> Result<(), String> {
     let started = Instant::now();
     let discovery = Instant::now();
     let mut last_progress = Instant::now();
-    shader_preparation::prepare_shader_sources(&romfs, &cache, &mut |done, total| {
-        if last_progress.elapsed().as_secs() >= 5 {
-            eprintln!("prepare-shaders: discovery={done}/{total}");
-            last_progress = Instant::now();
-        }
-        Ok(())
-    })
+    let assets = shader_preparation::prepare_shader_sources_with_assets(
+        &romfs,
+        &cache,
+        &mut |done, total| {
+            if last_progress.elapsed().as_secs() >= 5 {
+                eprintln!("prepare-shaders: discovery={done}/{total}");
+                last_progress = Instant::now();
+            }
+            Ok(())
+        },
+    )
     .map_err(|error| format!("discovery: {error:?}"))?;
     let discovery_ms = discovery.elapsed().as_millis();
     let mut receipts = std::io::BufWriter::new(std::io::stdout().lock());
@@ -110,6 +114,7 @@ fn run() -> Result<(), String> {
         target,
         fault_source,
         graphics,
+        Some(assets),
         &mut receipts,
     )
     .map_err(|error| format!("CPU preparation: {error:?}"))?;

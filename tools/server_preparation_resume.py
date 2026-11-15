@@ -27,6 +27,8 @@ class Resume:
             raise ValueError("resume needs an exact verified producer revision and matching request/inventory")
         for key in ("version", "sources", "recipes", "graphics", "optimize", "chunk_size"):
             self.inventory[key] = int(self.inventory[key])
+        if "candidates" in self.inventory:
+            self.inventory["candidates"] = int(self.inventory["candidates"])
         self.jobs = {}
         # A transport interruption may leave an incomplete final JSON line.
         with (self.backend / "producer.jsonl").open("rb") as stream:

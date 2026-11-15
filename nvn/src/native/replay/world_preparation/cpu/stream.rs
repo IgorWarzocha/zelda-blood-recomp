@@ -9,6 +9,7 @@ pub fn stream_native_cpu(
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
     graphics_device: Option<([u32; 8], u32)>,
+    assets: Option<shader::archive::vertex_profiles::Inventory>,
     claims: &mut dyn BufRead,
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
@@ -18,6 +19,7 @@ pub fn stream_native_cpu(
         target,
         fault_source,
         graphics_device,
+        assets,
         Some(claims),
         receipts,
     )
@@ -29,6 +31,7 @@ pub(super) fn run(
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
     graphics_device: Option<graphics::Device>,
+    assets: Option<shader::archive::vertex_profiles::Inventory>,
     mut claims: Option<&mut dyn BufRead>,
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
@@ -44,6 +47,8 @@ pub(super) fn run(
     let mut compiler = n::Compiler::default();
     compiler.set_directory(root);
     let graphics_keys = graphics::inventory(root, &mut compiler)?;
+    let candidates =
+        candidates::Candidates::new(root, assets, target, graphics_device, fault_source)?;
     let mut work_bytes = work_identity(root, &digests, &recipes)?.into_bytes();
     work_bytes.extend_from_slice(b"NVN-OFFLINE-GRAPHICS-WORK-1");
     work_bytes.push(u8::from(
@@ -52,18 +57,20 @@ pub(super) fn run(
     for key in &graphics_keys {
         work_bytes.extend_from_slice(key);
     }
+    candidates.work_bytes(&mut work_bytes);
     work_bytes
         .extend_from_slice(format!("{target:?}{graphics_device:?}{fault_source:?}").as_bytes());
     let work = hex(&n::preparation_digest(&work_bytes));
     let optimize = u8::from(n::optimization_enabled().map_err(|e| failure(e.to_string()))?);
     let header = format!(
-        "\"version\":3,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"policy\":\"chunks\",\"chunk_size\":{},\"sources\":{},\"recipes\":{},\"graphics\":{}",
+        "\"version\":4,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"policy\":\"chunks\",\"chunk_size\":{},\"sources\":{},\"recipes\":{},\"graphics\":{},\"candidates\":{}",
         string(n::compiler_identity()),
         string(&work),
         sources::CHUNK_SIZE,
         digests.len(),
         recipes.len(),
-        graphics_keys.len()
+        graphics_keys.len(),
+        candidates.len()
     );
     if matches!(scope, NativePreparationScope::Archive) {
         inventory(root, receipts)?;
@@ -80,6 +87,7 @@ pub(super) fn run(
         graphics_device,
         fault_source,
     )?;
+    coverage.assets(&candidates);
     publish_coverage(root, &coverage, receipts)?;
     let mut lookup = compiler.fork_worker();
     let mut artifacts = 0;
@@ -89,8 +97,12 @@ pub(super) fn run(
     let mut graphics_artifacts = 0;
     let mut generic_graphics_artifacts = 0;
     let mut graphics_unavailable = 0;
+    let mut candidate_artifacts = 0;
+    let mut candidate_unavailable = 0;
+    let mut candidate_cache_hits = 0;
     let mut ownership = claims::Claims::new();
-    let total = graphics_keys.len() + digests.len() + recipes.len();
+    let source_offset = graphics_keys.len() + candidates.len();
+    let total = source_offset + digests.len() + recipes.len();
     let mut local_next = 0;
     loop {
         let range = if let Some(input) = claims.as_deref_mut() {
@@ -193,11 +205,32 @@ pub(super) fn run(
                 .merge_prepared(worker)
                 .map_err(|e| failure(e.to_string()))?;
         }
+        let candidate_assigned: Vec<_> = assigned
+            .iter()
+            .copied()
+            .filter(|&i| i >= graphics_keys.len() && i < source_offset)
+            .map(|i| i - graphics_keys.len())
+            .collect();
+        let prepared = candidates.publish(
+            root,
+            &candidate_assigned,
+            graphics_keys.len(),
+            target,
+            &mut compiler,
+            &mut coverage,
+            &work,
+            optimize,
+            receipts,
+        )?;
+        candidate_artifacts += prepared.artifacts;
+        candidate_unavailable += prepared.unavailable;
+        candidate_cache_hits += prepared.warm;
+        events += prepared.artifacts + prepared.unavailable;
         publish_coverage(root, &coverage, receipts)?;
         let source_assigned: Vec<_> = assigned
             .iter()
             .copied()
-            .filter_map(|i| i.checked_sub(graphics_keys.len()))
+            .filter_map(|i| i.checked_sub(source_offset))
             .collect();
         let sources = sources::compile_filtered(
             root,
@@ -281,7 +314,7 @@ pub(super) fn run(
                     target,
                     optimize,
                     receipts,
-                    index + graphics_keys.len(),
+                    index + source_offset,
                     &input,
                     outcome,
                     fingerprint.as_deref(),
@@ -315,6 +348,10 @@ pub(super) fn run(
         graphics_artifacts,
         generic_graphics_artifacts,
         graphics_unavailable,
+        asset_vertex_candidates: candidates.len(),
+        asset_vertex_artifacts: candidate_artifacts,
+        asset_vertex_unavailable: candidate_unavailable,
+        asset_vertex_cache_hits: candidate_cache_hits,
         declared_programs: coverage.programs(),
         declared_stages: coverage.stages(),
         unresolved_declarations: coverage.unresolved(),
@@ -338,8 +375,8 @@ pub(super) fn run(
     write(
         receipts,
         &format!(
-            "{{\"kind\":\"done\",{header},\"artifacts\":{artifacts},\"graphics_artifacts\":{graphics_artifacts},\"generic_graphics_artifacts\":{generic_graphics_artifacts},\"typed\":{typed},\"unavailable\":{},\"events\":{events},\"declared_programs\":{},\"declared_stages\":{},\"unresolved_declarations\":{},\"whole_title_ready\":false,\"coverage_files\":{}}}",
-            unavailable + graphics_unavailable,
+            "{{\"kind\":\"done\",{header},\"artifacts\":{artifacts},\"graphics_artifacts\":{graphics_artifacts},\"generic_graphics_artifacts\":{generic_graphics_artifacts},\"candidate_artifacts\":{candidate_artifacts},\"candidate_cache_hits\":{candidate_cache_hits},\"typed\":{typed},\"unavailable\":{},\"events\":{events},\"declared_programs\":{},\"declared_stages\":{},\"unresolved_declarations\":{},\"whole_title_ready\":false,\"coverage_files\":{}}}",
+            unavailable + graphics_unavailable + candidate_unavailable,
             report.declared_programs,
             report.declared_stages,
             report.unresolved_declarations,

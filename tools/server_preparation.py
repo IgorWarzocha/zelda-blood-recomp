@@ -18,6 +18,7 @@ from server_preparation_transport import (
 from server_preparation_setup import capped_command, prepare
 from server_preparation_broker import Broker, CHUNK_SIZE
 from offline_preparation_progress import phase_meaning
+from server_preparation_events import header, terminal_counts
 
 
 class Cancelled(Exception):
@@ -248,23 +249,7 @@ class Session:
             self._cancel_remote()
 
     def _header(self, event, request, inventory=None):
-        keys = ("version", "compiler", "work", "sources", "recipes", "graphics", "optimize", "policy", "chunk_size")
-        if event.get("version") != 3 or event.get("compiler") != request["compiler"]:
-            raise ValueError("producer version/compiler mismatch")
-        if type(event.get("optimize")) is not int or event["optimize"] != int(request["optimize"]):
-            raise ValueError("producer optimization mode differs from execution request")
-        if event.get("policy") != "chunks" or type(event.get("chunk_size")) is not int or event["chunk_size"] != CHUNK_SIZE:
-            raise ValueError("producer chunk policy differs from execution request")
-        if not isinstance(event.get("work"), str) or not HEX.fullmatch(event["work"]):
-            raise ValueError("invalid producer work identity")
-        for key in ("sources", "recipes", "graphics"):
-            if type(event.get(key)) is not int or event[key] < 0:
-                raise ValueError("invalid producer inventory count")
-        if inventory and any(event[key] != inventory[key] for key in keys):
-            raise ValueError("producer terminal inventory changed")
-        if self.resume is not None:
-            self.resume.check_inventory(event)
-        return keys
+        return header(event, request, inventory, self.resume)
 
     def _lines(self, stream):
         pending = bytearray()
@@ -330,6 +315,7 @@ class Session:
                         self._status("preparing", completed_jobs=0, claimed_jobs=0,
                                      total_jobs=self.broker.total, sources_total=event["sources"],
                                      recipes_total=event["recipes"], graphics_total=event["graphics"],
+                                     candidates_total=event.get("candidates", 0), candidate_completed=0,
                                      compute_completed=0, graphics_completed=0,
                                      typed_completed=0, unavailable_completed=0)
                     elif kind == "claim-next" and inventory is not None:
@@ -364,7 +350,7 @@ class Session:
                         self.broker.check_server_job(index)
                         if not isinstance(source, str) or not HEX.fullmatch(source):
                             raise ValueError("invalid producer source identity")
-                        if outcome not in ("compute", "graphics", "typed", "unavailable"):
+                        if outcome not in ("compute", "graphics", "candidate", "typed", "unavailable"):
                             raise ValueError("invalid producer outcome")
                         if fingerprint != "-" and not HEX.fullmatch(fingerprint):
                             raise ValueError("invalid producer fingerprint")
@@ -383,20 +369,20 @@ class Session:
                             self._status("preparing", completed_jobs=sequence)
                     elif kind == "done" and inventory is not None:
                         keys = self._header(event, request, inventory)
-                        for key in ("artifacts", "graphics_artifacts", "generic_graphics_artifacts", "typed", "unavailable", "events",
+                        for key in (*terminal_counts(event), "artifacts", "graphics_artifacts", "generic_graphics_artifacts", "typed", "unavailable", "events",
                                     "declared_programs", "declared_stages", "unresolved_declarations"):
                             if type(event.get(key)) is not int or event[key] < 0:
                                 raise ValueError("invalid producer terminal count")
                         if event["events"] != sequence:
                             raise ValueError("producer completed with missing job outcomes")
                         self.broker.finish_server(sequence)
-                        if event["artifacts"] + event["graphics_artifacts"] + event["typed"] + event["unavailable"] != sequence:
+                        if event["artifacts"] + event["graphics_artifacts"] + event.get("candidate_artifacts", 0) + event["typed"] + event["unavailable"] != sequence:
                             raise ValueError("producer terminal outcome counts differ")
                         if type(event.get("whole_title_ready")) is not bool:
                             raise ValueError("producer omitted whole-title coverage status")
                         publish_files(self, event["coverage_files"])
                         atomic_text(self.directory / "coverage-files.json", json.dumps(event["coverage_files"]) + "\n")
-                        done = (event, (*keys, "artifacts", "graphics_artifacts", "generic_graphics_artifacts",
+                        done = (event, (*keys, *terminal_counts(event), "artifacts", "graphics_artifacts", "generic_graphics_artifacts",
                                         "typed", "unavailable", "events", "declared_programs", "declared_stages",
                                         "unresolved_declarations", "whole_title_ready"))
                     else:
@@ -411,6 +397,8 @@ class Session:
                 self._status("offline-finished", completed_jobs=sequence, total_jobs=sequence,
                              graphics_artifacts=done[0]["graphics_artifacts"],
                              generic_graphics_artifacts=done[0]["generic_graphics_artifacts"],
+                             candidate_artifacts=done[0].get("candidate_artifacts", 0),
+                             candidate_cache_hits=done[0].get("candidate_cache_hits", 0),
                              declared_programs=done[0]["declared_programs"], declared_stages=done[0]["declared_stages"],
                              unresolved_declarations=done[0]["unresolved_declarations"],
                              whole_title_ready=done[0]["whole_title_ready"])

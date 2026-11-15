@@ -1,6 +1,7 @@
 //! Headless consumer of the normal CPU workers and immutable artifact store.
 use super::*;
 use std::{io::Write, time::Instant};
+mod candidates;
 mod claims;
 mod coverage;
 mod graphics;
@@ -19,6 +20,10 @@ pub struct CpuPreparationReport {
     pub graphics_artifacts: usize,
     pub generic_graphics_artifacts: usize,
     pub graphics_unavailable: usize,
+    pub asset_vertex_candidates: usize,
+    pub asset_vertex_artifacts: usize,
+    pub asset_vertex_unavailable: usize,
+    pub asset_vertex_cache_hits: usize,
     pub declared_programs: usize,
     pub declared_stages: usize,
     pub unresolved_declarations: usize,
@@ -38,6 +43,7 @@ pub fn prepare_native_cpu(
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
     graphics_device: Option<([u32; 8], u32)>,
+    assets: Option<shader::archive::vertex_profiles::Inventory>,
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
     if !target.compute_subgroup_size.is_power_of_two() || target.compute_subgroup_size > 128 {
@@ -49,6 +55,7 @@ pub fn prepare_native_cpu(
         target,
         fault_source,
         graphics_device,
+        assets,
         None,
         receipts,
     )

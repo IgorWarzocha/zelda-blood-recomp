@@ -61,7 +61,7 @@ class Progress:
         for line in lines:
             columns = line.decode().split("\t")
             if (len(columns) != 6 or int(columns[0]) != sum(self.counts.values())
-                    or columns[3] not in ("compute", "graphics", "typed", "unavailable")):
+                    or columns[3] not in ("compute", "graphics", "candidate", "typed", "unavailable")):
                 raise ValueError("invalid offline receipt ledger")
             self.counts[columns[3]] += 1
         return True
@@ -85,12 +85,13 @@ class Progress:
         if inventory:
             snapshot.update(sources_total=int(inventory["sources"]),
                             recipes_total=int(inventory["recipes"]),
-                            graphics_total=int(inventory.get("graphics", 0)))
-            snapshot["total"] = sum(snapshot[key] for key in ("sources_total", "recipes_total", "graphics_total"))
+                            graphics_total=int(inventory.get("graphics", 0)),
+                            candidates_total=int(inventory.get("candidates", 0)))
+            snapshot["total"] = sum(snapshot[key] for key in ("sources_total", "recipes_total", "graphics_total", "candidates_total"))
             if self.receipts():
                 snapshot["completed"] = sum(self.counts.values())
                 snapshot.update({key + "_completed": self.counts[key]
-                                 for key in ("compute", "graphics", "typed", "unavailable")})
+                                 for key in ("compute", "graphics", "candidate", "typed", "unavailable")})
             elif "completed_jobs" in raw:
                 snapshot["completed"] = int(raw["completed_jobs"])
             if phase in ("waiting", "discovering", "known-requests"):
