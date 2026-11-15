@@ -20,9 +20,21 @@ pub(super) fn graphics(
     negative_one_to_one: bool,
 ) -> p::Key {
     let common = p::Common {
-        blend: state.blend,
-        color: state.color & 0xfff,
-        channel_mask: state.channel_mask,
+        blend: if device.dynamic_output {
+            [0; 8]
+        } else {
+            state.blend
+        },
+        color: if device.dynamic_output {
+            0
+        } else {
+            state.color & 0xfff
+        },
+        channel_mask: if device.dynamic_output {
+            0
+        } else {
+            state.channel_mask
+        },
         restart: state.restart.is_some(),
         patch_size: state.patch_size,
     };

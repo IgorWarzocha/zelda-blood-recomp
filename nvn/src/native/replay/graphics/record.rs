@@ -3,7 +3,10 @@ use super::{Error, Executor};
 use crate::record::*;
 
 impl Executor {
-    pub(super) fn graphics_record(&mut self, body: &Body) -> Result<bool, Error> {
+    pub(in crate::native::replay) fn graphics_record(
+        &mut self,
+        body: &Body,
+    ) -> Result<bool, Error> {
         match body {
             Body::SetRt(targets) => {
                 if !(0..=8).contains(&targets.count) {

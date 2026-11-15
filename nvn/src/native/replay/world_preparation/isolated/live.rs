@@ -24,6 +24,7 @@ struct Job {
 #[derive(Default)]
 pub(in crate::native::replay) struct LiveCompiler {
     jobs: HashMap<[u8; 32], Job>,
+    failed: HashMap<[u8; 32], String>,
 }
 
 // Publish on every exit, including panic. The consumer joins the completed
@@ -42,24 +43,33 @@ impl LiveCompiler {
         source: &n::Source,
         spec: &n::Specialization,
         cancel: Arc<AtomicBool>,
+        anticipated: bool,
     ) -> Result<LiveProduct, String> {
         if cancel.load(Ordering::Acquire) {
             return Err("native CPU preparation cancelled".into());
         }
-        compiler
-            .remember_live_request(source, spec)
-            .map_err(|e| e.to_string())?;
-        if self.jobs.is_empty()
+        if !anticipated {
+            compiler
+                .remember_live_request(source, spec)
+                .map_err(|e| e.to_string())?;
+        }
+        let identity = n::compilation_identity(source, spec).map_err(|e| e.to_string())?;
+        if let Some(error) = self.failed.get(&identity) {
+            return Err(error.clone());
+        }
+        if !self.jobs.contains_key(&identity)
             && let Some(artifact) = compiler
                 .load_prepared(source, spec)
                 .map_err(|e| e.to_string())?
         {
             return Ok(LiveProduct::Ready(artifact));
         }
+        if anticipated && self.jobs.len() >= 8 && !self.jobs.contains_key(&identity) {
+            return Err("native lookahead CPU admission full".into());
+        }
         let (root, request) = compiler
             .persist_cold_request(source, spec)
             .map_err(|e| e.to_string())?;
-        let identity = n::compilation_identity(source, spec).map_err(|e| e.to_string())?;
         if let Some(job) = self.jobs.get(&identity) {
             if job.root != root {
                 return Err("native cold compiler source directory changed during a job".into());
@@ -74,18 +84,20 @@ impl LiveCompiler {
             let reply = job
                 .thread
                 .join()
-                .map_err(|_| "native cold supervisor panicked")??;
-            let artifact = checked_artifact(compiler, source, spec, &reply, "artifact\t")?;
+                .map_err(|_| "native cold supervisor panicked".to_string())
+                .and_then(|reply| reply);
+            let artifact = reply
+                .and_then(|reply| checked_artifact(compiler, source, spec, &reply, "artifact\t"))
+                .map_err(|error| {
+                    // An unused prediction cannot fail replay. Its real consumer
+                    // must still observe the original exact compilation failure.
+                    self.failed.insert(identity, error.clone());
+                    error
+                })?;
             eprintln!(
                 "nvn: native CPU cold resumed token={}; exact artifact checked before command retry",
                 hex(&job.request)
             );
-            return Ok(LiveProduct::Ready(artifact));
-        }
-        if let Some(artifact) = compiler
-            .load_prepared(source, spec)
-            .map_err(|e| e.to_string())?
-        {
             return Ok(LiveProduct::Ready(artifact));
         }
         let target = CpuPreparationTarget {
@@ -121,7 +133,7 @@ impl LiveCompiler {
             },
         );
         eprintln!(
-            "nvn: native CPU cold pending token={} code_bytes={code_bytes}; command suspended before issue, compiler owns no renderer or guest bytes",
+            "nvn: native CPU cold pending token={} code_bytes={code_bytes} anticipated={anticipated}; compiler owns no renderer or guest bytes, consuming command not issued",
             hex(&request)
         );
         Ok(LiveProduct::Pending(ready))

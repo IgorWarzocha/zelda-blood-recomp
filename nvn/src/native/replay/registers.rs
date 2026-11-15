@@ -7,6 +7,10 @@ impl Executor {
         self.guest_operation_recorded = false;
         self.canonical_pause = None;
         self.clear_operation_textures();
+        self.apply_binding_registers(registers);
+    }
+
+    pub(super) fn apply_binding_registers(&mut self, registers: &Registers) {
         for binding in &registers.buffers {
             let array = if binding.storage {
                 &mut self.ssbos[binding.stage][..]

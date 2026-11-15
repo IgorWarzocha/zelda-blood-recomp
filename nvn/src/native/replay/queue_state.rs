@@ -30,6 +30,20 @@ impl Default for QueueState {
 }
 
 impl QueueState {
+    pub(super) fn bindings(executor: &Executor) -> Self {
+        Self {
+            program: executor.program,
+            ubos: executor.ubos,
+            ssbos: executor.ssbos,
+            roots: executor.roots,
+            graphics: executor.graphics.clone(),
+            images: executor.images.bindings(),
+            copy_strides: executor.copy_strides,
+            recording_mode: executor.recording_mode,
+            release_epoch: executor.release_epoch,
+        }
+    }
+
     pub(super) fn swap(&mut self, executor: &mut Executor) {
         use std::mem::swap;
         swap(&mut self.program, &mut executor.program);

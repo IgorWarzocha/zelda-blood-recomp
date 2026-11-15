@@ -189,6 +189,17 @@ impl Executor {
         analysis: &n::Analysis,
         banks: &mut Banks,
     ) -> Result<Arc<Plan>, Error> {
+        self.native_image_plan_for(runtime, source, analysis, banks, true)
+    }
+
+    pub(in crate::native::replay::native_shader) fn native_image_plan_for(
+        &mut self,
+        runtime: &Runtime,
+        source: &n::Source,
+        analysis: &n::Analysis,
+        banks: &mut Banks,
+        protect: bool,
+    ) -> Result<Arc<Plan>, Error> {
         if analysis.images.is_empty() || self.images.texture_pool.is_none() {
             return Ok(Arc::new(Plan::default()));
         }
@@ -217,8 +228,10 @@ impl Executor {
                     self.native_image_plans.outside_changes_reused +=
                         u64::from(definitions || mappings);
                     self.native_image_plans.record(None, &plan);
-                    diagnostics::record(source.identity(), &admissions);
-                    self.protect_image_plan(&plan);
+                    if protect {
+                        diagnostics::record(source.identity(), &admissions);
+                        self.protect_image_plan(&plan);
+                    }
                     return Ok(plan);
                 }
             };
@@ -246,8 +259,10 @@ impl Executor {
             self.native_image_plans.raced_builds += 1;
         }
         self.native_image_plans.record(Some(miss), &plan);
-        diagnostics::record(source.identity(), &admissions);
-        self.protect_image_plan(&plan);
+        if protect {
+            diagnostics::record(source.identity(), &admissions);
+            self.protect_image_plan(&plan);
+        }
         Ok(plan)
     }
 

@@ -15,7 +15,16 @@ impl Executor {
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
-        self.native_shader_product_with_plan(runtime, source, specialization, None)
+        self.native_shader_product_with_plan(runtime, source, specialization, None, false)
+    }
+
+    pub(in crate::native::replay) fn anticipate_native_shader_product(
+        &mut self,
+        runtime: &Runtime,
+        source: &n::Source,
+        specialization: n::Specialization,
+    ) -> Result<StageProduct, Error> {
+        self.native_shader_product_with_plan(runtime, source, specialization, None, true)
     }
 
     pub(super) fn refresh_native_shader_product(
@@ -45,6 +54,7 @@ impl Executor {
                 source,
                 prepared.product.specialization.clone(),
                 Some((plan, prepared.banks)),
+                false,
             );
         }
         prepared.image_plan = plan;
@@ -57,6 +67,7 @@ impl Executor {
         source: &n::Source,
         mut specialization: n::Specialization,
         prepared: Option<(Arc<images::Plan>, Banks)>,
+        anticipated: bool,
     ) -> Result<StageProduct, Error> {
         let identity = source.identity();
         self.native_compiler.remember(source).map_err(|error| {
@@ -67,6 +78,11 @@ impl Executor {
             compiler_error(error).context(format!("original native source={identity:02x?}"))
         };
         let analysis = source.analysis().map_err(source_error)?;
+        if anticipated && !images::immutable_inputs(&analysis) {
+            return Err(Error::Unsupported(
+                "native lookahead needs guest handle inputs".into(),
+            ));
+        }
         let info = analysis.program;
         if info.driver.storage_buffers > 16 || info.driver.uniform_buffers > 16 {
             return Err(Error::Argument.context("native NVN2 buffer-table capacity"));
@@ -106,14 +122,18 @@ impl Executor {
             prepared
         } else {
             let mut banks = Banks::new(info);
-            let plan = self.native_image_plan(runtime, source, &analysis, &mut banks)?;
+            let plan =
+                self.native_image_plan_for(runtime, source, &analysis, &mut banks, !anticipated)?;
             (plan, banks)
         };
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
-        if !self
-            .native_products
-            .contains(identity, &specialization, &image_plan.declarations)
+        if !anticipated
+            && !self.native_products.contains_live_request(
+                identity,
+                &specialization,
+                &image_plan.declarations,
+            )
         {
             // Every installed compute product passed this exact request boundary.
             // Warm hits need neither re-encoding nor hashing the retained recipe.
@@ -154,7 +174,12 @@ impl Executor {
             image_plan.declarations.clone(),
             caps,
             |specialization| {
-                world_preparation::compile_live(
+                let compile = if anticipated {
+                    world_preparation::compile_anticipated
+                } else {
+                    world_preparation::compile_live
+                };
+                compile(
                     cold_compiler,
                     compiler,
                     source,
@@ -174,6 +199,11 @@ impl Executor {
                 })
             },
         )?;
+        if !anticipated {
+            product
+                .request_recorded
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(StageProduct {
             product,
             image_plan,

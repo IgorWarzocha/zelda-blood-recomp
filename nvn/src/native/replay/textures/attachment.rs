@@ -34,32 +34,11 @@ impl Executor {
         attached: &AttachedTexture,
         overwrite: bool,
     ) -> Result<super::super::graphics::Attachment, Error> {
-        let mut attached = attachment_write(*attached);
-        let mut view = attached.view.ok_or(Error::Argument)?;
         let texture = runtime
             .textures
             .get(&attached.serial.value())
             .ok_or(Error::Object(attached.serial.value()))?;
-        let format = layout::format_info(if view.set_format {
-            u32::from(view.format)
-        } else {
-            texture.desc.format
-        })
-        .map_err(texture_error)?;
-        raw_block_color_attachment(&mut view, texture.desc)?;
-        attached.view = Some(view);
-        let aspect = if format.depth {
-            v::ImageAspectFlags::DEPTH
-                | if format.stencil {
-                    v::ImageAspectFlags::STENCIL
-                } else {
-                    v::ImageAspectFlags::empty()
-                }
-        } else if format.stencil {
-            v::ImageAspectFlags::STENCIL
-        } else {
-            v::ImageAspectFlags::COLOR
-        };
+        let (attached, _, aspect) = attachment_metadata(*attached, texture.desc)?;
         let (view, format, extent) = if overwrite {
             self.clear_texture_view(runtime, attached)?
         } else {
@@ -75,6 +54,68 @@ impl Executor {
             aspect,
         })
     }
+
+    pub(in crate::native::replay) fn native_attachment_format(
+        &self,
+        runtime: &Runtime,
+        attached: AttachedTexture,
+    ) -> Result<(v::Format, v::ImageAspectFlags), Error> {
+        let texture = runtime
+            .textures
+            .get(&attached.serial.value())
+            .ok_or(Error::Object(attached.serial.value()))?;
+        let (_, format, aspect) = attachment_metadata(attached, texture.desc)?;
+        Ok((format, aspect))
+    }
+}
+
+fn attachment_metadata(
+    attached: AttachedTexture,
+    desc: layout::TexDesc,
+) -> Result<(AttachedTexture, v::Format, v::ImageAspectFlags), Error> {
+    let mut attached = attachment_write(attached);
+    let mut view = attached.view.ok_or(Error::Argument)?;
+    let selected = layout::format_info(if view.set_format {
+        u32::from(view.format)
+    } else {
+        desc.format
+    })
+    .map_err(texture_error)?;
+    let aspect = if selected.depth {
+        v::ImageAspectFlags::DEPTH
+            | if selected.stencil {
+                v::ImageAspectFlags::STENCIL
+            } else {
+                v::ImageAspectFlags::empty()
+            }
+    } else if selected.stencil {
+        v::ImageAspectFlags::STENCIL
+    } else {
+        v::ImageAspectFlags::COLOR
+    };
+    raw_block_color_attachment(&mut view, desc)?;
+    let format = if (0x79..=0x94).contains(&desc.format) {
+        if view.set_format && u32::from(view.format) != desc.format {
+            return Err(Error::Unsupported(
+                "ASTC view format reinterpretation".into(),
+            ));
+        }
+        if desc.format >= 0x87 {
+            v::Format::R8G8B8A8_SRGB
+        } else {
+            v::Format::R8G8B8A8_UNORM
+        }
+    } else {
+        layout::format_info(if view.set_format {
+            u32::from(view.format)
+        } else {
+            desc.format
+        })
+        .map_err(texture_error)?
+        .format
+    };
+    attached.view = Some(view);
+    Ok((attached, format, aspect))
 }
 
 // BC render targets address raw block bits through equal-sized integer texels.

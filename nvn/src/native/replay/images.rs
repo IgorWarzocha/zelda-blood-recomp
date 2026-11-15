@@ -29,6 +29,17 @@ impl Default for Images {
 }
 
 impl Images {
+    pub(super) fn bindings(&self) -> Self {
+        Self {
+            textures: self.textures,
+            samplers: self.samplers,
+            images: self.images,
+            texture_pool: self.texture_pool,
+            sampler_pool: self.sampler_pool,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn capture_sampler_parameters(&self, id: u64) -> Option<&[u8; 44]> {
         self.sampler_ids
             .iter()
