@@ -13,10 +13,12 @@ pub mod preparation;
 mod runtime;
 mod session;
 
-pub use frame::{Error, OverlayFrame, PresentSample};
+pub use frame::{Error, MovieState, OverlayFrame, PresentSample};
 pub use install::install;
 pub use runtime::register_scene_consumer;
-pub use runtime::{movie_picture, prepare_frame, presented, validate_consumer};
+pub use runtime::{
+    movie_picture, movie_state, overlay_presented, prepare_frame, presented, validate_consumer,
+};
 pub use session::Session;
 
 pub use menu::Menu;

@@ -2,6 +2,16 @@
 
 use std::path::PathBuf;
 
+/// Actual decoder lifecycle, not inferred from a lack of delivered pictures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovieState {
+    Active,
+    Draining,
+    Stopped,
+    Ended,
+    Closed,
+}
+
 /// Tightly packed window-size RGBA8, with straight (not premultiplied) alpha.
 pub struct OverlayFrame {
     pub width: u32,

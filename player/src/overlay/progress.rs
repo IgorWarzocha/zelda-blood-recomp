@@ -29,8 +29,16 @@ impl Recent {
 
     pub fn rate(&self) -> Option<(f64, f64)> {
         let now = Instant::now();
-        let &(first, value, count) = self.samples.front()?;
-        let &(_, last_value, last_count) = self.samples.back()?;
+        let &(last, last_value, last_count) = self.samples.back()?;
+        if now.duration_since(last) >= WINDOW {
+            return Some((0.0, 0.0));
+        }
+        let &(first, value, count) = self
+            .samples
+            .iter()
+            .rev()
+            .find(|(at, _, _)| now.duration_since(*at) >= WINDOW)
+            .or_else(|| self.samples.front())?;
         let wall = now.duration_since(first).as_secs_f64();
         (wall >= 0.5).then(|| {
             (
@@ -43,14 +51,45 @@ impl Recent {
 
 #[derive(Default)]
 pub(super) struct Progress {
+    source: Option<u64>,
+    state: Option<crate::MovieState>,
+    started: Option<Instant>,
     last: Option<(u64, u64, i64)>,
     recent: Recent,
     count: u64,
 }
 
 impl Progress {
+    pub fn state(&mut self, source: u64, state: crate::MovieState) {
+        if self.source.is_some_and(|current| source < current) {
+            return;
+        }
+        let was_active = self.active();
+        if self.source != Some(source)
+            || (!was_active
+                && matches!(
+                    state,
+                    crate::MovieState::Active | crate::MovieState::Draining
+                ))
+        {
+            self.last = None;
+            self.recent = Recent::default();
+            self.count = 0;
+            self.started = Some(Instant::now());
+        }
+        self.source = Some(source);
+        self.state = Some(state);
+    }
+
+    fn active(&self) -> bool {
+        matches!(
+            self.state,
+            Some(crate::MovieState::Active | crate::MovieState::Draining)
+        )
+    }
+
     pub fn picture(&mut self, source: u64, sequence: u64, pts_ns: i64) {
-        if pts_ns < 0 {
+        if !self.active() || self.source != Some(source) || pts_ns < 0 {
             return;
         }
         if let Some((old_source, old_sequence, old_pts)) = self.last {
@@ -71,19 +110,28 @@ impl Progress {
         self.recent.push(pts_ns as u64, self.count);
     }
 
-    pub fn line(&self) -> String {
+    pub fn line(&self) -> Option<String> {
+        if !self.active() {
+            return None;
+        }
+        let label = if self.state == Some(crate::MovieState::Draining) {
+            "Movie drain"
+        } else {
+            "Movie delivery"
+        };
         let Some(age) = self.recent.age() else {
-            return "Movie delivery\tNot observed".into();
+            let age = self.started.map_or(0.0, |at| at.elapsed().as_secs_f64());
+            return Some(format!("{label}\tWaiting for picture, {age:.1}s"));
         };
         if age >= 2.0 {
-            return format!("Movie delivery\tStalled, PTS age {age:.1}s");
+            return Some(format!("{label}\tStalled, PTS age {age:.1}s"));
         }
-        match self.recent.rate() {
+        Some(match self.recent.rate() {
             Some((ns, fps)) => format!(
-                "Movie delivery\t{:.1}% / {fps:.1} fps, PTS age {age:.1}s",
+                "{label}\t{:.1}% / {fps:.1} fps, PTS age {age:.1}s",
                 ns / 1e7
             ),
-            None => format!("Movie delivery\tMeasuring, PTS age {age:.1}s"),
-        }
+            None => format!("{label}\tMeasuring, PTS age {age:.1}s"),
+        })
     }
 }

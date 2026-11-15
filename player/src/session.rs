@@ -40,7 +40,7 @@ impl Session {
     pub fn new(settings: Settings, log_path: PathBuf, fsr_assets: PathBuf) -> Result<Self, Error> {
         let fsr_preset = cfg::FsrPreset::from_settings(&settings)?;
         eprintln!(
-            "hud: on-screen HUD is a guest-present snapshot, frozen whenever guest presentation stops; live host-wall-clock progress/ages are emitted independently by the window thread as hud.live for the runner. Guest presents = physically completed guest presents, not scanout; Movie delivery = guest-memory PTS progress, not visible rendered cadence; rates include stalled wall time over a rolling 2s window; age >=2s means stalled. Last GPU span = completed timestamp span including queue idle, not GPU busy. CPU = process share of all logical CPUs; RAM = RSS; VRAM = driver heap use/budget; Pipelines = installed known pipelines, not coverage; F10 cycles full/off/fps"
+            "hud: independent host redraws refresh metrics over retained real guest output; HUD refresh never counts as a guest frame. Guest presents = completed guest presents, not scanout; Movie delivery = guest-memory PTS progress, not rendered cadence, shown only while decoder active/draining. Rates include stalled wall time over 2s; age >=2s means stalled. Renderer sample age applies to GPU span, waits, VRAM and pipeline counts. GPU span includes queue idle, not GPU busy. CPU = process share of total logical CPU capacity; RAM = RSS; F10 cycles full/off/fps"
         );
         let mode = settings
             .value("TOTK_PERF_OVERLAY")
@@ -180,6 +180,14 @@ impl Session {
 
     pub fn movie_picture(&mut self, source: u64, sequence: u64, pts_ns: i64) {
         self.metrics.movie_picture(source, sequence, pts_ns);
+    }
+
+    pub fn movie_state(&mut self, source: u64, state: crate::MovieState) {
+        self.metrics.movie_state(source, state);
+    }
+
+    pub fn overlay_presented(&mut self) {
+        self.metrics.overlay_presented();
     }
 
     pub fn validate_consumer(&self) -> Result<(), Error> {
