@@ -218,11 +218,14 @@ This establishes actual overlap, rather than inferring it from process startup.
 
 The aligned join identifies CPU replay work inside the long replay intervals,
 including Vulkan dependency access sorting and buffer-range bookkeeping.
-Thirteen and fifteen sampled instructions fell inside the two inspected replay
+Thirteen and fifteen CPU samples fell inside the two inspected replay
 windows. This is not a driver-wait attribution. Separate producer starvation
 windows had very few CPU samples and explicit guest parking, so a CPU hot-loop
-claim would be unsupported. Owners are tracing the actual wait and wake boundary
-while implementing the measured dependency-bookkeeping cut. No 60 FPS result is
+claim would be unsupported. The first 12.831 ms guest gate was notified by
+another guest thread and returned 0.198 ms after notification. Other gates were
+also notified by real guest threads. That does not establish a scheduler defect.
+Owners are following the work performed by those wakers while implementing
+the measured dependency-bookkeeping cut. No 60 FPS result is
 claimed from this diagnostic capture. Failed attempts and successful run logs
 are published alongside safe summaries. Raw samples and causal records remain
 private.
