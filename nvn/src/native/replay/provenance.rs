@@ -37,7 +37,7 @@ impl Executor {
                 description: texture.desc,
                 native_format: gpu.native_format,
                 native_view: (&view.specification).into(),
-                view_key: key.clone(),
+                view_key: key.diagnostic_bytes(),
             })
         })
     }

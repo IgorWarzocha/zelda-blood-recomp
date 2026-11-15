@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Eq, PartialEq, Hash)]
-pub(super) struct Key {
+pub(in crate::native::replay) struct Key {
     format: i32,
     kind: i32,
     aspect: u32,
@@ -32,6 +32,30 @@ impl From<&g::TextureView> for Key {
             ],
             usage: view.usage.as_raw(),
         }
+    }
+}
+
+impl Key {
+    /// Capture-only encoding: version tag, then every key field as LE u32.
+    pub(in crate::native::replay) fn diagnostic_bytes(&self) -> Vec<u8> {
+        let mut bytes = b"native-view-v1\0".to_vec();
+        for field in [
+            self.format as u32,
+            self.kind as u32,
+            self.aspect,
+            self.base_level,
+            self.levels,
+            self.base_layer,
+            self.layers,
+            self.components[0] as u32,
+            self.components[1] as u32,
+            self.components[2] as u32,
+            self.components[3] as u32,
+            self.usage,
+        ] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        bytes
     }
 }
 
