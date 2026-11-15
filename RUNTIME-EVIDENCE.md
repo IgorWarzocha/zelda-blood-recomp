@@ -81,6 +81,28 @@ Forest gameplay and correct FSR pixels remain unverified. The larger raw causal
 trace is retained losslessly as `frame-causal.tsv.gz` alongside the other raw
 run evidence.
 
+The `120455` run combines early source analysis, complete graphics recipe
+retention, ten server workers and narrower canonical publication at revision
+`7549ecc5`. The initial build caught an unsupported catalogue index operation;
+the corrected combined release build passed in 42.09 seconds with zero warnings.
+Warm preparation finished at 3.30 seconds and the first guest image appeared at
+14.35 seconds. The title rendered correctly at about 43 FPS. Forest loading then
+aborted with a real SIGABRT on the recurring compute source `73d781`, instruction
+`+0x740`, reading `0x1af9c8050`. The preceding bounded absence of this fault did
+not establish its resolution.
+
+The revised trace captured eight guest frames with zero dropped records and
+eight WSI acquisitions. Image preparation for repeated 15 MiB texture-owner
+transitions consumed 52.7 ms across that window, including alias admission and
+CPU-source refresh. This identifies a concrete shared preparation cost, not a
+workspace explanation of the hitch. Early analysis was ready 118.5 to 118.8
+seconds before four matching live-product requests, but its 64 unused-result
+credits filled early. Readiness proves neither time saved nor adequate coverage.
+The run retained 142 complete pipeline recipes with 196 valid stage-request links,
+all matching normal owner installations. A subsequent startup has not yet
+established that these full PSOs are prepared before consumption. No forest
+gameplay, 60 FPS acceptance or correct FSR pixels were established.
+
 The earlier `033518` run includes PR 99's bounded filesystem path reads and
 `f84fea1`'s historical ownership fix, at runtime revision `e02d429`. The combined
 release build passed in 40.32 seconds with zero Rust warnings. Warm preparation

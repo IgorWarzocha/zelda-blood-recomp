@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "captured_at": "2026-11-15T12:07:10.806378+00:00",
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zeldarunf6934b805e424b51abff4279f46e8fc2.slice",
+    "values": {
+      "memory.current": 2805297152,
+      "memory.peak": 12983496704,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655447040,
+      "memory.max": 25172721664,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 1,
+        "frozen": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 27652096,
+      "file": 2766307328,
+      "kernel": 10715136,
+      "kernel_stack": 49152,
+      "pagetables": 290816,
+      "sec_pagetables": 0,
+      "percpu": 71712,
+      "sock": 0,
+      "shmem": 4096,
+      "file_mapped": 77824,
+      "file_dirty": 3207168,
+      "file_writeback": 0,
+      "inactive_anon": 0,
+      "active_anon": 28270592,
+      "inactive_file": 2766311424,
+      "active_file": 0,
+      "unevictable": 0,
+      "slab_reclaimable": 10034128,
+      "slab_unreclaimable": 210616
+    },
+    "errors": {}
+  },
+  "finite_or_unreadable_ancestors": [],
+  "ancestors_truncated": false,
+  "host": {
+    "meminfo_bytes": {
+      "MemTotal": 33563631616,
+      "MemAvailable": 20008927232,
+      "SwapTotal": 33562816512,
+      "SwapFree": 31218130944
+    },
+    "errors": {}
+  },
+  "meaning": "Values/stat are bytes; counters are counts. Stat categories overlap. Ancestor counters include other workloads; compare with the first sample.",
+  "slice": "zeldarunf6934b805e424b51abff4279f46e8fc2.slice",
+  "supervisor_pid": 453104,
+  "elapsed_seconds": 136.2117461809994,
+  "sample_interval_seconds": 1.0,
+  "scope": "aggregate run slice: build, preparation, transport and game",
+  "live_samples": 136,
+  "sample_kind": "live"
+}

@@ -1,0 +1,53 @@
+{
+  "elapsed": 134.3433380739998,
+  "window": {
+    "address": "0x55daf15b8030",
+    "mapped": true,
+    "hidden": false,
+    "visible": true,
+    "acceptsInput": true,
+    "at": [
+      12,
+      36
+    ],
+    "size": [
+      1896,
+      1032
+    ],
+    "workspace": {
+      "id": 5,
+      "name": "5"
+    },
+    "floating": false,
+    "monitor": 0,
+    "class": "zelda-rust-recomp",
+    "title": "Zelda Rust Recomp",
+    "initialClass": "zelda-rust-recomp",
+    "initialTitle": "Zelda Rust Recomp",
+    "pid": 453177,
+    "xwayland": false,
+    "pinned": false,
+    "pinFullscreened": false,
+    "fullscreen": 0,
+    "fullscreenClient": 0,
+    "fullscreenHandler": "default",
+    "allowedOverFullscreen": true,
+    "grouped": [],
+    "tags": [],
+    "swallowing": "0x0",
+    "focusHistoryID": 0,
+    "inhibitingIdle": false,
+    "xdgTag": "",
+    "xdgDescription": "",
+    "contentType": "none",
+    "tearingHint": false,
+    "stableId": "18000018"
+  },
+  "memory": {
+    "process": {
+      "Threads": "31"
+    },
+    "drm": {}
+  },
+  "scope": "exact game only"
+}

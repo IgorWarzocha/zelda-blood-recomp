@@ -1,0 +1,14 @@
+{"stage": "runner-started", "elapsed": 0}
+{"stage": "server-preparation-enabled", "elapsed": 0, "server": "server", "meaning": "CPU offload requested; artifacts and GPU pipelines not yet ready"}
+{"stage": "shader-preparation-started", "elapsed": 2.491466495000168, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+{"stage": "shader-preparation-complete", "elapsed": 3.3024637369999255, "source": "game.err", "marker": "pipeline preparation finished"}
+{"stage": "first-guest-present", "elapsed": 14.349000883999906, "source": "game.err", "marker": "first guest image successfully presented"}
+{"stage": "video-delivery-started", "elapsed": 19.639557537000655, "source": "game.err", "marker": "guest-delivered movie progress"}
+{"stage": "nonblank-video-source-delivered", "elapsed": 23.961420166000607, "source": "game.err", "marker": "video: nonblank picture delivered"}
+{"stage": "video-nonblank-observed", "elapsed": 24.366614940000545, "image": "window-24.png", "meaning": "pixel content only; scene correctness unverified"}
+{"stage": "menu-gameplay-input-started", "elapsed": 78.31858694499988, "meaning": "A input only; menu and gameplay not verified"}
+{"stage": "interactive-input-observed", "elapsed": 78.31858694499988, "meaning": "requested input only; guest receipt and scene unverified"}
+{"stage": "frame-causal-triggered", "elapsed": 79.44130235800003, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T120455.017190Z-load/frame-causal-now"}
+{"stage": "unverified-loading-indicator", "elapsed": 84.20542065500013, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+{"stage": "automatic-input-complete", "elapsed": 85.15217438800028, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+{"stage": "unverified-interactive-transition", "elapsed": 96.27277544500066, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}

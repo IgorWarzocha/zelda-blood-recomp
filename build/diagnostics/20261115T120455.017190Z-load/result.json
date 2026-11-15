@@ -1,0 +1,10 @@
+{
+  "status": "crash",
+  "runner_exit": 0,
+  "signal": "SIGABRT",
+  "outcome": "crash",
+  "intentional_interrupt": false,
+  "gameplay_verified": false,
+  "forest_verified": false,
+  "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+}

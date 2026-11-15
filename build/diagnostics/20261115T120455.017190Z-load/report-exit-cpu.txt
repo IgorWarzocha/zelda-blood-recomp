@@ -1,0 +1,16 @@
+cpu / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T120455.017190Z-load
+Revision: 7549ecc5e3a0c4bac689bda18143eaea067d681f
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 78.31858694499988, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 78.31858694499988, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "frame-causal-triggered", "elapsed": 79.44130235800003, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T120455.017190Z-load/frame-causal-now"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.20542065500013, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.15217438800028, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.27277544500066, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Latest capture: window-134.json, elapsed=134.3s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:14886: CPU cost capture elapsed_ms=60000 final=true native_threads=70 thread_cpu_s=91.785; sampled native-thread coverage only, excludes replay/completion workers
+game.err:14887: kind=host samples=96839 cpu_mean_us=7.598 wall_s=1.249 condvar_s=0.127; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:14888: kind=svc samples=52719 cpu_mean_us=7.921 wall_s=45.203 condvar_s=44.336; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:14889: kind=checkpoint samples=13246 cpu_mean_us=2.135 wall_s=0.172 condvar_s=0.135; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T120455.017190Z-load (report is selective, not a complete diagnosis)
