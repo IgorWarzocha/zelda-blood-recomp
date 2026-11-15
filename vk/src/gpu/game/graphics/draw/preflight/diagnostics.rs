@@ -111,9 +111,9 @@ impl GameRenderer {
         );
         emit!(
             "gpu queue={:?} queue_family={} command_pool={:?} command_buffer={:?} timeline_semaphore={:?} last_reserved_timeline_value={} descriptor_allocation_pool_set={:?} descriptor_pool_retained_after_fault={}",
-            self.logical.queue,
+            self.queue,
             self.logical.family,
-            self.logical.pool,
+            self.command_pool,
             self.submissions
                 .recording
                 .as_ref()

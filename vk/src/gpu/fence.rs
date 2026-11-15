@@ -48,6 +48,7 @@ impl Timeline {
         wait_acquire: Option<vk::Semaphore>,
         signal_ready: Option<vk::Semaphore>,
         sparse_wait: Option<(vk::Semaphore, u64)>,
+        external_wait: Option<(vk::Semaphore, u64)>,
     ) -> Result<(), Error> {
         submit_fence(
             device,
@@ -57,6 +58,7 @@ impl Timeline {
             wait_acquire,
             signal_ready,
             sparse_wait,
+            external_wait,
             vk::Fence::null(),
         )
     }
@@ -89,6 +91,7 @@ fn submit_fence(
     wait_acquire: Option<vk::Semaphore>,
     signal_ready: Option<vk::Semaphore>,
     sparse_wait: Option<(vk::Semaphore, u64)>,
+    external_wait: Option<(vk::Semaphore, u64)>,
     fence: vk::Fence,
 ) -> Result<(), Error> {
     let commands: Vec<Vec<_>> = batches
@@ -109,7 +112,7 @@ fn submit_fence(
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
         })
         .collect();
-    if let Some((semaphore, value)) = sparse_wait {
+    for (semaphore, value) in sparse_wait.into_iter().chain(external_wait) {
         waits.push(
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(semaphore)

@@ -183,12 +183,18 @@ impl GameRenderer {
             if state.is_none() {
                 *state = Some(Queue::create(&self.logical.device)?)
             }
+            let queue_access = self
+                .logical
+                .queue_access
+                .lock()
+                .map_err(|_| Error::Device)?;
             pages.last_bind = state.as_mut().ok_or(Error::Phase)?.bind(
                 &self.logical.device,
-                self.logical.queue,
+                self.queue,
                 buffer.buffer,
                 &binds,
             )?;
+            drop(queue_access);
             let number = self
                 .lifetime
                 .sparse_statistics

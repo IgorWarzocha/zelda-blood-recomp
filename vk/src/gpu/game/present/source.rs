@@ -4,6 +4,13 @@ use crate::gpu::game::graphics::TextureSpec;
 
 impl GameRenderer {
     pub fn capture_present_source(&mut self, source: u64, retained: u64) -> Result<bool, Error> {
+        let timing_valid = self.frame_timing.active_span_valid();
+        self.end_frame_timestamp()?;
+        self.copy_present_source(source, retained)?;
+        Ok(timing_valid)
+    }
+
+    pub(super) fn copy_present_source(&mut self, source: u64, retained: u64) -> Result<(), Error> {
         let image = self.graphics.images.get(&source).ok_or(Error::Missing)?;
         if image.aspect != vk::ImageAspectFlags::COLOR
             || image.layers != 1
@@ -19,8 +26,6 @@ impl GameRenderer {
             vk::ImageType::TYPE_3D => vk::ImageViewType::TYPE_3D,
             _ => return Err(Error::Unsupported),
         };
-        let timing_valid = self.frame_timing.active_span_valid();
-        self.end_frame_timestamp()?;
         let suspended = std::mem::replace(&mut self.frame_timing.suspended, true);
         let result = (|| {
             self.create_texture(
@@ -49,6 +54,6 @@ impl GameRenderer {
             )
         })();
         self.frame_timing.suspended = suspended;
-        result.map(|()| timing_valid)
+        result
     }
 }

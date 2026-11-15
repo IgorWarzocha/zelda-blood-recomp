@@ -19,13 +19,14 @@ pub(super) struct DeviceLifetime {
     pub logical: Arc<Logical>,
     pub timeline: Arc<Timeline>,
     surface: Mutex<Option<vk::SurfaceKHR>>,
-    pub faulted: AtomicBool,
+    pub faulted: Arc<AtomicBool>,
+    parent: Option<Arc<DeviceLifetime>>,
     accepted: AtomicU64,
     observed: AtomicU64,
     pub owner: u64,
     pub idle_proven: AtomicBool,
     pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
-    pub(super) image_pool: Mutex<super::graphics::texture::pool::Pool>,
+    pub(super) image_pool: Arc<Mutex<super::graphics::texture::pool::Pool>>,
     pub(super) sparse: Mutex<Option<super::sparse::Queue>>,
     pub(super) sparse_statistics: Arc<super::super::buffer::sparse::Statistics>,
 }
@@ -55,17 +56,39 @@ impl DeviceLifetime {
             logical,
             timeline,
             surface: Mutex::new(Some(surface)),
-            faulted: AtomicBool::new(false),
+            faulted: Arc::new(AtomicBool::new(false)),
+            parent: None,
             accepted: AtomicU64::new(0),
             observed: AtomicU64::new(0),
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             idle_proven: AtomicBool::new(false),
             buffer_pool: Mutex::new(Default::default()),
-            image_pool: Mutex::new(Default::default()),
+            image_pool: Arc::new(Mutex::new(Default::default())),
             sparse: Mutex::new(None),
             sparse_statistics: Arc::new(Default::default()),
         }
     }
+    pub(super) fn presentation_peer(
+        parent: Arc<Self>,
+        timeline: Arc<Timeline>,
+        surface: vk::SurfaceKHR,
+    ) -> Self {
+        let mut peer = Self::new(
+            parent.loaded.clone(),
+            parent.logical.clone(),
+            timeline,
+            surface,
+        );
+        peer.faulted = parent.faulted.clone();
+        peer.image_pool = parent.image_pool.clone();
+        peer.parent = Some(parent);
+        peer
+    }
+
+    pub(super) fn is_presentation_peer(&self) -> bool {
+        self.parent.is_some()
+    }
+
     pub fn destroy_surface(&self) {
         if let Some(surface) = self
             .surface
@@ -103,10 +126,12 @@ impl Drop for DeviceLifetime {
             .get_mut()
             .unwrap_or_else(|p| p.into_inner())
             .destroy(&self.logical.device);
-        self.image_pool
-            .get_mut()
-            .unwrap_or_else(|p| p.into_inner())
-            .destroy(&self.logical.device);
+        if self.parent.is_none() {
+            self.image_pool
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .destroy(&self.logical.device);
+        }
         self.timeline.destroy(&self.logical.device);
         if let Some(sparse) = self
             .sparse
@@ -116,8 +141,11 @@ impl Drop for DeviceLifetime {
         {
             sparse.destroy(&self.logical.device);
         }
-        self.logical.destroy();
         self.destroy_surface();
+        if self.parent.is_some() {
+            return;
+        }
+        self.logical.destroy();
         unsafe { self.loaded.instance().destroy_instance(None) };
     }
 }

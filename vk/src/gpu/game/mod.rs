@@ -5,6 +5,7 @@ mod buffer_publication;
 mod buffer_readback;
 mod buffer_transfer;
 mod causal_trace;
+mod lifetime;
 mod memory_budget;
 mod open;
 mod recording;
@@ -42,7 +43,9 @@ mod pipeline;
 mod pipeline_preparation;
 mod present;
 mod upload_arena;
-pub use present::{MAX_PRESENTS_IN_FLIGHT, PresentOutcome, PresentUnavailable};
+pub use present::{
+    MAX_PRESENTS_IN_FLIGHT, PresentOutcome, PresentUnavailable, install_host_overlay_hooks,
+};
 
 use super::{adapter, buffer::Buffer, fence::Timeline, instance::Loaded, logical::Logical};
 use crate::Error;
@@ -111,6 +114,8 @@ pub struct GameRenderer {
     loaded: Arc<Loaded>,
     adapter: adapter::Adapter,
     logical: Arc<Logical>,
+    command_pool: vk::CommandPool,
+    queue: vk::Queue,
     timeline: Arc<Timeline>,
     memory_budget: memory_budget::Samples,
     lifetime: Arc<submission::DeviceLifetime>,
@@ -135,6 +140,8 @@ pub struct GameRenderer {
     submissions: submission::Submissions,
     dependencies: dependencies::Dependencies,
     scene: Option<scene::Scene>,
+    host_presenter: Option<present::HostPresenter>,
+    external_dependency: Option<(Arc<Timeline>, u64)>,
 }
 
 impl GameRenderer {
@@ -460,36 +467,5 @@ impl GameRenderer {
         )?;
         self.programs.insert(id, program);
         Ok(())
-    }
-}
-
-impl Drop for GameRenderer {
-    fn drop(&mut self) {
-        if unsafe { self.logical.device.device_wait_idle() }.is_err() {
-            // In particular, imported host pages cannot be unpinned on a
-            // failed idle. Leak their owning resources rather than free DMA.
-            self.retain_failed_teardown();
-            return;
-        }
-        self.lifetime
-            .idle_proven
-            .store(true, std::sync::atomic::Ordering::Release);
-        if self.destroy_submissions().is_err() {
-            self.retain_failed_teardown();
-            return;
-        }
-        self.frame_timing.destroy(&self.logical.device);
-        drop(self.scene.take());
-        self.counters.destroy(&self.logical.device);
-        self.graphics.destroy(&self.logical.device);
-        for (_, program) in self.programs.drain() {
-            program.destroy(&self.logical.device);
-        }
-        for (_, buffer) in self.buffers.drain() {
-            buffer.destroy(&self.logical.device);
-        }
-        self.lifetime.destroy_surface();
-        // Device/instance/timeline outlive independent completion/readback
-        // handles. Their shared owner performs final teardown.
     }
 }

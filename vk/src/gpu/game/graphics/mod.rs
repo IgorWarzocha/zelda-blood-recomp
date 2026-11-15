@@ -64,6 +64,12 @@ pub struct Graphics {
 }
 
 impl Graphics {
+    pub(super) fn vacant_texture_id(&self) -> Option<u64> {
+        (0..=u64::MAX)
+            .rev()
+            .find(|id| !self.images.contains_key(id) && !self.views.contains_key(id))
+    }
+
     pub(super) fn dependency_image(&self, view: u64) -> vk::Image {
         self.images[&self.views[&view].image].handle
     }

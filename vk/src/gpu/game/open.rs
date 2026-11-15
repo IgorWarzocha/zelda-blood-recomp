@@ -81,6 +81,8 @@ impl GameRenderer {
         Ok(Self {
             loaded,
             adapter,
+            command_pool: logical.pool,
+            queue: logical.queue,
             logical,
             timeline,
             memory_budget: Default::default(),
@@ -102,6 +104,8 @@ impl GameRenderer {
             submissions: Default::default(),
             dependencies: Default::default(),
             scene: None,
+            host_presenter: None,
+            external_dependency: None,
         })
     }
 }

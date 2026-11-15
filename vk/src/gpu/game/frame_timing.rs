@@ -19,6 +19,18 @@ pub(super) struct Timer {
 }
 
 impl Timer {
+    pub fn host_only() -> Self {
+        Self {
+            enabled: false,
+            suspended: true,
+            active: None,
+            interleaved_present: false,
+            period: 0.0,
+            bits: 0,
+            completed: Default::default(),
+        }
+    }
+
     pub fn open(loaded: &Loaded, adapter: &adapter::Adapter) -> Self {
         let instance = loaded.instance();
         let families =

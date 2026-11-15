@@ -1,0 +1,3 @@
+- Host redraws consume only private copies of fault-validated guest output. They never invoke guest present hooks, advance movie delivery or acknowledge guest work.
+- The host presentation owner has its own command pool, timeline and WSI storage. Never acquire the replay renderer from its refresh callbacks. Serialize Vulkan queue calls only, not shader preparation or frame recording.
+- Cross-queue image handoff retains the original device owner and waits its exact producer timeline before GPU reads. Retire replaced copies and overlay staging at actual host completion. A single-queue capability fallback may delay redraws behind guest GPU work.

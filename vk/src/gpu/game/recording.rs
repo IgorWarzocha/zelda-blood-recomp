@@ -92,7 +92,7 @@ impl GameRenderer {
             unsafe {
                 self.logical.device.allocate_command_buffers(
                     &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(self.logical.pool)
+                        .command_pool(self.command_pool)
                         .level(vk::CommandBufferLevel::PRIMARY)
                         .command_buffer_count(1),
                 )

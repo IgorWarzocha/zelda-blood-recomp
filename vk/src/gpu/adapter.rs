@@ -10,6 +10,7 @@ use ash::vk;
 use super::instance::Loaded;
 use crate::error::Error;
 
+#[derive(Clone)]
 pub(super) struct Adapter {
     pub(super) physical: vk::PhysicalDevice,
     pub(super) name: String,

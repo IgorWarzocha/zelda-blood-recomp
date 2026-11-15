@@ -1,11 +1,14 @@
 //! Copies the guest's actual present image to the existing host window.
 mod blit;
+mod host;
 mod slots;
 mod source;
 mod swapchain;
 use super::{GameRenderer, PresentOverlay, PresentTimings, graphics::command::image_barrier};
 use crate::Error;
 use ash::vk;
+pub(super) use host::HostPresenter;
+pub use host::install_host_overlay_hooks;
 use std::time::Instant;
 
 /// Bounded physical present overlap, shared with guest queue backpressure.
@@ -98,7 +101,7 @@ impl GameRenderer {
         window_extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
-        self.present_image_overlay(id, crop, window_extent, overlay, true)
+        self.present_on_host(id, crop, window_extent, overlay, true)
     }
 
     /// The guest frame boundary was recorded with this immutable source copy.
@@ -109,16 +112,16 @@ impl GameRenderer {
         window_extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
-        self.present_image_overlay(id, crop, window_extent, overlay, false)
+        self.present_on_host(id, crop, window_extent, overlay, false)
     }
 
-    fn present_image_overlay(
+    fn present_host_image_overlay(
         &mut self,
         id: u64,
         crop: vk::Rect2D,
         window_extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
-        frame_boundary: bool,
+        host_refresh: bool,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -158,10 +161,7 @@ impl GameRenderer {
                 PresentUnavailable::SurfaceUnavailable,
             ));
         }
-        // Submit independent work before the surface's acquire dependency.
-        if frame_boundary {
-            self.end_frame_timestamp()?;
-        }
+        // This owner's commands and timeline contain host work only.
         self.flush_recorded()?;
         if self.graphics.present.as_ref().is_some_and(|p| {
             p.requested != window_extent || srgb_encoded_format(p.format) != source_srgb
@@ -169,7 +169,13 @@ impl GameRenderer {
             self.retire_guest_swapchain()?;
         }
         let acquire_start = Instant::now();
-        let trace = platform::frame_trace::Span::begin("wsi_acquire", format_args!("source={id}"));
+        let trace = platform::frame_trace::Span::begin(
+            "wsi_acquire",
+            format_args!(
+                "source={id} host_owner={} host_refresh={host_refresh}",
+                self.lifetime.owner
+            ),
+        );
         let mut rebuilt = false;
         let (index, suboptimal, slot, acquire) = loop {
             if self.graphics.present.is_none() {
@@ -260,10 +266,6 @@ impl GameRenderer {
         );
         // After acquisition, failure must poison the renderer: the binary acquire
         // semaphore cannot simply be reused without consuming the signal.
-        if !frame_boundary {
-            self.frame_timing.invalidate_interleaved_present();
-        }
-        self.frame_timing.suspended = true;
         let blit = (|| {
             if let Some(overlay) = overlay {
                 let format = self.graphics.present.as_ref().ok_or(Error::Surface)?.format;
@@ -271,7 +273,6 @@ impl GameRenderer {
             }
             self.blit_guest(id, crop, index, slot, overlay.is_some())
         })();
-        self.frame_timing.suspended = false;
         if let Err(error) = blit {
             self.lifetime
                 .faulted
@@ -302,7 +303,14 @@ impl GameRenderer {
             "wsi_present",
             format_args!("source={id} index={index} submitted={submitted:?}"),
         );
-        let result = unsafe { present.loader.queue_present(self.logical.queue, &info) };
+        let result = {
+            let _queue_access = self
+                .logical
+                .queue_access
+                .lock()
+                .map_err(|_| Error::Device)?;
+            unsafe { present.loader.queue_present(self.queue, &info) }
+        };
         drop(trace);
         platform::frame_trace::event(
             "wsi_result",
@@ -385,10 +393,18 @@ impl GameRenderer {
         Ok(())
     }
 
-    fn retire_guest_swapchain(&mut self) -> Result<(), Error> {
+    pub(super) fn retire_guest_swapchain(&mut self) -> Result<(), Error> {
         // The old swapchain's per-image semaphores can still belong to a
         // previous presentation even when the new acquisition did not succeed.
-        if let Err(result) = unsafe { self.logical.device.queue_wait_idle(self.logical.queue) } {
+        if self.graphics.present.is_none() {
+            return Ok(());
+        }
+        let queue_access = self
+            .logical
+            .queue_access
+            .lock()
+            .map_err(|_| Error::Device)?;
+        if let Err(result) = unsafe { self.logical.device.queue_wait_idle(self.queue) } {
             self.lifetime
                 .faulted
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -400,6 +416,7 @@ impl GameRenderer {
         if let Some(present) = self.graphics.present.take() {
             present.destroy(&self.logical.device);
         }
+        drop(queue_access);
         Ok(())
     }
 }

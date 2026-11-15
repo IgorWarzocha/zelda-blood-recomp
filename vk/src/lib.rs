@@ -24,6 +24,7 @@ pub use completion::{Effect, Ran, Timeline};
 pub use error::Error;
 pub use event::{SignalMode, WaitMode, satisfied};
 pub use gpu::graphics;
+pub use gpu::install_host_overlay_hooks;
 pub use gpu::{
     BufferBinding, BufferPublication, BufferReadback, BufferReadbackCookie,
     BufferReadbackCookieFacts, BufferReadbackEvidence, BufferReadbackSourceFacts,

@@ -6,6 +6,7 @@ mod formats;
 mod maintenance8;
 mod policy;
 mod properties;
+mod queues;
 use ash::vk;
 pub(super) use device::Logical;
 use device::command_pool;
@@ -363,7 +364,7 @@ impl Logical {
         if index_type_uint8 {
             features = features.push_next(&mut index8);
         }
-        let priorities = [1.0f32];
+        let priorities = queues::priorities(loaded, adapter);
         let queue_info = vk::DeviceQueueCreateInfo::default()
             .queue_family_index(adapter.family)
             .queue_priorities(&priorities);
@@ -446,6 +447,8 @@ impl Logical {
             ],
             buffer_int64_atomics: supported12.shader_buffer_int64_atomics != 0,
             shared_int64_atomics: supported12.shader_shared_int64_atomics != 0,
+            host_queue: queues::host(&device, adapter.family, priorities.len()),
+            queue_access: std::sync::Mutex::new(()),
             device,
             queue,
             family: adapter.family,

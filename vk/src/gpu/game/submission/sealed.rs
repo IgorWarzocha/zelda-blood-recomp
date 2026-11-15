@@ -81,13 +81,21 @@ impl GameRenderer {
                     self.lifetime.owner
                 ),
             );
+            let _queue_access = self
+                .logical
+                .queue_access
+                .lock()
+                .map_err(|_| Error::Device)?;
             self.timeline.enqueue(
                 &self.logical.device,
-                self.logical.queue,
+                self.queue,
                 &batches,
                 acquire,
                 ready,
                 sparse,
+                self.external_dependency
+                    .as_ref()
+                    .map(|(timeline, value)| (timeline.semaphore, *value)),
             )
         });
         drop(trace);
@@ -109,6 +117,9 @@ impl GameRenderer {
             return Err(error);
         }
         let accepted = self.accept_submission(value);
+        if let Some((timeline, _)) = self.external_dependency.take() {
+            self.retain_until_complete(timeline);
+        }
         // Do not detach ANY resource owners until every callback succeeds.
         // An error after queue acceptance is sticky and retains the full prefix
         // for command-pool reset and idle teardown, without successful receipts.

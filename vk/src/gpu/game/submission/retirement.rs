@@ -76,7 +76,7 @@ impl GameRenderer {
         unsafe {
             self.logical
                 .device
-                .reset_command_pool(self.logical.pool, vk::CommandPoolResetFlags::empty())
+                .reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::empty())
         }
         .map_err(|result| {
             eprintln!("vk idle command-pool reset failed: {result:?}; resources retained");

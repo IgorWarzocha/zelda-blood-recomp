@@ -8,6 +8,18 @@ pub struct CompletionWaiter {
 }
 
 impl CompletionWaiter {
+    pub(in crate::gpu::game) fn queue_dependency(
+        &self,
+        submitted: Submitted,
+    ) -> Result<(Arc<Timeline>, u64), Error> {
+        if submitted.owner != self.lifetime.owner
+            || submitted.value > self.lifetime.accepted.load(Ordering::Acquire)
+        {
+            return Err(Error::Phase);
+        }
+        Ok((self.lifetime.timeline.clone(), submitted.value))
+    }
+
     pub fn poll(&self) -> Result<Option<Completed>, Error> {
         let owner = &self.lifetime;
         if owner.faulted.load(Ordering::Acquire) {

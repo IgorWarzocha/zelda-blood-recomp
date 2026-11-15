@@ -20,7 +20,26 @@ pub(crate) fn install(
     let _ = now_ns();
     player::install(settings, profile, fsr_assets).map_err(|error| BootFault::Media {
         detail: error.to_string(),
-    })
+    })?;
+    nvn::native::install_host_overlay_hooks(host_overlay, host_overlay_presented);
+    Ok(())
+}
+
+fn host_overlay() -> Result<(Option<nvn::native::PresentOverlay>, [u32; 2]), String> {
+    let size = input::window::GameWindow::attached().client_size();
+    let overlay = player::prepare_frame().map_err(|error| error.to_string())?;
+    Ok((
+        overlay.map(|frame| nvn::native::PresentOverlay {
+            width: frame.width,
+            height: frame.height,
+            rgba: frame.rgba,
+        }),
+        [size.width.max(0) as u32, size.height.max(0) as u32],
+    ))
+}
+
+fn host_overlay_presented() -> Result<(), String> {
+    player::overlay_presented().map_err(|error| error.to_string())
 }
 
 pub(crate) fn before() -> Result<Option<nvn::native::PresentOverlay>, String> {
