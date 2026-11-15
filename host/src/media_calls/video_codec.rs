@@ -1,4 +1,4 @@
-use audio::codec::{Kind, Packet, Registry, NOT_READY};
+use audio::codec::{Kind, NOT_READY, Packet, Registry};
 use std::time::Instant;
 
 use super::video::{arg, blocking, fault, read, result, run, state, write};
@@ -256,17 +256,24 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
             format_args!("decoder={}", cpu.x[2]),
         );
         let (out, fence, key) = (cpu.x[0], cpu.x[1], cpu.x[2]);
-        let (acquired, wakes) = blocking(cpu, || {
-            let audit = state(|state| Ok(state.audit.clone()))?;
-            let sample = video_audit::begin(&audit, Phase::Acquire, key)?;
-            let (acquired, wakes, observation) = state(|state| {
+        let audit = state(|state| Ok(state.audit.clone()))?;
+        let sample = video_audit::begin(&audit, Phase::Acquire, key)?;
+        let attempt = |allow_wait| {
+            state(|state| {
                 let decoder = state.decoders.get_mut(key).map_err(fault)?;
                 let timing = sample.map(|_| Instant::now());
                 let trace = platform::frame_trace::Span::begin(
                     "video_decoder_acquire",
                     format_args!("decoder={key}"),
                 );
-                let acquired = decoder.acquire();
+                let acquired = if allow_wait {
+                    decoder.acquire()
+                } else {
+                    let Some(acquired) = decoder.try_acquire() else {
+                        return Ok(None);
+                    };
+                    acquired
+                };
                 drop(trace);
                 let observation = timing.map(|started| {
                     (
@@ -278,26 +285,31 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
                 if let Ok((_, token)) = acquired {
                     state.waiters.remove(&token);
                 }
-                Ok((acquired, wake_ready(state), observation))
-            })?;
-            if let (Some(audit), Some(sample), Some((elapsed, observation))) =
-                (&audit, sample, observation)
-            {
-                let result = acquired
-                    .as_ref()
-                    .map(|(index, _)| *index)
-                    .map_err(Clone::clone);
-                video_audit::lock(audit)?.codec(
-                    Phase::Acquire,
-                    sample,
-                    elapsed,
-                    &observation,
-                    None,
-                    &result,
-                )?;
-            }
-            Ok((acquired, wakes))
-        })?;
+                Ok(Some((acquired, wake_ready(state), observation)))
+            })
+        };
+        let (acquired, wakes, observation) = match attempt(false)? {
+            Some(ready) => ready,
+            None => blocking(cpu, || {
+                attempt(true)?.ok_or_else(|| fault("codec: blocking acquire did not run"))
+            })?,
+        };
+        if let (Some(audit), Some(sample), Some((elapsed, observation))) =
+            (&audit, sample, observation)
+        {
+            let result = acquired
+                .as_ref()
+                .map(|(index, _)| *index)
+                .map_err(Clone::clone);
+            video_audit::lock(audit)?.codec(
+                Phase::Acquire,
+                sample,
+                elapsed,
+                &observation,
+                None,
+                &result,
+            )?;
+        }
         platform::frame_trace::event(
             "video_acquire_result",
             format_args!("decoder={key} result={acquired:?}"),

@@ -114,6 +114,14 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn pictures_ready(&self, count: usize) -> Result<bool, Error> {
+        let state = self.shared.state.lock().map_err(poisoned)?;
+        if let Some(error) = state.error {
+            return Err(error);
+        }
+        Ok(state.output.len() >= count)
+    }
+
     /// Feed owned packets even with no guest slot waiting. Only consumers wait
     /// for real output; decode and NV12 packing continue alongside earlier GPU
     /// conversion/presentation instead of starting at the next Acquire call.

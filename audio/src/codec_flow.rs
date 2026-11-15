@@ -65,6 +65,29 @@ impl VideoDecoder {
         decode_into(self, waiting.unwrap(), packet)
     }
 
+    /// None leaves reservations untouched and requires the blocking path.
+    pub fn try_acquire(&mut self) -> Option<Result<u32, Error>> {
+        if !self
+            .slots
+            .iter()
+            .any(|slot| slot.pool != 0 && slot.state == SlotState::Free)
+        {
+            return Some(Err(Error::NotReady));
+        }
+        let engine = self.av1.as_ref()?;
+        let waiting = self
+            .slots
+            .iter()
+            .filter(|slot| slot.state == SlotState::Waiting)
+            .count();
+        match engine.pictures_ready(waiting + 1) {
+            // This decoder exclusively consumes worker output and owns flush.
+            // Between this check and acquire, the worker can only add pictures.
+            Ok(true) => Some(self.acquire()),
+            Ok(false) | Err(_) => None,
+        }
+    }
+
     pub fn acquire(&mut self) -> Result<u32, Error> {
         let found = self
             .slots
