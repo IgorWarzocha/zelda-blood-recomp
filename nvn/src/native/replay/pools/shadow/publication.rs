@@ -59,7 +59,7 @@ impl Shadow {
             }
         }
         timing.advance("CPU-page-read-and-upload-diff");
-        let mut pages = self.pages_to_read(state, pages, &mut observation)?;
+        let mut pages = self.pages_to_read(state, pages, &plan.ownership, &mut observation)?;
         let mut at = 0;
         while at < pages.len() {
             let first = at;
@@ -110,6 +110,16 @@ impl Shadow {
                 for part in uncovered(range.clone(), &blocked) {
                     copy_changed(baseline, &bytes, start, range.start, part, &mut uploads)?;
                 }
+                if baseline.ownership_proof.is_none() && needs_ownership(range, &plan.ownership) {
+                    // A fresh writer proof witnesses this CPU capture, not the
+                    // older canonical bytes hidden by a queued/private input.
+                    // Preserve its GPU comparison and actual protected copy.
+                    // Existing writers keep their original canonical witness.
+                    if baseline.canonical != current {
+                        report_new_witness(self.span.serial, range.start);
+                        baseline.canonical.copy_from_slice(current);
+                    }
+                }
             }
         }
         timing.advance("input-baselines-and-ownership");
@@ -147,6 +157,7 @@ impl Shadow {
         &self,
         state: &State,
         pages: Vec<Range<usize>>,
+        ownership: &[Range<usize>],
         observation: &mut ::memory::CpuWriteObservation,
     ) -> Result<Vec<ReadPage>, Error> {
         if pages.is_empty() {
@@ -164,9 +175,10 @@ impl Shadow {
             if let Some((memory, base)) = &mut guest {
                 if let Some(previous) = state.pages.get(&range.start).and_then(|p| p.proof.as_ref())
                 {
-                    if memory
-                        .cpu_write_unchanged_observed(previous, observation)
-                        .map_err(|_| Error::Argument)?
+                    if !needs_ownership(&range, ownership)
+                        && memory
+                            .cpu_write_unchanged_observed(previous, observation)
+                            .map_err(|_| Error::Argument)?
                     {
                         continue;
                     }
@@ -186,6 +198,22 @@ impl Shadow {
             selected.push(ReadPage { range, proof });
         }
         Ok(selected)
+    }
+}
+
+fn needs_ownership(range: &Range<usize>, ownership: &[Range<usize>]) -> bool {
+    let at = ownership.partition_point(|part| part.end <= range.start);
+    ownership.get(at).is_some_and(|part| part.start < range.end)
+}
+
+fn report_new_witness(backing: u64, page: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: fresh writer canonical witnesses={count} backing={backing} page={page:#x}; current CPU capture paired with new ownership proof, protected GPU baseline unchanged"
+        );
     }
 }
 

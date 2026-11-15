@@ -1,0 +1,14 @@
+audio / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load
+Revision: 35932f2a02f51d618df59a70c587308fbe50b56d
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 79.31573703100003, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.31573703100003, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "frame-causal-triggered", "elapsed": 81.352043977, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load/frame-causal-now"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 86.12340873500034, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 86.12340873500034, "image": "window-86.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.17723258000115, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Latest capture: window-130.json, elapsed=130.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:20144: audio: output interval=5.012s produced_hz=46160 requested_hz=48011 delivered_hz=46185 queued=1280 callback_gap_max_ms=21.37 underruns=1 missing=960 prefill_silence=8192 skipped=0 rejected=0 nonzero=0 peak=0.000 overunity_samples=0 nonfinite_samples=0
+game.err:10483: codec.av1 delivered=1024 decoded=1026 ready=2 queued_packets=4 consumer_wait_us=23267 decode_surface_us=628434 max_decode_surface_us=27509 surface=completed-NV12
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load (report is selective, not a complete diagnosis)

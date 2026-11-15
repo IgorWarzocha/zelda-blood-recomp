@@ -17,6 +17,31 @@ before/after performance characterisation. Neither full-speed 60 FPS nor playabl
 forest gameplay has been established. Black loading frames and presentation
 counters are not gameplay acceptance.
 
+The latest `124642` run uses revision `35932f2a`. Its combined release build
+passed in 43.73 seconds with zero Rust warnings. Startup and live compilation
+were configured on the desktop, with no server transport variables or session.
+Preparation completed at 4.12 seconds and the first guest image appeared at
+15.99 seconds. The inspected title rendered correctly at about 41.5 FPS.
+All 1,439 retained graphics stage artifacts were warm. A separate batch joined
+and installed all 142 retained complete graphics pipelines before readiness,
+with zero unavailable products. This was existing-cache preparation, not a
+whole-game shader-generation run or proof of complete variant coverage.
+
+Loading again failed with a real SIGABRT at about 130 seconds. The fault was a
+canonical buffer publication conflict in backing 1959, not the preceding
+missing nested shader read. At byte zero of storage `0x29bb41000`, current CPU
+data was `00`, the expected seed was `0e`, previous GPU data was `00` and the
+new GPU value was `1e`. The retained native-input lineage was exercised, but
+this bounded absence of the old read fault does not establish its resolution.
+No forest gameplay, 60 FPS acceptance or correct FSR pixels were established.
+
+The clean eight-frame menu capture had eight WSI acquisitions. Image preparation
+still consumed 51.8 ms, compared with 52.7 ms in `120455`. No pacing improvement
+is established. Source tracing shows the phase labelled CPU-owner refresh also
+contains allocation and buffer-to-image import. Actual resident refresh is
+small. The import's full 15 MiB conflict-baseline read is the next identified
+cost, so the earlier attribution to repeated CPU refresh was incomplete.
+
 FSR Quality now records reconstruction from an actual 1280x720 HDR scene to
 1920x1080 across multiple frames. The original postprocessing remains intact.
 A private full-resolution companion runs composite, tile processing and neural
@@ -639,7 +664,7 @@ game route has since been removed: `run-game.py` runs startup and every live
 cold compile on the desktop, strips remote transport variables and no longer
 accepts `--shader-server`. Explicit server precompilation uses
 `prepare-shaders-offline.py`, which must exit and release its lease before the
-separate game launch. That phase split has static validation only so far.
+separate game launch. The `124642` game run exercised the local phase split.
 The ten-worker exact transport remains a CPU-only captured benchmark mechanism,
 clipped to the quota and subject to whole-job memory admission.
 These timings are not a recommendation for desktop Vulkan

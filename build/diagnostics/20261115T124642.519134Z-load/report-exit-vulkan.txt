@@ -1,0 +1,23 @@
+vulkan / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load
+Revision: 35932f2a02f51d618df59a70c587308fbe50b56d
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 79.31573703100003, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.31573703100003, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "frame-causal-triggered", "elapsed": 81.352043977, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load/frame-causal-now"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 86.12340873500034, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 86.12340873500034, "image": "window-86.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.17723258000115, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Latest capture: window-130.json, elapsed=130.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=9.08GiB; latest process={'VmRSS': '9254912 kB', 'VmHWM': '9879616 kB', 'VmSwap': '0 kB', 'Threads': '35'}
+DRM 0000:2d:00.0:	126: resident VRAM=12 KiB; GTT=2 MiB (allocation, not utilisation)
+DRM 0000:2d:00.0:	125: resident VRAM=682204 KiB; GTT=266244 KiB (allocation, not utilisation)
+Image for inspection: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load/window-130.png
+game.err:27: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:7606: vk.pipeline_cache artifact_retired jobs=256 seeded_bytes=35184 saved_bytes=None rss_before=Some(4719030272) rss_after=Some(4719034368); driver cache destroyed, executable lifetime independent
+game.err:20130: vk buffer pool: requests=139264 reused=135600 misses=3664 idle_bytes=526836224 idle_buffers=2275 budget_bytes=536870912
+game.err:20117: hud.live: unix_ms=1794746930449 Guest presents: 0.2 fps, age 0.3s | Movie delivery: Stalled, PTS age 41.5s
+game.err:20118: hud.live: unix_ms=1794746931544 Guest presents: 0.1 fps, age 1.4s | Movie delivery: Stalled, PTS age 42.6s
+game.err:20146: nvn: ordered native pointer source admitted command=(5324582944, 22539, 369) address=0x1af9b6548 bytes=8 backing=127 offset=0x548 version=61273 native_binding=(124041, 1352, 8) queued_cpu_retired_copy_gpu_hole_bytes=[0, 0, 8]; exact queued copy/producer coverage, immutable readback recorded before consumer
+game.err:20161: hud.live: unix_ms=1794746932552 Guest presents: 0.4 fps, age 0.2s | Movie delivery: Stalled, PTS age 43.6s
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load (report is selective, not a complete diagnosis)

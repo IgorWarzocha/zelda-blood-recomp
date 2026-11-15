@@ -1,0 +1,2 @@
+{"elapsed": 126.19546534999972, "previous_elapsed": 124.08392588400056, "resident_vram_kib": 2207408, "previous_vram_kib": 1307112, "delta_kib": 900296, "process": {"VmRSS": "9515948 kB", "VmHWM": "9515948 kB", "VmSwap": "0 kB", "Threads": "121"}}
+{"elapsed": 130.11187599799996, "previous_elapsed": 128.35640817100102, "resident_vram_kib": 682216, "previous_vram_kib": 2488056, "delta_kib": -1805840, "process": {"VmRSS": "9254912 kB", "VmHWM": "9879616 kB", "VmSwap": "0 kB", "Threads": "35"}}

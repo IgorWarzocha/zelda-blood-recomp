@@ -1,0 +1,29 @@
+frame_causal / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load
+Revision: 35932f2a02f51d618df59a70c587308fbe50b56d
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 79.31573703100003, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.31573703100003, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "frame-causal-triggered", "elapsed": 81.352043977, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load/frame-causal-now"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 86.12340873500034, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 86.12340873500034, "image": "window-86.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.17723258000115, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Latest capture: window-130.json, elapsed=130.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+Private frame-causal evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load/frame-causal.tsv
+GPU owner 1 calibration max deviation: 9.991 us
+Per guest-present completion (independent of WSI) interval; CPU/queue envelopes overlap and MUST NOT be added.
+WSI outcomes: {'Acquired': 8}
+frame interval_ms replay_ms packet_ms enqueue_ms video_ms wsi_ms gpu_envelope_ms
+1972 73.862 36.417 2.812 0.633 0.646 0.147 30.254
+1973 47.117 36.969 2.796 0.591 0.921 0.182 27.817
+1974 50.728 40.575 3.417 0.639 0.624 0.154 28.406
+1975 66.728 44.342 3.210 0.604 0.863 0.150 31.052
+1976 46.197 36.350 3.499 0.551 0.429 0.127 27.718
+1977 57.026 38.341 3.107 0.590 0.946 0.146 29.077
+1978 58.356 39.931 3.058 0.608 1.228 0.135 29.821
+1979 53.881 45.126 2.853 0.580 3.574 0.120 28.382
+Phase replay-job/resume-submission source=unknown observed_ms=266.481 samples=111
+Phase completion-prefix/hardware-proof source=unknown observed_ms=250.378 samples=104
+Phase draw/decode-draw source=unknown observed_ms=126.738 samples=540
+Diagnostic output truncated at 16 entries; inspect raw evidence.
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load (report is selective, not a complete diagnosis)

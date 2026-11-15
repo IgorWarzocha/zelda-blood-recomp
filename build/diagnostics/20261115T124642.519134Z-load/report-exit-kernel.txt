@@ -1,0 +1,16 @@
+kernel / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load
+Revision: 35932f2a02f51d618df59a70c587308fbe50b56d
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 79.31573703100003, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.31573703100003, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "frame-causal-triggered", "elapsed": 81.352043977, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load/frame-causal-now"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 86.12340873500034, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 86.12340873500034, "image": "window-86.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.17723258000115, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Latest capture: window-130.json, elapsed=130.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:13234: nvn: canonical publication groups=1024 destinations=1848 pages=3046 multi_groups=331 ordered_page_boundaries=986; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.err:13349: nvn: canonical publication groups=2048 destinations=3699 pages=6098 multi_groups=665 ordered_page_boundaries=1976; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.err:13525: nvn: canonical publication groups=4096 destinations=7409 pages=12201 multi_groups=1341 ordered_page_boundaries=3957; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.out:1: romfs 186808 files from /home/igorw/Documents/zelda_pc/build/oot-update/romfs
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T124642.519134Z-load (report is selective, not a complete diagnosis)
