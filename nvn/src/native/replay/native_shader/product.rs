@@ -77,7 +77,12 @@ impl Executor {
         let source_error = |error| {
             compiler_error(error).context(format!("original native source={identity:02x?}"))
         };
-        let analysis = source.analysis().map_err(source_error)?;
+        let analysis = if anticipated {
+            source.analysis()
+        } else {
+            source.prepared_analysis()
+        }
+        .map_err(source_error)?;
         if anticipated && !images::immutable_inputs(&analysis) {
             return Err(Error::Unsupported(
                 "native lookahead needs guest handle inputs".into(),
