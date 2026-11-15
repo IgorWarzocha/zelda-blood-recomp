@@ -49,13 +49,13 @@ impl Runtime {
             Some(&cache.join("vulkan-pipelines")),
         )
         .map_err(Error::Renderer)?;
-        self.renderer = Some(Executor::open(
+        self.renderer = Some(Box::new(Executor::open(
             gpu,
             cache,
             self.texture_owners.clone(),
             Box::new(window),
             native_startup,
-        )?);
+        )?));
         Ok(())
     }
 }

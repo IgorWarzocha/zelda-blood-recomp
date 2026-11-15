@@ -97,6 +97,14 @@ impl Pools {
     }
 
     pub(in crate::native) fn spans(&self, address: u64, size: u64) -> Result<Vec<Span>, Error> {
+        self.spans_with_pool(address, size).map(|(_, spans)| spans)
+    }
+
+    pub(in crate::native) fn spans_with_pool(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<(PoolInfo, Vec<Span>), Error> {
         let (object, info) = self.find(address)?;
         bounds(address - info.base, size, info.size)?;
         let mut offset = address - info.base;
@@ -144,6 +152,6 @@ impl Pools {
             offset += count;
             left -= count;
         }
-        Ok(spans)
+        Ok((info, spans))
     }
 }

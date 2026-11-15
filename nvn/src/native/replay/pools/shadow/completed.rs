@@ -25,6 +25,7 @@ impl Shadow {
         writer: u64,
         range: Range<usize>,
         bytes: &[u8],
+        payload: &mut Option<Arc<Vec<u8>>>,
     ) -> Result<(), Error> {
         let mut fragments = Vec::new();
         let output_versions = &state
@@ -120,7 +121,9 @@ impl Shadow {
         let evicted = state.completed.insert(
             Source {
                 range,
-                bytes: Arc::new(bytes.to_vec()),
+                bytes: payload
+                    .get_or_insert_with(|| Arc::new(bytes.to_vec()))
+                    .clone(),
                 fragments,
             },
             pages,

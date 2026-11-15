@@ -27,6 +27,8 @@ struct RootProof {
     program: u64,
     unresolved: u32,
     counts: [u64; 7],
+    narrowed: [u64; 3],
+    bindings: [u64; 2],
 }
 
 impl RootProof {
@@ -49,6 +51,8 @@ pub(in crate::native::replay::native_shader) fn record_root_proofs(
     pointer_changed: u64,
     unbounded_offset: u64,
     outside_allocation: u64,
+    narrowed: [u64; 3],
+    bindings: [u64; 2],
 ) {
     let mut stats = stats().lock().unwrap();
     if !stats.enabled() {
@@ -68,6 +72,8 @@ pub(in crate::native::replay::native_shader) fn record_root_proofs(
             unbounded_offset,
             outside_allocation,
         ],
+        narrowed,
+        bindings,
     };
     if let Some(entry) = stats.roots.iter_mut().find(|entry| {
         entry.source == source
@@ -100,7 +106,7 @@ pub(in crate::native::replay::native_shader) fn record_root_proofs(
             outside,
         ] = current.counts;
         eprintln!(
-            "nvn.root_proofs_current calls={} source={} program={:#x} compiler_unresolved={:#x} candidates={} checked={} covered={} missing_inputs={} pointer_changed={} unbounded_offset={} outside_allocation={}; current operation, not executed accesses",
+            "nvn.root_proofs_current calls={} source={} program={:#x} compiler_unresolved={:#x} candidates={} checked={} covered={} missing_inputs={} pointer_changed={} unbounded_offset={} outside_allocation={} narrowed_roots={} narrowed_from_bytes={} narrowed_to_bytes={} binding_parts={} binding_regions={}; current operation, overlapping candidate sums, not executed accesses",
             stats.root_calls,
             source_hex(&current.source),
             current.program,
@@ -111,7 +117,12 @@ pub(in crate::native::replay::native_shader) fn record_root_proofs(
             missing,
             changed,
             unbounded,
-            outside
+            outside,
+            current.narrowed[0],
+            current.narrowed[1],
+            current.narrowed[2],
+            current.bindings[0],
+            current.bindings[1]
         );
         for root in &stats.roots {
             let [
@@ -124,7 +135,7 @@ pub(in crate::native::replay::native_shader) fn record_root_proofs(
                 outside,
             ] = root.counts;
             eprintln!(
-                "nvn.root_proofs calls={} source={} program={:#x} compiler_unresolved={:#x} candidates={} checked={} covered={} missing_inputs={} pointer_changed={} unbounded_offset={} outside_allocation={}; worst retained operation, not executed accesses",
+                "nvn.root_proofs calls={} source={} program={:#x} compiler_unresolved={:#x} candidates={} checked={} covered={} missing_inputs={} pointer_changed={} unbounded_offset={} outside_allocation={} narrowed_roots={} narrowed_from_bytes={} narrowed_to_bytes={} binding_parts={} binding_regions={}; worst retained operation, overlapping candidate sums, not executed accesses",
                 stats.root_calls,
                 source_hex(&root.source),
                 root.program,
@@ -135,7 +146,12 @@ pub(in crate::native::replay::native_shader) fn record_root_proofs(
                 missing,
                 changed,
                 unbounded,
-                outside
+                outside,
+                root.narrowed[0],
+                root.narrowed[1],
+                root.narrowed[2],
+                root.bindings[0],
+                root.bindings[1]
             );
         }
     }
