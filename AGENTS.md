@@ -39,9 +39,9 @@ correctness and benchmark wins are not game acceptance.
   workers or tuning affinity. Preserve guest semantics, invalidation and visible
   failures. Never fake completion, discard guest operations or invent successful
   service replies or frames. Conservative fallbacks must be visible and bounded.
-- Before performance investigation, implementation, review or integration, read
-  all five repository skills, regardless of subsystem:
-  - `.pi/skills/hunt-runtime-waste/SKILL.md`
+- Use the repository performance skills as the default approach to performance
+  investigation, implementation, review and integration. Start with
+  `.pi/skills/hunt-runtime-waste/SKILL.md` and load the relevant specialists:
   - `.pi/skills/retain-runtime-proofs/SKILL.md`
   - `.pi/skills/optimise-gpu-dataflow/SKILL.md`
   - `.pi/skills/overlap-runtime-work/SKILL.md`
