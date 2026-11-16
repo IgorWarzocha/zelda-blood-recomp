@@ -203,6 +203,7 @@ impl Drop for Span {
             "native-draw"
                 | "draw"
                 | "native-stage"
+                | "native-image-resources"
                 | "native-global"
                 | "native-input-admission"
                 | "native-input-reuse"
