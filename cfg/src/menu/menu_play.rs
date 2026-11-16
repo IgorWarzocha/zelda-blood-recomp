@@ -54,6 +54,12 @@ pub(crate) const ROWS: &[SettingMeta] = &[
         apply: Apply::Live,
     },
     SettingMeta {
+        key: "RUMBLE_HD",
+        default_value: "auto",
+        values: Some("auto|off"),
+        apply: Apply::Live,
+    },
+    SettingMeta {
         key: "PAD_DEVICE",
         default_value: "auto",
         values: None,

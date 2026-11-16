@@ -38,6 +38,8 @@ pub struct Pad {
     pub(super) motion_note: bool,
     pub joy: usize,
     pub rumble: bool,
+    /// Pro Controller or Joy-Con. Its HD packet replaces the two-motor mapping.
+    pub switch_pad: bool,
     pub east_a: bool,
     pub labels: [PadFaceLabel; 4],
     pub mode: Mode,
@@ -66,6 +68,7 @@ impl Pad {
             motion_note: false,
             joy: 0,
             rumble: false,
+            switch_pad: false,
             east_a: false,
             labels: [PadFaceLabel::None; 4],
             mode: Mode::Unstarted,

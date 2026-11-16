@@ -21,6 +21,11 @@ pub fn play(low: u16, high: u16, duration_ms: u32) -> bool {
     pad_read::rumble(&pad, low, high, duration_ms)
 }
 
+pub fn play_hd(sides: [[f32; 4]; 2], duration_ms: u32) -> bool {
+    let pad = pad::lock();
+    pad_read::rumble_hd(&pad, sides, duration_ms)
+}
+
 pub fn triggers_enabled() -> bool {
     envset::boolean("RUMBLE_TRIGGERS")
 }

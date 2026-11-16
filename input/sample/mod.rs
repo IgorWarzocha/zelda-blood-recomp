@@ -94,6 +94,10 @@ impl Sampler {
         rumble::play(rumble.low, rumble.high, rumble.duration_ms)
     }
 
+    pub fn rumble_hd(&mut self, sides: [[f32; 4]; 2], duration_ms: u32) -> bool {
+        rumble::play_hd(sides, duration_ms)
+    }
+
     pub fn rumble_triggers_enabled(&self) -> bool {
         rumble::triggers_enabled()
     }

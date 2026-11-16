@@ -57,6 +57,7 @@ pub(crate) static KNOWN: &[&str] = &[
     "ROMFS",
     "RUMBLE",
     "RUMBLE_CURVE",
+    "RUMBLE_HD",
     "RUMBLE_STRENGTH",
     "RUMBLE_TRIGGERS",
     "SHARED_FONTS",

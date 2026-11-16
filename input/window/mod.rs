@@ -20,6 +20,7 @@ mod probe;
 mod slot;
 mod steam_pads;
 mod surface;
+mod switch_rumble;
 mod thread;
 mod types;
 mod virtual_pad;

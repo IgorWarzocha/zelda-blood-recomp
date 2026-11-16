@@ -9,9 +9,12 @@ use sdl3_sys::gamepad::{
     SDL_GAMEPAD_BUTTON_LABEL_B, SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, SDL_GAMEPAD_BUTTON_LABEL_CROSS,
     SDL_GAMEPAD_BUTTON_LABEL_SQUARE, SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE, SDL_GAMEPAD_BUTTON_LABEL_X,
     SDL_GAMEPAD_BUTTON_LABEL_Y, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_SOUTH,
-    SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadConnected, SDL_GamepadHasSensor,
+    SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, SDL_Gamepad, SDL_GamepadConnected, SDL_GamepadHasSensor,
     SDL_GetGamepadButtonLabel, SDL_GetGamepadID, SDL_GetGamepadName, SDL_GetGamepadProperties,
-    SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, SDL_RumbleGamepad, SDL_RumbleGamepadTriggers,
+    SDL_GetGamepadType, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, SDL_RumbleGamepad,
+    SDL_RumbleGamepadTriggers,
 };
 use sdl3_sys::init::{SDL_INIT_GAMEPAD, SDL_Init};
 use sdl3_sys::properties::SDL_GetBooleanProperty;
@@ -159,6 +162,7 @@ fn replace(pad: &mut Pad, next: usize, was_connected: bool) {
     pad.steam = 0;
     pad.raw_sensors = false;
     pad.rumble = false;
+    pad.switch_pad = false;
     pad.east_a = false;
     pad.labels = [PadFaceLabel::None; 4];
     pad.motion_note = false;
@@ -230,6 +234,11 @@ fn describe(pad: &mut Pad) {
             false,
         )
     };
+    let kind = unsafe { SDL_GetGamepadType(raw) };
+    pad.switch_pad = kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+        || kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+        || kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+        || kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
     pad.east_a = unsafe {
         SDL_GetGamepadButtonLabel(raw, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A
     };
@@ -268,7 +277,13 @@ fn describe(pad: &mut Pad) {
     eprintln!(
         "input: gamepad \"{}\" ({}, {}{}, east button {})",
         c_string(unsafe { SDL_GetGamepadName(raw) }),
-        if pad.rumble { "rumble" } else { "no rumble" },
+        if pad.switch_pad && envset::value("RUMBLE_HD") != "off" {
+            "HD rumble"
+        } else if pad.rumble {
+            "rumble"
+        } else {
+            "no rumble"
+        },
         if motion {
             "gyro and accelerometer"
         } else if pad.motion != 0 {

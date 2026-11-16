@@ -229,6 +229,7 @@ impl Session {
             "MOUSE_SENS",
             "MOTION",
             "RUMBLE_TRIGGERS",
+            "RUMBLE_HD",
             "RUMBLE_CURVE",
             "RUMBLE_STRENGTH",
             "ASSUME_FOCUS",

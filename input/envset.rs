@@ -78,6 +78,7 @@ pub fn value(name: &str) -> String {
         "ASSUME_FOCUS" => "1",
         "WINDOW_SIZE" => "1920x1080",
         "MOTION" => "1",
+        "RUMBLE_HD" => "auto",
         "RUMBLE_TRIGGERS" => "0",
         "PAD_DEVICE" => "auto",
         "PAD_LAYOUT" => "auto",

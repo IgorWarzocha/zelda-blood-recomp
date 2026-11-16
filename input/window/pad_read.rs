@@ -14,7 +14,8 @@ use sdl3_sys::gamepad::{
     SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadConnected,
     SDL_GamepadHasSensor, SDL_GetGamepadAxis, SDL_GetGamepadButton, SDL_GetGamepadID,
     SDL_GetGamepadName, SDL_GetGamepadSensorData, SDL_GetGamepadSensorDataRate, SDL_RumbleGamepad,
-    SDL_RumbleGamepadTriggers, SDL_SetGamepadSensorEnabled, SDL_UpdateGamepads,
+    SDL_RumbleGamepadTriggers, SDL_SendGamepadEffect, SDL_SetGamepadSensorEnabled,
+    SDL_UpdateGamepads,
 };
 use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
 
@@ -65,7 +66,8 @@ pub fn read(pad: &mut Pad) -> Option<Physical> {
 }
 
 pub fn rumble(pad: &Pad, low: u16, high: u16, ms: u32) -> bool {
-    if pad.mode != Mode::Gamepad || pad.raw == 0 || !pad.rumble {
+    // SDL_RumbleGamepad replaces an HD packet already sent to this pad.
+    if pad.mode != Mode::Gamepad || pad.raw == 0 || !pad.rumble || switch_hd(pad) {
         return false;
     }
     let raw = pad.raw as *mut SDL_Gamepad;
@@ -74,6 +76,21 @@ pub fn rumble(pad: &Pad, low: u16, high: u16, ms: u32) -> bool {
         unsafe { SDL_RumbleGamepadTriggers(raw, high, high, ms) };
     }
     ok
+}
+
+/// Both sides' bands, or a neutral packet when `ms` is 0. Other pads return false.
+pub fn rumble_hd(pad: &Pad, sides: [[f32; 4]; 2], ms: u32) -> bool {
+    if pad.mode != Mode::Gamepad || pad.raw == 0 || !switch_hd(pad) {
+        return false;
+    }
+    let neutral = [[0.0, 160.0, 0.0, 320.0]; 2];
+    let packet = super::switch_rumble::packet(if ms == 0 { neutral } else { sides });
+    let raw = pad.raw as *mut SDL_Gamepad;
+    unsafe { SDL_SendGamepadEffect(raw, packet.as_ptr().cast(), packet.len() as std::ffi::c_int) }
+}
+
+fn switch_hd(pad: &Pad) -> bool {
+    pad.switch_pad && envset::value("RUMBLE_HD") != "off"
 }
 
 pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {

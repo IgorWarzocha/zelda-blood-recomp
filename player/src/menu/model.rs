@@ -145,6 +145,10 @@ impl Menu {
                 key: "RUMBLE_TRIGGERS",
                 label: "Trigger rumble",
             },
+            Row::Setting {
+                key: "RUMBLE_HD",
+                label: "HD rumble",
+            },
             Row::Action {
                 action: Action::Continue,
                 label: "Continue",
