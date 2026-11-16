@@ -7,6 +7,7 @@ impl Screen {
         gpu: &mut vk::GameRenderer,
         progress: RemoteProgress,
     ) -> Result<(), Error> {
+        self.model.startup_active = false;
         self.model.remote_requested = true;
         self.model.cpu_limit = Some(progress.cpu_limit);
         self.model.remote = Some(progress);
@@ -17,6 +18,7 @@ impl Screen {
         &mut self,
         gpu: &mut vk::GameRenderer,
     ) -> Result<(), Error> {
+        self.model.startup_active = false;
         self.model.remote_requested = true;
         let directory = std::env::var_os("ZELDA_NATIVE_PREP_STREAM")
             .ok_or_else(|| failure("remote UI has no session directory"))?;
