@@ -51,9 +51,11 @@ pub fn pace(
         }
         return Pace::WaitNs(wait);
     }
-    // Start and underrun: refill now. A queue merely under the target waits
-    // for the next frame instead of rendering the whole gap at once.
-    if have < target - 2 * period || have < 2 * block {
+    // A steady queue sits between target - period/2 and target + period/2.
+    // Refill immediately more than half a period and two blocks under that
+    // low point (start or underrun). The default target is two periods, so
+    // that line is target - period - 2 * block. Above it, only the 5% nudge.
+    if have < target - period - 2 * block || have < 2 * block {
         return Pace::Now;
     }
     let denom = if target > 0 { target } else { 1 };
