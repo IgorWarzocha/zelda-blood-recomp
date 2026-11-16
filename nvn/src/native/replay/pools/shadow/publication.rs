@@ -89,7 +89,7 @@ impl Shadow {
                     state.pages.insert(
                         range.start,
                         Baseline {
-                            canonical: current.to_vec(),
+                            canonical: current.to_vec().into(),
                             gpu: current.to_vec().into(),
                             proof: next_proof,
                             ownership_proof: None,
@@ -115,9 +115,9 @@ impl Shadow {
                     // older canonical bytes hidden by a queued/private input.
                     // Preserve its GPU comparison and actual protected copy.
                     // Existing writers keep their original canonical witness.
-                    if baseline.canonical != current {
+                    if &baseline.canonical[..] != current {
                         report_new_witness(self.span.serial, range.start);
-                        baseline.canonical.copy_from_slice(current);
+                        baseline.canonical.write(0..current.len(), current)?;
                     }
                 }
             }
@@ -283,7 +283,9 @@ fn copy_changed(
         source.start + first..source.start + end,
     )?;
     let destination = part.start + first..part.start + end;
-    baseline.canonical[destination.clone()].copy_from_slice(&bytes[first..end]);
+    baseline
+        .canonical
+        .write(destination.clone(), &bytes[first..end])?;
     baseline.gpu.write(destination, &bytes[first..end])?;
     Ok(())
 }

@@ -73,8 +73,9 @@ impl Shadow {
                     })?;
                 let size = remaining.min(bytes.len() - copied);
                 if matches!(seed.authority, SeedAuthority::ImageProducer(_)) {
-                    baseline.canonical[lo..lo + size]
-                        .copy_from_slice(&bytes[copied..copied + size]);
+                    baseline
+                        .canonical
+                        .copy_seed(lo, &seed.bytes, seed.offset + copied, size)?;
                 }
                 if baseline
                     .gpu

@@ -1,23 +1,35 @@
 //! Resolve chronological comparison witnesses before touching image-sized bytes.
+use super::super::baseline::Bytes;
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Range,
     sync::Arc,
 };
 
-#[derive(Clone, Copy)]
 struct Part<'a> {
     bytes: &'a [u8],
-    shared: Option<(&'a Arc<Vec<u8>>, usize)>,
+    shared: Option<(Arc<Vec<u8>>, usize)>,
+    baseline: Option<(&'a Bytes, Range<usize>)>,
 }
 
 impl<'a> Part<'a> {
-    fn slice(self, range: Range<usize>) -> Self {
+    fn value(&self) -> &[u8] {
+        match &self.shared {
+            Some((source, offset)) => &source[*offset..*offset + self.bytes.len()],
+            None => self.bytes,
+        }
+    }
+
+    fn slice(&self, range: Range<usize>) -> Self {
         Self {
             bytes: &self.bytes[range.clone()],
             shared: self
                 .shared
-                .map(|(owner, offset)| (owner, offset + range.start)),
+                .as_ref()
+                .map(|(owner, offset)| (owner.clone(), offset + range.start)),
+            baseline: self.baseline.as_ref().map(|(owner, source)| {
+                (*owner, source.start + range.start..source.start + range.end)
+            }),
         }
     }
 }
@@ -28,16 +40,6 @@ pub(super) struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
-    pub(super) fn insert(&mut self, range: Range<usize>, bytes: &'a [u8]) {
-        self.insert_part(
-            range,
-            Part {
-                bytes,
-                shared: None,
-            },
-        );
-    }
-
     pub(super) fn insert_shared(
         &mut self,
         range: Range<usize>,
@@ -49,7 +51,25 @@ impl<'a> Projection<'a> {
             range,
             Part {
                 bytes,
-                shared: Some((owner, offset)),
+                shared: Some((owner.clone(), offset)),
+                baseline: None,
+            },
+        );
+    }
+
+    pub(super) fn insert_baseline(
+        &mut self,
+        range: Range<usize>,
+        owner: &'a Bytes,
+        source: Range<usize>,
+    ) {
+        let bytes = &owner[source.clone()];
+        self.insert_part(
+            range,
+            Part {
+                bytes,
+                shared: owner.shared(&source),
+                baseline: Some((owner, source)),
             },
         );
     }
@@ -91,11 +111,11 @@ impl<'a> Projection<'a> {
         let mut candidates: HashMap<*const Vec<u8>, (&Arc<Vec<u8>>, usize)> = HashMap::new();
         let mut base_cost = 0;
         for (&start, part) in &self.parts {
-            if !std::ptr::eq(&base[start..start + part.bytes.len()], part.bytes) {
+            if !std::ptr::eq(&base[start..start + part.bytes.len()], part.value()) {
                 base_cost += part.bytes.len();
             }
-            if let Some((owner, offset)) = part.shared
-                && offset == start
+            if let Some((owner, offset)) = &part.shared
+                && *offset == start
                 && owner.len() == base.len()
             {
                 candidates.entry(Arc::as_ptr(owner)).or_insert((owner, 0)).1 += part.bytes.len();
@@ -114,7 +134,7 @@ impl<'a> Projection<'a> {
         let origin = candidate.map(|owner| owner.as_slice());
         let mut traffic = Traffic::default();
         let mut at = 0;
-        for (start, part) in self.parts {
+        for (&start, part) in &self.parts {
             if selected && at < start {
                 overlay(
                     &mut result,
@@ -124,13 +144,21 @@ impl<'a> Projection<'a> {
                     &mut traffic,
                 );
             }
-            overlay(&mut result, origin, start, part.bytes, &mut traffic);
+            overlay(&mut result, origin, start, part.value(), &mut traffic);
             at = start + part.bytes.len();
         }
         if let Some(base) = holes
             && at < base.len()
         {
             overlay(&mut result, origin, at, &base[at..], &mut traffic);
+        }
+        // All final selected intervals now literally equal these page bytes.
+        // Record only value identity, under the Shadow lock, after all COW
+        // changes have finished. Every page mutation invalidates it first.
+        for (&start, part) in &self.parts {
+            if let Some((owner, source)) = &part.baseline {
+                owner.remember(source.clone(), &result, start);
+            }
         }
         traffic.report(selected);
         result

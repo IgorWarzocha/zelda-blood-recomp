@@ -1,35 +1,41 @@
-//! Exact immutable input identity proves a redundant CPU copy, never ownership.
+//! Mutable comparison bytes retain weak immutable value identity, never authority.
 use super::Error;
+use std::cell::RefCell;
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Weak};
 
-struct AppliedSeed {
+struct Identity {
     source: Weak<Vec<u8>>,
     source_offset: usize,
     destination: Range<usize>,
 }
 
-pub(super) struct GpuBaseline {
+pub(super) struct Bytes {
     bytes: Vec<u8>,
-    seed: Option<AppliedSeed>,
+    // Access is serialized by the owning Shadow state lock. Interior mutation
+    // lets final read-only projections memoize value equality, not page proofs.
+    identity: RefCell<Option<Identity>>,
 }
 
-impl From<Vec<u8>> for GpuBaseline {
+impl From<Vec<u8>> for Bytes {
     fn from(bytes: Vec<u8>) -> Self {
-        Self { bytes, seed: None }
+        Self {
+            bytes,
+            identity: RefCell::new(None),
+        }
     }
 }
 
 // Reads remain ordinary slices. There is deliberately no DerefMut: every
-// baseline mutation must invalidate the literal-copy witness through write().
-impl Deref for GpuBaseline {
+// baseline mutation must invalidate value identity through write()/merge_gpu().
+impl Deref for Bytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         &self.bytes
     }
 }
 
-impl GpuBaseline {
+impl Bytes {
     pub(super) fn capacity(&self) -> usize {
         self.bytes.capacity()
     }
@@ -39,9 +45,55 @@ impl GpuBaseline {
         if destination.len() != bytes.len() {
             return Err(Error::Argument);
         }
-        self.seed = None;
+        *self.identity.get_mut() = None;
         destination.copy_from_slice(bytes);
         Ok(())
+    }
+
+    pub(super) fn merge_gpu(
+        &mut self,
+        range: Range<usize>,
+        previous: &[u8],
+        next: &[u8],
+    ) -> Result<(), Error> {
+        let destination = self.bytes.get_mut(range).ok_or(Error::Argument)?;
+        *self.identity.get_mut() = None;
+        crate::native::virtual_pool::merge_gpu_bytes(destination, previous, next)
+    }
+
+    // This is literal value identity, not a current-source or ownership proof.
+    // Weak references retain no historical image for a small page fragment.
+    pub(super) fn shared(&self, range: &Range<usize>) -> Option<(Arc<Vec<u8>>, usize)> {
+        let identity = self.identity.borrow();
+        let seed = identity.as_ref()?;
+        if range.start < seed.destination.start || range.end > seed.destination.end {
+            return None;
+        }
+        Some((
+            seed.source.upgrade()?,
+            seed.source_offset + range.start - seed.destination.start,
+        ))
+    }
+
+    pub(super) fn remember(
+        &self,
+        range: Range<usize>,
+        source: &Arc<Vec<u8>>,
+        source_offset: usize,
+    ) {
+        debug_assert!(range.end <= self.bytes.len());
+        debug_assert!(source_offset + range.len() <= source.len());
+        if self
+            .shared(&range)
+            .is_some_and(|(old, offset)| Arc::ptr_eq(&old, source) && offset == source_offset)
+        {
+            return;
+        }
+        *self.identity.borrow_mut() = Some(Identity {
+            source: Arc::downgrade(source),
+            source_offset,
+            destination: range,
+        });
     }
 
     pub(super) fn copy_seed(
@@ -57,22 +109,14 @@ impl GpuBaseline {
             .get(source_offset..source_end)
             .ok_or(Error::Argument)?;
         let range = at..end;
-        if self.seed.as_ref().is_some_and(|seed| {
-            seed.destination == range
-                && seed.source_offset == source_offset
-                && seed
-                    .source
-                    .upgrade()
-                    .is_some_and(|old| Arc::ptr_eq(&old, source))
-        }) {
+        if self
+            .shared(&range)
+            .is_some_and(|(old, offset)| Arc::ptr_eq(&old, source) && offset == source_offset)
+        {
             return Ok(true);
         }
         self.write(range.clone(), bytes)?;
-        self.seed = Some(AppliedSeed {
-            source: Arc::downgrade(source),
-            source_offset,
-            destination: range,
-        });
+        self.remember(range, source, source_offset);
         Ok(false)
     }
 }

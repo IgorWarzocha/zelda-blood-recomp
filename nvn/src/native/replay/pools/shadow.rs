@@ -24,7 +24,7 @@ use crate::native::{
     ReplayEpoch,
     virtual_pool::{BackingLease, Span},
 };
-use baseline::GpuBaseline;
+use baseline::Bytes;
 pub(in crate::native::replay) use queued::InputScope;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -99,8 +99,8 @@ struct State {
 }
 
 struct Baseline {
-    canonical: Vec<u8>,
-    gpu: GpuBaseline,
+    canonical: Bytes,
+    gpu: Bytes,
     proof: Option<::memory::CpuWriteStamp>,
     // Frozen across queued writers. A later input scan must not acknowledge
     // CPU same-value/ABA stores made while this page is GPU-owned.

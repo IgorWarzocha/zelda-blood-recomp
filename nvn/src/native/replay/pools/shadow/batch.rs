@@ -172,8 +172,8 @@ impl Shadow {
             let item = &group[owner];
             let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
             let gpu = &item.bytes[lo - item.range.start..hi - item.range.start];
-            crate::native::virtual_pool::merge_gpu_bytes(
-                &mut baseline.canonical[lo - page..hi - page],
+            baseline.canonical.merge_gpu(
+                lo - page..hi - page,
                 &baseline.gpu[lo - page..hi - page],
                 gpu,
             )?;

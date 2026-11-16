@@ -149,9 +149,12 @@ impl Shadow {
                     return Err(Error::Argument);
                 }
                 let destination = lo - range.start..hi - range.start;
-                let witness = &baseline.canonical[lo - page..hi - page];
-                expected.insert(destination.clone(), witness);
-                gpu.insert(destination, &baseline.gpu[lo - page..hi - page]);
+                expected.insert_baseline(
+                    destination.clone(),
+                    &baseline.canonical,
+                    lo - page..hi - page,
+                );
+                gpu.insert_baseline(destination, &baseline.gpu, lo - page..hi - page);
                 lo = hi;
             }
         }
