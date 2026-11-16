@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::{ReplayEpoch, virtual_pool::Span};
 use std::collections::HashMap;
+mod diagnostics;
 
 type Command = (u64, u64, usize);
 type Cut = (u64, u64);
@@ -322,7 +323,7 @@ impl Executor {
             if !available {
                 self.native_pointer_reads.unavailable += 1;
                 let count = self.native_pointer_reads.unavailable;
-                if selected || count.is_power_of_two() {
+                if selected || count <= 8 || count.is_power_of_two() {
                     let native_sources = self
                         .pools
                         .by_id(binding.0)
@@ -336,6 +337,7 @@ impl Executor {
                         "nvn: ordered native pointer source unavailable count={count} command={command:?} address={:#x} bytes={} backing={} offset={:#x} native_binding={binding:?} queued_cpu_retired_copy_gpu_hole_bytes={coverage:?} cut={cut:?} packet_native_sources={native_sources:?}; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued",
                         range.address, range.size, span.serial, span.offset,
                     );
+                    diagnostics::unavailable(self, runtime, command, range, *span, binding);
                 }
                 continue;
             }
