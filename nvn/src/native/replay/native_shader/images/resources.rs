@@ -5,6 +5,7 @@ pub(in crate::native::replay) fn declarations(
     stage: n::Stage,
     images: &[n::ImageBinding],
     samplers: &[n::SamplerBinding],
+    runtime_sampled_images: bool,
 ) -> Vec<g::DescriptorBinding> {
     images
         .iter()
@@ -19,7 +20,11 @@ pub(in crate::native::replay) fn declarations(
                 (false, true) => v::DescriptorType::STORAGE_IMAGE,
                 (false, false) => v::DescriptorType::SAMPLED_IMAGE,
             },
-            count: spec.count,
+            count: if spec.runtime_array(runtime_sampled_images) {
+                0
+            } else {
+                spec.count
+            },
             stages: flags(stage),
         })
         .chain(samplers.iter().take(1).map(|spec| g::DescriptorBinding {

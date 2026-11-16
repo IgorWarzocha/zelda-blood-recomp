@@ -4,8 +4,9 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
+        Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Mutex,
+        mpsc,
     },
 };
 
@@ -72,7 +73,7 @@ pub(super) fn inputs(
         target.preserved_float16,
         target.denorm_flush_32,
     );
-    native_shader::images::sampled_capacities(&mut spec.images, device.1);
+    native_shader::images::graphics_image_counts(stage, &mut spec, device.1);
     spec.fault_capture = fault == Some(source.identity());
     Ok((request, source, spec))
 }

@@ -84,7 +84,8 @@ impl Products {
         declarations: &Arc<[g::DescriptorBinding]>,
     ) -> Option<&Arc<Product>> {
         self.entries.get(&identity)?.iter().find(|product| {
-            &product.specialization == specialization && &product.declarations == declarations
+            product.specialization.same_executable(specialization)
+                && &product.declarations == declarations
         })
     }
 
@@ -172,6 +173,8 @@ fn validate(artifact: &n::Artifact, caps: vk::NativeCapabilities) -> Result<(), 
         || (required.cooperative_matrix && !caps.cooperative_matrix)
         || (required.preserved_float16 && !caps.preserved_float16)
         || (required.denorm_flush_32 && !caps.denorm_flush_32)
+        || (required.runtime_descriptor_array
+            && !(caps.runtime_descriptor_array && caps.descriptor_heap))
         || (required.storage_image_read_without_format && !caps.storage_image_read_without_format)
         || (required.storage_image_write_without_format && !caps.storage_image_write_without_format)
     {

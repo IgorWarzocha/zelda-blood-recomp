@@ -50,7 +50,7 @@ pub(super) fn product(
     artifact: std::sync::Arc<n::Artifact>,
 ) -> ComputeVariant {
     let declarations =
-        native_shader::images::declarations(n::Stage::Compute, &spec.images, &spec.samplers);
+        native_shader::images::declarations(n::Stage::Compute, &spec.images, &spec.samplers, false);
     ComputeVariant {
         source: source.identity(),
         artifact,

@@ -93,6 +93,8 @@ impl Executor {
         if !Arc::ptr_eq(&plan, &prepared.image_plan)
             && (plan.specializations != prepared.product.specialization.images
                 || plan.samplers != prepared.product.specialization.samplers
+                || plan.runtime_sampled_images
+                    != prepared.product.specialization.runtime_sampled_images
                 || plan.declarations != prepared.product.declarations)
         {
             return self.native_shader_product_with_plan(
@@ -206,6 +208,7 @@ impl Executor {
         };
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
+        specialization.runtime_sampled_images = image_plan.runtime_sampled_images;
         if !anticipated
             && !self.native_products.contains_live_request(
                 identity,
@@ -284,6 +287,21 @@ impl Executor {
             },
         )?;
         if !anticipated {
+            if !product
+                .request_recorded
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                // Startup or lookahead may have created this same executable
+                // with an earlier live occupancy. Its representative key must
+                // exist before a whole-draw recipe references the product.
+                compiler
+                    .remember_live_request(source, &product.specialization)
+                    .map_err(|error| {
+                        Error::Unsupported(format!(
+                            "native representative request persistence: {error}"
+                        ))
+                    })?;
+            }
             product
                 .request_recorded
                 .store(true, std::sync::atomic::Ordering::Relaxed);
