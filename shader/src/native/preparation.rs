@@ -5,11 +5,9 @@ mod cold;
 mod graphics_requests;
 mod source_analysis;
 mod source_owners;
-mod templates;
 mod vertex;
 pub use cold::ColdRequest;
 pub use graphics_requests::GraphicsRequest;
-pub use templates::ObservedTemplates;
 pub use vertex::{
     AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
     asset_vertex_candidate,
