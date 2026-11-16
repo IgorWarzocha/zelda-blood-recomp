@@ -1,31 +1,48 @@
 #!/usr/bin/env python3
 """Drive the observed title-to-Options route during one real-game profile."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
+import uuid
 
 from profile_causal import launch
+
+
+@contextmanager
+def live_input():
+    directory = Path(__file__).resolve().parents[1] / "build/input-routes" / uuid.uuid4().hex
+    directory.mkdir(parents=True)
+    path = directory / "input"
+    path.write_text("\n")
+    try:
+        yield path
+    finally:
+        path.write_text("\n")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title-after-present", type=float, default=30,
                         help="observed title readiness offset, not a readiness assertion")
+    parser.add_argument("--continue-after-return", action="store_true",
+                        help="after Options, select Continue and leave save selection to live input")
     parser.add_argument("command", nargs=argparse.REMAINDER,
                         help="profile_causal.py command including its --launch runner")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or args.title_after_present < 0:
         parser.error("provide a profiler command and nonnegative title offset")
-    with tempfile.TemporaryDirectory(prefix="zelda-options-") as directory:
-        live = Path(directory) / "input"
-        live.write_text("\n")
+    with live_input() as live:
         os.environ["DKB_LIVE_INPUT"] = str(live)
-        run, _, controller = launch(command)
+        run, pid, controller = launch(command)
         events = run / "menu-input-events.jsonl"
+        (run / "menu-route.json").write_text(json.dumps(dict(
+            live_input=str(live), host_pid=pid, controller_pid=controller.pid,
+            continue_after_return=args.continue_after_return,
+            boundary="Input delivery only; inspect actual scene before further input."), indent=2))
 
         def held(button):
             pending = live.with_suffix(".pending")
@@ -85,7 +102,10 @@ def main():
                                 # Live-file input is refreshed every sixth HID
                                 # poll. A title-rate pulse can vanish entirely
                                 # between those reads in the slow Options scene.
-                                press("B", hold=.75)
+                                if press("B", hold=.75) and args.continue_after_return and wait(4):
+                                    for button in ("Up", "Up", "A"):
+                                        if not press(button, hold=.4):
+                                            break
             held("")
             return controller.wait()
         finally:
