@@ -293,6 +293,7 @@ impl Executor {
                     info.stage
                 ))
             })?;
+        timing.advance("image-map");
         (root.image_address, root.image_count) =
             self.native_image_map(&image_plan, info.stage, &mut uses, transients)?;
         timing.advance("span-map-normalization");
