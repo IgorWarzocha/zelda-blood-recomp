@@ -1,6 +1,8 @@
 //! Compiler products, not execution roots, descriptor resources or fault tickets.
 use super::*;
 use std::collections::{HashMap, VecDeque};
+mod graphics;
+pub(in crate::native::replay) use graphics::{Construction, GraphicsInputs};
 
 const LIMIT: usize = 4096;
 
@@ -20,6 +22,7 @@ pub(in crate::native::replay) struct Product {
     pub declarations: Arc<[g::DescriptorBinding]>,
     pub compute_key: Option<pipeline::Key>,
     pub(super) request_recorded: std::sync::atomic::AtomicBool,
+    graphics_inputs: std::sync::OnceLock<graphics::Inputs>,
 }
 
 pub(super) struct SourcePlan {
@@ -53,6 +56,7 @@ pub(in crate::native::replay) struct Products {
     requests: u64,
     hits: u64,
     evicted: u64,
+    constructions_reused: u64,
 }
 
 impl Products {
@@ -132,6 +136,7 @@ impl Products {
                 declarations,
                 compute_key,
                 request_recorded: std::sync::atomic::AtomicBool::new(false),
+                graphics_inputs: std::sync::OnceLock::new(),
             });
             if self.order.len() >= LIMIT {
                 if let Some(old) = self.order.pop_front() {
@@ -150,17 +155,22 @@ impl Products {
                 .push(product.clone());
             product
         };
+        self.report();
+        Ok(product)
+    }
+
+    fn report(&self) {
         if self.requests.is_power_of_two() {
             eprintln!(
-                "nvn: immutable native stage products requests={} reused={} built={} retained={} evicted={}; execution resources and fault tickets remain live",
+                "nvn: immutable native stage products requests={} reused={} built={} retained={} evicted={} constructions_reused={}; execution resources and fault tickets remain live",
                 self.requests,
                 self.hits,
                 self.requests - self.hits,
                 self.order.len(),
-                self.evicted
+                self.evicted,
+                self.constructions_reused,
             );
         }
-        Ok(product)
     }
 }
 
