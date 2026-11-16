@@ -1,0 +1,89 @@
+{
+  "captured_at": "2026-11-16T22:01:21.778987+00:00",
+  "pid": 1880242,
+  "executable": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/target/release/host",
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T220034.193457Z-performance",
+  "evidence_selection": "Aggregated live smaps metadata only. No virtual addresses, full mappings, environment, or memory bytes retained.",
+  "shared_guest_objects": 2,
+  "shared_guest_aliases": 4,
+  "shared_guest_segments": 3505,
+  "all_guest_segments_dontdump": true,
+  "two_aliases_per_shared_object": true,
+  "objects": [
+    {
+      "object_index": 1,
+      "aliases": [
+        {
+          "alias_index": 1,
+          "segments": 2141,
+          "bytes": 17179869184,
+          "contiguous_file_coverage_from_zero": true,
+          "all_segments_dontdump": true,
+          "permission_kinds": [
+            "---s",
+            "rw-s"
+          ]
+        },
+        {
+          "alias_index": 2,
+          "segments": 1,
+          "bytes": 17179869184,
+          "contiguous_file_coverage_from_zero": true,
+          "all_segments_dontdump": true,
+          "permission_kinds": [
+            "rw-s"
+          ]
+        }
+      ]
+    },
+    {
+      "object_index": 2,
+      "aliases": [
+        {
+          "alias_index": 1,
+          "segments": 1362,
+          "bytes": 68719476736,
+          "contiguous_file_coverage_from_zero": true,
+          "all_segments_dontdump": true,
+          "permission_kinds": [
+            "---s",
+            "rw-s"
+          ]
+        },
+        {
+          "alias_index": 2,
+          "segments": 1,
+          "bytes": 68719476736,
+          "contiguous_file_coverage_from_zero": true,
+          "all_segments_dontdump": true,
+          "permission_kinds": [
+            "rw-s"
+          ]
+        }
+      ]
+    }
+  ],
+  "ordinary_host_views": [
+    {
+      "name": "[heap]",
+      "segments": 1,
+      "dontdump_segments": 0
+    },
+    {
+      "name": "[stack]",
+      "segments": 1,
+      "dontdump_segments": 0
+    }
+  ],
+  "process_status": {
+    "Name": "host",
+    "State": "S (sleeping)",
+    "VmRSS": "2362960 kB",
+    "RssAnon": "983648 kB",
+    "RssFile": "194708 kB",
+    "RssShmem": "1184604 kB",
+    "CoreDumping": "0",
+    "Threads": "120"
+  },
+  "limits": "Normal process observation, no induced fault. Confirms mapping exclusion flags, not a crash outcome or repair of the separate GPU resource fault."
+}
