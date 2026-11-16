@@ -47,7 +47,7 @@ use std::collections::HashMap;
 pub struct Graphics {
     heap_cache: std::sync::Mutex<heap::cache::Cache>,
     texture_generation: u64,
-    texture_allocated: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    texture_memory: std::sync::Arc<texture::AllocationTotals>,
     shading_rate: shading_rate::Converter,
     multisample: multisample::Pipelines,
     pub(super) astc: astc::Decoder,

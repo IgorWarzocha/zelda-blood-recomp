@@ -14,11 +14,18 @@ use crate::Error;
 use ash::vk;
 pub(super) use view::View;
 
+/// These counters follow allocations through handoff, retirement and pool reuse.
+#[derive(Default)]
+pub(super) struct AllocationTotals {
+    allocated: std::sync::atomic::AtomicU64,
+    retiring: std::sync::atomic::AtomicU64,
+}
+
 pub(in super::super) struct Texture {
     pub handle: vk::Image,
     pub memory: vk::DeviceMemory,
     pub allocation_bytes: u64,
-    allocation_total: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    allocation_total: std::sync::Arc<AllocationTotals>,
     pub format: vk::Format,
     pub extent: vk::Extent3D,
     pub levels: u32,
@@ -55,6 +62,7 @@ impl Texture {
             device.free_memory(self.memory, None);
         }
         self.allocation_total
+            .allocated
             .fetch_sub(self.allocation_bytes, std::sync::atomic::Ordering::AcqRel);
     }
     pub(super) fn initialized(&self, view: &View) -> bool {
@@ -133,7 +141,17 @@ impl GameRenderer {
     /// Includes physically retained images already removed from the ID map.
     pub fn allocated_texture_bytes(&self) -> u64 {
         self.graphics
-            .texture_allocated
+            .texture_memory
+            .allocated
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Removed images awaiting their actual last physical use. Live handed-off
+    /// images and completed idle pool allocations are not retirement debt.
+    pub fn retiring_texture_bytes(&self) -> u64 {
+        self.graphics
+            .texture_memory
+            .retiring
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
