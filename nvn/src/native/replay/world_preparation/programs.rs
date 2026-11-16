@@ -76,27 +76,17 @@ impl ProgramPreparation {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::native::replay) struct PredictionHandle {
     input: SyncSender<Input>,
     shared: Arc<Shared>,
-    observed: HashSet<[u8; 32]>,
 }
 
 impl PredictionHandle {
-    pub(in crate::native::replay) fn observe(
-        &mut self,
-        identity: [u8; 32],
-        source: &n::Source,
-        spec: &n::Specialization,
-    ) {
-        if !self.observed.contains(&identity)
-            && self
-                .input
-                .try_send(Input::Observed(Arc::new(source.clone()), spec.clone()))
-                .is_ok()
-        {
-            self.observed.insert(identity);
-        }
+    pub(in crate::native::replay) fn observe(&self, source: &n::Source, spec: &n::Specialization) {
+        let _ = self
+            .input
+            .try_send(Input::Observed(Arc::new(source.clone()), spec.clone()));
     }
 
     /// Same-key consumers wait for the real checked product and child exit.
@@ -171,11 +161,7 @@ impl ProgramPreparationService {
                 shared: shared.clone(),
                 seen: HashSet::new(),
             },
-            PredictionHandle {
-                input,
-                shared,
-                observed: HashSet::new(),
-            },
+            PredictionHandle { input, shared },
         ))
     }
 }
