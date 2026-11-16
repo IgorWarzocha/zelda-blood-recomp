@@ -98,8 +98,9 @@ impl Session {
                                     target.preserved_float16,
                                     target.denorm_flush_32,
                                 );
-                                native_shader::images::sampled_capacities(
-                                    &mut spec.images,
+                                native_shader::images::graphics_image_counts(
+                                    stage,
+                                    &mut spec,
                                     sampled_capacity,
                                 );
                                 let generic = if sampled_capacity >= 4 {

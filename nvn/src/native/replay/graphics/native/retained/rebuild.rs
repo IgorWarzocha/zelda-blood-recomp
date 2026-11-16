@@ -38,8 +38,9 @@ impl Executor {
                 caps.preserved_float16,
                 caps.denorm_flush_32,
             );
-            native_shader::images::sampled_capacities(
-                &mut spec.images,
+            native_shader::images::graphics_image_counts(
+                stage,
+                &mut spec,
                 self.gpu.native_sampled_capacity_limit(true),
             );
             let artifact = self
@@ -52,8 +53,19 @@ impl Executor {
                 );
                 return Ok(None);
             };
-            let declarations =
-                native_shader::images::declarations(stage, &spec.images, &spec.samplers).into();
+            // A count-independent product can later serve different live
+            // occupancies. Its representative request must already exist for
+            // retained whole-draw keys, even before that first live consumer.
+            self.native_compiler
+                .remember_live_request(&source, &spec)
+                .map_err(|error| Error::Unsupported(error.to_string()))?;
+            let declarations = native_shader::images::declarations(
+                stage,
+                &spec.images,
+                &spec.samplers,
+                spec.runtime_sampled_images,
+            )
+            .into();
             let analysis = source
                 .analysis()
                 .map_err(|e| Error::Unsupported(e.to_string()))?;

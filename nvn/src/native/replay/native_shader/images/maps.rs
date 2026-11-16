@@ -83,11 +83,22 @@ impl Executor {
         if plan.map.is_empty() {
             return Ok((0, 0));
         }
-        let count = u32::try_from(plan.map.len()).map_err(|_| Error::Argument)?;
+        let count = u32::try_from(
+            plan.groups
+                .len()
+                .checked_add(plan.map.len())
+                .ok_or(Error::Argument)?,
+        )
+        .map_err(|_| Error::Argument)?;
         let binding = if let Some((buffer, bytes)) = self.native_image_plans.maps.get(plan) {
             (buffer, 0, bytes)
         } else {
-            let data = bytes(plan.map.iter().flat_map(|entry| entry.words()));
+            let data = bytes(
+                plan.groups
+                    .iter()
+                    .flat_map(|group| group.words())
+                    .chain(plan.map.iter().flat_map(|entry| entry.words())),
+            );
             let buffer = self.id()?;
             self.gpu
                 .create_snapshot_buffer(buffer, &data)
