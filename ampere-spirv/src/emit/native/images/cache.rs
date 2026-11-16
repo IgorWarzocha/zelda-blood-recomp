@@ -54,7 +54,7 @@ impl Cache {
         let flag = module.type_pointer(7, boolean);
         let word = module.type_pointer(7, uint);
         for &range in &self.planned {
-            if range.end - range.first > 1 {
+            if !range.singleton() {
                 self.entries.insert(
                     range.binding,
                     Entry::Recent {
@@ -72,7 +72,7 @@ impl Gen {
     pub(in crate::emit) fn native_image_cache_open(&mut self) {
         let planned = self.native.as_ref().unwrap().image_cache.planned.clone();
         for range in planned {
-            if range.end - range.first == 1 {
+            if range.singleton() {
                 self.native_image_singleton_open(range);
             } else {
                 let entry = self.native.as_ref().unwrap().image_cache.entries[&range.binding];

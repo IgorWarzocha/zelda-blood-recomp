@@ -136,6 +136,7 @@ fn compile_using(
                 cooperative_matrix,
                 preserved_float16,
                 denorm_flush_32,
+                runtime_descriptor_array: specialization.runtime_image_directory(),
                 storage8: true,
                 storage16: true,
                 buffer_int64_atomics: guest.words.iter().any(|word| {

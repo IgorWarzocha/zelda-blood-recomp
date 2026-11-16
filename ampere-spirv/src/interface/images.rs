@@ -3,6 +3,8 @@ use super::Scalar;
 
 mod generic;
 pub use generic::{GenericImageRejection, SingleSampledImage};
+mod runtime;
+pub use runtime::{ImageMapGroup, RUNTIME_SAMPLED_COUNT};
 
 /// Compatible extension of the 16-byte handle-map record. Exact sampler
 /// tables ignore this word; runtime-map policy is explicit in the compiled
