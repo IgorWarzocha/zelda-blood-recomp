@@ -43,6 +43,7 @@ pub(super) struct Model {
     pub graphics: Option<std::sync::Arc<super::jobs::Jobs>>,
     pub driver_jobs: Option<vk::NativePreparationProgress>,
     pub startup: (&'static str, usize, usize),
+    pub startup_active: bool,
     pub ready: bool,
     pub capture_only: bool,
 }
@@ -60,12 +61,20 @@ impl Model {
             graphics: None,
             driver_jobs: None,
             startup: ("OPENING ARCHIVE", 0, 0),
+            startup_active: true,
             ready: false,
             capture_only,
         }
     }
 
+    pub fn startup_progress(&mut self, phase: &'static str, done: usize, total: usize) {
+        self.startup = (phase, done, total);
+        self.startup_active = true;
+        self.ready = matches!(phase, "READY" | "CAPTURE ACTIVE");
+    }
+
     pub fn source_progress(&mut self, next: SourceProgress) {
+        self.startup_active = false;
         self.startup = (
             "CPU ARTIFACT / DRIVER PREPARATION",
             next.examined + next.typed_done,
@@ -75,6 +84,7 @@ impl Model {
     }
 
     pub fn hybrid_progress(&mut self, next: HybridProgress) {
+        self.startup_active = false;
         self.startup = ("SHARED CPU / LOCAL GRAPHICS / DRIVER", 0, 0);
         self.hybrid = Some(next);
     }
@@ -86,6 +96,7 @@ impl Model {
         receiving: bool,
         backpressured: bool,
     ) {
+        self.startup_active = false;
         self.driver = Some(DriverProgress {
             ready,
             accepted,

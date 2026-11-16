@@ -26,17 +26,17 @@ pub(super) fn pixels(model: &Model) -> Vec<u8> {
 }
 
 fn current(model: &Model) -> (Option<usize>, Option<usize>, String) {
-    // Terminal startup states override retained snapshots of earlier CPU work.
-    if model.ready || model.startup.0 == "NATIVE HELPERS" {
+    // The current owner phase supersedes retained snapshots of earlier work.
+    // Keep those snapshots for their independent failure/lifetime ownership.
+    if model.ready || model.startup_active {
         return (
             Some(model.startup.1),
-            Some(model.startup.2),
+            (model.ready || model.startup.2 > 0).then_some(model.startup.2),
             if model.ready {
-                "Desktop: starting game"
+                "Desktop: starting game".into()
             } else {
-                "Desktop: preparing native helpers"
-            }
-            .into(),
+                format!("Desktop: {}", model.startup.0.to_ascii_lowercase())
+            },
         );
     }
     if model.remote_requested {

@@ -207,10 +207,10 @@ impl Executor {
                     pending.insert(id, key);
                     break;
                 }
-                self.preparation_progress("GRAPHICS PIPELINES", index, paths.len())?;
+                self.preparation_progress("GRAPHICS RECIPES", index, paths.len())?;
                 std::thread::sleep(std::time::Duration::from_millis(8));
             }
-            self.preparation_progress("GRAPHICS PIPELINES", index + 1, paths.len())?;
+            self.preparation_progress("GRAPHICS RECIPES", index + 1, paths.len())?;
         }
         // Keep servicing the window while real bounded jobs drain, then join.
         while !pending.is_empty() {
