@@ -19,7 +19,6 @@ from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, validate_fault_source, verification
 import run_capture
 import run_resources
-import profile_owned
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
@@ -115,7 +114,6 @@ def main():
                         default=ROOT / "build/compiled-guest/oot-update.so",
                         help="compiled guest library passed to host; default: baseline oot-update.so")
     run_capture.arguments(parser)
-    profile_owned.arguments(parser)
     parser.add_argument("--report-to", action="append", type=destination, default=[],
                         metavar="SCOPE=TERMINAL", help="deliver one area-specific hc report after run exit (or build failure); repeat per owner")
     parser.add_argument("--checkpoint-to", type=destination, metavar="SCOPE=TERMINAL",
@@ -135,7 +133,6 @@ def main():
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
     run_capture.validate(parser, args)
-    profile_owned.validate(parser, args)
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
     if args.native_fault_source and not re.fullmatch("[0-9a-f]{64}", args.native_fault_source):
@@ -222,7 +219,6 @@ def main():
                         gpu_operation_profile=env.get("ZELDA_GPU_OPERATION_PROFILE") == "1",
                         gpu_operation_causal_profile=env.get("ZELDA_GPU_OPERATION_PROFILE_CAUSAL") == "1",
                         cpu_stats=env.get("ZELDA_CPU_STATS") == "1",
-                        owned_child_cpu_profile=args.profile_owned_child,
                         frame_causal_armed="ZELDA_FRAME_CAUSAL_TRACE" in env),
                     shader_preparation=dict(policy="local", startup="desktop", live_cold="desktop"),
                     cpu_budget=run_resources.settings(args.cpu_limit),
@@ -308,17 +304,15 @@ def main():
     scoped = ["systemd-run", "--user", "--scope", "--slice=" + run_resources.current_slice()]
     if args.memory_gib is not None:
         scoped += ["-p", f"MemoryMax={args.memory_gib}G", "-p", "MemorySwapMax=0"]
+    scoped += command
     with ExitStack() as cleanup, (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
          (out / ("runner.err" if args.mode == "load" else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
-        profiler = cleanup.enter_context(profile_owned.capture(args, out, command))
-        scoped += profiler.command if profiler else command
         gate.checkpoint("shader-placement-local", 0, startup="desktop", live_cold="desktop")
         print("Shader compilation: desktop startup and live cold misses; server preparation is offline only", flush=True)
         gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
         gpu_dpm = cleanup.enter_context(GpuDpmComparison(gpu_telemetry)) if args.gpu_dpm_compare else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
-                                stderr=(profiler.recording.log if profiler else
-                                        subprocess.STDOUT if args.mode == "load" else stderr),
+                                stderr=subprocess.STDOUT if args.mode == "load" else stderr,
                                 start_new_session=True)
         start = time.monotonic()
         pid, held = None, False
@@ -334,15 +328,11 @@ def main():
         ready_at = None
         reported_events = len(gate.events)
         try:
-            if profiler:
-                profiler.started(proc)
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
                 pid = pid or game_pid(proc.pid)
                 previous_ready = ready_at
                 gate.observe_log(elapsed)
-                if profiler:
-                    profiler.observe(pid, gate.present_at, elapsed)
                 if gpu_telemetry:
                     gpu_telemetry.observe(elapsed, gate.present_at)
                 if gpu_dpm:
