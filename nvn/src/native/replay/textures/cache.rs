@@ -160,7 +160,18 @@ impl Executor {
             self.release_texture_heap("first-live-resource-after-preparation");
         }
         self.update_texture_memory_budget()?;
-        let budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
+        let mut budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
+        if self
+            .gpu
+            .allocated_texture_bytes()
+            .saturating_add(new_physical_bytes)
+            > budget
+        {
+            // Completion can move retired images into the idle pool. Reclaim
+            // those allocations before asking live cache owners to make room.
+            self.gpu.poll_completed().map_err(Error::Renderer)?;
+            budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
+        }
         if self.texture_cache.gpu_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
             eprintln!(
                 "nvn: native texture residency budget adjusted previous={} current={budget} logical_bytes={} physical_bytes={}; actual device heap headroom, CPU shadow budget independent",
@@ -191,7 +202,17 @@ impl Executor {
         // Enter the native LRU only for actual device-residency pressure, with
         // a low-water mark to avoid reallocating around one allocation boundary.
         let gpu_target = budget.saturating_sub((budget / 8).min(512 * 1024 * 1024));
-        let gpu_pressure = self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > budget;
+        let gpu_pressure = self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > budget
+            || self
+                .gpu
+                .allocated_texture_bytes()
+                .saturating_add(new_physical_bytes)
+                > budget;
+        // Physical owners outside the logical cache can exhaust admission while
+        // the cache itself still fits. Make room through ordinary LRU retirement
+        // in that case too; repeatedly sealing an unchanged prefix cannot help.
+        // Stop at the same logical low-water mark across retries, so a pending
+        // physical retirement cannot drain another cache slice before it ends.
         while gpu_pressure
             && self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > gpu_target
         {
