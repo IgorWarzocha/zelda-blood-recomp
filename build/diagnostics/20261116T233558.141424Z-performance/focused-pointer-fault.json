@@ -1,0 +1,158 @@
+{
+  "run": "20261116T233558.141424Z-performance",
+  "source_commit": "6c9dbb867a933f672eb2ca10df8e5adeb737ee76",
+  "exit": "-6",
+  "game_err": {
+    "sha256": "ac82178b718b170a116388a33b8adc44a9f3efb4d4f42928ff3d74fc1011efd6",
+    "bytes": 10015631,
+    "lines": 62482
+  },
+  "root_input_events_sha256": "db552e6293539a3fbd4883f711e92b7d4b757b1f442fcc4590347c28b28bf4aa",
+  "source": "73d781618fd5ccddecd34262cd277b985e1337f7f710502861c2f2be218dd369",
+  "first_fault": {
+    "site": "0x740",
+    "address": "0x1af9c8050",
+    "misses": 268260,
+    "UR4_UR5": "0x1af9b6540",
+    "R2_R3": "0x1af9c8040",
+    "driver_C0_0x60": "0x1af9b6540",
+    "critical_pointer_operand": "0x1af9b6548",
+    "actual_leaf": "0x1af9c8050"
+  },
+  "write_root_bases": {
+    "C0_0x70": "0x27ef0d000",
+    "C0_0x80": "0x27eff6000"
+  },
+  "selected_unavailable": [
+    {
+      "line": 62477,
+      "record": "nvn: ordered native pointer source unavailable count=1 command=(5324582944, 90456, 229) address=0x1af9b6540 bytes=8 backing=127 offset=0x540 native_binding=(1941636, 1344, 8) queued_cpu_retired_copy_gpu_hole_bytes=[0, 0, 8] cut=Some((103377, 25843)) packet_native_sources=[]; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued"
+    },
+    {
+      "line": 62478,
+      "record": "nvn: ordered native pointer source unavailable count=2 command=(5324582944, 90456, 229) address=0x1af9b6548 bytes=8 backing=127 offset=0x548 native_binding=(1941636, 1352, 8) queued_cpu_retired_copy_gpu_hole_bytes=[0, 0, 8] cut=Some((103377, 25843)) packet_native_sources=[]; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued"
+    },
+    {
+      "line": 62479,
+      "record": "nvn: ordered native pointer source unavailable count=3 command=(5324582944, 90456, 229) address=0x1af9b6550 bytes=8 backing=127 offset=0x550 native_binding=(1941636, 1360, 8) queued_cpu_retired_copy_gpu_hole_bytes=[0, 0, 8] cut=Some((103377, 25843)) packet_native_sources=[]; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued"
+    },
+    {
+      "line": 62480,
+      "record": "nvn: ordered native pointer source unavailable count=4 command=(5324582944, 90456, 229) address=0x1af9b6558 bytes=8 backing=127 offset=0x558 native_binding=(1941636, 1368, 8) queued_cpu_retired_copy_gpu_hole_bytes=[0, 0, 8] cut=Some((103377, 25843)) packet_native_sources=[]; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued"
+    },
+    {
+      "line": 62481,
+      "record": "nvn: ordered native pointer source unavailable count=5 command=(5324582944, 90456, 229) address=0x1af9b6560 bytes=8 backing=127 offset=0x560 native_binding=(1941636, 1376, 8) queued_cpu_retired_copy_gpu_hole_bytes=[0, 0, 8] cut=Some((103377, 25843)) packet_native_sources=[]; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued"
+    }
+  ],
+  "critical_root_receipts": [
+    {
+      "instruction": 1760,
+      "bank": 0,
+      "byte": 96,
+      "access": 1,
+      "width": 8,
+      "hop": 0,
+      "capture": "mapped",
+      "replay": "pointer-matched",
+      "admitted": "covered-by-final-span"
+    },
+    {
+      "instruction": 1776,
+      "bank": 0,
+      "byte": 128,
+      "access": 2,
+      "width": 4,
+      "hop": 0,
+      "capture": "mapped",
+      "replay": "outside-allocation",
+      "admitted": "covered-by-final-span"
+    },
+    {
+      "instruction": 1856,
+      "bank": 0,
+      "byte": 96,
+      "access": 1,
+      "width": 8,
+      "hop": 0,
+      "capture": "mapped",
+      "replay": "pointer-matched",
+      "admitted": "covered-by-final-span"
+    },
+    {
+      "instruction": 1856,
+      "bank": 0,
+      "byte": 96,
+      "access": 1,
+      "width": 8,
+      "hop": 0,
+      "capture": "pointer-unpublished-gpu-writer",
+      "replay": "deferred-pointer-unavailable",
+      "admitted": "covered-by-final-span"
+    }
+  ],
+  "bound_candidates": [
+    {
+      "kind": "uniform",
+      "slot": 0,
+      "driver_byte": 16,
+      "address": "0x25e92d300",
+      "bytes": 16960
+    },
+    {
+      "kind": "uniform",
+      "slot": 1,
+      "driver_byte": 32,
+      "address": "0x151982a00",
+      "bytes": 256
+    },
+    {
+      "kind": "uniform",
+      "slot": 2,
+      "driver_byte": 48,
+      "address": "0x269de9e00",
+      "bytes": 512
+    },
+    {
+      "kind": "storage",
+      "slot": 0,
+      "driver_byte": 64,
+      "address": "0x25a4c7f00",
+      "bytes": 192
+    },
+    {
+      "kind": "storage",
+      "slot": 1,
+      "driver_byte": 80,
+      "address": "0x27efd9580",
+      "bytes": 112000
+    },
+    {
+      "kind": "storage",
+      "slot": 2,
+      "driver_byte": 96,
+      "address": "0x1af9b6540",
+      "bytes": 64
+    },
+    {
+      "kind": "storage",
+      "slot": 3,
+      "driver_byte": 112,
+      "address": "0x27ef0d000",
+      "bytes": 720000
+    },
+    {
+      "kind": "storage",
+      "slot": 4,
+      "driver_byte": 128,
+      "address": "0x27eff6000",
+      "bytes": 80000
+    }
+  ],
+  "limits": [
+    "Original producer of unavailable pointer remains unlogged.",
+    "Root capture reason can include pending reservations and is not itself a producer identity.",
+    "Root prefix admission access3 does not establish an executed table store.",
+    "No forest or whole-area readiness is established."
+  ]
+}
