@@ -5,7 +5,7 @@ impl Executor {
     pub(super) fn rebuild_graphics_recipe(
         &mut self,
         root: &Path,
-        record: Record,
+        mut record: Record,
     ) -> Result<Option<(Job, native_shader::pipeline::Key)>, Error> {
         let caps = self.gpu.native_capabilities();
         let mut products = Vec::new();
@@ -68,6 +68,15 @@ impl Executor {
             products.push(product);
         }
         let recipe = self.native_draw_recipes.get(products.iter());
+        if record.interface_pending {
+            let layout = vertex::Layout::new(&record.state, &recipe.inputs.clone()?)?;
+            record.bindings = layout.bindings;
+            record.attributes = layout.attributes;
+            record.shading = record.state.shading_rate.native(recipe.selector)?.0;
+            if record.mesh {
+                record.primitive = recipe.mesh_primitive.clone()?;
+            }
+        }
         // The startup setting owns clip convention; old records never override it.
         if record.negative != self.depth_minus_w {
             eprintln!("nvn: retained graphics clip convention rebuilt for current startup setting");

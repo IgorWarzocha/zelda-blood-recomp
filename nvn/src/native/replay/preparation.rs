@@ -48,8 +48,7 @@ impl Screen {
         done: usize,
         total: usize,
     ) -> Result<(), Error> {
-        self.model.startup = (phase, done, total);
-        self.model.ready = matches!(phase, "READY" | "CAPTURE ACTIVE");
+        self.model.startup_progress(phase, done, total);
         self.draw(gpu)
     }
 
