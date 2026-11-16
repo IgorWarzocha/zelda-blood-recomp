@@ -1,12 +1,10 @@
 //! Resolve chronological comparison witnesses before touching image-sized bytes.
 use super::super::baseline::Bytes;
-use crate::native::virtual_pool::CanonicalWitness;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 struct Part<'a> {
     bytes: &'a [u8],
     shared: Option<(Arc<Vec<u8>>, usize)>,
-    baseline: Option<(&'a Bytes, Range<usize>)>,
 }
 
 impl<'a> Part<'a> {
@@ -24,9 +22,6 @@ impl<'a> Part<'a> {
                 .shared
                 .as_ref()
                 .map(|(owner, offset)| (owner.clone(), offset + range.start)),
-            baseline: self.baseline.as_ref().map(|(owner, source)| {
-                (*owner, source.start + range.start..source.start + range.end)
-            }),
         }
     }
 }
@@ -49,7 +44,6 @@ impl<'a> Projection<'a> {
             Part {
                 bytes,
                 shared: Some((owner.clone(), offset)),
-                baseline: None,
             },
         );
     }
@@ -66,7 +60,6 @@ impl<'a> Projection<'a> {
             Part {
                 bytes,
                 shared: owner.shared(&source),
-                baseline: Some((owner, source)),
             },
         );
     }
@@ -101,60 +94,35 @@ impl<'a> Projection<'a> {
         self.parts.insert(range.start, part);
     }
 
-    pub(super) fn materialize(
-        self,
-        mut base: Arc<Vec<u8>>,
-        witness: Option<CanonicalWitness>,
-    ) -> (Arc<Vec<u8>>, Option<CanonicalWitness>) {
-        // Page-value equality survives immutable payload eviction. Its key is
-        // the exact lock-coupled canonical capture, not an Arc address or GPU
-        // epoch. Page mutation invalidates the other half of this equality.
+    pub(super) fn materialize(self, mut base: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
         let mut traffic = Traffic::default();
-        let mut unchanged = true;
         for (&start, part) in &self.parts {
-            if let (Some(value), Some((owner, source))) = (witness, &part.baseline)
-                && owner.equals_canonical(source, value, start)
-            {
-                traffic.versioned += part.bytes.len() as u64;
-                continue;
-            }
             // Final destinations are disjoint. Earlier COW changes elsewhere
             // cannot change this interval's original canonical input value.
-            let equal = overlay(&mut base, start, part.value(), &mut traffic);
-            unchanged &= equal;
-            if equal && let (Some(value), Some((owner, source))) = (witness, &part.baseline) {
-                owner.remember_canonical(source.clone(), value, start);
-            }
+            overlay(&mut base, start, part.value(), &mut traffic);
         }
         traffic.report();
-        // G may use E's canonical witness only if every final E interval still
-        // equals that capture. A changed E never freshens G's source proof.
-        (base, witness.filter(|_| unchanged))
+        base
     }
 }
 
 #[derive(Default)]
 struct Traffic {
-    versioned: u64,
     identity: u64,
     compared: u64,
     copied: u64,
 }
 
-fn overlay(result: &mut Arc<Vec<u8>>, start: usize, bytes: &[u8], traffic: &mut Traffic) -> bool {
+fn overlay(result: &mut Arc<Vec<u8>>, start: usize, bytes: &[u8], traffic: &mut Traffic) {
     let range = start..start + bytes.len();
     let current = &result[range.clone()];
     if std::ptr::eq(current, bytes) {
         traffic.identity += bytes.len() as u64;
-        true
     } else {
         traffic.compared += bytes.len() as u64;
         if current != bytes {
             Arc::make_mut(result)[range].copy_from_slice(bytes);
             traffic.copied += bytes.len() as u64;
-            false
-        } else {
-            true
         }
     }
 }
@@ -163,19 +131,16 @@ impl Traffic {
     fn report(self) {
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static USES: AtomicU64 = AtomicU64::new(0);
-        static VERSIONED: AtomicU64 = AtomicU64::new(0);
         static IDENTITY: AtomicU64 = AtomicU64::new(0);
         static COMPARED: AtomicU64 = AtomicU64::new(0);
         static COPIED: AtomicU64 = AtomicU64::new(0);
-        VERSIONED.fetch_add(self.versioned, Relaxed);
         IDENTITY.fetch_add(self.identity, Relaxed);
         COMPARED.fetch_add(self.compared, Relaxed);
         COPIED.fetch_add(self.copied, Relaxed);
         let uses = USES.fetch_add(1, Relaxed) + 1;
         if uses.is_power_of_two() {
             eprintln!(
-                "nvn: transfer witness projections uses={uses} page_version_bytes={} identity_bytes={} compared_bytes={} copied_bytes={}; final intervals and canonical holes retained, identity is not ownership",
-                VERSIONED.load(Relaxed),
+                "nvn: transfer witness projections uses={uses} identity_bytes={} compared_bytes={} copied_bytes={}; final intervals and canonical holes retained, identity is not ownership",
                 IDENTITY.load(Relaxed),
                 COMPARED.load(Relaxed),
                 COPIED.load(Relaxed)

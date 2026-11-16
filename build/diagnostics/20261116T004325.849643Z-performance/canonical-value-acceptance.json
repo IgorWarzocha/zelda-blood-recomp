@@ -1,0 +1,17 @@
+{
+  "runtime_source": "a46049b63fb7ebef90119441ad42044b289648e4",
+  "host_sha256": "3a5b7de80e5bd598f99f6d4fa277f3ee869b8f696bc825bde96bbd63b9a0f753",
+  "compiler_id": "2c9a9562e2e8f5ec505cbf5e321ae1881130e0e99a86d73dd405487d246b274c",
+  "gate": {"exit": 0, "seconds": 44.23287032100052, "warnings": 0},
+  "process_exit": 0,
+  "viewed": [
+    {"image": "window-50.png", "scene": "Options, amiibo selected", "fps": 16.4, "replay_ms": 37.1},
+    {"image": "window-58.png", "scene": "Options, cursor moved without changing settings", "fps": 16.4, "replay_ms": 40.6},
+    {"image": "window-74.png", "scene": "returned title", "fps": 66.5, "replay_ms": 6.3}
+  ],
+  "projection_at_2048_uses": {"page_version_bytes": 0, "identity_bytes": 1859014944, "compared_bytes": 9609098976, "copied_bytes": 0},
+  "captures_at_8192_uses": {"reused": 5188, "reads": 3004, "read_bytes": 6122478720, "equal_refreshes": 915, "expired": 226},
+  "decision": "Menu correctness retained; page-version equality mechanism did not execute and removed no comparison work. Remove that memo and its interface plumbing rather than retain a failed fast path. Keep demonstrated immutable exact-copy identity skips, mutation-controlled comparison byte storage, lock-coupled physical capture reuse and fresh-read mapping ABA validation. No isolated FPS gain claimed.",
+  "next_scope": "An independent read-only owner traced repeated global-span candidate mapping/coalescing and storage re-resolution. Proceed with operation-local mapping witnesses while preserving every live coherency, original capture-failure, writer, fault and CPU-content boundary.",
+  "limits": "No gameplay, forest, audio or 60 FPS acceptance. Root skill-only commits landed after the runner recorded runtime_source; they did not change compiled runtime sources during the run. No repeat matrix or additional profile was run."
+}

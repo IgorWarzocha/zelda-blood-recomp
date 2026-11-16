@@ -44,8 +44,6 @@ pub(in crate::native::replay::textures) struct Captures {
 pub(in crate::native::replay::textures) struct Snapshot {
     pub(in crate::native::replay::textures) proof: Option<Proof>,
     pub(in crate::native::replay::textures) bytes: Arc<Vec<u8>>,
-    pub(in crate::native::replay::textures) canonical:
-        Option<crate::native::virtual_pool::CanonicalWitness>,
 }
 
 impl Captures {
@@ -165,7 +163,6 @@ impl Executor {
             return Ok(Snapshot {
                 proof: None,
                 bytes: Arc::new(runtime.gpu_read(address, length)?),
-                canonical: None,
             });
         };
         let version =
@@ -206,7 +203,6 @@ impl Executor {
                     return Ok(Snapshot {
                         proof: Some(previous.proof.clone()),
                         bytes,
-                        canonical: canonical_version,
                     });
                 }
                 self.texture_cache.captures.shared_expired += 1;
@@ -273,10 +269,6 @@ impl Executor {
                 .remember(key, proof.clone(), canonical_version, &bytes);
         }
         self.texture_cache.captures.record(false, size, equal);
-        Ok(Snapshot {
-            proof,
-            bytes,
-            canonical: canonical_version,
-        })
+        Ok(Snapshot { proof, bytes })
     }
 }

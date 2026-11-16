@@ -101,7 +101,6 @@ impl Shadow {
         &self,
         offset: u64,
         canonical: Arc<Vec<u8>>,
-        witness: Option<crate::native::virtual_pool::CanonicalWitness>,
     ) -> Result<(Arc<Vec<u8>>, Arc<Vec<u8>>), Error> {
         let range = self.range(offset, canonical.len() as u64)?;
         let mut expected = Projection::default();
@@ -190,8 +189,8 @@ impl Shadow {
         // Resolve E before deriving G: later image seeds replace page
         // witnesses, and queued copies change G only. No intermediate image
         // clone or whole-image equality pass is needed to resolve that order.
-        let (canonical, witness) = expected.materialize(canonical, witness);
-        let (gpu, _) = gpu.materialize(canonical.clone(), witness);
+        let canonical = expected.materialize(canonical);
+        let gpu = gpu.materialize(canonical.clone());
         Ok((canonical, gpu))
     }
 }
