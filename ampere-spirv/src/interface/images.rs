@@ -3,6 +3,8 @@ use super::Scalar;
 
 mod generic;
 pub use generic::{GenericImageRejection, SingleSampledImage};
+mod handles;
+pub use handles::{ImageHandleSource, ImageHandleValue};
 mod runtime;
 pub use runtime::{ImageMapGroup, RUNTIME_SAMPLED_COUNT};
 

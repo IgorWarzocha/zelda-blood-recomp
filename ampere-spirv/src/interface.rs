@@ -335,6 +335,9 @@ pub struct Analysis {
     pub program: ProgramInfo,
     pub constants: Vec<ConstantUse>,
     pub images: Vec<ImageUse>,
+    /// Complete register producers; runtime still proves current queued inputs,
+    /// singleton values and disjointness from this operation's writes.
+    pub image_handle_sources: Vec<ImageHandleSource>,
     pub global_access: u32,
     /// Proven constant-bank pointer origins. These do not assert execution or
     /// allocation extent: runtime admission requires actual coherent owners.

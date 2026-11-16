@@ -5,6 +5,7 @@ use crate::{
     instruction::Word,
 };
 mod banks;
+mod handles;
 mod native;
 mod predicates;
 mod ranges;
@@ -32,6 +33,7 @@ pub(super) struct State {
     sampled: sampled::Sampled,
     predicates: [[Value; 7]; 2],
     reached: Vec<ScalarExpr>,
+    image_sources: Option<handles::Sources>,
 }
 
 impl Default for State {
@@ -42,6 +44,7 @@ impl Default for State {
             sampled: sampled::Sampled::default(),
             predicates: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             reached: Vec::new(),
+            image_sources: None,
         }
     }
 }
@@ -79,6 +82,13 @@ impl State {
         let old_values = self.current_values();
         let old_reached = self.reached.clone();
         let mut changed = self.sampled.merge(&other.sampled);
+        if let Some(sources) = &mut self.image_sources {
+            if let Some(incoming) = &other.image_sources {
+                changed |= sources.merge(incoming);
+            } else {
+                changed |= sources.merge(&handles::Sources::default());
+            }
+        }
         changed |= self
             .registers
             .update(|index, left| ranges::merge_value(left, &other.registers[index]));
@@ -107,6 +117,9 @@ impl State {
         }
     }
     fn write(&mut self, dest: Dest, value: Value) {
+        if let Some(sources) = &mut self.image_sources {
+            sources.write(dest, None);
+        }
         match dest {
             Dest::Reg(register) if register < 255 => {
                 self.registers.set(usize::from(register), value)
@@ -175,8 +188,17 @@ impl State {
 
     /// Pointer transfer consumes pre-step scalar facts; call this afterwards.
     pub(super) fn execute(&mut self, index: usize, word: Word, instruction: &Inst) -> [u8; 2] {
+        let copied = self
+            .image_sources
+            .as_ref()
+            .and_then(|sources| sources.copied(word, instruction));
         let written = self.predicate_step(word, instruction);
         self.transfer(index, word, instruction);
+        if let Some((dest, value)) = copied
+            && let Some(sources) = &mut self.image_sources
+        {
+            sources.write(dest, Some(value));
+        }
         written
     }
 
@@ -356,6 +378,9 @@ impl State {
             _ => {
                 self.registers.clear();
                 self.uniforms.clear();
+                if let Some(sources) = &mut self.image_sources {
+                    *sources = Default::default();
+                }
             }
         }
     }
