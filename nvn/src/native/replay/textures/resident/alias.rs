@@ -73,6 +73,10 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
     ) -> Result<(Option<u64>, bool), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "texture-owner-admission",
+            "owner-mapping-gates",
+        );
         let existing = self.operation_textures.owner(serial);
         if existing != serial {
             return Ok((Some(existing), false));
@@ -82,13 +86,16 @@ impl Executor {
         }
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let size = layout::layout(&target.desc).map_err(texture_error)?.size;
+        timing.resource(serial, size);
         let spans = runtime.gpu_spans(target.storage, size)?;
         runtime.counter_span_dependency(&spans)?;
         self.pools.ensure_healthy(runtime)?;
+        timing.advance("source-proof");
         let mut search = super::super::source::AliasSource::new(&spans);
         if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
             return Ok((None, true));
         }
+        timing.advance("alias-search");
         self.shared_texture_owner_after_source(runtime, serial, &mut search)
             .map(|owner| (owner, false))
     }
