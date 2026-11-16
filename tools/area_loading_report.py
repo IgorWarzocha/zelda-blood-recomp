@@ -27,6 +27,7 @@ BOUNDARIES = [
     "Same-source CPU jobs can have different specializations; no join is made from source alone.",
     "Absent unmodified-request artifact keys do not exclude normalized code-equivalent products.",
     "Graphics envelopes join exact payload bytes across recorded schemas; no migration or normalization is inferred.",
+    "Compute requests need not have retained graphics envelopes; isolated startup workers are not runtime misses.",
     "No scene is inferred; area/gameplay readiness remains unverified.",
 ]
 
@@ -153,6 +154,12 @@ def scan_log(path):
         row["status"] = ("exact_artifact_checked" if "checked" in row else
                          "worker_returned_success_without_check_receipt" if row.get("end", {}).get("status") == "exit status: 0" else
                          "worker_returned_error" if "end" in row else "unresolved_in_log")
+    finished = startup.get("finished", {}).get("line")
+    for row in cpu.values():
+        row["scope"] = ("required_runtime_request" if "pending" in row else
+                        "startup_preparation_worker" if finished and
+                        row.get("begin", {}).get("line", finished + 1) <= finished else
+                        "unclassified_worker")
     after = path.stat()
     return dict(startup=startup, last_progress=progress, event_counts=dict(counts),
                 cpu_requests=list(cpu.values()), cpu_artifact_jobs=list(artifacts.values()),
@@ -323,6 +330,7 @@ def profile_root(manifest, requested):
 
 def summary(report):
     return dict(cpu_request_statuses=dict(Counter(r["status"] for r in report["cpu_requests"])),
+                cpu_request_scopes=dict(Counter(r["scope"] for r in report["cpu_requests"])),
                 driver_statuses=dict(Counter(r["status"] for r in report["driver_jobs"])),
                 cpu_compile_begins=sum("begin" in r for r in report["cpu_artifact_jobs"]),
                 cpu_compile_successes=sum(r.get("end", {}).get("values", {}).get("success") is True
