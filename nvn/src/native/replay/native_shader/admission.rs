@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::asynchronous::CapturedInputPart;
 use std::collections::HashMap;
+mod mapping;
 
 type Revision = (u64, u64, u64, usize);
 
@@ -10,6 +11,7 @@ type Revision = (u64, u64, u64, usize);
 // registers physical uses, writes and a fresh stage fault ticket.
 pub(in crate::native::replay) struct Admission {
     ranges: HashMap<(u64, u64), Admitted>,
+    pub(super) mappings: mapping::Mappings,
 }
 
 struct Admitted {
@@ -60,6 +62,17 @@ impl Admission {
         range: Range,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {
+        self.range_prepared(executor, runtime, range, transients, None)
+    }
+
+    pub(super) fn range_prepared(
+        &mut self,
+        executor: &mut Executor,
+        runtime: &Runtime,
+        range: Range,
+        transients: &mut Vec<u64>,
+        mapped: Option<(u64, crate::native::virtual_pool::Span)>,
+    ) -> Result<(u64, u64, u64), Error> {
         if range.address == 0 || range.size == 0 || executor.command_cursor.is_none() {
             return executor.range_with_queued_inputs(runtime, range, transients);
         }
@@ -92,7 +105,14 @@ impl Admission {
             }
         }
         let mapping = runtime.pool_catalog()?.mapping_generation();
-        let binding = executor.range(runtime, range)?;
+        let binding = match mapped {
+            Some((generation, span)) if generation == mapping => {
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias/residency and queued input checks retained"));
+                executor.range_span(runtime, span)?
+            }
+            _ => executor.range(runtime, range)?,
+        };
         // Use the ACTUAL admitted plan once. Reconstructing raw packet parts
         // before/after this plan repeats its mapping, index and fragment walks.
         let revision = runtime.queued_input_revision()?;

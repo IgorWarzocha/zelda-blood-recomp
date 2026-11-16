@@ -6,7 +6,9 @@ pub(super) struct Binding {
     pub range: Range,
     pub access: u32,
     logical: (u64, u64),
-    physical: Span,
+    pub physical: Span,
+    pub mapping: u64,
+    pub start_checked: bool,
 }
 
 impl Binding {
@@ -48,6 +50,7 @@ impl Binding {
 pub(super) fn coalesced(
     runtime: &Runtime,
     ranges: Vec<(Range, u32)>,
+    admission: &mut Admission,
 ) -> Result<(Vec<Binding>, u64), Error> {
     let mut available = Vec::with_capacity(ranges.len());
     for (range, access) in ranges {
@@ -64,8 +67,9 @@ pub(super) fn coalesced(
         // check before merging. Resolve identity and spans under the same lock.
         let catalog = runtime.pool_catalog()?;
         for (range, access) in available {
-            let mapping = catalog
-                .spans_with_pool(range.address, range.size)
+            let mapping = admission
+                .mappings
+                .resolve(&catalog, range)
                 .map_err(|error| {
                     error.context(format!(
                         "resolve GPU range {:#x}+{:#x}",
@@ -85,8 +89,12 @@ pub(super) fn coalesced(
                         size: physical.size,
                     },
                     access,
-                    logical: (logical.serial, logical.generation),
+                    logical,
                     physical,
+                    mapping: catalog.mapping_generation(),
+                    // spans_with_pool checks ambiguity at the original start,
+                    // not at later physical-run starts inside a virtual view.
+                    start_checked: guest == range.address,
                 });
                 guest = guest.checked_add(physical.size).ok_or(Error::Argument)?;
             }

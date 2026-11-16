@@ -29,6 +29,16 @@ impl Executor {
             };
             *span
         };
+        self.range_span(runtime, span)
+    }
+
+    // Structural mapping has already been checked by the caller. Every live
+    // dependency and content-authority check remains here, even on receipt reuse.
+    pub(in crate::native::replay) fn range_span(
+        &mut self,
+        runtime: &Runtime,
+        span: crate::native::virtual_pool::Span,
+    ) -> Result<(u64, u64, u64), Error> {
         runtime.counter_span_dependency(&[span])?;
         // Image publication changes canonical bytes, not this native buffer.
         // Admit its source before any bridge records copies or transfers ownership.

@@ -202,10 +202,18 @@ impl Executor {
                     false
                 }
             });
-            let (bindings, parts) = bindings::coalesced(runtime, ranges)?;
+            let (bindings, parts) = bindings::coalesced(runtime, ranges, admission)?;
             binding_counts = [parts, bindings.len() as u64];
             for prepared in bindings {
-                let binding = admission.range(self, runtime, prepared.range, transients)?;
+                let binding = admission.range_prepared(
+                    self,
+                    runtime,
+                    prepared.range,
+                    transients,
+                    prepared
+                        .start_checked
+                        .then_some((prepared.mapping, prepared.physical)),
+                )?;
                 let write = prepared.access & n::ACCESS_WRITE != 0;
                 let physical = self.native_use(binding, write, info.stage, uses)?;
                 diagnostic_constants.memory_source(physical, binding);
