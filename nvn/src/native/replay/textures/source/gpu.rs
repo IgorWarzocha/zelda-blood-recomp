@@ -1,5 +1,6 @@
 //! Read-only detiled images cache a native producer, never acquire its dirtiness.
 use super::*;
+mod exported;
 
 pub(super) struct Boundary {
     buffer: Option<u64>,
@@ -14,6 +15,7 @@ pub(in crate::native::replay::textures) struct Proof {
     native_version: u64,
     input_copies: Vec<(u64, u64, u64, u64)>,
     stamp: Option<::memory::CpuWriteStamp>,
+    exported: bool,
 }
 
 impl Texture {
@@ -182,6 +184,9 @@ impl Executor {
             == proof.native_version;
         if valid {
             report(true, serial, backing.size);
+            if proof.exported {
+                exported::reused(serial, backing.size);
+            }
         }
         Ok(valid)
     }
@@ -298,17 +303,7 @@ impl Executor {
         pool.shadow
             .protect_gpu_read(backing.offset, backing.size, scope)?;
         timing.advance("source-proof");
-        let proof = Proof {
-            backing,
-            buffer,
-            native_version: runtime.native_content_version(
-                backing.serial,
-                backing.offset,
-                backing.size,
-            )?,
-            input_copies: self.gpu_source_copies(backing)?,
-            stamp,
-        };
+        let proof = self.gpu_texture_source_proof(runtime, backing, buffer, stamp)?;
         let desc = runtime
             .textures
             .get(&serial)
@@ -330,8 +325,48 @@ impl Executor {
             },
         )?;
         timing.advance("cached-owner-install");
+        self.textures
+            .get_mut(&serial)
+            .ok_or(Error::Argument)?
+            .next_image_generation()?;
+        self.install_gpu_texture_source(runtime, serial, proof)?;
+        super::super::traffic::resident_edge(
+            self.gpu.recorded().ok_or(Error::Argument)?,
+            backing.size,
+        );
+        report(false, serial, backing.size);
+        Ok(())
+    }
+
+    fn gpu_texture_source_proof(
+        &self,
+        runtime: &Runtime,
+        backing: Span,
+        buffer: u64,
+        stamp: Option<::memory::CpuWriteStamp>,
+    ) -> Result<Proof, Error> {
+        Ok(Proof {
+            backing,
+            buffer,
+            native_version: runtime.native_content_version(
+                backing.serial,
+                backing.offset,
+                backing.size,
+            )?,
+            input_copies: self.gpu_source_copies(backing)?,
+            stamp,
+            exported: false,
+        })
+    }
+
+    fn install_gpu_texture_source(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        proof: Proof,
+    ) -> Result<(), Error> {
+        let backing = proof.backing;
         let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
-        native.next_image_generation()?;
         self.texture_cache.canonical_bytes -= native.canonical_bytes;
         native.canonical_bytes = 0;
         native
@@ -345,11 +380,6 @@ impl Executor {
         self.texture_residents.remove(&serial);
         runtime.track_resident_texture(serial, None)?;
         self.texture_cache.source_backings.insert(serial, backing);
-        super::super::traffic::resident_edge(
-            self.gpu.recorded().ok_or(Error::Argument)?,
-            backing.size,
-        );
-        report(false, serial, backing.size);
         Ok(())
     }
 }

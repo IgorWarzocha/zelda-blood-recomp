@@ -147,6 +147,10 @@ impl Executor {
         if coverage.is_empty() {
             return Ok(Bridge::Unsupported("no-surviving-dirty-texels"));
         }
+        let complete = coverage.as_ref()
+            == self
+                .full_texture_coverage(serial, description, allocation)?
+                .as_ref();
         let source = &self.textures[&serial];
         let source_baseline = source.shadow.lock().map_err(|_| Error::Argument)?;
         let producer_gpu_baseline = source_baseline.bytes.clone();
@@ -226,17 +230,22 @@ impl Executor {
             producer_gpu_baseline,
             serial,
             producer_generation,
-            original_cpu_proof,
+            original_cpu_proof.clone(),
             &coverage,
         )?;
         self.relinquish_texture_dirty_owner(runtime, serial)?;
-        // Authority now belongs to the native buffer writer. Keeping every
-        // historical wrapper's clean image pins a second, soon-stale copy of
-        // recycled render-target storage. The guest definition survives; a
-        // later image consumer reconstructs from the actual buffer authority.
-        // Vulkan retains this image and its views through the recorded copy.
-        let image_bytes = self.textures[&serial].allocation_bytes;
-        self.retire_texture(serial)?;
+        // A complete export made the buffer an exact source for this existing
+        // image. Cache that readonly copy under the same proof as a detiled
+        // buffer image. Partial/cut images retain ordinary physical retirement.
+        let retained = complete
+            && self.retain_exported_texture_source(runtime, serial, backing, original_cpu_proof)?;
+        let image_bytes = if retained {
+            0
+        } else {
+            let bytes = self.textures[&serial].allocation_bytes;
+            self.retire_texture(serial)?;
+            bytes
+        };
         super::super::traffic::resident_edge(self.gpu.recorded().ok_or(Error::Argument)?, copied);
         static COPIES: AtomicU64 = AtomicU64::new(0);
         static IMAGE_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -244,7 +253,7 @@ impl Executor {
         let n = COPIES.fetch_add(1, Ordering::Relaxed) + 1;
         if n.is_power_of_two() {
             eprintln!(
-                "nvn: image-to-buffer authority transfers={n} image={serial} pool={} pool_offset={} backing_bytes={} description={description:?} copied_bytes={copied} logical_released_image_bytes={image_bytes} total_logical_released_image_bytes={retired_bytes} logical_image_bytes={} physical_image_bytes={}; buffer owns exact texels, guest definition retained, native image retirement waits for actual copy completion",
+                "nvn: image-to-buffer authority transfers={n} image={serial} pool={} pool_offset={} backing_bytes={} description={description:?} copied_bytes={copied} retained_readonly={retained} logical_released_image_bytes={image_bytes} total_logical_released_image_bytes={retired_bytes} logical_image_bytes={} physical_image_bytes={}; buffer owns exact texels, guest definition retained, readonly cache or native retirement preserves actual copy completion",
                 backing.serial,
                 backing.offset,
                 backing.size,
