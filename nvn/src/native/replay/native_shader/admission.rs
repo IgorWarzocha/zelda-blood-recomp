@@ -2,7 +2,6 @@
 use super::*;
 use crate::native::asynchronous::CapturedInputPart;
 use std::collections::HashMap;
-mod mapping;
 
 type Revision = (u64, u64, u64, usize);
 
@@ -11,7 +10,6 @@ type Revision = (u64, u64, u64, usize);
 // registers physical uses, writes and a fresh stage fault ticket.
 pub(in crate::native::replay) struct Admission {
     ranges: HashMap<(u64, u64), Admitted>,
-    pub(super) mappings: mapping::Mappings,
 }
 
 struct Admitted {

@@ -202,7 +202,7 @@ impl Executor {
                     false
                 }
             });
-            let (bindings, parts) = bindings::coalesced(runtime, ranges, admission)?;
+            let (bindings, parts) = bindings::coalesced(runtime, ranges)?;
             binding_counts = [parts, bindings.len() as u64];
             for prepared in bindings {
                 let binding = admission.range_prepared(

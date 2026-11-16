@@ -50,7 +50,6 @@ impl Binding {
 pub(super) fn coalesced(
     runtime: &Runtime,
     ranges: Vec<(Range, u32)>,
-    admission: &mut Admission,
 ) -> Result<(Vec<Binding>, u64), Error> {
     let mut available = Vec::with_capacity(ranges.len());
     for (range, access) in ranges {
@@ -67,9 +66,8 @@ pub(super) fn coalesced(
         // check before merging. Resolve identity and spans under the same lock.
         let catalog = runtime.pool_catalog()?;
         for (range, access) in available {
-            let mapping = admission
-                .mappings
-                .resolve(&catalog, range)
+            let mapping = catalog
+                .spans_with_pool(range.address, range.size)
                 .map_err(|error| {
                     error.context(format!(
                         "resolve GPU range {:#x}+{:#x}",
@@ -89,7 +87,7 @@ pub(super) fn coalesced(
                         size: physical.size,
                     },
                     access,
-                    logical,
+                    logical: (logical.serial, logical.generation),
                     physical,
                     mapping: catalog.mapping_generation(),
                     // spans_with_pool checks ambiguity at the original start,
