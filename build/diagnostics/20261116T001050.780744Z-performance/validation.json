@@ -1,0 +1,16 @@
+{
+  "change": "0c45347d: skip impossible CPU-source proof renewal planning for device-only storage",
+  "build_gate": "20261116T0010Z-device-proof-policy-gate",
+  "build_seconds": 56.96,
+  "rust_warnings": 0,
+  "host_exit": 0,
+  "cpu_profiler": false,
+  "causal_capture": "Armed but never triggered",
+  "scene_validation": {
+    "window-50.png": "Options, 16.3 guest FPS, replay 39.8 ms",
+    "window-58.png": "Options, 15.6 guest FPS, replay 41.6 ms; selection moved",
+    "window-74.png": "Returned to title, 66.7 guest FPS, replay 6.2 ms"
+  },
+  "decision": "Retain removal of impossible device-only CPU-proof renewal planning. Sparse HUD samples suggest a modest difference but do not establish an isolated FPS improvement. Next general mechanism targets canonical capture invalidation being coupled to pending GPU writer versions rather than actual canonical mutation.",
+  "limits": "Settings were not edited; no Left/Right or second accept was sent. No forest/gameplay acceptance. Profiler-free run compared with prior normal 235301, not diagnostic 235700. All canonical publication, native lineage and mapped-memory CPU proof checks remain."
+}
