@@ -15,6 +15,8 @@ import re
 import struct
 import sys
 
+from diagnostics._native_faults import CHUNK_BYTES, NativeFaultHeaders, print_faults
+
 
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 LIMIT = 1024 * 1024
@@ -25,6 +27,7 @@ BOUNDARIES = [
     "typed=true means descriptor bindings are present; native-compute streaming also carries graphics.",
     "Worker elapsed_ms includes admission and scheduling; it is not isolated driver compile time.",
     "Same-source CPU jobs can have different specializations; no join is made from source alone.",
+    "Executed fault headers exclude pending-source payloads; same-source/stage installation is not an exact executable join.",
     "Absent unmodified-request artifact keys do not exclude normalized code-equivalent products.",
     "Graphics envelopes join exact payload bytes across recorded schemas; no migration or normalization is inferred.",
     "Compute requests need not have retained graphics envelopes; isolated startup workers are not runtime misses.",
@@ -66,18 +69,21 @@ def event(line, text):
 def scan_log(path):
     cpu, artifacts, drivers, returned = {}, {}, {}, {}
     startup, progress, counts = {}, {}, Counter()
+    faults = NativeFaultHeaders()
     before = path.stat()
     log_hash = hashlib.sha256()
     with path.open("rb") as stream:
         number = 0
-        while raw := stream.readline(8192):
+        while raw := stream.readline(CHUNK_BYTES):
             number += 1
+            faults.feed(raw, number)
             log_hash.update(raw)
             text = raw.decode(errors="replace").rstrip()
             if not raw.endswith(b"\n"):
                 counts["long_line_prefixes"] += 1
                 while raw and not raw.endswith(b"\n"):
-                    raw = stream.readline(8192)
+                    raw = stream.readline(CHUNK_BYTES)
+                    faults.feed(raw, number)
                     log_hash.update(raw)
             values = None
             for name, marker in (("compute", "startup request plan compute="),
@@ -161,7 +167,9 @@ def scan_log(path):
                         row.get("begin", {}).get("line", finished + 1) <= finished else
                         "unclassified_worker")
     after = path.stat()
+    counts["executed_native_coherence_fault"] = faults.header_count
     return dict(startup=startup, last_progress=progress, event_counts=dict(counts),
+                executed_native_coherence_faults=faults.report(),
                 cpu_requests=list(cpu.values()), cpu_artifact_jobs=list(artifacts.values()),
                 driver_jobs=list(drivers.values()), log=dict(path=str(path), lines=number,
                 bytes=after.st_size, mtime_ns=after.st_mtime_ns, sha256=log_hash.hexdigest(), changed_during_read=(before.st_size, before.st_mtime_ns) !=
@@ -335,6 +343,8 @@ def summary(report):
                 cpu_compile_begins=sum("begin" in r for r in report["cpu_artifact_jobs"]),
                 cpu_compile_successes=sum(r.get("end", {}).get("values", {}).get("success") is True
                                          for r in report["cpu_artifact_jobs"]),
+                executed_native_coherence_faults=report["executed_native_coherence_faults"]["header_count"],
+                omitted_coherence_fault_headers=report["executed_native_coherence_faults"]["omitted_headers"],
                 exact_candidate_request_matches=sum(r.get("exact_candidate_request", {}).get("status") ==
                                                     "envelope_checked_at_snapshot" for r in report["cpu_requests"]))
 
@@ -349,6 +359,7 @@ def print_text(report):
         print(f"  game.err:{row['line']}: {row['text']}")
     print("\nCounts: " + json.dumps(report["summary"], sort_keys=True))
     print("Complete pipeline records: " + json.dumps(report["complete_pipeline_inventory"], sort_keys=True))
+    print_faults(report["executed_native_coherence_faults"])
     print("\nCPU requests (exact artifacts, not driver executables):")
     for row in report["cpu_requests"]:
         record = row.get("request_record", {})
@@ -380,7 +391,7 @@ def main():
         if compiler is not None and not HEX.fullmatch(compiler):
             raise ValueError("invalid recorded compiler identity")
         report = scan_log(run / "game.err")
-        report.update(version=2, run=str(run), profile=str(args.profile.resolve()), source_root=str(root),
+        report.update(version=3, run=str(run), profile=str(args.profile.resolve()), source_root=str(root),
                       manifest_mtime_ns=(run / "run.json").stat().st_mtime_ns,
                       revision=manifest.get("revision"), compiler=compiler,
                       compiler_verified=manifest.get("executable", {}).get("compiler_id_verified"),
