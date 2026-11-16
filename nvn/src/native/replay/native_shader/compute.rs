@@ -45,6 +45,7 @@ impl Executor {
         indirect_guest: Option<u64>,
     ) -> Result<ComputeStep, Error> {
         let mut transients = Vec::new();
+        self.begin_immutable_input_operation()?;
         let result = (|| {
             let product =
                 self.native_shader_product(runtime, source, n::Specialization::default())?;
@@ -225,6 +226,7 @@ impl Executor {
             }
             Ok(ComputeStep::Recorded)
         })();
+        self.finish_immutable_input_operation(&mut transients)?;
         if !result.as_ref().is_err_and(|e: &Error| e.renderer_failure()) {
             for id in transients {
                 self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
