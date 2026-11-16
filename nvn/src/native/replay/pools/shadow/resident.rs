@@ -36,6 +36,12 @@ impl Lineage {
         shadow: &Shadow,
         pages: &[PublishPage<'_>],
     ) -> Vec<(usize, PublishRenewal)> {
+        // Device-only lineage is checked by native versions, not CPU stamps.
+        // Canonical publication still runs; only impossible stamp renewal is
+        // absent, including its page comparisons and historical lineage walk.
+        if matches!(shadow.backing, BackingLease::Physical(_)) {
+            return Vec::new();
+        }
         let changed: std::collections::BTreeSet<_> = pages
             .iter()
             .filter(|p| p.gpu != p.previous_gpu)

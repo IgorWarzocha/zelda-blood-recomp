@@ -3,6 +3,7 @@ use super::*;
 use crate::native::virtual_pool::{PublishPage, PublishRenewal};
 use std::collections::BTreeSet;
 
+#[derive(Default)]
 pub(in crate::native::replay::pools::shadow) struct Renewals {
     keys: Vec<(u64, usize)>,
     pub sources: Vec<PublishRenewal>,
@@ -14,6 +15,12 @@ impl Cache {
         shadow: &Shadow,
         pages: &[PublishPage<'_>],
     ) -> Result<Renewals, Error> {
+        // Physical storage has no native CPU mapping or CPU source stamps.
+        // Its retired payloads still supply native lineage, but cannot need a
+        // CPU proof handoff at a canonical store. Do not walk their history.
+        if matches!(shadow.backing, BackingLease::Physical(_)) {
+            return Ok(Renewals::default());
+        }
         let changed: BTreeSet<_> = pages
             .iter()
             .filter(|p| p.gpu != p.previous_gpu)
@@ -24,10 +31,7 @@ impl Cache {
             .filter_map(|page| self.pages.get(page))
             .flat_map(|ids| ids.iter().copied())
             .collect();
-        let mut result = Renewals {
-            keys: Vec::new(),
-            sources: Vec::new(),
-        };
+        let mut result = Renewals::default();
         for (id, index) in ids {
             let envelope = self.entries.get(&id).ok_or(Error::Argument)?;
             let fragment = envelope
