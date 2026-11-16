@@ -137,8 +137,9 @@ impl Executor {
         runtime: &Runtime,
         address: u64,
         size: u64,
+        baseline: Arc<Vec<u8>>,
     ) -> Result<Snapshot, Error> {
-        self.capture_texture_bytes(runtime, address, size, Default::default(), true)
+        self.capture_texture_bytes(runtime, address, size, baseline, true)
     }
 
     fn capture_texture_bytes(

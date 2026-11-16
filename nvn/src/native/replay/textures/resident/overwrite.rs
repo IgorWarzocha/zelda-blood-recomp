@@ -313,7 +313,7 @@ impl Executor {
             None => Default::default(),
         };
         let capture =
-            self.capture_texture_source(runtime, texture.storage, geometry.size, previous)?;
+            self.capture_texture_baseline(runtime, texture.storage, geometry.size, previous)?;
         let stamp = capture.proof.as_ref().and_then(|proof| proof.stamp.clone());
         if backing.cpu_address.is_some() && stamp.is_none() {
             return Ok(ClearPreparation::Fallback(ClearFallback::CpuObservation));

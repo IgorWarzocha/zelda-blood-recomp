@@ -105,7 +105,8 @@ impl Executor {
             return Ok(true);
         }
         let storage = texture.storage;
-        let canonical = self.capture_texture_baseline(runtime, storage, geometry.size)?;
+        let canonical =
+            self.capture_texture_baseline(runtime, storage, geometry.size, Default::default())?;
         let (baseline, gpu_baseline) = shadow.transfer_baseline(backing.offset, canonical.bytes)?;
         if let Some(stamp) = &stamp
             && !runtime
