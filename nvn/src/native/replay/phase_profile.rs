@@ -214,6 +214,7 @@ impl Drop for Span {
                 | "image-buffer-import"
                 | "image-buffer-source"
                 | "texture-view"
+                | "texture-owner-admission"
                 | "image-consumer"
                 | "image-consumer-batch"
                 | "image-device-batch"
