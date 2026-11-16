@@ -1,0 +1,109 @@
+//! Runtime heap arrays separate executable typing from live directory occupancy.
+use super::*;
+use crate::interface::Specialization;
+
+/// Compiler-only cardinality for an enabled sampled runtime array. Retained
+/// requests keep their actual count; this cannot be a guest descriptor count.
+pub const RUNTIME_SAMPLED_COUNT: u32 = u32::MAX;
+
+/// One 16-byte header per binding, in binding order, before the ordinary map.
+/// Bounds are record indices in that same immutable allocation. The root's
+/// image_count includes headers and entries; every header repeats that total.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageMapGroup {
+    pub binding: u32,
+    pub first: u32,
+    pub end: u32,
+    pub total: u32,
+}
+
+impl ImageMapGroup {
+    pub fn words(self) -> [u32; 4] {
+        [self.binding, self.first, self.end, self.total]
+    }
+}
+
+impl ImageBinding {
+    pub fn runtime_array(&self, enabled: bool) -> bool {
+        enabled
+            && self.kind == ImageKind::Sampled
+            && self.shape != ImageShape::Buffer
+            && self.count > 1
+    }
+
+    fn same_executable(&self, other: &Self, runtime: bool) -> bool {
+        let Self {
+            binding,
+            count,
+            kind,
+            shape,
+            component,
+            arrayed,
+            multisampled,
+            depth,
+            format,
+            access,
+            instructions,
+            texel_swizzle,
+        } = self;
+        (*count == other.count || (self.runtime_array(runtime) && other.runtime_array(runtime)))
+            && *binding == other.binding
+            && *kind == other.kind
+            && *shape == other.shape
+            && *component == other.component
+            && *arrayed == other.arrayed
+            && *multisampled == other.multisampled
+            && *depth == other.depth
+            && *format == other.format
+            && *access == other.access
+            && *instructions == other.instructions
+            && *texel_swizzle == other.texel_swizzle
+    }
+}
+
+impl Specialization {
+    pub fn runtime_image_directory(&self) -> bool {
+        self.images
+            .iter()
+            .any(|image| image.runtime_array(self.runtime_sampled_images))
+    }
+
+    /// Exact code equivalence for this explicit ABI only. Resource membership,
+    /// live counts, mapping generations and faults are never proven by it.
+    pub fn same_executable(&self, other: &Self) -> bool {
+        let Self {
+            fault_capture,
+            cooperative_matrix,
+            preserved_float16,
+            denorm_flush_32,
+            dynamic_texture_offsets,
+            runtime_sampled_images,
+            images,
+            samplers,
+            inputs,
+            fragment_outputs,
+            subgroup_size,
+            geometry_input,
+            patch_vertices,
+            tess_eval,
+        } = self;
+        *fault_capture == other.fault_capture
+            && *cooperative_matrix == other.cooperative_matrix
+            && *preserved_float16 == other.preserved_float16
+            && *denorm_flush_32 == other.denorm_flush_32
+            && *dynamic_texture_offsets == other.dynamic_texture_offsets
+            && *runtime_sampled_images == other.runtime_sampled_images
+            && images.len() == other.images.len()
+            && images
+                .iter()
+                .zip(&other.images)
+                .all(|(a, b)| a.same_executable(b, *runtime_sampled_images))
+            && *samplers == other.samplers
+            && *inputs == other.inputs
+            && *fragment_outputs == other.fragment_outputs
+            && *subgroup_size == other.subgroup_size
+            && *geometry_input == other.geometry_input
+            && *patch_vertices == other.patch_vertices
+            && *tess_eval == other.tess_eval
+    }
+}

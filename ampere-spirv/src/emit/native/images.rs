@@ -2,6 +2,7 @@
 use super::*;
 mod cache;
 mod lookup;
+mod runtime;
 pub(super) use cache::Cache;
 pub(in crate::emit::native) use lookup::Range;
 
@@ -90,20 +91,30 @@ pub(super) fn declare(
                 0
             },
         );
-        let count = module.constant(uint, binding.count);
-        let array = module.type_array(image, count);
+        let array = if binding.runtime_array(spec.runtime_sampled_images) {
+            module.capability_raw(5302); // RuntimeDescriptorArray
+            module.type_runtime_array(image)
+        } else {
+            let count = module.constant(uint, binding.count);
+            module.type_array(image, count)
+        };
         let array_pointer = module.type_pointer(0, array);
         let variable = module.variable(array_pointer, 0);
         module.decorate(variable, 34, &[0]);
         module.decorate(variable, 33, &[binding.binding]);
         let pointer = module.type_pointer(0, image);
+        let mut binding = binding.clone();
+        if binding.runtime_array(spec.runtime_sampled_images) {
+            binding.count = RUNTIME_SAMPLED_COUNT;
+        }
+        let lookup = ranges[&binding.binding];
         images.push(Declaration {
-            binding: binding.clone(),
+            binding,
             variable,
             image,
             pointer,
             scalar,
-            lookup: ranges[&binding.binding],
+            lookup,
         });
     }
     let mut samplers = Vec::new();
