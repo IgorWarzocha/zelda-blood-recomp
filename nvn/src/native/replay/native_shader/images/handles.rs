@@ -14,6 +14,7 @@ pub(super) enum Word {
 pub(in crate::native::replay::native_shader) struct Recipe {
     operands: Vec<(n::ImageHandle, u32)>,
     slots: Vec<usize>,
+    reported: std::sync::atomic::AtomicBool,
 }
 
 impl Recipe {
@@ -24,6 +25,14 @@ impl Recipe {
         for usage in &analysis.images {
             let key = match usage.handle {
                 n::ImageHandle::Constant { bank, byte } => (0, bank, byte),
+                n::ImageHandle::Register { .. }
+                    if analysis
+                        .image_handle_sources
+                        .iter()
+                        .any(|fact| fact.instruction == usage.instruction) =>
+                {
+                    (2, 0, usage.instruction)
+                }
                 n::ImageHandle::Register { index, uniform } => (1, index, u32::from(uniform)),
             };
             let slot = *indices.entry(key).or_insert_with(|| {
@@ -33,7 +42,11 @@ impl Recipe {
             });
             slots.push(slot);
         }
-        Self { operands, slots }
+        Self {
+            operands,
+            slots,
+            reported: Default::default(),
+        }
     }
 }
 
@@ -45,12 +58,13 @@ fn immediate(info: n::ProgramInfo, bank: u8, byte: u32) -> bool {
 }
 
 pub(in crate::native::replay::native_shader) fn immutable_inputs(analysis: &n::Analysis) -> bool {
-    analysis.images.iter().all(|usage| match usage.handle {
-        n::ImageHandle::Constant { bank, byte } => immediate(analysis.program, bank, byte),
-        // A register handle already requires the full typed directory. No
-        // guessed register or guest-buffer value enters its compiler key.
-        n::ImageHandle::Register { .. } => true,
-    })
+    analysis.image_handle_sources.is_empty()
+        && analysis.images.iter().all(|usage| match usage.handle {
+            n::ImageHandle::Constant { bank, byte } => immediate(analysis.program, bank, byte),
+            // A register handle already requires the full typed directory. No
+            // guessed register or guest-buffer value enters its compiler key.
+            n::ImageHandle::Register { .. } => true,
+        })
 }
 
 impl Executor {
@@ -85,10 +99,16 @@ impl Executor {
             cold = Recipe::new(analysis);
             &cold
         };
+        let recovered = memory::image_handle_values(self, runtime, source, analysis, banks)?;
         let resolved = recipe
             .operands
             .iter()
             .map(|&(handle, instruction)| {
+                if matches!(handle, n::ImageHandle::Register { .. })
+                    && let Some(Some(value)) = recovered.get(&instruction)
+                {
+                    return Ok(Word::Known(*value));
+                }
                 self.native_image_handle_word(
                     runtime,
                     source,
@@ -99,6 +119,23 @@ impl Executor {
                 )
             })
             .collect::<Result<Vec<_>, Error>>()?;
+        if !recovered.is_empty()
+            && !recipe
+                .reported
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let known = recovered.values().filter(|value| value.is_some()).count();
+            let source: String = source
+                .identity()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            eprintln!(
+                "nvn: queued image handle recovery source={source} proven_sites={} resolved_sites={known} opaque_sites={}; original queued inputs and operation readonly/attachment-disjoint proof, no guest execution or physical resource grant",
+                recovered.len(),
+                recovered.len() - known,
+            );
+        }
         Ok(recipe.slots.iter().map(|&slot| resolved[slot]).collect())
     }
 

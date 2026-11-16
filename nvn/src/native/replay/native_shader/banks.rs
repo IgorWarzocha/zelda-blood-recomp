@@ -6,6 +6,7 @@ pub(super) struct Banks {
     driver: Option<Arc<[u8]>>,
     textures: Option<Arc<[u8]>>,
     roots: Option<Arc<[u8]>>,
+    pub(super) handle_inputs: Option<Arc<images::HandleInputs>>,
 }
 
 impl Banks {
@@ -15,6 +16,7 @@ impl Banks {
             driver: None,
             textures: None,
             roots: None,
+            handle_inputs: None,
         }
     }
 

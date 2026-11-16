@@ -14,6 +14,8 @@ mod directories;
 mod directory_map;
 mod generic;
 mod handles;
+mod inputs;
+pub(super) use inputs::Proof as HandleInputs;
 mod maps;
 mod plan;
 mod resources;

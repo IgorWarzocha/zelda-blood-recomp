@@ -200,13 +200,17 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         sources: impl IntoIterator<Item = &'a n::Source>,
+        attachments: &[crate::record::AttachedTexture],
     ) -> Result<Vec<StageImages>, Error> {
+        let sources: Vec<_> = sources.into_iter().collect();
+        let inputs = HandleInputs::new(self, runtime, &sources, attachments)?;
         let mut plans = Vec::new();
         for source in sources {
             let analysis = source.analysis().map_err(|error| {
                 Error::Unsupported(format!("native graphics image analysis: {error:?}"))
             })?;
             let mut banks = Banks::new(analysis.program);
+            banks.handle_inputs = inputs.clone();
             let (image_plan, validation) =
                 self.native_image_plan_validated(runtime, source, &analysis, &mut banks, true)?;
             plans.push(StageImages {
