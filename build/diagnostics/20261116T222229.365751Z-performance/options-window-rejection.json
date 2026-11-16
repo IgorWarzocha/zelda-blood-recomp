@@ -1,0 +1,440 @@
+{
+  "run": "20261116T222229.365751Z-performance",
+  "private_run_root": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics",
+  "source_revision": "5e1bb767c5ec1d0114e6bf003b8b62fe19333707",
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+    "sha256": "8217eee96d7e2b8a65ed26d9165f8c58fba40e8af34d8c11862dd206ce06e48c",
+    "expected_compiler_id": "ed6564ef0e149ff9e37d9a61bae1759e27ae78c3ca215ac9232b1d494b0a7924",
+    "compiler_id_verified": true
+  },
+  "native_code": {
+    "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+    "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+  },
+  "manifest_sha256": "5369d9c8e468ba3f9fe0e186febd66e986fc00a6e581166ac9ece99ea9a46d60",
+  "purpose": "Reject the 64 KiB immutable binding-window experiment using the actual Options route.",
+  "decision": "Revert. Activation did not reduce the measured binding owner or demonstrate a resource benefit.",
+  "candidate": {
+    "cloud_commit": "45eab960a75751307428bb259a25d02c3fb6fc73",
+    "published_commit": "05353533",
+    "pr": 138,
+    "revert_integration": "42ab5afaeb84b01ef4b8d705c014bd77548cbb90"
+  },
+  "timing_acceptance": false,
+  "cpu_stack_join": false,
+  "comparison_boundary": "The whole run includes runtime image-array and image-consumer changes. Whole FPS cannot be attributed to the window experiment alone. Nested phase durations are wait-inclusive and not additive CPU busy time.",
+  "instrumentation": {
+    "replay_phase_profile": true,
+    "after_first_present_ms": 30000,
+    "duration_ms": 60000,
+    "gpu_operation_causal_profile": true,
+    "gpu_operation_samples_observed": 0,
+    "actual_causal_trigger": false,
+    "trace_created": false,
+    "memory_audit": false,
+    "selected_fault_source": null,
+    "comparison": "Matches the no-trigger, no-operation-query policy of the 21:30 run. The 22:06 fine-label run used sparse GPU queries."
+  },
+  "verified_scene": {
+    "file": "window-358.png",
+    "sha256": "77e010216f1efaa71714a782d348d1c5c6718fb315fb2e96213eac5d221c80ce",
+    "actual_scene": "Title Options menu",
+    "verification": "Assistant visually inspected the captured screenshot.",
+    "elapsed": 358.3151337090094,
+    "first_present_elapsed": 321.40513260499574,
+    "hud_fps": 38.3
+  },
+  "hud_windows": [
+    {
+      "after_present_seconds": [
+        25,
+        30
+      ],
+      "median_fps": 74.5,
+      "samples": [
+        [
+          25.088,
+          74.4
+        ],
+        [
+          26.096,
+          74.3
+        ],
+        [
+          27.104,
+          74.9
+        ],
+        [
+          28.112,
+          74.5
+        ],
+        [
+          29.12,
+          74.9
+        ]
+      ]
+    },
+    {
+      "after_present_seconds": [
+        35,
+        40
+      ],
+      "median_fps": 38.5,
+      "samples": [
+        [
+          35.169,
+          37.7
+        ],
+        [
+          36.177,
+          38.5
+        ],
+        [
+          37.185,
+          38.3
+        ],
+        [
+          38.192,
+          39.1
+        ],
+        [
+          39.2,
+          38.7
+        ]
+      ]
+    },
+    {
+      "after_present_seconds": [
+        40,
+        45
+      ],
+      "median_fps": 38.1,
+      "samples": [
+        [
+          40.208,
+          38.6
+        ],
+        [
+          41.216,
+          38.4
+        ],
+        [
+          42.224,
+          37.9
+        ],
+        [
+          43.232,
+          38.1
+        ],
+        [
+          44.239,
+          37.9
+        ]
+      ]
+    },
+    {
+      "after_present_seconds": [
+        35,
+        50
+      ],
+      "median_fps": 37.9,
+      "samples": [
+        [
+          35.169,
+          37.7
+        ],
+        [
+          36.177,
+          38.5
+        ],
+        [
+          37.185,
+          38.3
+        ],
+        [
+          38.192,
+          39.1
+        ],
+        [
+          39.2,
+          38.7
+        ],
+        [
+          40.208,
+          38.6
+        ],
+        [
+          41.216,
+          38.4
+        ],
+        [
+          42.224,
+          37.9
+        ],
+        [
+          43.232,
+          38.1
+        ],
+        [
+          44.239,
+          37.9
+        ],
+        [
+          45.247,
+          37.4
+        ],
+        [
+          46.255,
+          37.4
+        ],
+        [
+          47.262,
+          37.7
+        ],
+        [
+          48.27,
+          37.8
+        ],
+        [
+          49.278,
+          37.3
+        ]
+      ]
+    },
+    {
+      "after_present_seconds": [
+        53,
+        58
+      ],
+      "median_fps": 74.4,
+      "samples": [
+        [
+          53.309,
+          74.4
+        ],
+        [
+          54.316,
+          74
+        ],
+        [
+          55.324,
+          74.2
+        ],
+        [
+          56.332,
+          74.6
+        ],
+        [
+          57.339,
+          75.2
+        ]
+      ]
+    }
+  ],
+  "owner_comparison": {
+    "baseline_run": "20261116T213047.051760Z-performance",
+    "baseline_source": "221c4796ad3674b2c0158b1c223eb621ec16b8e7",
+    "baseline_host_sha256": "1676e228a5fbb4464a6765632fcc21dfc3d01258d02a302bc961b39a9e908e1c",
+    "windows": [
+      {
+        "after_present_seconds": [
+          35,
+          40
+        ],
+        "native_global_calls": {
+          "before": 50515,
+          "after": 50575
+        },
+        "binding_input_admission_us": {
+          "before": 307082,
+          "after": 307510
+        },
+        "stage_global_admission_us": {
+          "before": 559223,
+          "after": 559004
+        },
+        "native_input_admission_us": {
+          "before": 311343,
+          "after": 309850
+        }
+      },
+      {
+        "after_present_seconds": [
+          40,
+          45
+        ],
+        "native_global_calls": {
+          "before": 50361,
+          "after": 50277
+        },
+        "binding_input_admission_us": {
+          "before": 334826,
+          "after": 334727
+        },
+        "stage_global_admission_us": {
+          "before": 585104,
+          "after": 583248
+        },
+        "native_input_admission_us": {
+          "before": 335551,
+          "after": 337015
+        }
+      }
+    ]
+  },
+  "physical_cache_observation": {
+    "scope": "Cumulative counter observations at 524288 operations, not an isolated five-second byte measurement.",
+    "operations": 524288,
+    "baseline_run": "20261116T220604.512702Z-performance",
+    "before": {
+      "hits": 514489,
+      "uploads": 9799,
+      "retained_bytes": 134043904,
+      "entries": 280,
+      "window_hits": 248945
+    },
+    "after": {
+      "hits": 514522,
+      "uploads": 9766,
+      "uploaded_bytes": 6897025792,
+      "retained_bytes": 134096384,
+      "entries": 281,
+      "window_hits": 249697,
+      "binding_64k_windows": 485610
+    },
+    "limitation": "The baseline did not report uploaded bytes. Upload count and retained footprint show no material improvement; the new selection counter does not prove that an already-clipped capture became smaller."
+  },
+  "phase_rows": [
+    {
+      "kind": "native-image-resources",
+      "calls": 37407,
+      "total_wall_us": 545465,
+      "first_ms": 35001,
+      "last_ms": 39999,
+      "phases": {
+        "canonical-consumers": 33926,
+        "samplers": 74,
+        "source-visibility": 1981,
+        "texture-views": 477992,
+        "view-groups": 9
+      }
+    },
+    {
+      "kind": "native-draw",
+      "calls": 36616,
+      "total_wall_us": 3167931,
+      "first_ms": 35001,
+      "last_ms": 39995,
+      "phases": {
+        "bound-sources": 88,
+        "draw-record": 509559,
+        "image-plans": 121902,
+        "operation-bindings": 1000,
+        "ownership-fault-tickets": 136706,
+        "pipeline-key-create": 11834,
+        "prepare-stages": 1681872,
+        "render-state": 120,
+        "target-geometry": 140,
+        "targets": 361940,
+        "transient-retirement": 5491,
+        "vertex-index": 157330
+      }
+    },
+    {
+      "kind": "native-input-admission",
+      "calls": 258697,
+      "total_wall_us": 309850,
+      "first_ms": 35001,
+      "last_ms": 39999,
+      "phases": {
+        "fresh-range": 5686,
+        "lookup-reuse-gates": 71796,
+        "queued-plan": 111610,
+        "retain-proof": 43,
+        "seeding": 17331
+      }
+    },
+    {
+      "kind": "native-global",
+      "calls": 50575,
+      "total_wall_us": 531078,
+      "first_ms": 35001,
+      "last_ms": 39999,
+      "phases": {
+        "binding-input-admission": 307510,
+        "diagnostics-hints": 324,
+        "logical-plan": 162834,
+        "original-roots": 126
+      }
+    },
+    {
+      "kind": "native-image-resources",
+      "calls": 37090,
+      "total_wall_us": 546851,
+      "first_ms": 40001,
+      "last_ms": 44999,
+      "phases": {
+        "canonical-consumers": 32921,
+        "samplers": 99,
+        "source-visibility": 1862,
+        "texture-views": 480447,
+        "view-groups": 55
+      }
+    },
+    {
+      "kind": "native-draw",
+      "calls": 36309,
+      "total_wall_us": 3173161,
+      "first_ms": 40003,
+      "last_ms": 44999,
+      "phases": {
+        "bound-sources": 108,
+        "draw-record": 508485,
+        "image-plans": 121942,
+        "operation-bindings": 808,
+        "ownership-fault-tickets": 134242,
+        "pipeline-key-create": 11311,
+        "prepare-stages": 1705157,
+        "render-state": 111,
+        "target-geometry": 66,
+        "targets": 352000,
+        "transient-retirement": 5230,
+        "vertex-index": 154885
+      }
+    },
+    {
+      "kind": "native-input-admission",
+      "calls": 256716,
+      "total_wall_us": 337015,
+      "first_ms": 40003,
+      "last_ms": 44999,
+      "phases": {
+        "fresh-range": 5153,
+        "lookup-reuse-gates": 72257,
+        "queued-plan": 117548,
+        "retain-proof": 77,
+        "seeding": 38002
+      }
+    },
+    {
+      "kind": "native-global",
+      "calls": 50277,
+      "total_wall_us": 555841,
+      "first_ms": 40005,
+      "last_ms": 44997,
+      "phases": {
+        "binding-input-admission": 334727,
+        "diagnostics-hints": 2828,
+        "logical-plan": 158188,
+        "original-roots": 120
+      }
+    }
+  ],
+  "findings": [
+    "Options remained about 38 FPS, and title presentation returned to about 74 FPS after exiting.",
+    "Global binding admission changed from 307.082 to 307.510 ms in the first comparable five-second window; the second changed from 334.826 to 334.727 ms.",
+    "Large 64 KiB selection counts establish activation only. Original source tails may already be shorter than either chunk size; no actual reduced-byte population was established.",
+    "Revert the candidate and subdivide current source/coverage validation, immutable selection and final physical binding before another cache change."
+  ]
+}
