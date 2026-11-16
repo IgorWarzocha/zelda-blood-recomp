@@ -334,7 +334,7 @@ impl Runtime {
                     let start =
                         usize::try_from(span.offset).map_err(|_| Error::Argument)? + lo - at;
                     current[lo..hi]
-                        .copy_from_slice(&physical[&span.serial][start..start + hi - lo]);
+                        .copy_from_slice(&physical[&span.serial].bytes[start..start + hi - lo]);
                 }
             }
             at += length;
@@ -379,6 +379,21 @@ impl Runtime {
             for span in spans {
                 let length = span.size as usize;
                 let full = [at..at + length];
+                if span.cpu_address.is_none() {
+                    // One conservative envelope per backing fragment, not a
+                    // persistent interval-tree update per tiled texel run.
+                    let selected = ranges.unwrap_or(&full);
+                    if let Some((lo, hi)) = selected.first().zip(selected.last()) {
+                        let lo = lo.start.max(at);
+                        let hi = hi.end.min(at + length);
+                        if lo < hi {
+                            physical
+                                .get_mut(&span.serial)
+                                .ok_or(Error::Argument)?
+                                .invalidate(span.offset + (lo - at) as u64, (hi - lo) as u64)?;
+                        }
+                    }
+                }
                 if let (Some(base), Some(ranges)) = (span.cpu_address, ranges) {
                     let local: Vec<_> = ranges
                         .iter()
@@ -418,8 +433,8 @@ impl Runtime {
                             span.offset.checked_add(offset).ok_or(Error::Argument)?,
                         )
                         .map_err(|_| Error::Argument)?;
-                        physical.get_mut(&span.serial).unwrap()[start..start + bytes.len()]
-                            .copy_from_slice(bytes);
+                        let storage = physical.get_mut(&span.serial).ok_or(Error::Argument)?;
+                        storage.bytes[start..start + bytes.len()].copy_from_slice(bytes);
                     }
                     written.entry(span.serial).or_default().push((
                         span.offset.checked_add(offset).ok_or(Error::Argument)?,

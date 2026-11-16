@@ -13,6 +13,8 @@ pub(in crate::native) use lease::{
 mod api;
 mod extents;
 mod mapping;
+mod physical;
+use physical::Physical;
 mod storage;
 mod values;
 pub(in crate::native) use values::{invoke as invoke_cpu, operand as cpu_operand};
@@ -55,7 +57,7 @@ pub(in crate::native) struct Span {
 
 enum Storage {
     Guest(u64),
-    Physical(std::sync::Arc<Mutex<Vec<u8>>>),
+    Physical(std::sync::Arc<Mutex<Physical>>),
     Virtual(extents::Extents),
 }
 

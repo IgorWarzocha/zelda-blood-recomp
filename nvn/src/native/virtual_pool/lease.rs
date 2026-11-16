@@ -13,7 +13,7 @@ pub(in crate::native) enum BackingLease {
         _pin: ::memory::PinnedHostRange,
         base: u64,
     },
-    Physical(Arc<Mutex<Vec<u8>>>),
+    Physical(Arc<Mutex<Physical>>),
 }
 
 impl Runtime {
@@ -79,7 +79,7 @@ impl BackingLease {
                 let storage = storage.lock().map_err(|_| Error::Argument)?;
                 let start = usize::try_from(offset).map_err(|_| Error::Argument)?;
                 let end = start.checked_add(size).ok_or(Error::Argument)?;
-                bytes.copy_from_slice(storage.get(start..end).ok_or(Error::Argument)?);
+                bytes.copy_from_slice(storage.bytes.get(start..end).ok_or(Error::Argument)?);
             }
         }
         Ok(bytes)

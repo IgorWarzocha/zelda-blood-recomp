@@ -245,13 +245,14 @@ impl BackingLease {
                     let page = &pages[plan.index];
                     let lo = usize::try_from(page.offset).map_err(|_| Error::Argument)?;
                     let hi = lo.checked_add(page.gpu.len()).ok_or(Error::Argument)?;
-                    verify_gpu_bytes(page, storage.get(lo..hi).ok_or(Error::Argument)?, 0)?;
+                    verify_gpu_bytes(page, storage.bytes.get(lo..hi).ok_or(Error::Argument)?, 0)?;
                 }
                 for plan in &plans {
                     let page = &pages[plan.index];
                     let lo = usize::try_from(page.offset).map_err(|_| Error::Argument)?;
+                    storage.invalidate(page.offset, page.gpu.len() as u64)?;
                     merge_gpu_bytes(
-                        &mut storage[lo..lo + page.gpu.len()],
+                        &mut storage.bytes[lo..lo + page.gpu.len()],
                         page.previous_gpu,
                         page.gpu,
                     )?;

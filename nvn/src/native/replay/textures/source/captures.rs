@@ -15,6 +15,7 @@ impl From<Span> for Key {
 #[derive(Clone)]
 struct Entry {
     proof: Proof,
+    canonical_version: Option<u64>,
     bytes: Weak<Vec<u8>>,
     last_use: u64,
 }
@@ -46,7 +47,13 @@ pub(in crate::native::replay::textures) struct Snapshot {
 }
 
 impl Captures {
-    fn remember(&mut self, key: Key, proof: Proof, bytes: &Arc<Vec<u8>>) {
+    fn remember(
+        &mut self,
+        key: Key,
+        proof: Proof,
+        canonical_version: Option<u64>,
+        bytes: &Arc<Vec<u8>>,
+    ) {
         if let Some(previous) = self.entries.remove(&key) {
             self.oldest.remove(&previous.last_use);
         }
@@ -62,6 +69,7 @@ impl Captures {
             key,
             Entry {
                 proof,
+                canonical_version,
                 bytes: Arc::downgrade(bytes),
                 last_use: self.uses,
             },
@@ -154,27 +162,37 @@ impl Executor {
         let version =
             runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
         let key = Key::from(*backing);
+        let canonical_version = runtime.physical_canonical_version(*backing)?;
         let previous = self.texture_cache.captures.entries.get(&key).cloned();
         if let Some(previous) = &previous {
             // A pending private GPU write does not mutate canonical CPU bytes.
             // Only the conflict witness may ignore that version: its original
             // CPU stamp still rejects native/host/ABA and canonical stores.
-            // CPU-invisible captures retain the ordinary GPU-version gate.
-            let expected = if canonical_only && backing.cpu_address.is_some() {
+            // Device-only canonical bytes have a separate lock-coupled mutation
+            // witness. It proves baseline contents only, never GPU lineage.
+            let canonical_stable =
+                canonical_version.is_some() && canonical_version == previous.canonical_version;
+            let expected = if canonical_only && (backing.cpu_address.is_some() || canonical_stable)
+            {
                 previous.proof.gpu_version
             } else {
                 version
             };
-            if previous.proof.unchanged(
-                runtime,
-                *backing,
-                expected,
-                &mut self.source_observation,
-            )? {
+            if (backing.cpu_address.is_some() || canonical_stable)
+                && previous.proof.unchanged(
+                    runtime,
+                    *backing,
+                    expected,
+                    &mut self.source_observation,
+                )?
+            {
                 if let Some(bytes) = previous.bytes.upgrade() {
-                    self.texture_cache
-                        .captures
-                        .remember(key, previous.proof.clone(), &bytes);
+                    self.texture_cache.captures.remember(
+                        key,
+                        previous.proof.clone(),
+                        canonical_version,
+                        &bytes,
+                    );
                     self.texture_cache.captures.record(true, size, false);
                     return Ok(Snapshot {
                         proof: Some(previous.proof.clone()),
@@ -208,13 +226,14 @@ impl Executor {
             };
             let current_version =
                 runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
-            if !stable || current_version != version {
+            let canonical_after = runtime.physical_canonical_version(*backing)?;
+            if !stable || current_version != version || canonical_after != canonical_version {
                 return Err(Error::ConcurrentWrite {
                     address,
                     size: length,
                 }
                 .context(format!(
-                    "texture source capture interval changed cpu_stable={stable} gpu_version={version}->{current_version} backing={}",
+                    "texture source capture interval changed cpu_stable={stable} gpu_version={version}->{current_version} canonical={canonical_version:?}->{canonical_after:?} backing={}",
                     backing.serial,
                 )));
             }
@@ -234,7 +253,7 @@ impl Executor {
         if let Some(proof) = &proof {
             self.texture_cache
                 .captures
-                .remember(key, proof.clone(), &bytes);
+                .remember(key, proof.clone(), canonical_version, &bytes);
         }
         self.texture_cache.captures.record(false, size, equal);
         Ok(Snapshot { proof, bytes })

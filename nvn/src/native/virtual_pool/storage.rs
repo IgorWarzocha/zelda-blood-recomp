@@ -71,7 +71,7 @@ impl Pools {
                 ))
             })?;
             bytes.resize(length, 0);
-            Storage::Physical(std::sync::Arc::new(Mutex::new(bytes)))
+            Storage::Physical(std::sync::Arc::new(Mutex::new(Physical::new(bytes))))
         } else {
             Storage::Guest(guest)
         };
