@@ -123,6 +123,11 @@ impl ReadOnlyInputs {
         part: Option<&CapturedInputPart>,
         transients: &mut Vec<u64>,
     ) -> Result<Option<(u64, u64, u64)>, Error> {
+        let mut timing = super::super::phase_profile::Span::begin(
+            "immutable-input-binding",
+            "operation-proof",
+        );
+        timing.resource(original.0, original.2);
         if Some(self.command) != executor.command_cursor
             || self.mapping != runtime.pool_catalog()?.mapping_generation()
         {
@@ -138,6 +143,7 @@ impl ReadOnlyInputs {
         }) else {
             return miss(kind, 1);
         };
+        timing.advance("attachment-proof");
         let pool = executor
             .pools
             .by_id(original.0)
@@ -160,9 +166,11 @@ impl ReadOnlyInputs {
         {
             return miss(kind, 3);
         }
+        timing.advance("immutable-chunks");
         let Some(binding) = executor.immutable_input_binding(part, transients)? else {
             return miss(kind, 5);
         };
+        timing.advance("physical-alignment");
         // The old pool address is only an alignment reference, not an actual
         // consumer. The renderer returns a comparison and still requires full
         // residency before exposing the selected chunk's address.

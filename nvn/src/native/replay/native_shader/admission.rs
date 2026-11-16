@@ -257,7 +257,7 @@ impl Admission {
             (source.pool(executor, runtime)?, None)
         };
         timing.resource(binding.0, binding.2);
-        timing.advance("queued-plan");
+        timing.advance("queued-revision");
         // Use the ACTUAL admitted plan once. Reconstructing raw packet parts
         // before/after this plan repeats its mapping, index and fragment walks.
         let pool = executor
@@ -276,11 +276,14 @@ impl Admission {
             ..pool.shadow.span
         };
         let revision = runtime.queued_input_range_revision(span)?;
+        timing.advance("queued-plan");
         let plan = executor.queued_input_plan(runtime, range)?;
+        timing.advance("immutable-selection");
         if let Some(readonly) = readonly
             && let Some(direct) =
                 readonly.binding(executor, runtime, kind, binding, &plan, transients)?
         {
+            timing.advance("retain-selector");
             // Retain only this complete CPU selector. No pool copy occurred:
             // neither seed metadata nor a retained pool admission may claim it.
             if self
@@ -298,6 +301,7 @@ impl Admission {
         }
         // Plan selection cannot record pool work. On every fallback, install
         // current pool protection and residency BEFORE any queued input copy.
+        timing.advance("pool-protection");
         let binding = match source {
             Some(source) => source.pool(executor, runtime)?,
             None => binding,
