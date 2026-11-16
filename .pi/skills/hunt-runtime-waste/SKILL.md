@@ -20,6 +20,9 @@ Trace a cache hit from the operation's entry, not only inside the cache. Root
 discovery, range normalization, copies and resource seeding may already have
 repeated before the hit. Move reuse above the expensive work when its exact
 dependencies can be retained; keep current per-operation checks below it.
+Also trace work performed for bound but unconsumed inputs: select the binding
+versions required by actual consumers, retaining all alternatives when analysis
+is incomplete. Binding alone is not proof of use.
 
 Follow the implicated boundary into an applicable skill for proof reuse, GPU dataflow, concurrency or generated code.
 
