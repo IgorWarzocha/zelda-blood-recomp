@@ -8,6 +8,7 @@ mod blit;
 mod buffer_transfer;
 mod buffer_visibility;
 pub(in crate::native) mod canonical;
+mod comparison;
 mod compute;
 pub(in crate::native) mod counter;
 mod descriptors;
@@ -70,6 +71,7 @@ pub(super) struct Executor {
     native_fault_source: Option<[u8; 32]>,
     native_products: native_shader::metadata::Products,
     native_scalar_bounds: native_shader::ScalarBounds,
+    native_input_admission: native_shader::Admission,
     native_draw_recipes: graphics::NativeRecipes,
     native_pipeline_counts: [u64; 2],
     native_directories: native_shader::images::Directories,

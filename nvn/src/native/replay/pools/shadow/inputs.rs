@@ -51,13 +51,15 @@ impl Shadow {
                 .offset
                 .checked_add(seed.range.len())
                 .ok_or(Error::Argument)?;
-            let bytes = seed.bytes.get(seed.offset..end).ok_or(Error::Argument)?;
+            if end > seed.bytes.len() {
+                return Err(Error::Argument);
+            }
             let gpu_source = match &seed.authority {
                 SeedAuthority::QueuedCopy => &seed.bytes,
                 SeedAuthority::ImageProducer(source) => &source.gpu_baseline,
             };
             let mut copied = 0;
-            while copied < bytes.len() {
+            while copied < seed.range.len() {
                 let at = seed.range.start + copied;
                 let page = self.page_start(at);
                 let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
@@ -71,7 +73,7 @@ impl Shadow {
                         Error::Argument
                             .context("queued input exceeds its initialized GPU baseline page")
                     })?;
-                let size = remaining.min(bytes.len() - copied);
+                let size = remaining.min(seed.range.len() - copied);
                 if matches!(seed.authority, SeedAuthority::ImageProducer(_)) {
                     baseline
                         .canonical

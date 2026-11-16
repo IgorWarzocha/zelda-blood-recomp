@@ -1,5 +1,6 @@
 //! Image readback ownership shared by recording and completion.
 use super::*;
+use crate::native::replay::comparison::Comparison;
 mod complete;
 mod progress;
 mod publication;
@@ -12,14 +13,14 @@ pub(super) use progress::CanonicalProgress;
 pub(super) struct Canonical {
     // GPU-image baseline: independent CPU bytes are preserved in memory, not
     // absorbed here before a real source upload can refresh their GPU image.
-    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub bytes: Comparison,
     pub(super) image_generation: u64,
     pub(super) inherited: Option<InheritedCanonical>,
     equal_capture: std::sync::Weak<Vec<u8>>,
 }
 
 pub(super) struct InheritedCanonical {
-    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub bytes: Comparison,
     pub proof: Option<std::sync::Arc<::memory::CpuWriteStamp>>,
 }
 
@@ -28,7 +29,7 @@ impl Canonical {
         &mut self,
         bytes: &std::sync::Arc<Vec<u8>>,
     ) -> bool {
-        if std::sync::Arc::ptr_eq(&self.bytes, bytes)
+        if self.bytes.same_flat(bytes)
             || self
                 .equal_capture
                 .upgrade()
@@ -36,7 +37,7 @@ impl Canonical {
         {
             return true;
         }
-        if self.bytes.as_slice() != bytes.as_slice() {
+        if self.bytes.len() != bytes.len() || self.bytes.as_slice() != bytes.as_slice() {
             return false;
         }
         self.equal_capture = std::sync::Arc::downgrade(bytes);
@@ -47,7 +48,7 @@ impl Canonical {
         bytes: std::sync::Arc<Vec<u8>>,
         image_generation: u64,
     ) {
-        self.bytes = bytes;
+        self.bytes = bytes.into();
         self.image_generation = image_generation;
         self.inherited = None;
         self.equal_capture = Default::default();
@@ -55,12 +56,14 @@ impl Canonical {
 
     pub(in crate::native::replay::textures) fn replace_transferred(
         &mut self,
-        canonical: std::sync::Arc<Vec<u8>>,
-        gpu: std::sync::Arc<Vec<u8>>,
+        canonical: Comparison,
+        gpu: Comparison,
         image_generation: u64,
         proof: Option<::memory::CpuWriteStamp>,
     ) {
-        self.replace(gpu, image_generation);
+        self.bytes = gpu;
+        self.image_generation = image_generation;
+        self.equal_capture = Default::default();
         self.inherited = Some(InheritedCanonical {
             bytes: canonical,
             proof: proof.map(std::sync::Arc::new),

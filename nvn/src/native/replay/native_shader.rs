@@ -113,15 +113,18 @@ impl Executor {
         dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
     ) -> Result<Prepared, Error> {
-        self.prepare_native_shader_admitted(
+        let mut admission = std::mem::take(&mut self.native_input_admission);
+        let result = self.prepare_native_shader_admitted(
             runtime,
             serial,
             source,
             input,
             dispatch_groups,
             transients,
-            &mut Admission::default(),
-        )
+            &mut admission,
+        );
+        self.native_input_admission = admission;
+        result
     }
 
     pub(super) fn prepare_native_shader_admitted(

@@ -1,14 +1,13 @@
 //! A native view transfer retains the producer's original conflict witness.
 use super::*;
-mod projection;
-use projection::Projection;
+use crate::native::replay::comparison::Projection;
 
 impl Shadow {
     pub(in crate::native::replay) fn inherit_image_producer(
         &self,
         span: Span,
-        bytes: Arc<Vec<u8>>,
-        gpu_baseline: Arc<Vec<u8>>,
+        bytes: Comparison,
+        gpu_baseline: Comparison,
         serial: u64,
         generation: u64,
         original_proof: Option<::memory::CpuWriteStamp>,
@@ -101,7 +100,7 @@ impl Shadow {
         &self,
         offset: u64,
         canonical: Arc<Vec<u8>>,
-    ) -> Result<(Arc<Vec<u8>>, Arc<Vec<u8>>), Error> {
+    ) -> Result<(Comparison, Comparison), Error> {
         let range = self.range(offset, canonical.len() as u64)?;
         let mut expected = Projection::default();
         let mut gpu = Projection::default();
@@ -149,12 +148,11 @@ impl Shadow {
                     return Err(Error::Argument);
                 }
                 let destination = lo - range.start..hi - range.start;
-                expected.insert_baseline(
-                    destination.clone(),
-                    &baseline.canonical,
-                    lo - page..hi - page,
-                );
-                gpu.insert_baseline(destination, &baseline.gpu, lo - page..hi - page);
+                let source = lo - page..hi - page;
+                let (bytes, offset) = baseline.canonical.snapshot(&source);
+                expected.insert_shared(destination.clone(), &bytes, offset)?;
+                let (bytes, offset) = baseline.gpu.snapshot(&source);
+                gpu.insert_shared(destination, &bytes, offset)?;
                 lo = hi;
             }
         }
@@ -168,7 +166,7 @@ impl Shadow {
                 let lo = range.start.max(seed.range.start);
                 let hi = range.end.min(seed.range.end);
                 let start = seed.offset + lo - seed.range.start;
-                gpu.insert_shared(lo - range.start..hi - range.start, &seed.bytes, start);
+                gpu.insert(lo - range.start..hi - range.start, &seed.bytes, start)?;
                 continue;
             };
             let first = owned.partition_point(|part| part.end <= seed.range.start);
@@ -181,16 +179,16 @@ impl Shadow {
                 if lo < hi {
                     let start = seed.offset + lo - seed.range.start;
                     let destination = lo - range.start..hi - range.start;
-                    expected.insert_shared(destination.clone(), &seed.bytes, start);
-                    gpu.insert_shared(destination, &source.gpu_baseline, start);
+                    expected.insert(destination.clone(), &seed.bytes, start)?;
+                    gpu.insert(destination, &source.gpu_baseline, start)?;
                 }
             }
         }
-        // Resolve E before deriving G: later image seeds replace page
-        // witnesses, and queued copies change G only. No intermediate image
-        // clone or whole-image equality pass is needed to resolve that order.
-        let canonical = expected.materialize(canonical);
-        let gpu = gpu.materialize(canonical.clone());
+        // Retain E and G as flat source intervals. Native view changes need
+        // their original values later, not a comparison or flattened image now.
+        // Later image seeds replace page witnesses; queued copies change G only.
+        let canonical = expected.finish(canonical.into())?;
+        let gpu = gpu.finish(canonical.clone())?;
         Ok((canonical, gpu))
     }
 }

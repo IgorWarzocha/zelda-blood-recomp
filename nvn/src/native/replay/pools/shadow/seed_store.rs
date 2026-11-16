@@ -2,7 +2,6 @@
 use super::{Error, Range, Seed, SeedAuthority};
 use crate::native::asynchronous::CapturedInputPart;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 type Layer = BTreeMap<usize, Seed>;
 
@@ -94,7 +93,7 @@ impl Seeds {
             if seed.range.start > at
                 || seed.input_generation != input_generation
                 || seed.write_generation != write_generation
-                || !Arc::ptr_eq(&seed.bytes, &part.bytes)
+                || !seed.bytes.same_flat(&part.bytes)
                 || seed.offset.checked_add(at - seed.range.start)
                     != part.offset.checked_add(at - range.start)
             {

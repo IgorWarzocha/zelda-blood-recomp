@@ -1,8 +1,9 @@
-//! Persistent treap of disjoint intervals. Updates copy only changed paths.
+//! Persistent interval treap. Only paths retained by snapshots need copying.
 use std::sync::Arc;
 
 pub(super) type Link = Option<Arc<Node>>;
 
+#[derive(Clone)]
 pub(super) struct Node {
     lo: u64,
     hi: u64,
@@ -16,6 +17,20 @@ pub(super) struct Node {
     pub(super) nodes: usize,
 }
 
+impl Node {
+    fn refresh(&mut self) {
+        self.first = self.left.as_ref().map_or(self.lo, |n| n.first);
+        self.last = self.right.as_ref().map_or(self.hi, |n| n.last);
+        self.maximum = self
+            .version
+            .max(self.left.as_ref().map_or(0, |n| n.maximum))
+            .max(self.right.as_ref().map_or(0, |n| n.maximum));
+        self.nodes = 1
+            + self.left.as_ref().map_or(0, |n| n.nodes)
+            + self.right.as_ref().map_or(0, |n| n.nodes);
+    }
+}
+
 fn priority(mut key: u64) -> u64 {
     key = key.wrapping_add(0x9e3779b97f4a7c15);
     key = (key ^ (key >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -23,21 +38,28 @@ fn priority(mut key: u64) -> u64 {
     key ^ (key >> 31)
 }
 
-fn node(lo: u64, hi: u64, version: u64, left: Link, right: Link) -> Arc<Node> {
-    Arc::new(Node {
+fn leaf(reusable: Link, lo: u64, hi: u64, version: u64) -> Arc<Node> {
+    let value = Node {
         lo,
         hi,
         version,
         priority: priority(lo),
-        first: left.as_ref().map_or(lo, |n| n.first),
-        last: right.as_ref().map_or(hi, |n| n.last),
-        maximum: version
-            .max(left.as_ref().map_or(0, |n| n.maximum))
-            .max(right.as_ref().map_or(0, |n| n.maximum)),
-        nodes: 1 + left.as_ref().map_or(0, |n| n.nodes) + right.as_ref().map_or(0, |n| n.nodes),
-        left,
-        right,
-    })
+        first: lo,
+        last: hi,
+        maximum: version,
+        nodes: 1,
+        left: None,
+        right: None,
+    };
+    if let Some(mut reusable) = reusable {
+        if let Some(node) = Arc::get_mut(&mut reusable) {
+            // The replaced interval has no retained reader. Reuse its node,
+            // including repeated writes to the same exact range each draw.
+            *node = value;
+            return reusable;
+        }
+    }
+    Arc::new(value)
 }
 
 pub(super) fn same(a: &Link, b: &Link) -> bool {
@@ -48,39 +70,47 @@ pub(super) fn same(a: &Link, b: &Link) -> bool {
     }
 }
 
-fn rebuild(old: &Arc<Node>, left: Link, right: Link) -> Arc<Node> {
-    if same(&old.left, &left) && same(&old.right, &right) {
-        old.clone()
-    } else {
-        node(old.lo, old.hi, old.version, left, right)
-    }
-}
-
 fn merge(left: Link, right: Link) -> Link {
     match (left, right) {
         (None, side) | (side, None) => side,
-        (Some(left), Some(right)) => {
+        (Some(mut left), Some(mut right)) => {
             if (left.priority, left.lo) > (right.priority, right.lo) {
-                let tail = merge(left.right.clone(), Some(right));
-                Some(rebuild(&left, left.left.clone(), tail))
+                let root = Arc::make_mut(&mut left);
+                root.right = merge(root.right.take(), Some(right));
+                root.refresh();
+                Some(left)
             } else {
-                let head = merge(Some(left), right.left.clone());
-                Some(rebuild(&right, head, right.right.clone()))
+                let root = Arc::make_mut(&mut right);
+                root.left = merge(Some(left), root.left.take());
+                root.refresh();
+                Some(right)
             }
         }
     }
 }
 
 fn split_keys(root: Link, at: u64) -> (Link, Link) {
-    let Some(root) = root else {
+    let Some(mut root) = root else {
         return (None, None);
     };
     if root.lo < at {
-        let (before, after) = split_keys(root.right.clone(), at);
-        (Some(rebuild(&root, root.left.clone(), before)), after)
+        if root.right.is_none() {
+            return (Some(root), None);
+        }
+        let value = Arc::make_mut(&mut root);
+        let (before, after) = split_keys(value.right.take(), at);
+        value.right = before;
+        value.refresh();
+        (Some(root), after)
     } else {
-        let (before, after) = split_keys(root.left.clone(), at);
-        (before, Some(rebuild(&root, after, root.right.clone())))
+        if root.left.is_none() {
+            return (None, Some(root));
+        }
+        let value = Arc::make_mut(&mut root);
+        let (before, after) = split_keys(value.left.take(), at);
+        value.left = after;
+        value.refresh();
+        (before, Some(root))
     }
 }
 
@@ -98,43 +128,57 @@ fn last(mut root: &Arc<Node>) -> &Arc<Node> {
     root
 }
 
-fn take_last(root: Arc<Node>) -> (Link, Arc<Node>) {
-    let Some(right) = &root.right else {
-        return (root.left.clone(), root);
+fn take_last(mut root: Arc<Node>) -> (Link, Arc<Node>) {
+    let value = Arc::make_mut(&mut root);
+    let Some(right) = value.right.take() else {
+        let head = value.left.take();
+        value.refresh();
+        return (head, root);
     };
-    let (tail, removed) = take_last(right.clone());
-    (Some(rebuild(&root, root.left.clone(), tail)), removed)
+    let (tail, removed) = take_last(right);
+    value.right = tail;
+    value.refresh();
+    (Some(root), removed)
 }
 
-fn take_first(root: Arc<Node>) -> (Link, Arc<Node>) {
-    let Some(left) = &root.left else {
-        return (root.right.clone(), root);
+fn take_first(mut root: Arc<Node>) -> (Link, Arc<Node>) {
+    let value = Arc::make_mut(&mut root);
+    let Some(left) = value.left.take() else {
+        let tail = value.right.take();
+        value.refresh();
+        return (tail, root);
     };
-    let (head, removed) = take_first(left.clone());
-    (Some(rebuild(&root, head, root.right.clone())), removed)
+    let (head, removed) = take_first(left);
+    value.left = head;
+    value.refresh();
+    (Some(root), removed)
 }
 
 fn split(root: Link, at: u64) -> (Link, Link) {
-    if let Some(root) = &root {
-        if at <= root.first {
-            return (None, Some(root.clone()));
+    if let Some(value) = &root {
+        if at <= value.first {
+            return (None, root);
         }
-        if at >= root.last {
-            return (Some(root.clone()), None);
+        if at >= value.last {
+            return (root, None);
         }
     }
     let (mut before, mut after) = split_keys(root, at);
     if before.as_ref().is_some_and(|root| last(root).hi > at) {
-        let (head, cut) = take_last(before.take().unwrap());
-        before = merge(head, Some(node(cut.lo, at, cut.version, None, None)));
-        after = merge(Some(node(at, cut.hi, cut.version, None, None)), after);
+        let (head, mut cut) = take_last(before.take().unwrap());
+        let right = leaf(None, at, cut.hi, cut.version);
+        let left = Arc::make_mut(&mut cut);
+        left.hi = at;
+        left.refresh();
+        before = merge(head, Some(cut));
+        after = merge(Some(right), after);
     }
     (before, after)
 }
 
 pub(super) fn replace(root: Link, mut lo: u64, mut hi: u64, version: u64) -> Link {
     let (mut left, tail) = split(root, lo);
-    let (_, mut right) = split(tail, hi);
+    let (mut replaced, mut right) = split(tail, hi);
     if left.as_ref().is_some_and(|root| {
         let last = last(root);
         last.hi == lo && last.version == version
@@ -142,6 +186,9 @@ pub(super) fn replace(root: Link, mut lo: u64, mut hi: u64, version: u64) -> Lin
         let (head, previous) = take_last(left.take().unwrap());
         left = head;
         lo = previous.lo;
+        if replaced.is_none() {
+            replaced = Some(previous);
+        }
     }
     if right.as_ref().is_some_and(|root| {
         let first = first(root);
@@ -150,8 +197,12 @@ pub(super) fn replace(root: Link, mut lo: u64, mut hi: u64, version: u64) -> Lin
         let (tail, following) = take_first(right.take().unwrap());
         right = tail;
         hi = following.hi;
+        if replaced.is_none() {
+            replaced = Some(following);
+        }
     }
-    merge(merge(left, Some(node(lo, hi, version, None, None))), right)
+    let current = leaf(replaced, lo, hi, version);
+    merge(merge(left, Some(current)), right)
 }
 
 pub(super) fn maximum(root: &Link, lo: u64, hi: u64) -> u64 {

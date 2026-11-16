@@ -1,0 +1,432 @@
+{
+  "schema": "zelda-menu-acceptance-v1",
+  "run_id": "20261116T073620.852282Z-performance",
+  "source": {
+    "revision": "4a07b3504e7444c67a3dc76c9910cb0a78a8d141",
+    "tree": "ec9ab07ad4d24051f4d79e7708452057ab250431",
+    "dirty": "",
+    "build_host": "igor-server",
+    "build_exit_code": 0,
+    "build_warnings": 0,
+    "host_sha256": "e75f54d6595999a7d6e799090c00a37c7556b6e0d2e750ee986135891e33b0b2",
+    "run_host_sha256_matches_build": true,
+    "native_code_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "compiler_id": "2c9a9562e2e8f5ec505cbf5e321ae1881130e0e99a86d73dd405487d246b274c",
+    "compiler_id_verified": true
+  },
+  "instrumentation": {
+    "replay_phase_profile": false,
+    "gpu_operation_profile": true,
+    "cpu_stats": true,
+    "frame_causal_armed": true,
+    "replay_progress_lines": 0,
+    "gpu_operation_samples": 512,
+    "causal_capture": "armed in metadata; no causal capture activation established by this receipt"
+  },
+  "method": {
+    "metric": "median of logged rolling two-second completed displayed-present rates within each scene window",
+    "source": "game.err hud.live: Guest presents",
+    "presentation_semantics": "AfterPresent updates the HUD rate only for vk::PresentOutcome::Displayed; host redraws and submitted frames do not increment this rate",
+    "rate_semantics": "wall-time rolling window includes idle time; log values rounded to 0.1 FPS and 0.1 seconds age; overlapping samples are not independent",
+    "exact_displayed_counter_deltas_available": false,
+    "alignment": {
+      "origin_wall_ns": 1794814595976446845,
+      "origin_estimator": "integer median of record_wall_ns minus record_elapsed_ns; even-count median rounded down to whole nanoseconds",
+      "clock_anchor_count": 512,
+      "clock_anchor_min_ns": 1794814595976446795,
+      "clock_anchor_max_ns": 1794814595976447275,
+      "clock_anchor_spread_ns": 480,
+      "numeric_heartbeats": 60,
+      "nonnumeric_after_first_display": [
+        {
+          "seconds_after_first_display": 0.199553155,
+          "status": "Measuring, age 0.0s"
+        }
+      ]
+    },
+    "scene_verification": "Inspected 1280px previews generated from original window-42.png, window-50.png, window-58.png and window-74.png. Text and controls render; cursor navigation and return observed.",
+    "window_selection": "title 25 to 30s, Options 35 to 50s, returned title 54 to 59s after first completed display; transition windows omitted"
+  },
+  "windows": {
+    "title_before": {
+      "seconds_after_first_display": [
+        25,
+        30
+      ],
+      "interval": "start inclusive; end exclusive",
+      "scene_verified": true,
+      "sample_count": 5,
+      "median_fps": 65.6,
+      "min_fps": 64.9,
+      "max_fps": 66.8,
+      "max_reported_age_seconds": 0.0,
+      "nonnumeric_heartbeat_count": 0,
+      "stalled_heartbeat_count": 0,
+      "samples_t_fps_age": [
+        [
+          25.399553,
+          64.9,
+          0.0
+        ],
+        [
+          26.408553,
+          65.2,
+          0.0
+        ],
+        [
+          27.416553,
+          65.6,
+          0.0
+        ],
+        [
+          28.423553,
+          65.6,
+          0.0
+        ],
+        [
+          29.431553,
+          66.8,
+          0.0
+        ]
+      ],
+      "original_scene_captures": [
+        "window-42.png"
+      ]
+    },
+    "options": {
+      "seconds_after_first_display": [
+        35,
+        50
+      ],
+      "interval": "start inclusive; end exclusive",
+      "scene_verified": true,
+      "sample_count": 15,
+      "median_fps": 18.6,
+      "min_fps": 18.1,
+      "max_fps": 19.4,
+      "max_reported_age_seconds": 0.1,
+      "nonnumeric_heartbeat_count": 0,
+      "stalled_heartbeat_count": 0,
+      "samples_t_fps_age": [
+        [
+          35.481553,
+          18.7,
+          0.0
+        ],
+        [
+          36.490553,
+          19.0,
+          0.0
+        ],
+        [
+          37.498553,
+          19.4,
+          0.0
+        ],
+        [
+          38.506553,
+          19.0,
+          0.0
+        ],
+        [
+          39.515553,
+          18.8,
+          0.0
+        ],
+        [
+          40.523553,
+          18.6,
+          0.0
+        ],
+        [
+          41.532553,
+          18.7,
+          0.0
+        ],
+        [
+          42.540553,
+          18.6,
+          0.0
+        ],
+        [
+          43.548553,
+          18.6,
+          0.0
+        ],
+        [
+          44.557553,
+          18.7,
+          0.0
+        ],
+        [
+          45.565553,
+          18.1,
+          0.1
+        ],
+        [
+          46.573553,
+          18.6,
+          0.0
+        ],
+        [
+          47.582553,
+          18.4,
+          0.0
+        ],
+        [
+          48.590553,
+          18.3,
+          0.0
+        ],
+        [
+          49.599553,
+          18.5,
+          0.0
+        ]
+      ],
+      "original_scene_captures": [
+        "window-50.png",
+        "window-58.png"
+      ]
+    },
+    "title_return": {
+      "seconds_after_first_display": [
+        54,
+        59
+      ],
+      "interval": "start inclusive; end exclusive",
+      "scene_verified": true,
+      "sample_count": 5,
+      "median_fps": 66.9,
+      "min_fps": 66.7,
+      "max_fps": 67.8,
+      "max_reported_age_seconds": 0.0,
+      "nonnumeric_heartbeat_count": 0,
+      "stalled_heartbeat_count": 0,
+      "samples_t_fps_age": [
+        [
+          54.639553,
+          67.8,
+          0.0
+        ],
+        [
+          55.647553,
+          67.3,
+          0.0
+        ],
+        [
+          56.655553,
+          66.9,
+          0.0
+        ],
+        [
+          57.663553,
+          66.7,
+          0.0
+        ],
+        [
+          58.671553,
+          66.9,
+          0.0
+        ]
+      ],
+      "original_scene_captures": [
+        "window-74.png"
+      ]
+    }
+  },
+  "input_route": {
+    "source": "menu-input-events.jsonl",
+    "clock": "monotonic_ns; no independently measured monotonic-to-wall offset in these files",
+    "controller_schedule": "first Down is scheduled 30 seconds after controller observes first-guest-present checkpoint",
+    "presses": [
+      {
+        "button": "Down",
+        "seconds_after_first_down": 0.0
+      },
+      {
+        "button": "Down",
+        "seconds_after_first_down": 0.680421409
+      },
+      {
+        "button": "A",
+        "seconds_after_first_down": 1.360828548
+      },
+      {
+        "button": "Down",
+        "seconds_after_first_down": 10.041277605
+      },
+      {
+        "button": "Down",
+        "seconds_after_first_down": 11.291682946
+      },
+      {
+        "button": "Up",
+        "seconds_after_first_down": 12.542080937
+      },
+      {
+        "button": "Up",
+        "seconds_after_first_down": 13.79249407
+      },
+      {
+        "button": "B",
+        "seconds_after_first_down": 20.042972569
+      }
+    ]
+  },
+  "activation": {
+    "semantics": "Last emitted cumulative receipts, not final totals. Power-of-two log thresholds make activity counts lower bounds at run end. Some entries describe pre-existing mechanisms.",
+    "last_emitted": {
+      "queued_input_admission": "nvn: complete queued input admission reused=262144 across_commands=230177 retained=23; exact queued source and copy lineage, current consumer protection, dependencies and fault guards retained",
+      "native_stage_products": "nvn: immutable native stage products requests=131072 reused=130587 built=485 retained=485 evicted=0; execution resources and fault tickets remain live",
+      "native_draw_recipes": "nvn: immutable native draw recipes requests=65536 reused=65220 built=316 retained=316 evicted=0; stage IO/masks/declarations reused, draw resources remain live",
+      "texture_captures": "nvn: immutable texture captures uses=8192 reused=6049 reads=2143 read_bytes=2561597696 equal_refreshes=955 entries=187 local_proof_misses=[missing:106,mapping:0,gpu:0,cpu:968] shared_misses=[absent:187,changed:1946,expired:10] metadata_evictions=0; physical/CPU/GPU proofs retained, weak payload ownership, changed sources still uploaded",
+      "deferred_transfer_witnesses": "nvn: deferred transfer witnesses uses=2048 logical_bytes=12082053120 materialized_bytes=0 compactions=0; flat source offsets and canonical holes retained, no comparison or ownership shortcut",
+      "direct_mapping_witness": "nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias/residency and queued input checks retained",
+      "queued_source_chunks": "nvn: queued immutable source chunks hits=1036499 uploads=12077 retained_bytes=134124816 working_capture_bytes=134217728 entries=237; content equality only, destination seeds retained"
+    },
+    "queued_input_admission_last_emitted_counts": {
+      "reused": 262144,
+      "across_commands": 230177,
+      "retained_at_emission": 23
+    },
+    "new_mechanisms_without_independent_dynamic_counts": [
+      "copy-on-write range-version updates",
+      "contiguous single-span lookup"
+    ]
+  },
+  "comparators": {
+    "older_logged_run": {
+      "run_id": "20261116T001050.780744Z-performance",
+      "source_revision_prefix": "0c45347d",
+      "replay_phase_profile": true,
+      "method": "same rolling displayed-present windows and parser",
+      "alignment": {
+        "origin_wall_ns": 1794787865807832259,
+        "origin_estimator": "integer median of record_wall_ns minus record_elapsed_ns; even-count median rounded down to whole nanoseconds",
+        "clock_anchor_count": 511,
+        "clock_anchor_min_ns": 1794787865807832229,
+        "clock_anchor_max_ns": 1794787865807832379,
+        "clock_anchor_spread_ns": 150,
+        "numeric_heartbeats": 62,
+        "nonnumeric_after_first_display": [
+          {
+            "seconds_after_first_display": 0.319167741,
+            "status": "Measuring, age 0.0s"
+          }
+        ]
+      },
+      "windows": {
+        "title_before": {
+          "seconds_after_first_display": [
+            25,
+            30
+          ],
+          "sample_count": 5,
+          "median_fps": 65.8,
+          "min_fps": 64.6,
+          "max_fps": 67.8,
+          "max_reported_age_seconds": 0.0,
+          "nonnumeric_heartbeat_count": 0,
+          "stalled_heartbeat_count": 0
+        },
+        "options": {
+          "seconds_after_first_display": [
+            35,
+            50
+          ],
+          "sample_count": 15,
+          "median_fps": 16.1,
+          "min_fps": 15.6,
+          "max_fps": 16.4,
+          "max_reported_age_seconds": 0.1,
+          "nonnumeric_heartbeat_count": 0,
+          "stalled_heartbeat_count": 0
+        },
+        "title_return": {
+          "seconds_after_first_display": [
+            54,
+            59
+          ],
+          "sample_count": 5,
+          "median_fps": 66.6,
+          "min_fps": 66.2,
+          "max_fps": 67.1,
+          "max_reported_age_seconds": 0.0,
+          "nonnumeric_heartbeat_count": 0,
+          "stalled_heartbeat_count": 0
+        }
+      },
+      "limitations": "Older executable source than latest pre-candidate baseline; not a matched A/B."
+    },
+    "latest_pre_candidate_screenshots": {
+      "run_id": "20261116T012319.830716Z-performance",
+      "source_revision_prefix": "13abe33a",
+      "receipt_revision_prefix": "b5157d2b",
+      "options_fps": [
+        16.9,
+        16.9
+      ],
+      "title_return_fps": 66.3,
+      "screenshot_files": [
+        "window-50.png",
+        "window-58.png",
+        "window-74.png"
+      ],
+      "limitations": "Previously inspected screenshot HUD values; not a sampled window median and not interchangeable with older log baseline."
+    }
+  },
+  "limitations": [
+    "Single combined candidate run; runtime edits and replay phase profiler removal changed together, so no attribution to an individual edit or observer cost.",
+    "Replay phase profiling disabled; exact per-scene submitted/draw/stage counts and phase timing unavailable.",
+    "Sparse GPU-operation profiling and CPU statistics remain enabled; this is not a zero-instrumentation run.",
+    "Reported FPS values are completed guest presents reported by the host, not a measurement of physical display scanout.",
+    "No synthetic test, additional game run, or build performed by this analysis."
+  ],
+  "input_file_sha256": {
+    "game.err": "8d6b1f7715e6689086d3406de3fbb3787e87362b36c70684ca84b910d6f8d99d",
+    "run.json": "54b1ce4e1c6accc6ea1c61d644b0a73d1f4a229fbc5866d35b6d23df9199fae9",
+    "build-result.json": "f2836a3a2928b8b990bc43aca6b176786327c002c761cabfd12b54d7689b9e25",
+    "menu-input-events.jsonl": "c8ce9bd446832ec9f44f356753855957d9f1069c6497333a3995c99b8549cb58",
+    "checkpoints.jsonl": "150a1f35a28edbb694c1317628abc1e7e7beab0f8123dbb6de93e048fc6e4251"
+  },
+  "visual_confirmation": {
+    "executable_source_revision": "4a07b3504e7444c67a3dc76c9910cb0a78a8d141",
+    "inspection": "Inspected previews generated from original captures; scene labels verified, text and controls render, selection movement and return observed.",
+    "captures": [
+      {
+        "original_file": "build/diagnostics/20261116T073620.852282Z-performance/window-42.png",
+        "scene": "title",
+        "hud_displayed_present_fps": 64.7,
+        "hud_replay_wall_span_ms": 5.7
+      },
+      {
+        "original_file": "build/diagnostics/20261116T073620.852282Z-performance/window-50.png",
+        "scene": "Options",
+        "selected_item": "amiibo",
+        "hud_displayed_present_fps": 18.8,
+        "hud_replay_wall_span_ms": 32.4,
+        "hud_wait_ms": 0.0,
+        "hud_wsi_ms": 0.1
+      },
+      {
+        "original_file": "build/diagnostics/20261116T073620.852282Z-performance/window-58.png",
+        "scene": "Options",
+        "selected_item": "Subtitle Display",
+        "hud_displayed_present_fps": 18.4,
+        "hud_replay_wall_span_ms": 33.0,
+        "hud_wait_ms": 0.0,
+        "hud_wsi_ms": 0.1
+      },
+      {
+        "original_file": "build/diagnostics/20261116T073620.852282Z-performance/window-74.png",
+        "scene": "returned title",
+        "selected_item": "Options",
+        "hud_displayed_present_fps": 66.7,
+        "hud_replay_wall_span_ms": 6.1
+      }
+    ],
+    "span_semantics": "HUD replay values are wall spans, not proven CPU busy time or GPU occupancy. Screenshot HUD values are instantaneous reported rolling rates, separate from window medians.",
+    "artifact_revision_prefix": "6670a607"
+  }
+}

@@ -20,6 +20,7 @@ mod transfer;
 mod writer_index;
 mod writers;
 use super::{Error, Runtime};
+use crate::native::replay::comparison::Comparison;
 use crate::native::{
     ReplayEpoch,
     virtual_pool::{BackingLease, Span},
@@ -54,7 +55,7 @@ struct Publication {
 #[derive(Clone)]
 struct Seed {
     range: Range<usize>,
-    bytes: Arc<Vec<u8>>,
+    bytes: Comparison,
     offset: usize,
     input_generation: u64,
     write_generation: u64,
@@ -70,7 +71,7 @@ enum SeedAuthority {
 struct ProducerAuthority {
     serial: u64,
     generation: u64,
-    gpu_baseline: Arc<Vec<u8>>,
+    gpu_baseline: Comparison,
 }
 
 struct State {

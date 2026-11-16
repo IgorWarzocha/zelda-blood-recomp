@@ -122,19 +122,23 @@ impl Executor {
         if sources.len() != products.len() {
             return Err(Error::Argument);
         }
-        let mut stages = Vec::with_capacity(sources.len());
-        let mut admission = native_shader::Admission::default();
-        for (bound, product) in sources.iter().zip(products) {
-            stages.push(self.prepare_native_shader_admitted(
-                runtime,
-                bound.serial,
-                &bound.source,
-                product,
-                None,
-                transients,
-                &mut admission,
-            )?);
-        }
-        Ok(stages)
+        let mut admission = std::mem::take(&mut self.native_input_admission);
+        let result = (|| {
+            let mut stages = Vec::with_capacity(sources.len());
+            for (bound, product) in sources.iter().zip(products) {
+                stages.push(self.prepare_native_shader_admitted(
+                    runtime,
+                    bound.serial,
+                    &bound.source,
+                    product,
+                    None,
+                    transients,
+                    &mut admission,
+                )?);
+            }
+            Ok(stages)
+        })();
+        self.native_input_admission = admission;
+        result
     }
 }

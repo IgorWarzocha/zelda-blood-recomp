@@ -27,7 +27,7 @@ impl Versions {
     ) -> Result<(), Error> {
         let end = start.checked_add(size).ok_or(Error::Argument)?;
         if start != end {
-            self.0 = tree::replace(self.0.clone(), start, end, version);
+            self.0 = tree::replace(self.0.take(), start, end, version);
         }
         Ok(())
     }

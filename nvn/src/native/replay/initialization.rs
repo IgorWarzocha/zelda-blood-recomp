@@ -28,6 +28,7 @@ impl Executor {
             native_pipelines: Default::default(),
             native_products: Default::default(),
             native_scalar_bounds: Default::default(),
+            native_input_admission: Default::default(),
             native_draw_recipes: Default::default(),
             native_pipeline_counts: [0; 2],
             native_directories: Default::default(),
