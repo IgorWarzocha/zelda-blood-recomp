@@ -15,7 +15,7 @@ impl From<Span> for Key {
 #[derive(Clone)]
 struct Entry {
     proof: Proof,
-    canonical_version: Option<u64>,
+    canonical_version: Option<crate::native::virtual_pool::CanonicalWitness>,
     bytes: Weak<Vec<u8>>,
     last_use: u64,
 }
@@ -44,6 +44,8 @@ pub(in crate::native::replay::textures) struct Captures {
 pub(in crate::native::replay::textures) struct Snapshot {
     pub(in crate::native::replay::textures) proof: Option<Proof>,
     pub(in crate::native::replay::textures) bytes: Arc<Vec<u8>>,
+    pub(in crate::native::replay::textures) canonical:
+        Option<crate::native::virtual_pool::CanonicalWitness>,
 }
 
 impl Captures {
@@ -51,7 +53,7 @@ impl Captures {
         &mut self,
         key: Key,
         proof: Proof,
-        canonical_version: Option<u64>,
+        canonical_version: Option<crate::native::virtual_pool::CanonicalWitness>,
         bytes: &Arc<Vec<u8>>,
     ) {
         if let Some(previous) = self.entries.remove(&key) {
@@ -151,18 +153,25 @@ impl Executor {
     ) -> Result<Snapshot, Error> {
         self.sync_source_observation(runtime);
         let length = usize::try_from(size).map_err(|_| Error::Argument)?;
-        let spans = runtime.gpu_spans(address, size)?;
+        let (spans, mapping) = {
+            let catalog = runtime.pool_catalog()?;
+            (
+                catalog.spans(address, size)?,
+                catalog.mapping_version(&[(address, size)])?,
+            )
+        };
         runtime.counter_span_dependency(&spans)?;
         let [backing] = spans.as_slice() else {
             return Ok(Snapshot {
                 proof: None,
                 bytes: Arc::new(runtime.gpu_read(address, length)?),
+                canonical: None,
             });
         };
         let version =
             runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
         let key = Key::from(*backing);
-        let canonical_version = runtime.physical_canonical_version(*backing)?;
+        let canonical_version = runtime.physical_canonical_witness(*backing)?;
         let previous = self.texture_cache.captures.entries.get(&key).cloned();
         if let Some(previous) = &previous {
             // A pending private GPU write does not mutate canonical CPU bytes.
@@ -197,6 +206,7 @@ impl Executor {
                     return Ok(Snapshot {
                         proof: Some(previous.proof.clone()),
                         bytes,
+                        canonical: canonical_version,
                     });
                 }
                 self.texture_cache.captures.shared_expired += 1;
@@ -226,14 +236,21 @@ impl Executor {
             };
             let current_version =
                 runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
-            let canonical_after = runtime.physical_canonical_version(*backing)?;
-            if !stable || current_version != version || canonical_after != canonical_version {
+            let canonical_after = runtime.physical_canonical_witness(*backing)?;
+            let mapping_after = runtime
+                .pool_catalog()?
+                .mapping_version(&[(address, size)])?;
+            if !stable
+                || current_version != version
+                || canonical_after != canonical_version
+                || mapping_after != mapping
+            {
                 return Err(Error::ConcurrentWrite {
                     address,
                     size: length,
                 }
                 .context(format!(
-                    "texture source capture interval changed cpu_stable={stable} gpu_version={version}->{current_version} canonical={canonical_version:?}->{canonical_after:?} backing={}",
+                    "texture source capture interval changed cpu_stable={stable} gpu_version={version}->{current_version} canonical={canonical_version:?}->{canonical_after:?} mapping={mapping}->{mapping_after} backing={}",
                     backing.serial,
                 )));
             }
@@ -256,6 +273,10 @@ impl Executor {
                 .remember(key, proof.clone(), canonical_version, &bytes);
         }
         self.texture_cache.captures.record(false, size, equal);
-        Ok(Snapshot { proof, bytes })
+        Ok(Snapshot {
+            proof,
+            bytes,
+            canonical: canonical_version,
+        })
     }
 }

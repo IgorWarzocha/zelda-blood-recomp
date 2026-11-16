@@ -1,5 +1,6 @@
 //! Mutable comparison bytes retain weak immutable value identity, never authority.
 use super::Error;
+use crate::native::virtual_pool::CanonicalWitness;
 use std::cell::RefCell;
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Weak};
@@ -10,11 +11,18 @@ struct Identity {
     destination: Range<usize>,
 }
 
+struct CanonicalIdentity {
+    witness: CanonicalWitness,
+    source_offset: usize,
+    destination: Range<usize>,
+}
+
 pub(super) struct Bytes {
     bytes: Vec<u8>,
     // Access is serialized by the owning Shadow state lock. Interior mutation
     // lets final read-only projections memoize value equality, not page proofs.
     identity: RefCell<Option<Identity>>,
+    canonical: RefCell<Option<CanonicalIdentity>>,
 }
 
 impl From<Vec<u8>> for Bytes {
@@ -22,6 +30,7 @@ impl From<Vec<u8>> for Bytes {
         Self {
             bytes,
             identity: RefCell::new(None),
+            canonical: RefCell::new(None),
         }
     }
 }
@@ -46,6 +55,7 @@ impl Bytes {
             return Err(Error::Argument);
         }
         *self.identity.get_mut() = None;
+        *self.canonical.get_mut() = None;
         destination.copy_from_slice(bytes);
         Ok(())
     }
@@ -58,6 +68,7 @@ impl Bytes {
     ) -> Result<(), Error> {
         let destination = self.bytes.get_mut(range).ok_or(Error::Argument)?;
         *self.identity.get_mut() = None;
+        *self.canonical.get_mut() = None;
         crate::native::virtual_pool::merge_gpu_bytes(destination, previous, next)
     }
 
@@ -94,6 +105,35 @@ impl Bytes {
             source_offset,
             destination: range,
         });
+    }
+
+    pub(super) fn equals_canonical(
+        &self,
+        range: &Range<usize>,
+        witness: CanonicalWitness,
+        offset: usize,
+    ) -> bool {
+        self.canonical.borrow().as_ref().is_some_and(|old| {
+            old.witness == witness
+                && old.destination.start <= range.start
+                && range.end <= old.destination.end
+                && old.source_offset + range.start - old.destination.start == offset
+        })
+    }
+
+    pub(super) fn remember_canonical(
+        &self,
+        range: Range<usize>,
+        witness: CanonicalWitness,
+        offset: usize,
+    ) {
+        if !self.equals_canonical(&range, witness, offset) {
+            *self.canonical.borrow_mut() = Some(CanonicalIdentity {
+                witness,
+                source_offset: offset,
+                destination: range,
+            });
+        }
     }
 
     pub(super) fn copy_seed(

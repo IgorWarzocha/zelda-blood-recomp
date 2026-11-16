@@ -2,6 +2,14 @@
 use super::super::Runtime;
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::native) struct CanonicalWitness {
+    serial: u64,
+    offset: u64,
+    size: u64,
+    version: u64,
+}
+
 pub(in crate::native) struct Physical {
     pub(super) bytes: Vec<u8>,
     versions: super::super::range_versions::Versions,
@@ -28,10 +36,10 @@ impl Physical {
 }
 
 impl Runtime {
-    pub(in crate::native) fn physical_canonical_version(
+    pub(in crate::native) fn physical_canonical_witness(
         &self,
         span: Span,
-    ) -> Result<Option<u64>, Error> {
+    ) -> Result<Option<CanonicalWitness>, Error> {
         if span.cpu_address.is_some() {
             return Ok(None);
         }
@@ -48,6 +56,11 @@ impl Runtime {
         };
         let storage = storage.lock().map_err(|_| Error::Argument)?;
         bounds(span.offset, span.size, storage.bytes.len() as u64)?;
-        storage.versions.version(span.offset, span.size).map(Some)
+        Ok(Some(CanonicalWitness {
+            serial: span.serial,
+            offset: span.offset,
+            size: span.size,
+            version: storage.versions.version(span.offset, span.size)?,
+        }))
     }
 }

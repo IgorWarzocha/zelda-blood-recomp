@@ -14,6 +14,7 @@ mod api;
 mod extents;
 mod mapping;
 mod physical;
+pub(in crate::native) use physical::CanonicalWitness;
 use physical::Physical;
 mod storage;
 mod values;
