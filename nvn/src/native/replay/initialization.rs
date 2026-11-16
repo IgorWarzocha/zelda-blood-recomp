@@ -20,7 +20,6 @@ impl Executor {
         let caps = gpu.compute_caps();
         Ok(Self {
             texture_owners,
-            program_preparation: None,
             audit: audit::Audit::from_env()?,
             gpu,
             native_compiler,

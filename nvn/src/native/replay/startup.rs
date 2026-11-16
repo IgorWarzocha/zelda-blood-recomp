@@ -49,30 +49,13 @@ impl Runtime {
             Some(&cache.join("vulkan-pipelines")),
         )
         .map_err(Error::Renderer)?;
-        let mut executor = Executor::open(
+        self.renderer = Some(Box::new(Executor::open(
             gpu,
             cache,
             self.texture_owners.clone(),
             Box::new(window),
             native_startup,
-        )?;
-        match world_preparation::ProgramPreparationService::begin(
-            &executor,
-            cache.join("native-source"),
-            self.compiler_cancellation(),
-        ) {
-            Ok((service, producer, predictions)) => {
-                executor
-                    .native_cold_compiler
-                    .attach_predictions(predictions);
-                executor.program_preparation = Some(service);
-                self.program_preparation = Some(producer);
-            }
-            Err(error) => eprintln!(
-                "nvn: program prediction unavailable: {error:?}; exact live preparation retained"
-            ),
-        }
-        self.renderer = Some(Box::new(executor));
+        )?));
         Ok(())
     }
 }

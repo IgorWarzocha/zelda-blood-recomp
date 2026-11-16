@@ -1,5 +1,5 @@
 //! Prepare original archive sources and retained typed native requests.
-use super::{Error, Executor, native_shader, preparation};
+use super::{native_shader, preparation, Error, Executor};
 use shader::native as n;
 use std::{collections::HashSet, path::Path};
 
@@ -7,15 +7,12 @@ mod cpu;
 mod graphics;
 mod install;
 mod isolated;
-mod programs;
 pub(super) mod remote;
 mod sources;
 mod startup_plan;
 mod target;
 mod variants;
 mod work;
-pub(in crate::native) use programs::ProgramPreparation;
-pub(super) use programs::ProgramPreparationService;
 pub(super) use startup_plan::Plan;
 use work::work_identity;
 
@@ -44,10 +41,10 @@ impl NativePreparationScope {
     }
 }
 
-pub use cpu::{CpuPreparationReport, prepare_native_cpu, stream_native_cpu};
+pub use cpu::{prepare_native_cpu, stream_native_cpu, CpuPreparationReport};
 pub use isolated::native_preparation_worker;
 pub(in crate::native::replay) use isolated::{
-    LiveCompiler, LiveProduct, compile_anticipated, compile_live, live_compilation_is_local,
+    compile_anticipated, compile_live, live_compilation_is_local, LiveCompiler, LiveProduct,
 };
 pub use target::CpuPreparationTarget;
 

@@ -83,15 +83,6 @@ impl Runtime {
         self.write(address, &object)?;
         self.programs.insert(serial, Program { stages });
         let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
-        if let Some(preparation) = self.program_preparation.as_mut() {
-            for source in program
-                .stages
-                .iter()
-                .filter_map(|stage| stage.native.as_ref())
-            {
-                preparation.register(source);
-            }
-        }
         super::lifecycle::event(|| {
             format!(
                 "program=set address={address:#x} serial={serial} stages={:?}",

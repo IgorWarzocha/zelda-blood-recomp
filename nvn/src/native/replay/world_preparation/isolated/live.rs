@@ -31,7 +31,6 @@ struct Job {
 pub(in crate::native::replay) struct LiveCompiler {
     jobs: HashMap<[u8; 32], Job>,
     failed: HashMap<[u8; 32], String>,
-    predictions: Option<super::super::programs::PredictionHandle>,
 }
 
 // Publish on every exit, including panic. The consumer joins the completed
@@ -44,13 +43,6 @@ impl Drop for Finished {
 }
 
 impl LiveCompiler {
-    pub(in crate::native::replay) fn attach_predictions(
-        &mut self,
-        predictions: super::super::programs::PredictionHandle,
-    ) {
-        self.predictions = Some(predictions);
-    }
-
     pub(in crate::native::replay) fn required_memory_pressure(&self, generation: u64) -> bool {
         self.jobs.values().any(|job| {
             let required = job.pressure.load(Ordering::Acquire);
@@ -97,20 +89,10 @@ impl LiveCompiler {
             compiler
                 .remember_live_request(source, spec)
                 .map_err(|e| e.to_string())?;
-            if let Some(predictions) = &self.predictions {
-                predictions.observe(source, spec);
-            }
         }
         let identity = n::compilation_identity(source, spec).map_err(|e| e.to_string())?;
         if let Some(error) = self.failed.get(&identity) {
             return Err(error.clone());
-        }
-        if let Some(ready) = self
-            .predictions
-            .as_ref()
-            .and_then(|owner| owner.claim(&identity))
-        {
-            return Ok(LiveProduct::Pending(ready));
         }
         if !self.jobs.contains_key(&identity)
             && let Some(artifact) = compiler
@@ -187,9 +169,7 @@ impl LiveCompiler {
         let worker_cancel = cancel.clone();
         let pressure = Arc::new(AtomicU64::new(0));
         let worker_pressure = pressure.clone();
-        let demand = self.predictions.as_ref().map(|owner| owner.demand());
         let thread = std::thread::Builder::new().name("native-cold-supervisor".into()).spawn(move || {
-            let _demand = demand;
             let _finished = Finished(finished);
             if let Some(directory) = directory {
                 remote::run(&directory, &worker_root, &request, target, code_bytes, &worker_cancel)

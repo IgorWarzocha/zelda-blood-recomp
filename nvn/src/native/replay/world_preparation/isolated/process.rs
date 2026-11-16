@@ -29,11 +29,7 @@ impl Drop for Owned {
     }
 }
 
-fn wait_reply(
-    owned: &mut Owned,
-    cancel: &AtomicBool,
-    runtime_cancel: Option<&AtomicBool>,
-) -> Result<(ExitStatus, String), String> {
+fn wait_reply(owned: &mut Owned, cancel: &AtomicBool) -> Result<(ExitStatus, String), String> {
     let stdout = owned
         .child
         .stdout
@@ -60,9 +56,7 @@ fn wait_reply(
         let mut reader = Some(reader);
         let mut reply = None;
         let status = loop {
-            if cancel.load(Ordering::Acquire)
-                || runtime_cancel.is_some_and(|stop| stop.load(Ordering::Acquire))
-            {
+            if cancel.load(Ordering::Acquire) {
                 break Err("native CPU preparation cancelled".to_owned());
             }
             if reader.as_ref().is_some_and(|reader| reader.is_finished()) {
@@ -108,9 +102,7 @@ pub(super) fn run(
     code_bytes: usize,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    run_admitted(
-        root, kind, token, target, fault, code_bytes, cancel, None, None,
-    )
+    run_admitted(root, kind, token, target, fault, code_bytes, cancel, None)
 }
 
 pub(super) fn run_live(
@@ -130,41 +122,7 @@ pub(super) fn run_live(
         code_bytes,
         cancel,
         Some(pressure),
-        None,
     )
-}
-
-pub(super) fn run_prediction(
-    root: &Path,
-    token: &str,
-    target: CpuPreparationTarget,
-    code_bytes: usize,
-    cancel: &AtomicBool,
-    runtime_cancel: &AtomicBool,
-) -> Result<Option<String>, String> {
-    if cancel.load(Ordering::Acquire) || runtime_cancel.load(Ordering::Acquire) {
-        return Ok(None);
-    }
-    let permit = match CompilationPermit::try_acquire_isolated(
-        CompilationPermit::cold_initial_estimate(code_bytes),
-        cancel,
-    ) {
-        Ok(permit) => permit,
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    run_admitted(
-        root,
-        "candidate",
-        token,
-        target,
-        None,
-        code_bytes,
-        cancel,
-        None,
-        Some((permit, runtime_cancel)),
-    )
-    .map(Some)
 }
 
 fn run_admitted(
@@ -176,14 +134,8 @@ fn run_admitted(
     code_bytes: usize,
     cancel: &AtomicBool,
     live_pressure: Option<&AtomicU64>,
-    prediction: Option<(CompilationPermit, &AtomicBool)>,
 ) -> Result<String, String> {
     let live = live_pressure.is_some();
-    let speculative = prediction.is_some();
-    let (mut admitted, runtime_cancel) = match prediction {
-        Some((permit, stop)) => (Some(permit), Some(stop)),
-        None => (None, None),
-    };
     // Guest bytes expand into SPIR-V and the optimizer's pass IR. Actual cold
     // jobs exceeded the former 300–700 MiB ceilings despite ample host RAM.
     // Credits cover both the worker and its optimizer, not just guest decoding.
@@ -211,13 +163,10 @@ fn run_admitted(
         .join(n::compiler_identity())
         .join(format!("{}.outcome", hex(&n::preparation_digest(&key))));
     use crate::native::replay::preparation::jobs::{self, Stage};
-    let attempts = if speculative { 1 } else { 2 };
-    for attempt in 0..attempts {
+    for attempt in 0..2 {
         jobs::stage(Stage::CreditWait);
         let requested = if attempt == 0 { initial } else { retry_budget };
-        let permit = if let Some(permit) = admitted.take() {
-            permit
-        } else if let Some(pressure) = live_pressure {
+        let permit = if let Some(pressure) = live_pressure {
             super::admission::acquire(requested, cancel, pressure, token)?
         } else {
             CompilationPermit::acquire_isolated(requested, false, cancel)
@@ -254,7 +203,7 @@ fn run_admitted(
             reaped: false,
         };
         jobs::stage(Stage::Running);
-        let (status, reply) = wait_reply(&mut owned, cancel, runtime_cancel)?;
+        let (status, reply) = wait_reply(&mut owned, cancel)?;
         jobs::stage(Stage::Validating);
         let elapsed = started.elapsed().as_millis();
         eprintln!(
@@ -287,7 +236,7 @@ fn run_admitted(
         if status.success() {
             return Ok(reply);
         }
-        if attempt == 0 && retryable && !speculative {
+        if attempt == 0 && retryable {
             eprintln!(
                 "nvn: native CPU job terminated/allocator failure kind={kind} token={token} status={status}; retry=1 requested_credits={} completed artifacts retained; signal alone does not establish OOM",
                 retry_budget
