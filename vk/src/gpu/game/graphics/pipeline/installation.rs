@@ -15,7 +15,7 @@ impl GameRenderer {
         if self.graphics.pipelines.contains_key(&id) {
             return Err(Error::Phase);
         }
-        let _permit = if options.cache_only {
+        let mut permit = if options.cache_only {
             None
         } else {
             let words = spec
@@ -23,12 +23,14 @@ impl GameRenderer {
                 .iter()
                 .fold(0usize, |sum, stage| sum.saturating_add(stage.spirv.len()));
             Some(
-                platform::memory::CompilationPermit::try_acquire_driver(words).map_err(
-                    |error| {
-                        eprintln!("vk: live graphics admission failed id={id}: {error}");
-                        Error::Memory
-                    },
-                )?,
+                platform::memory::CompilationPermit::try_acquire_driver_for(
+                    words,
+                    platform::memory::DriverKind::Graphics,
+                )
+                .map_err(|error| {
+                    eprintln!("vk: live graphics admission failed id={id}: {error}");
+                    Error::Memory
+                })?,
             )
         };
         let pipeline = self.compiler().build_graphics_native(
@@ -37,6 +39,9 @@ impl GameRenderer {
             Some(id),
             options,
         )?;
+        if let Some(permit) = &mut permit {
+            permit.driver_completed();
+        }
         self.graphics.pipelines.insert(id, pipeline);
         Ok(())
     }
