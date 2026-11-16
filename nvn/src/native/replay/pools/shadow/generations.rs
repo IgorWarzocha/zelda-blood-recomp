@@ -39,7 +39,7 @@ impl GpuGeneration {
             .filter_map(|&(offset, size, version)| {
                 let lo = span.offset.max(offset);
                 let hi = end.min(offset + size);
-                (span.serial == self.span.serial && lo < hi).then_some((lo, hi - lo, version))
+                (span.serial == self.span.serial && lo < hi).then(|| (lo, hi - lo, version))
             })
             .collect();
         let parts = self.parts.lock().map_err(|_| Error::Argument)?;
@@ -48,7 +48,7 @@ impl GpuGeneration {
             .filter_map(|part| {
                 let lo = span.offset.max(part.range.start as u64);
                 let hi = end.min(part.range.end as u64);
-                (span.serial == self.span.serial && lo < hi).then_some((lo, hi - lo, part.version))
+                (span.serial == self.span.serial && lo < hi).then(|| (lo, hi - lo, part.version))
             })
             .collect();
         Ok(GpuGenerationFacts {
