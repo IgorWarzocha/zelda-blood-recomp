@@ -5,10 +5,12 @@ use std::{process::ExitCode, sync::atomic::AtomicBool};
 
 mod admission;
 mod live;
+mod prediction;
 mod process;
 mod remote;
 mod worker;
 pub(in crate::native::replay) use live::{LiveCompiler, LiveProduct};
+pub(super) use prediction::{PredictionOutcome, predict};
 
 pub(in crate::native::replay) fn live_compilation_is_local() -> bool {
     remote_directory().is_none()
@@ -252,7 +254,7 @@ pub(super) fn graphics(
     Ok(GraphicsOutcome::Rebuilt)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
