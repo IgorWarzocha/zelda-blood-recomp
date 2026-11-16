@@ -45,6 +45,7 @@ mod world_preparation;
 pub use progress::ReplayProgress;
 pub(in crate::native) use staging::{RecordedFaults, SubmittedReplayParts};
 pub(in crate::native) use visibility_textures::VisibilityTextures;
+pub(in crate::native) use world_preparation::ProgramPreparation;
 pub use world_preparation::{
     CpuPreparationReport, CpuPreparationTarget, NativePreparationScope, native_preparation_worker,
     prepare_native_cpu, stream_native_cpu,
@@ -63,6 +64,7 @@ pub(super) struct Range {
 pub(super) struct Executor {
     audit: audit::Audit,
     texture_owners: crate::texture_lifetime::Owners,
+    program_preparation: Option<world_preparation::ProgramPreparationService>,
     // Join driver creation before renderer-owned objects are torn down.
     native_pipelines: native_shader::pipeline::Pipelines,
     gpu: vk::GameRenderer,

@@ -174,6 +174,7 @@ pub struct Runtime {
     recordings: Recordings,
     objects: HashMap<u64, objects::Object>,
     programs: replay_catalog::Catalog<u64, program::Program>,
+    program_preparation: Option<replay::ProgramPreparation>,
     next_program: u64,
     // Renderer loans move this unique handle, never the executor's large
     // register/state arrays. Keep the allocation through every return path.
@@ -211,6 +212,7 @@ impl Runtime {
             recordings,
             objects: HashMap::new(),
             programs: Default::default(),
+            program_preparation: None,
             next_program: 0,
             renderer: None,
             textures: Default::default(),
