@@ -39,7 +39,14 @@ correctness and benchmark wins are not game acceptance.
   workers or tuning affinity. Preserve guest semantics, invalidation and visible
   failures. Never fake completion, discard guest operations or invent successful
   service replies or frames. Conservative fallbacks must be visible and bounded.
-- Before runtime performance investigation or PR integration, load
+- Before performance investigation, implementation, review or integration, read
+  all five repository skills, regardless of subsystem:
+  - `.pi/skills/hunt-runtime-waste/SKILL.md`
+  - `.pi/skills/retain-runtime-proofs/SKILL.md`
+  - `.pi/skills/optimise-gpu-dataflow/SKILL.md`
+  - `.pi/skills/overlap-runtime-work/SKILL.md`
+  - `.pi/skills/shape-recompiled-code/SKILL.md`
+- For runtime performance work or PR integration, also load
   `.agents/skills/zelda-runtime-performance/SKILL.md`. Keep reusable methods there
   and implementation invariants in the owning subtree's `AGENTS.md`.
 - No tests, synthetic inputs or test scaffolding unless Igor asks. Use captured real

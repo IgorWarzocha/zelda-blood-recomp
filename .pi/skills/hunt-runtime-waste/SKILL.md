@@ -1,6 +1,6 @@
 ---
 name: hunt-runtime-waste
-description: "Read before runtime performance work when the limiting subsystem is unclear or a local fix leaves the user-visible delay intact."
+description: "Read before runtime performance investigation, implementation, review or integration."
 ---
 
 Trace one delayed user-visible result from producer to observer. Name its real completion event. Submitted work, decoded pictures and host redraws are not displayed guest frames.
@@ -15,8 +15,6 @@ Look for architectural multipliers before tuning instructions:
 - Immutable data copied through ownership boundaries, including large inline wrappers.
 - Workers starved by serial discovery or locks retained during slow work.
 - Generated code expanding facts the compiler already knows.
-
-For the implicated boundary, discover and load an applicable skill for proof reuse, GPU dataflow, concurrency or generated code. Do not preload every specialist.
 
 A source-visible redundant copy or scan is enough to try a substantial reversible fix. Use targeted measurement to resolve uncertainty about frequency or the critical path, not as a prerequisite for every edit. Change the owning policy and every interface that would otherwise discard its benefit. Prefer a semantic class predicate over a scene, address or shader hash.
 
