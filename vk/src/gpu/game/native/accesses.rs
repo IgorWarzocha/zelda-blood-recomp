@@ -35,7 +35,13 @@ impl GameRenderer {
         let mut accesses = Vec::with_capacity(uses.len());
         let mut spans = Vec::with_capacity(uses.len());
         for usage in uses {
-            let buffer = self.buffers.get(&usage.buffer).ok_or(Error::Missing)?;
+            let Some(buffer) = self.buffers.get(&usage.buffer) else {
+                eprintln!(
+                    "vk.native_access_missing buffer={} offset={} size={} stages={:?} write={} consumer_stages={stages:?}; prepared native BDA input has no live logical buffer owner",
+                    usage.buffer, usage.offset, usage.size, usage.stages, usage.write,
+                );
+                return Err(Error::Missing);
+            };
             let end = usage
                 .offset
                 .checked_add(usage.size)
