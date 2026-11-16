@@ -1,0 +1,378 @@
+{
+  "schema": 1,
+  "source_revision": "a6470d44232521d91f33bbabbc86d4c8c9b4f359",
+  "executable_sha256": "4e0182c4e2403ca31be2e08ad87394a1f43c0d8c9043c811afb9696d78ddf8fd",
+  "result": "No predicted source or canonical candidate key overlaps any observed graphics request or exact cold request in this stopped run. Retire producer and unused predictor API from normal runtime.",
+  "summary": {
+    "run": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T204821.871026Z-performance",
+    "cache": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source",
+    "compiler_id": "4c4e5af11b1232b69ac71cc78da7e3590e216595a2ef2a7d557ae273417f6532",
+    "time_bounds_unix": [
+      1794862101.871026,
+      1794862670.59522
+    ],
+    "candidate_begins": 345,
+    "candidate_successful_ends": 343,
+    "candidate_failed_ends": 1,
+    "candidate_supervisor_ms_sum": 91467,
+    "canonical_keys_validated_against_compile_log": 345,
+    "graphics_header_records_examined": 1832,
+    "observed_graphics_new_during_run": 3,
+    "observed_graphics_sources_new_record_during_run": 2,
+    "candidate_sources_with_observed_request_any_time": 0,
+    "candidate_sources_with_observed_request_during_run": 0,
+    "candidate_keys_matching_observed_any_time": 0,
+    "candidate_keys_matching_observed_during_run": 0,
+    "exact_cold_tokens_in_run": 26,
+    "exact_cold_sources_in_run": 16,
+    "exact_cold_sources_with_candidate": 0,
+    "exact_cold_keys_with_candidate": 0,
+    "final_prediction_line": "nvn: program prediction final=true queued=710 queue_dropped=10095 examined=710 predicted=345 warm=0 compiled=343 deferred=101 failed=1 adopted=0; candidate products only, no driver or gameplay readiness"
+  },
+  "coverage": {
+    "actual_cold_source_count": 16,
+    "actual_cold_sources_with_graphics_request_before_run": 16,
+    "actual_cold_sources_with_graphics_request_any_time": 16,
+    "actual_cold_stage_counts": {
+      "Fragment": 16
+    },
+    "candidate_stage_counts": {
+      "Vertex": 232,
+      "Fragment": 113
+    },
+    "fresh_graphics_requests": [
+      {
+        "request": "3c33487cc7475ee6161813402f99f19fbc10c335598c157bb9b98fe1f67bd79c",
+        "source": "9c689ab1f19a8b700ebb5b98a869d67a9e771b984c4165848800ae6b04c03cad",
+        "mtime": 1794862338.218452
+      },
+      {
+        "request": "038f7f90a745a6b702579bfead3257a33267fcc2eeebb0216d774b543903a1b9",
+        "source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+        "mtime": 1794862346.505546
+      },
+      {
+        "request": "5e775a3cb017dd162f1a5ed7ba6fcbb0cd34b1603143d807e02116cd9d0e4429",
+        "source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+        "mtime": 1794862353.8616297
+      }
+    ],
+    "actual_cold_sources": [
+      {
+        "source": "3a81b61399975e2094b5e16d68d7d9ae8ddc4ed9ac6616bc206e9c979daf0664",
+        "stage": "Fragment",
+        "prior_requests": 18,
+        "observed_requests": 19
+      },
+      {
+        "source": "4a3644a3295326a3c3ee844be8751763de0db178cf77652d086d0225fbec4941",
+        "stage": "Fragment",
+        "prior_requests": 12,
+        "observed_requests": 14
+      },
+      {
+        "source": "5464949841ddb18bee948513443983960bbc9c85526f710b4bbd6442a3836ac3",
+        "stage": "Fragment",
+        "prior_requests": 15,
+        "observed_requests": 17
+      },
+      {
+        "source": "5b04a04f079820d9ffea6d8e338616f9adf0333145599934c3d9d341623dc040",
+        "stage": "Fragment",
+        "prior_requests": 20,
+        "observed_requests": 21
+      },
+      {
+        "source": "6b012daf8ea627eada726da29fba5ea9d4807ff793bad7068c5af45e87802e7b",
+        "stage": "Fragment",
+        "prior_requests": 17,
+        "observed_requests": 19
+      },
+      {
+        "source": "7b9d2cf949c9971e09d503d5b8119031316f5ead1d7d3d9213ef3cfc3e3f709b",
+        "stage": "Fragment",
+        "prior_requests": 13,
+        "observed_requests": 15
+      },
+      {
+        "source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+        "stage": "Fragment",
+        "prior_requests": 50,
+        "observed_requests": 52
+      },
+      {
+        "source": "8b81aa8f8649308db6da7e0da62245755a621e6ea1474306c73a8251bbca8728",
+        "stage": "Fragment",
+        "prior_requests": 12,
+        "observed_requests": 14
+      },
+      {
+        "source": "8c2401de7b68ea27ca6c5add8bc292c776acdd05cbdbe913197aafb4f38a812c",
+        "stage": "Fragment",
+        "prior_requests": 13,
+        "observed_requests": 15
+      },
+      {
+        "source": "8ea1846bd110cc53067889e3b339e526b8377fce0306e8ef95d654fcbd650936",
+        "stage": "Fragment",
+        "prior_requests": 13,
+        "observed_requests": 15
+      },
+      {
+        "source": "9537a2c6ce692556c93f5f1a3d6ab990cb86f8e0a3eda3ca3fb38d65ceb001e7",
+        "stage": "Fragment",
+        "prior_requests": 20,
+        "observed_requests": 21
+      },
+      {
+        "source": "a167a72729fb7d22e3e15f4dd2d4d980388a37efa7919310710ad9ce42f5f40f",
+        "stage": "Fragment",
+        "prior_requests": 13,
+        "observed_requests": 15
+      },
+      {
+        "source": "a4eecc9d39de6c9bd3627f872f6e6d1a85081cddc11ef11c8755fbfe127c45f8",
+        "stage": "Fragment",
+        "prior_requests": 20,
+        "observed_requests": 21
+      },
+      {
+        "source": "aef0966dc34790fc565001bcad89cda6d93818b9daeb286b6b7525121d70a03f",
+        "stage": "Fragment",
+        "prior_requests": 15,
+        "observed_requests": 17
+      },
+      {
+        "source": "c3be2a326840ce4617d8afc6df3e23d69c0b23958d1dd3296e09df6bd9222685",
+        "stage": "Fragment",
+        "prior_requests": 20,
+        "observed_requests": 21
+      },
+      {
+        "source": "d66bb16656729c01617e1641f8aeafec2ca7a5c5b0693913f8338cf1231d5221",
+        "stage": "Fragment",
+        "prior_requests": 19,
+        "observed_requests": 20
+      }
+    ]
+  },
+  "actual_cold_rows": [
+    {
+      "token": "d4d622c6f1029c55d2def219937f760f4e7cefe1bb67b90c642137baa817408f",
+      "source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+      "key": "8f0e99f567ac2f674b0d16d3ad4b5dff0cb40eb00888470f0f901a67bdff6d3a",
+      "request_mtime": 1794862346.5075462,
+      "line": 64183,
+      "anticipated": false
+    },
+    {
+      "token": "b1ddc063baf31b96adbc00eef7a93ec9b599cab7d27264a1401789cd374aaf33",
+      "source": "5b04a04f079820d9ffea6d8e338616f9adf0333145599934c3d9d341623dc040",
+      "key": "98b61ad53ac9d24dc6a1a0a26d2248967323932a6346dbe507757ddca519915c",
+      "request_mtime": 1794862346.6195474,
+      "line": 64194,
+      "anticipated": true
+    },
+    {
+      "token": "b520b838a87c01584369df4ec07305be74fc41b8597f47dfb5c4d2a8c0b565c2",
+      "source": "c3be2a326840ce4617d8afc6df3e23d69c0b23958d1dd3296e09df6bd9222685",
+      "key": "59e1dd1067bb20969588624108d4bd94f44e1dbb45eab9d183968f1dcb3f4dcc",
+      "request_mtime": 1794862346.7145486,
+      "line": 64201,
+      "anticipated": true
+    },
+    {
+      "token": "d392ab51775cbfbc05075b85fde28b720185333a7ad321999c54f39d07363cb6",
+      "source": "9537a2c6ce692556c93f5f1a3d6ab990cb86f8e0a3eda3ca3fb38d65ceb001e7",
+      "key": "171978f11e3041b1ecd140de4387e95b4e2d28d3d5877ac6c6fb98f05a35bd89",
+      "request_mtime": 1794862346.8115497,
+      "line": 64208,
+      "anticipated": true
+    },
+    {
+      "token": "7d3be560dc4b56fed6a3ad54cb388ba87adf6abe4edb68af29d81ba12e6b3be0",
+      "source": "a4eecc9d39de6c9bd3627f872f6e6d1a85081cddc11ef11c8755fbfe127c45f8",
+      "key": "4a6ad8c4476289a6554006df0fd58d72007868ae49d6c2114168841e57108c00",
+      "request_mtime": 1794862346.931551,
+      "line": 64219,
+      "anticipated": true
+    },
+    {
+      "token": "7a43b082791ada4f2aaa52a75312d5d7d3e29dff899d0876b0f3480577f44a35",
+      "source": "3a81b61399975e2094b5e16d68d7d9ae8ddc4ed9ac6616bc206e9c979daf0664",
+      "key": "7d76588e1d027c7b0d11cdf6bfdf082eaf45063af27b2bd0b9e2921ce407bfa9",
+      "request_mtime": 1794862347.0685525,
+      "line": 64236,
+      "anticipated": true
+    },
+    {
+      "token": "b7be15a6da79ab857c06c48fcad6f8cd41dc86c4bd8dfdd6fe76a1bf7f219ade",
+      "source": "d66bb16656729c01617e1641f8aeafec2ca7a5c5b0693913f8338cf1231d5221",
+      "key": "08d02bc962226b602566022d7425f90be6899327e7949da797c9921336917367",
+      "request_mtime": 1794862347.1185532,
+      "line": 64259,
+      "anticipated": true
+    },
+    {
+      "token": "f184db1c51ba2a42440fa3ac126ceff929b1d5bf7cd1d8d24fcbe779058bddc2",
+      "source": "6b012daf8ea627eada726da29fba5ea9d4807ff793bad7068c5af45e87802e7b",
+      "key": "33ecd6cec557bfdbcc9a36bf762ca33dbf718fdcbe334cc11a24fb00b1bb425b",
+      "request_mtime": 1794862347.368556,
+      "line": 64295,
+      "anticipated": true
+    },
+    {
+      "token": "1fed1d9bda9fdb9d8e6b83053ed45878f25aa27df55f9d19323ee34b63801f76",
+      "source": "5464949841ddb18bee948513443983960bbc9c85526f710b4bbd6442a3836ac3",
+      "key": "651e4169a4a813f6fa61f8af7e37957365add246ab4862382a7f371035ffcc96",
+      "request_mtime": 1794862347.5025575,
+      "line": 64330,
+      "anticipated": true
+    },
+    {
+      "token": "dba44f2149718de8b6623b605eb908ac0ded5b1348a630c593a9461568d998c2",
+      "source": "aef0966dc34790fc565001bcad89cda6d93818b9daeb286b6b7525121d70a03f",
+      "key": "42bdc897498617eb85446340765bd3dee788f2af4c5f5336821b94285a8452e0",
+      "request_mtime": 1794862347.5995586,
+      "line": 64335,
+      "anticipated": true
+    },
+    {
+      "token": "2671a686e43dbf2dfd5f89e6395953fe5b7ab4795c05c7832a83a6a324b5207f",
+      "source": "8c2401de7b68ea27ca6c5add8bc292c776acdd05cbdbe913197aafb4f38a812c",
+      "key": "175c7ea0a8befc13b51799f3ae3a13e14194148809a535df1a0929e9b71242ee",
+      "request_mtime": 1794862347.7475603,
+      "line": 64361,
+      "anticipated": true
+    },
+    {
+      "token": "b0afba686bb9871615862667b57432bf98c1808829c7b03941bfa7e8d3099777",
+      "source": "8ea1846bd110cc53067889e3b339e526b8377fce0306e8ef95d654fcbd650936",
+      "key": "492ae777c0cd2058debc4648f43e8a5cd7755b672f44d26c8af62b7ac68784ab",
+      "request_mtime": 1794862347.8685615,
+      "line": 64366,
+      "anticipated": true
+    },
+    {
+      "token": "1462350eedb1a5ce7b4e72a478f3c8b0593f5a4c03fb828da04f2ec9d9365150",
+      "source": "a167a72729fb7d22e3e15f4dd2d4d980388a37efa7919310710ad9ce42f5f40f",
+      "key": "adcf3604d48690307416c7982305defb3ab1ef36899dabf1a4ebc4898056d8ea",
+      "request_mtime": 1794862347.892562,
+      "line": 64373,
+      "anticipated": true
+    },
+    {
+      "token": "e65ddb40ad7b17137cda66d8f7b6e13841b0c30515b662b3be5cbd2878c9f7b8",
+      "source": "7b9d2cf949c9971e09d503d5b8119031316f5ead1d7d3d9213ef3cfc3e3f709b",
+      "key": "9c2dc1f435b4651cce6498cadf5ad02920eddaa7a1dc87159be37bc4e0ab4d00",
+      "request_mtime": 1794862347.9185622,
+      "line": 64377,
+      "anticipated": true
+    },
+    {
+      "token": "b98c63df612bb3d1ebaed9d0727c839950d1b568f1e264e91b2c8af5bb620cd8",
+      "source": "4a3644a3295326a3c3ee844be8751763de0db178cf77652d086d0225fbec4941",
+      "key": "da293478cfad309e11b817dfb56637434cdfad8734a7fce7bc5d427ccef69f9b",
+      "request_mtime": 1794862348.426568,
+      "line": 64430,
+      "anticipated": true
+    },
+    {
+      "token": "a4abf6db8cce7bde371a318b1874aba67c9165b00ff0490ec1038c2be3da6e7f",
+      "source": "8b81aa8f8649308db6da7e0da62245755a621e6ea1474306c73a8251bbca8728",
+      "key": "90959d05bd6d2532114f17d0484c00277bdb60df3197f8a7b16eab64b90283b5",
+      "request_mtime": 1794862348.527569,
+      "line": 64435,
+      "anticipated": true
+    },
+    {
+      "token": "6c9eafde09401ca9ae8cd4523faec20c097774316454ac188be2eaef6397fd13",
+      "source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+      "key": "8f855c0e41afbbaad086b78c7aa1630d1a850453ef9763350b89e86846f7e810",
+      "request_mtime": 1794862353.8636298,
+      "line": 64573,
+      "anticipated": false
+    },
+    {
+      "token": "f32dac049a08ea0aa26815be970b54bac9dfda8f9d83ff47bbe38b878b53109d",
+      "source": "6b012daf8ea627eada726da29fba5ea9d4807ff793bad7068c5af45e87802e7b",
+      "key": "102423ef8e6b10099955f04950d0412f9ce44099042e86251aa2e4b9e2fd8a24",
+      "request_mtime": 1794862353.9596307,
+      "line": 64577,
+      "anticipated": true
+    },
+    {
+      "token": "02a391da29f85a890145d02382c0e37d6d75361b8f4f864c9c84427696a6c5b1",
+      "source": "5464949841ddb18bee948513443983960bbc9c85526f710b4bbd6442a3836ac3",
+      "key": "8488677254720e215cb8a59b8bf73151b777d82ce6250c82bb61a7a640c32496",
+      "request_mtime": 1794862354.0966325,
+      "line": 64587,
+      "anticipated": true
+    },
+    {
+      "token": "906d59ceb808f8655b4cb10a42d20be4b0165789bd922ee2c6c0a9a518a5913b",
+      "source": "aef0966dc34790fc565001bcad89cda6d93818b9daeb286b6b7525121d70a03f",
+      "key": "165b63244eb02c636748406254d88fd1b4f1b952f723275d74e798d0a493e6c7",
+      "request_mtime": 1794862354.2326338,
+      "line": 64594,
+      "anticipated": true
+    },
+    {
+      "token": "fe22cfdc723155ab5590c4ff3b62c9e4cb1f5affaa7d6423d17afdb0f9c0bfd2",
+      "source": "8c2401de7b68ea27ca6c5add8bc292c776acdd05cbdbe913197aafb4f38a812c",
+      "key": "bc25e93f9ab12241481892c2eb59e21ec9b7231df9be92b071e1ae9754de38a6",
+      "request_mtime": 1794862354.318635,
+      "line": 64610,
+      "anticipated": true
+    },
+    {
+      "token": "50c0107912339efcd4dc768091f7eaa1701113330432b8e14f167b8cd24f61e1",
+      "source": "8ea1846bd110cc53067889e3b339e526b8377fce0306e8ef95d654fcbd650936",
+      "key": "fba7a85c91bd100512f5fc822a53a3ad59d9929d21469c8cea8ba8328a7cce24",
+      "request_mtime": 1794862354.6576388,
+      "line": 64633,
+      "anticipated": true
+    },
+    {
+      "token": "f0ddfc0f4fc1f451a0abd3c68ccce4d1fb90b7b79e3702d966913e3a3969a776",
+      "source": "a167a72729fb7d22e3e15f4dd2d4d980388a37efa7919310710ad9ce42f5f40f",
+      "key": "b3095236f7538e4814fc3671f23087dfbd66b560da4b14c3a06883732e4b97bf",
+      "request_mtime": 1794862354.75764,
+      "line": 64644,
+      "anticipated": true
+    },
+    {
+      "token": "8e71fc492358cf5d7613d5eb49b7d14ab50469d88d955b819f3c17f81c1837c3",
+      "source": "7b9d2cf949c9971e09d503d5b8119031316f5ead1d7d3d9213ef3cfc3e3f709b",
+      "key": "fb896b4ad3dd73c25c8944caa9f81c9efd8a47e92ca0cf18467ce6300d9b5434",
+      "request_mtime": 1794862354.9376419,
+      "line": 64662,
+      "anticipated": true
+    },
+    {
+      "token": "2e47b3c987c26a22fb112be6134c3500a901799b557da785b1c859674899a6d0",
+      "source": "4a3644a3295326a3c3ee844be8751763de0db178cf77652d086d0225fbec4941",
+      "key": "2b3421516b76b0a8db291db96d9646996790fda69b8dedfbb67cce5707789705",
+      "request_mtime": 1794862355.3646467,
+      "line": 64694,
+      "anticipated": true
+    },
+    {
+      "token": "0eaaf2b4b59eff02b216b86c00d4b82c0781f5c813d309c65ccea440ec9353a4",
+      "source": "8b81aa8f8649308db6da7e0da62245755a621e6ea1474306c73a8251bbca8728",
+      "key": "818bc110f43bbea3c7cad9359b0532c708b4612acab3896d2a321561b207e5de",
+      "request_mtime": 1794862355.489648,
+      "line": 64703,
+      "anticipated": true
+    }
+  ],
+  "limits": [
+    "Canonicalization is transcribed from current artifact_store.rs and cross-checked against recorded compiler keys.",
+    "Only run candidate/cold tokens, small observed-request headers and linked selected-source headers are read; no archive-wide IR analysis.",
+    "A same-key observed request proves the actual CPU request boundary, not execution, PSO installation, pixels or forest gameplay.",
+    "Normal artifact timestamps exclude an alternate large-CFG policy artifact when no normal file exists.",
+    "Cold requests include exact immutable command lookahead. They do not prove those future draws executed."
+  ],
+  "full_join_sha256": "c30f8e4151e9bac6f7c3bcdfe00a3608e2b65daa5971872e0e35a64dd8765c8e",
+  "game_err_sha256": "a3ea9f54684477bd0b1dc0f29c5898f17c90fe5ca400eaec50d2fde5afe3739a"
+}
