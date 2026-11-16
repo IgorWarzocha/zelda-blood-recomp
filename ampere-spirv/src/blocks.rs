@@ -1,4 +1,6 @@
 use crate::decode::{Guard, Inst};
+mod constant_targets;
+pub(crate) use constant_targets::ConstantTargets;
 mod returns;
 pub(crate) use returns::{Call, calls};
 pub(crate) mod edges;
@@ -39,14 +41,19 @@ pub(crate) struct Step {
 pub(crate) struct Plan {
     pub steps: Vec<Step>,
     pub instruction_dispatch: bool,
+    pub constant_targets: Option<ConstantTargets>,
 }
 
 pub(crate) fn plan(
     insts: &[Inst],
     calls: Option<&std::collections::BTreeMap<usize, Call>>,
+    constant_targets: Option<ConstantTargets>,
 ) -> Plan {
-    let indirect = calls.is_none();
+    let indirect = calls.is_none() && constant_targets.is_none();
     let mut leaders = std::collections::BTreeSet::from([0, insts.len()]);
+    if let Some(targets) = &constant_targets {
+        leaders.extend(targets.entries().iter().copied());
+    }
     if let Some(calls) = calls {
         leaders.extend(calls.keys().map(|call| call + 1));
     }
@@ -131,6 +138,7 @@ pub(crate) fn plan(
     Plan {
         steps,
         instruction_dispatch: indirect,
+        constant_targets,
     }
 }
 

@@ -20,7 +20,8 @@ pub use prepare::{
 pub use shutdown::{ShutdownCompletion, ShutdownWork};
 pub(in crate::native) use snapshots::root_receipt;
 pub(in crate::native) use snapshots::{
-    CapturedInputPart, NativeInputCut, NativeRoot, NativeRootProof,
+    CapturedInputPart, NativeInputCut, NativeRoot, NativeRootProof, NativeRootSelection,
+    NativeRootSnapshot, StorageFailures,
 };
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};

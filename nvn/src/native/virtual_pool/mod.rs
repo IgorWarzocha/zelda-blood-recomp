@@ -13,6 +13,7 @@ pub(in crate::native) use lease::{
 mod api;
 mod extents;
 mod mapping;
+pub(in crate::native) use mapping::{RangeCursor, ResolvedRange};
 mod physical;
 pub(in crate::native) use physical::CanonicalWitness;
 use physical::Physical;

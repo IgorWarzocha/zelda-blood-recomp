@@ -8,6 +8,7 @@ impl Seed {
             bytes: self.bytes.clone(),
             offset: self.offset + lo - self.range.start,
             input_generation: self.input_generation,
+            copy_version: self.copy_version,
             write_generation: self.write_generation,
             authority: self.authority.clone(),
         }
@@ -33,7 +34,8 @@ impl Shadow {
         // pages exist, retain their GPU baseline, not whole historical capture
         // Arcs pinned by tiny vertex slices. No older writer can observe this
         // baseline: overlapping pending writers/publications stayed above.
-        self.apply_seeded_inputs(state, &ready)
+        self.apply_seeded_inputs(state, &ready)?;
+        state.retain_compacted_inputs(&ready)
     }
 
     pub(super) fn take_seeded_inputs(state: &mut State, range: &Range<usize>) -> Vec<Seed> {

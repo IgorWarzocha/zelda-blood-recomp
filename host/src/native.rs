@@ -113,7 +113,6 @@ impl Host for Callbacks {
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
-        let workers = std::sync::Arc::clone(&self.workers);
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
                 return Err(BootFault::Stopped {
@@ -190,7 +189,8 @@ impl Host for Callbacks {
         };
         crate::native_fibers::cancel_switch();
         if !matches!(error, BootFault::Stopped { .. }) {
-            workers.remember_fault(cpu, format!("before C unwind: {event:?}"));
+            self.workers
+                .remember_fault(cpu, format!("before C unwind: {event:?}"));
         }
         let stop = match error {
             BootFault::Stopped {

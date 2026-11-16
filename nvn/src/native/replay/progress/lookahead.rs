@@ -236,11 +236,13 @@ impl Executor {
                     &[0, 1, 2, 3, 4, 6, 7]
                 };
                 for &stage in stages {
-                    self.roots[stage]
+                    let target = self.roots[stage]
                         .get_mut(table)
                         .and_then(|root| root.get_mut(offset..offset.checked_add(count)?))
-                        .ok_or(Error::Argument)?
-                        .copy_from_slice(words);
+                        .ok_or(Error::Argument)?;
+                    let changed = target != words;
+                    target.copy_from_slice(words);
+                    self.native_bank_bytes.roots_changed(stage, table, changed);
                 }
             }
             _ if self.graphics_record(command)? => {}

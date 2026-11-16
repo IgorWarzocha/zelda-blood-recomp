@@ -1,8 +1,12 @@
-//! Retain complete CPU-input admission through unchanged recording-body draws.
+//! Complete queued input admissions retain exact copy and comparison proofs.
+use super::super::pools::{InputCopy, InputCopyReuse, SourceRange};
 use super::*;
 use crate::native::asynchronous::{CapturedInputPart, NativeInputCut};
 use crate::native::fast_map::FastMap;
 use crate::native::virtual_pool::Span;
+mod direct;
+mod inputs;
+mod reuse;
 
 type Revision = (u64, u64, u64, usize);
 type Command = (u64, u64, usize);
@@ -13,12 +17,24 @@ const LIMIT: usize = 4096;
 // registers physical uses, writes and a fresh stage fault ticket.
 pub(in crate::native::replay) struct Admission {
     ranges: FastMap<(u64, u64), Admitted>,
+    direct: direct::Selections,
     cut: Option<NativeInputCut>,
     body: Option<vk::Recorded>,
     command: Option<Command>,
     operation_ranges: Vec<(u64, u64)>,
     reused: u64,
     reused_commands: u64,
+    reused_bodies: u64,
+    reused_layouts: u64,
+    reused_layouts_only: u64,
+    baseline_holes: u64,
+    baseline_reclaims: u64,
+    mixed_retained: u64,
+    mixed_reused: u64,
+    mixed_reused_bytes: u64,
+    mixed_coverage_misses: u64,
+    mixed_complement_reused: u64,
+    mixed_copied_rejections: u64,
 }
 
 struct Admitted {
@@ -26,89 +42,28 @@ struct Admitted {
     span: Span,
     mapping: u64,
     revision: Revision,
-    copy_version: u64,
+    copied_version: u64,
+    copy: InputCopy,
     recorded: vk::Recorded,
     command: Command,
+    inputs: inputs::Inputs,
 }
 
-fn complete_cpu(inputs: &[CapturedInputPart], size: u64) -> bool {
-    let mut end = 0;
-    for part in inputs {
-        if part.completed_gpu || part.output.start != end || part.output.end <= end {
-            return false;
-        }
-        end = part.output.end;
-    }
-    size != 0 && end == size
+struct Reused {
+    binding: (u64, u64, u64),
+    across_body: bool,
+    changed_layout: bool,
+    mixed: bool,
+    changed_complement: bool,
 }
 
-impl Admitted {
-    fn reuse(
-        &self,
-        executor: &mut Executor,
-        runtime: &Runtime,
-        delta: u64,
-        size: u64,
-    ) -> Result<Option<(u64, u64, u64)>, Error> {
-        executor.pools.ensure_healthy(runtime)?;
-        if self.mapping != runtime.pool_catalog()?.mapping_generation()
-            || !executor
-                .gpu
-                .recorded()
-                .is_some_and(|r| r.same_body(self.recorded))
-        {
-            return Ok(None);
-        }
-        let Some(pool) = executor.pools.by_id(self.binding.0) else {
-            return Ok(None);
-        };
-        let shadow = pool.shadow.clone();
-        let offset = self.binding.1.checked_add(delta).ok_or(Error::Argument)?;
-        let span = Span {
-            offset,
-            size,
-            cpu_address: self
-                .span
-                .cpu_address
-                .map(|address| address.checked_add(delta).ok_or(Error::Argument))
-                .transpose()?,
-            ..self.span
-        };
-        // Reservations can appear independently of content changes. Their
-        // ordinary dependency gates remain live on every new consumer.
-        runtime.counter_span_dependency(&[span])?;
-        runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
-        // A resident image owns unpublished texels without changing canonical
-        // source versions. Its bridge must run before trusting a pool receipt.
-        executor.admit_texture_buffer_consumer(runtime, span)?;
-        executor.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
-        if !executor
-            .gpu
-            .recorded()
-            .is_some_and(|recorded| recorded.same_body(self.recorded))
-            || Some(self.revision) != runtime.queued_input_range_revision(self.span)?
-        {
-            return Ok(None);
-        }
-        let scope = executor
-            .queued_input_scope
-            .get_or_insert_with(Default::default);
-        if !shadow.reuse_input_copy(
-            (self.binding.1, self.binding.2, self.copy_version),
-            offset,
-            size,
-            scope,
-        )? {
-            return Ok(None);
-        }
-        executor
-            .gpu
-            .ensure_buffer_resident(self.binding.0, offset, size)
-            .map_err(Error::Renderer)?;
-        // NativeBufferUse still declares this consumer's physical touch,
-        // permissions and stage. No prior root or fault verdict is reused.
-        Ok(Some((self.binding.0, offset, size)))
-    }
+enum Reuse {
+    Ready(Reused),
+    Miss,
+    MissingBaseline,
+    ReclaimedBaseline,
+    MissingNativeCoverage,
+    CopiedSourceChanged,
 }
 
 impl Admission {
@@ -122,8 +77,9 @@ impl Admission {
                 .as_ref()
                 .zip(self.cut.as_ref())
                 .is_some_and(|(a, b)| a.same(b));
-            if !same_cut || !body.zip(self.body).is_some_and(|(a, b)| a.same_body(b)) {
+            if !same_cut {
                 self.ranges.clear();
+                self.direct.clear();
             }
             self.cut = cut;
             self.body = body;
@@ -133,19 +89,82 @@ impl Admission {
         Ok(())
     }
 
-    fn reused(&mut self, key: (u64, u64), across_commands: bool) {
+    fn reused(&mut self, key: (u64, u64), across_commands: bool, result: &Reused) {
         if !self.operation_ranges.contains(&key) {
             self.operation_ranges.push(key);
         }
         self.reused += 1;
         self.reused_commands += u64::from(across_commands);
+        self.reused_bodies += u64::from(result.across_body);
+        self.reused_layouts += u64::from(result.changed_layout);
+        self.reused_layouts_only += u64::from(result.changed_layout && !result.across_body);
+        if result.mixed {
+            self.mixed_reused += 1;
+            self.mixed_complement_reused += u64::from(result.changed_complement);
+            self.mixed_reused_bytes = self.mixed_reused_bytes.saturating_add(result.binding.2);
+            if self.mixed_reused.is_power_of_two() {
+                eprintln!(
+                    "nvn: mixed queued input admission reused={} request_bytes={} retained={} cached_entries={} native_coverage_misses={} complement_changed_reused={} copied_source_rejections={}; complete original coverage, unchanged copied sources and queued layout/copy lineage, current native-complement coverage, exact copied-subrange protection, no source payload retention",
+                    self.mixed_reused,
+                    self.mixed_reused_bytes,
+                    self.mixed_retained,
+                    self.ranges.len(),
+                    self.mixed_coverage_misses,
+                    self.mixed_complement_reused,
+                    self.mixed_copied_rejections,
+                );
+            }
+        }
         if self.reused.is_power_of_two() {
             eprintln!(
-                "nvn: complete queued input admission reused={} across_commands={} retained={}; exact queued source and copy lineage, current consumer protection, dependencies and fault guards retained",
+                "nvn: complete queued input admission reused={} across_commands={} retained={} across_bodies={} changed_layout={} layout_only={} baseline_hole_fallbacks={} baseline_reclaim_fallbacks={}; exact queued source, copy and original G lineage, current consumer protection, dependencies and fault guards retained",
                 self.reused,
                 self.reused_commands,
                 self.ranges.len(),
+                self.reused_bodies,
+                self.reused_layouts,
+                self.reused_layouts_only,
+                self.baseline_holes,
+                self.baseline_reclaims,
             );
+        }
+    }
+
+    fn try_reuse(
+        &mut self,
+        executor: &mut Executor,
+        runtime: &Runtime,
+        key: (u64, u64),
+        delta: u64,
+        size: u64,
+    ) -> Result<Option<(u64, u64, u64)>, Error> {
+        let Some(previous) = self.ranges.get(&key) else {
+            return Ok(None);
+        };
+        match previous.reuse(executor, runtime, delta, size)? {
+            Reuse::Ready(result) => {
+                let across_commands = Some(previous.command) != executor.command_cursor;
+                self.reused(key, across_commands, &result);
+                self.body = executor.gpu.recorded();
+                Ok(Some(result.binding))
+            }
+            Reuse::MissingBaseline => {
+                self.baseline_holes += 1;
+                Ok(None)
+            }
+            Reuse::ReclaimedBaseline => {
+                self.baseline_reclaims += 1;
+                Ok(None)
+            }
+            Reuse::MissingNativeCoverage => {
+                self.mixed_coverage_misses += 1;
+                Ok(None)
+            }
+            Reuse::CopiedSourceChanged => {
+                self.mixed_copied_rejections += 1;
+                Ok(None)
+            }
+            Reuse::Miss => Ok(None),
         }
     }
 
@@ -155,8 +174,17 @@ impl Admission {
         runtime: &Runtime,
         range: Range,
         transients: &mut Vec<u64>,
+        readonly: Option<&ReadOnlyInputs>,
     ) -> Result<(u64, u64, u64), Error> {
-        self.range_prepared(executor, runtime, range, transients, None)
+        self.range_prepared(
+            executor,
+            runtime,
+            range,
+            transients,
+            None,
+            readonly,
+            InputKind::Constant,
+        )
     }
 
     pub(super) fn range_prepared(
@@ -166,17 +194,29 @@ impl Admission {
         range: Range,
         transients: &mut Vec<u64>,
         mapped: Option<(u64, crate::native::virtual_pool::Span)>,
+        readonly: Option<&ReadOnlyInputs>,
+        kind: InputKind,
     ) -> Result<(u64, u64, u64), Error> {
+        let mut timing = super::super::phase_profile::Span::begin(
+            "native-input-admission",
+            "lookup-reuse-gates",
+        );
         if range.address == 0 || range.size == 0 || executor.command_cursor.is_none() {
+            timing.advance("fresh-range");
             return executor.range_with_queued_inputs(runtime, range, transients);
         }
         self.begin(executor, runtime)?;
         let key = (range.address, range.size);
-        if let Some(previous) = self.ranges.get(&key)
-            && let Some(binding) = previous.reuse(executor, runtime, 0, range.size)?
+        if let Some(readonly) = readonly
+            && let Some(binding) = self
+                .direct
+                .reuse(executor, runtime, key, readonly, kind, transients)?
         {
-            let across_commands = Some(previous.command) != executor.command_cursor;
-            self.reused(key, across_commands);
+            timing.resource(binding.0, binding.2);
+            return Ok(binding);
+        }
+        if let Some(binding) = self.try_reuse(executor, runtime, key, 0, range.size)? {
+            timing.resource(binding.0, binding.2);
             return Ok(binding);
         }
         self.ranges.remove(&key);
@@ -187,30 +227,37 @@ impl Admission {
         // distinct uniform window accumulated across a long command buffer.
         for index in 0..self.operation_ranges.len() {
             let (address, size) = self.operation_ranges[index];
-            let Some(previous) = self.ranges.get(&(address, size)) else {
-                continue;
-            };
             let Some(delta) = range.address.checked_sub(address) else {
                 continue;
             };
             if delta <= size
                 && range.size <= size - delta
-                && let Some(binding) = previous.reuse(executor, runtime, delta, range.size)?
+                && let Some(binding) =
+                    self.try_reuse(executor, runtime, (address, size), delta, range.size)?
             {
-                let across_commands = Some(previous.command) != executor.command_cursor;
-                self.reused((address, size), across_commands);
+                timing.resource(binding.0, binding.2);
                 return Ok(binding);
             }
         }
+        timing.advance("fresh-range");
         let mapping = runtime.pool_catalog()?.mapping_generation();
-        let binding = match mapped {
+        let source: SourceRange = match mapped {
             Some((generation, span)) if generation == mapping => {
                 static REPORTED: std::sync::Once = std::sync::Once::new();
-                REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias/residency and queued input checks retained"));
-                executor.range_span(runtime, span)?
+                REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias and selected physical-consumer checks retained"));
+                executor.range_source_span(runtime, span)?
             }
-            _ => executor.range(runtime, range)?,
+            _ => executor.range_source(runtime, range)?,
         };
+        // Preserve ordinary pool admission order when no immutable consumer is
+        // possible. Readonly selection may defer only its unused physical tail.
+        let (binding, source) = if readonly.is_some() {
+            (source.binding(), Some(source))
+        } else {
+            (source.pool(executor, runtime)?, None)
+        };
+        timing.resource(binding.0, binding.2);
+        timing.advance("queued-plan");
         // Use the ACTUAL admitted plan once. Reconstructing raw packet parts
         // before/after this plan repeats its mapping, index and fragment walks.
         let pool = executor
@@ -229,13 +276,45 @@ impl Admission {
             ..pool.shadow.span
         };
         let revision = runtime.queued_input_range_revision(span)?;
-        let queued = executor.queued_pool_inputs(runtime, range)?;
-        let complete = complete_cpu(&queued, range.size);
+        let plan = executor.queued_input_plan(runtime, range)?;
+        if let Some(readonly) = readonly
+            && let Some(direct) =
+                readonly.binding(executor, runtime, kind, binding, &plan, transients)?
+        {
+            // Retain only this complete CPU selector. No pool copy occurred:
+            // neither seed metadata nor a retained pool admission may claim it.
+            if self
+                .cut
+                .as_ref()
+                .is_some_and(|cut| cut.alive() && revision.is_some_and(|r| cut.key() == (r.0, r.1)))
+            {
+                self.direct
+                    .retain(runtime, key, span, mapping, revision, &plan)?;
+            }
+            if let Some(source) = source {
+                source.replaced_by_immutable();
+            }
+            return Ok(direct);
+        }
+        // Plan selection cannot record pool work. On every fallback, install
+        // current pool protection and residency BEFORE any queued input copy.
+        let binding = match source {
+            Some(source) => source.pool(executor, runtime)?,
+            None => binding,
+        };
+        let complete = plan.gpu_fully_owned();
+        let queued = plan.copies;
+        let inputs = inputs::Inputs::admitted(&queued, range.size, complete);
+        timing.advance("seeding");
         let binding = executor.seed_pool_inputs(runtime, binding, queued, transients)?;
-        // GPU complements and retired payloads retain ordinary fresh admission.
-        if !complete || mapping != runtime.pool_catalog()?.mapping_generation() {
+        timing.advance("retain-proof");
+        // Missing native coverage cannot become a retained source proof.
+        if mapping != runtime.pool_catalog()?.mapping_generation() {
             return Ok(binding);
         }
+        let Some(inputs) = inputs else {
+            return Ok(binding);
+        };
         let Some(revision) = revision else {
             return Ok(binding);
         };
@@ -246,27 +325,34 @@ impl Admission {
             .pools
             .by_id(binding.0)
             .ok_or(Error::Object(binding.0))?;
-        let copy_version = pool.shadow.input_copy_version(binding.1, binding.2)?;
-        if Some(revision) != runtime.queued_input_range_revision(span)? {
+        let copy = pool.shadow.input_copy_receipt(binding.1, binding.2)?;
+        let Some((current_revision, copied_version)) = inputs.observe(runtime, span, None)? else {
+            return Ok(binding);
+        };
+        if !inputs.same_source(revision, current_revision) {
             return Ok(binding);
         }
-        // Keep only bounded metadata, never capture payloads. Recording-body
-        // and CPU-acquire cuts retire the complete set; exact range versions
-        // preserve unrelated entries through disjoint native/canonical writes.
+        // Keep bounded metadata without capture payloads. CPU-acquire/packet
+        // cuts retire the set. Capture the copied-source maximum only after
+        // this whole original observation still matches; never renew a rejected
+        // plan. Cross-body consumers also prove original G survived reclaim.
         if self.ranges.len() >= LIMIT {
             self.ranges.clear();
             self.operation_ranges.clear();
         }
+        self.mixed_retained += u64::from(inputs.mixed());
         self.ranges.insert(
             key,
             Admitted {
                 binding,
                 span,
                 mapping,
-                revision,
-                copy_version,
+                revision: current_revision,
+                copied_version,
+                copy,
                 recorded,
                 command: executor.command_cursor.ok_or(Error::Argument)?,
+                inputs,
             },
         );
         self.body = Some(recorded);

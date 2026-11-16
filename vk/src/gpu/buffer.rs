@@ -13,6 +13,7 @@ pub(super) mod sparse;
 
 pub(super) struct Buffer {
     pub(super) identity: super::resource_identity::Identity,
+    pub(in crate::gpu) recorded_use: Option<(u64, u64, u64)>,
     pub(super) buffer: vk::Buffer,
     pub(super) memory: vk::DeviceMemory,
     pub(super) size: vk::DeviceSize,
@@ -175,6 +176,7 @@ impl Buffer {
         }
         Ok(Self {
             identity: super::resource_identity::Identity::new(),
+            recorded_use: None,
             buffer,
             memory,
             size,
@@ -292,6 +294,7 @@ impl Buffer {
         ));
         Ok(Self {
             identity: super::resource_identity::Identity::new(),
+            recorded_use: None,
             buffer,
             memory,
             size,

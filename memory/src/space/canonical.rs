@@ -43,6 +43,25 @@ impl super::AddressSpace {
         }
     }
 
+    /// Append a complete internal canonical read to owned output. Failure
+    /// retains the original output length, including after a partial syscall.
+    /// This has the same mapping checks and supplies no CPU/GPU admission.
+    pub fn canonical_read_append(
+        &self,
+        address: GuestAddr,
+        size: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        if self.host.canonical_read_append(address.get(), size, out) {
+            Ok(())
+        } else {
+            Err(Error::Unreadable {
+                addr: address.get(),
+                size: size as u64,
+            })
+        }
+    }
+
     pub fn canonical_write(&mut self, address: GuestAddr, bytes: &[u8]) -> Result<(), Error> {
         self.host
             .canonical_write(address.get(), bytes)

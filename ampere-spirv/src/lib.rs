@@ -30,6 +30,7 @@ pub use source::DecodedSource;
 
 /// Compile the original native source against actual resident resource types.
 /// Descriptor counts and scalar classes belong to the specialization identity.
+/// Every consumer must preserve the native ABI's immutable source C1 binding.
 pub fn compile(
     control: &[u8],
     code: &[u8],
@@ -157,6 +158,7 @@ fn compile_using(
 
 /// Native ABI SPIR-V without resource or stage specialization. Useful for
 /// source diagnostics, not a substitute for actual runtime binding facts.
+/// This uses the same immutable source C1 contract as [`compile`].
 pub fn translate(control: &[u8], code: &[u8]) -> Result<Vec<u8>, Error> {
     let artifact = compile(control, code, None, &Default::default())?;
     Ok(artifact

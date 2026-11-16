@@ -9,6 +9,7 @@ impl Executor {
         texture_owners: crate::texture_lifetime::Owners,
         capture_only: bool,
     ) -> Result<Self, Error> {
+        binding_arrays::report();
         let native_fault_source = storage_fault::capture_source_from_env()?;
         let source_root = cache.join("native-source");
         let mut native_compiler = shader::native::Compiler::default();
@@ -28,6 +29,7 @@ impl Executor {
             native_pipelines: Default::default(),
             native_products: Default::default(),
             native_scalar_bounds: Default::default(),
+            native_fault_mappings: Default::default(),
             native_input_admission: Default::default(),
             native_draw_recipes: Default::default(),
             native_pipeline_counts: [0; 2],
@@ -49,9 +51,10 @@ impl Executor {
             producer_native_sources: Vec::new(),
             producer_native_pipeline: None,
             visual_capture: None,
-            ubos: [[Range::default(); 18]; 8],
-            ssbos: [[Range::default(); 16]; 8],
-            roots: [[[0; 64]; 8]; 8],
+            ubos: binding_arrays::filled([Range::default(); 18]),
+            ssbos: binding_arrays::filled([Range::default(); 16]),
+            roots: binding_arrays::filled([[0; 64]; 8]),
+            native_bank_bytes: Default::default(),
             storage_alignment: caps.storage_alignment,
             faulted: false,
             textures: Default::default(),

@@ -9,22 +9,24 @@ impl GameRenderer {
         let ResolvedDescriptors {
             buffers,
             images,
-            texels,
-            buffer_keys,
-            image_keys,
             sizes,
             ..
         } = resolved;
         let lease = self.allocate_descriptor_set(set_layout, &sizes)?;
         let set = lease.set;
+        // Only the descriptor-set route needs contiguous arrays for grouped
+        // driver writes. Heap snapshots use the original validated entries.
+        let buffer_infos: Vec<_> = buffers.iter().map(|entry| entry.info).collect();
+        let image_infos: Vec<_> = images.iter().map(|entry| entry.info).collect();
+        let texels: Vec<_> = images.iter().map(|entry| entry.texel).collect();
         let device = &self.logical.device;
         let mut writes = Vec::new();
         let mut start = 0;
-        while start < buffer_keys.len() {
-            let (binding, element, kind) = buffer_keys[start];
+        while start < buffers.len() {
+            let (binding, element, kind) = buffers[start].slot;
             let mut end = start + 1;
-            while end < buffer_keys.len()
-                && buffer_keys[end] == (binding, element + (end - start) as u32, kind)
+            while end < buffers.len()
+                && buffers[end].slot == (binding, element + (end - start) as u32, kind)
             {
                 end += 1;
             }
@@ -34,16 +36,16 @@ impl GameRenderer {
                     .dst_binding(binding)
                     .dst_array_element(element)
                     .descriptor_type(kind)
-                    .buffer_info(&buffers[start..end]),
+                    .buffer_info(&buffer_infos[start..end]),
             );
             start = end;
         }
         let mut start = 0;
-        while start < image_keys.len() {
-            let (binding, element, kind) = image_keys[start];
+        while start < images.len() {
+            let (binding, element, kind) = images[start].slot;
             let mut end = start + 1;
-            while end < image_keys.len()
-                && image_keys[end] == (binding, element + (end - start) as u32, kind)
+            while end < images.len()
+                && images[end].slot == (binding, element + (end - start) as u32, kind)
             {
                 end += 1;
             }
@@ -55,7 +57,7 @@ impl GameRenderer {
             writes.push(if super::super::texel::is_texel(kind) {
                 write.texel_buffer_view(&texels[start..end])
             } else {
-                write.image_info(&images[start..end])
+                write.image_info(&image_infos[start..end])
             });
             start = end;
         }

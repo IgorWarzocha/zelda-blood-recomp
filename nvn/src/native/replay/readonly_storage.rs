@@ -1,9 +1,10 @@
-//! Immutable input coverage and content-shared chunks for native pool seeds.
+//! Original queued input authority and immutable physical source chunks.
 use super::{Error, Executor, Range, Runtime};
 use crate::native::asynchronous::CapturedInputPart;
 mod chunks;
 mod generations;
 mod plan;
+pub(super) use plan::Plan as InputPlan;
 mod values;
 
 #[derive(Default)]
@@ -12,6 +13,35 @@ pub(in crate::native::replay) struct Cache {
 }
 
 impl Executor {
+    /// Bytes and physical lifetime only. The caller separately proves this
+    /// operation may replace its guest binding with the selected CPU source.
+    pub(super) fn immutable_input_binding(
+        &mut self,
+        part: &CapturedInputPart,
+        transients: &mut Vec<u64>,
+    ) -> Result<Option<(u64, u64, u64)>, Error> {
+        let size = part
+            .output
+            .end
+            .checked_sub(part.output.start)
+            .ok_or(Error::Argument)?;
+        let end = part
+            .offset
+            .checked_add(usize::try_from(size).map_err(|_| Error::Argument)?)
+            .ok_or(Error::Argument)?;
+        if size == 0 || part.offset / chunks::CHUNK != (end - 1) / chunks::CHUNK {
+            return Ok(None);
+        }
+        let mut chunks = self.queued_source_chunks(part, transients)?;
+        let Some((0, buffer, offset, bytes)) = chunks.next() else {
+            return Err(Error::Argument);
+        };
+        if bytes != size || chunks.next().is_some() {
+            return Err(Error::Argument);
+        }
+        Ok(Some((buffer, offset, bytes)))
+    }
+
     pub(super) fn queued_pool_inputs(
         &self,
         runtime: &Runtime,

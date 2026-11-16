@@ -9,19 +9,74 @@ fn overlap(a: u64, n: u64, b: u64, m: u64) -> u64 {
         .saturating_sub(a.max(b))
 }
 
+// Diagnostic consumers retain four entries, but must count all omitted facts.
+// Keep the lowest original capture indices while walking the interval index;
+// traversal order is never exposed as capture order.
+#[derive(Default)]
+struct Prefix {
+    indices: [usize; 4],
+    len: usize,
+    total: usize,
+}
+
+impl Prefix {
+    fn retain(&mut self, index: usize) {
+        self.total += 1;
+        let at = self.indices[..self.len].partition_point(|&old| old < index);
+        if at == self.indices.len() {
+            return;
+        }
+        let end = self.len.min(self.indices.len() - 1);
+        self.indices.copy_within(at..end, at + 1);
+        self.indices[at] = index;
+        self.len = (self.len + 1).min(self.indices.len());
+    }
+
+    fn indices(&self) -> &[usize] {
+        &self.indices[..self.len]
+    }
+}
+
+fn selected(packet: &Packet, span: Span) -> (Prefix, Prefix) {
+    let mut captures = Prefix::default();
+    let mut invalidations = Prefix::default();
+    packet
+        .index
+        .visit_overlapping(span.serial, span.offset, span.size, &mut |index| {
+            invalidations.retain(index);
+            let snapshot = &packet.ranges[index];
+            // The old index query can include an empty interval strictly
+            // inside the requested range. It counted for invalidation order,
+            // but never for captured bytes or their omitted count.
+            if overlap(
+                snapshot.offset,
+                snapshot.bytes.len() as u64,
+                span.offset,
+                span.size,
+            ) != 0
+            {
+                captures.retain(index);
+            }
+        });
+    (captures, invalidations)
+}
+
 impl Visibility {
     fn input_facts(&self, span: Span) -> p::Inputs {
         let Some(packet) = &self.active else {
             return p::Inputs::default();
         };
+        let (captures, _) = selected(packet, span);
+        Self::input_facts_selected(packet, span, &captures)
+    }
+
+    fn input_facts_selected(packet: &Packet, span: Span, selected: &Prefix) -> p::Inputs {
         let mut facts = p::Inputs {
             packet_ticket_epoch_cpu_epoch: Some((packet.ticket, packet.epoch, packet.cpu_epoch)),
-            ..Default::default()
+            captures: Vec::with_capacity(selected.len),
+            omitted_captures: selected.total - selected.len,
         };
-        for i in packet
-            .index
-            .overlapping(span.serial, span.offset, span.size)
-        {
+        for &i in selected.indices() {
             let snapshot = &packet.ranges[i];
             let bytes = overlap(
                 snapshot.offset,
@@ -30,10 +85,6 @@ impl Visibility {
                 span.size,
             );
             if bytes == 0 {
-                continue;
-            }
-            if facts.captures.len() == 4 {
-                facts.omitted_captures += 1;
                 continue;
             }
             let invalid: u64 = snapshot
@@ -73,6 +124,42 @@ impl Visibility {
         facts
     }
 
+    fn resource_facts(&self, span: Span) -> p::RangeFacts {
+        let mut facts = p::RangeFacts::default();
+        if let Some(packet) = &self.active {
+            // Coverage and invalidation diagnostics consume the same original
+            // capture-order query under this visibility observation.
+            let (captures, invalidations) = selected(packet, span);
+            facts.queued_inputs = Self::input_facts_selected(packet, span, &captures);
+            facts.invalidations.reserve_exact(invalidations.len);
+            for &i in invalidations.indices() {
+                let snapshot = &packet.ranges[i];
+                facts.invalidations.push((
+                    snapshot.serial,
+                    snapshot.offset,
+                    snapshot.last_invalidation.clone(),
+                    snapshot.first_full_invalidation.clone(),
+                ));
+            }
+        }
+        if let Some(history) = self.producers.get(&span.serial) {
+            facts.omitted_writers = history.omitted;
+            for writer in history
+                .records
+                .iter()
+                .rev()
+                .filter(|w| overlap(w.span.offset, w.span.size, span.offset, span.size) != 0)
+            {
+                if facts.writers.len() == 4 {
+                    facts.omitted_writers = facts.omitted_writers.saturating_add(1);
+                    continue;
+                }
+                facts.writers.push(writer.clone());
+            }
+        }
+        facts
+    }
+
     pub(super) fn record_producer(
         &mut self,
         spans: &[Span],
@@ -87,14 +174,14 @@ impl Visibility {
                 history.records.pop_front();
                 history.omitted = history.omitted.saturating_add(1);
             }
-            history.records.push_back(p::Writer {
+            history.records.push_back(Arc::new(p::Writer {
                 kind,
                 span,
                 producer: producer.clone(),
                 inputs_before_write: inputs,
                 image_views: image_views.iter().take(4).copied().collect(),
                 omitted_image_views: image_views.len().saturating_sub(4),
-            });
+            }));
         }
     }
 }
@@ -123,41 +210,18 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        let mut facts = p::RangeFacts {
-            queued_inputs: visibility.input_facts(span),
-            ..Default::default()
-        };
-        if let Some(history) = visibility.producers.get(&span.serial) {
-            facts.omitted_writers = history.omitted;
-            for writer in history
-                .records
-                .iter()
-                .rev()
-                .filter(|w| overlap(w.span.offset, w.span.size, span.offset, span.size) != 0)
-            {
-                if facts.writers.len() == 4 {
-                    facts.omitted_writers = facts.omitted_writers.saturating_add(1);
-                    continue;
-                }
-                facts.writers.push(writer.clone());
-            }
-        }
-        if let Some(packet) = &visibility.active {
-            for i in packet
-                .index
-                .overlapping(span.serial, span.offset, span.size)
-                .into_iter()
-                .take(4)
-            {
-                let snapshot = &packet.ranges[i];
-                facts.invalidations.push((
-                    snapshot.serial,
-                    snapshot.offset,
-                    snapshot.last_invalidation.clone(),
-                    snapshot.first_full_invalidation.clone(),
-                ));
-            }
-        }
-        Ok(facts)
+        Ok(visibility.resource_facts(span))
+    }
+
+    pub(in crate::native) fn resource_provenances<const N: usize>(
+        &self,
+        spans: [Option<Span>; N],
+    ) -> Result<[Option<p::RangeFacts>; N], Error> {
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        Ok(spans.map(|span| span.map(|span| visibility.resource_facts(span))))
     }
 }

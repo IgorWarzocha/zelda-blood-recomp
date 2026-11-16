@@ -61,6 +61,15 @@ pub trait BufferPublication: Send + Sync {
     fn overwrite(&self, offset: u64, size: u64) -> Result<(), Error> {
         self.touch(offset, size)
     }
+    /// Exact destinations of one successfully recorded copy. There is no
+    /// intervening source touch within this batch. Owners may merge bookkeeping
+    /// once while the default preserves the original per-range callback order.
+    fn overwrite_ranges(&self, ranges: &[(u64, u64)]) -> Result<(), Error> {
+        for &(offset, size) in ranges {
+            self.overwrite(offset, size)?;
+        }
+        Ok(())
+    }
     fn prepare(&self, last: Recorded) -> Result<Vec<BufferUpload>, Error>;
     /// The body's own CPU prologue is frozen. Later recordings follow it in
     /// command order; this conveys neither queue acceptance nor completion.
@@ -93,10 +102,14 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if !self.buffers.contains_key(&id) || self.buffer_publications.contains_key(&id) {
+        let buffer = self.buffers.get_mut(&id).ok_or(Error::Missing)?;
+        if self.buffer_publications.contains_key(&id) {
             return Err(Error::Missing);
         }
         self.buffer_publications.insert(id, source);
+        // A source may attach after an earlier use in this same recording.
+        // Its next actual use must retain the newly attached publication.
+        buffer.recorded_use = None;
         Ok(())
     }
 

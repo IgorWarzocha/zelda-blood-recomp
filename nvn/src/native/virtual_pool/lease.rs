@@ -65,23 +65,25 @@ impl Runtime {
 
 impl BackingLease {
     pub(in crate::native) fn read(&self, offset: u64, size: usize) -> Result<Vec<u8>, Error> {
-        let mut bytes = vec![0; size];
         match self {
             Self::Guest {
                 _pin: pin, base, ..
             } => {
                 let address = base.checked_add(offset).ok_or(Error::Argument)?;
                 let pin_offset = address.checked_sub(pin.address()).ok_or(Error::Argument)?;
-                pin.canonical_read_into(pin_offset, &mut bytes)
-                    .map_err(|_| missing(address, size as u64))?;
+                pin.canonical_read(pin_offset, size as u64)
+                    .map_err(|_| missing(address, size as u64))
             }
             Self::Physical(storage) => {
                 let storage = storage.lock().map_err(|_| Error::Argument)?;
                 let start = usize::try_from(offset).map_err(|_| Error::Argument)?;
                 let end = start.checked_add(size).ok_or(Error::Argument)?;
-                bytes.copy_from_slice(storage.bytes.get(start..end).ok_or(Error::Argument)?);
+                Ok(storage
+                    .bytes
+                    .get(start..end)
+                    .ok_or(Error::Argument)?
+                    .to_vec())
             }
         }
-        Ok(bytes)
     }
 }

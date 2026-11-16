@@ -2,10 +2,24 @@
 use super::*;
 use crate::native::replay::world_preparation;
 
+/// The early all-stage image owner lives only inside this graphics attempt.
+pub(in crate::native::replay) struct StageImages {
+    pub(super) source: [u8; 32],
+    pub(super) image_plan: Arc<images::Plan>,
+    pub(super) banks: Banks,
+    pub(super) image_validation: Option<images::Validation>,
+}
+
+enum ProductImages {
+    Early(StageImages),
+    Checked(Arc<images::Plan>, Banks, Option<images::Validation>),
+}
+
 pub(in crate::native::replay) struct StageProduct {
     pub(in crate::native::replay) product: Arc<metadata::Product>,
     pub(super) image_plan: Arc<images::Plan>,
     pub(super) banks: Banks,
+    pub(super) image_validation: Option<images::Validation>,
 }
 
 impl Executor {
@@ -16,6 +30,22 @@ impl Executor {
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
         self.native_shader_product_with_plan(runtime, source, specialization, None, false)
+    }
+
+    pub(in crate::native::replay) fn native_shader_product_with_images(
+        &mut self,
+        runtime: &Runtime,
+        source: &n::Source,
+        specialization: n::Specialization,
+        images: StageImages,
+    ) -> Result<StageProduct, Error> {
+        self.native_shader_product_with_plan(
+            runtime,
+            source,
+            specialization,
+            Some(ProductImages::Early(images)),
+            false,
+        )
     }
 
     pub(in crate::native::replay) fn anticipate_native_shader_product(
@@ -36,14 +66,28 @@ impl Executor {
         if prepared.product.identity != source.identity() {
             return Err(Error::Argument);
         }
-        // Reuse only the compiler product. Queued handles, descriptor counters,
-        // mapping/deletion stamps and null slots pass the ordinary live lookup.
-        let plan = self.native_image_plan(
-            runtime,
-            source,
-            &prepared.product.source_plan.analysis,
-            &mut prepared.banks,
-        )?;
+        // Keep this attempt's immutable logical inputs, while counters, descriptor
+        // dependencies, mapping/deletion stamps and null slots stay live.
+        let (plan, validation) = if let Some(validation) = prepared.image_validation.take() {
+            self.refresh_native_image_plan(
+                runtime,
+                source,
+                &prepared.product.source_plan.analysis,
+                &mut prepared.banks,
+                &prepared.image_plan,
+                validation,
+            )?
+        } else {
+            (
+                self.native_image_plan(
+                    runtime,
+                    source,
+                    &prepared.product.source_plan.analysis,
+                    &mut prepared.banks,
+                )?,
+                None,
+            )
+        };
         if !Arc::ptr_eq(&plan, &prepared.image_plan)
             && (plan.specializations != prepared.product.specialization.images
                 || plan.samplers != prepared.product.specialization.samplers
@@ -53,11 +97,12 @@ impl Executor {
                 runtime,
                 source,
                 prepared.product.specialization.clone(),
-                Some((plan, prepared.banks)),
+                Some(ProductImages::Checked(plan, prepared.banks, validation)),
                 false,
             );
         }
         prepared.image_plan = plan;
+        prepared.image_validation = validation;
         Ok(prepared)
     }
 
@@ -66,7 +111,7 @@ impl Executor {
         runtime: &Runtime,
         source: &n::Source,
         mut specialization: n::Specialization,
-        prepared: Option<(Arc<images::Plan>, Banks)>,
+        prepared: Option<ProductImages>,
         anticipated: bool,
     ) -> Result<StageProduct, Error> {
         let identity = source.identity();
@@ -118,13 +163,42 @@ impl Executor {
                 ));
             }
         }
-        let (image_plan, banks) = if let Some(prepared) = prepared {
-            prepared
-        } else {
-            let mut banks = Banks::new(info);
-            let plan =
-                self.native_image_plan_for(runtime, source, &analysis, &mut banks, !anticipated)?;
-            (plan, banks)
+        let (image_plan, banks, image_validation) = match prepared {
+            Some(ProductImages::Checked(plan, banks, validation)) => (plan, banks, validation),
+            Some(ProductImages::Early(mut images)) => {
+                if images.source != identity {
+                    return Err(Error::Argument);
+                }
+                // Preserve the original persistence/capability error ordering.
+                // Fresh logical validation follows those checks, as before.
+                let (plan, validation) = if let Some(validation) = images.image_validation {
+                    self.refresh_native_image_plan(
+                        runtime,
+                        source,
+                        &analysis,
+                        &mut images.banks,
+                        &images.image_plan,
+                        validation,
+                    )?
+                } else {
+                    (
+                        self.native_image_plan(runtime, source, &analysis, &mut images.banks)?,
+                        None,
+                    )
+                };
+                (plan, images.banks, validation)
+            }
+            None => {
+                let mut banks = Banks::new(info);
+                let plan = self.native_image_plan_for(
+                    runtime,
+                    source,
+                    &analysis,
+                    &mut banks,
+                    !anticipated,
+                )?;
+                (plan, banks, None)
+            }
         };
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
@@ -209,6 +283,7 @@ impl Executor {
             product,
             image_plan,
             banks,
+            image_validation,
         })
     }
 }

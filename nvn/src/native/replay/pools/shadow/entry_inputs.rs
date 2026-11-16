@@ -19,8 +19,8 @@ impl Inputs {
         }
     }
 
-    fn overwrite(&mut self, range: Range<usize>) {
-        self.overwrites.push(range);
+    fn overwrite(&mut self, ranges: &[Range<usize>]) {
+        self.overwrites.extend_from_slice(ranges);
         union(&mut self.overwrites);
     }
 
@@ -57,10 +57,36 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        state.entry_inputs.overwrite(range.clone());
-        // First-use pages and later real writers still need full comparison
-        // baselines. A copy is neither a guest store nor an ownership proof.
+        state.entry_inputs.overwrite(std::slice::from_ref(&range));
         record_touch(&mut state, range);
+        Ok(())
+    }
+
+    pub(super) fn overwrite_ranges(&self, ranges: &[(u64, u64)]) -> Result<(), Error> {
+        match ranges {
+            [] => return Ok(()),
+            &[(offset, size)] => return self.overwrite(offset, size),
+            _ => {}
+        }
+        let ranges = ranges
+            .iter()
+            .map(|&(offset, size)| self.range(offset, size))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        state.entry_inputs.overwrite(&ranges);
+        // First-use pages and later real writers still need full comparison
+        // baselines. The whole copy recorded before this callback; union its
+        // exact destinations once without removing any earlier input read.
+        let count = ranges.len();
+        state.touched.extend(ranges);
+        if state.touched.len() >= 64 {
+            union(&mut state.touched);
+        }
+        drop(state);
+        report_overwrite_batch(count);
         Ok(())
     }
 }
@@ -69,5 +95,22 @@ fn record_touch(state: &mut State, range: Range<usize>) {
     state.touched.push(range);
     if state.touched.len() >= 64 {
         union(&mut state.touched);
+    }
+}
+
+fn report_overwrite_batch(pieces: usize) {
+    if pieces < 2 {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static BATCHES: AtomicU64 = AtomicU64::new(0);
+    static PIECES: AtomicU64 = AtomicU64::new(0);
+    PIECES.fetch_add(pieces as u64, Relaxed);
+    let batches = BATCHES.fetch_add(1, Relaxed) + 1;
+    if batches.is_power_of_two() {
+        eprintln!(
+            "nvn: recorded copy overwrite batches={batches} pieces={}; one owner lock and range union per copy, exact holes and earlier reads retained",
+            PIECES.load(Relaxed),
+        );
     }
 }

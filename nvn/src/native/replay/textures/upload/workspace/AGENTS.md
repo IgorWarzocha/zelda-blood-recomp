@@ -1,0 +1,2 @@
+- Source initialization is an ordered exact interval union tied to one immutable capture's weak allocation witness. A same-owner covered interval needs no metadata update. A new capture identity keeps only freshly fed or fully byte-compared intervals, never unexamined old coverage. Source-buffer replacement invalidates the entire union.
+- Workspace byte equality only suppresses a redundant source feed. It does not replace image source authority, native generations, conversion, real recorded copies, range dependencies or completion ownership.

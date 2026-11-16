@@ -78,6 +78,28 @@ impl Buffer {
         Ok(read(bytes))
     }
 
+    /// Only an unpublished, freshly acquired private snapshot may be filled.
+    /// Its dedicated mapping or disjoint slab lease is coherent and remains
+    /// owned until actual completion; imported/sparse memory cannot use this API.
+    pub(in crate::gpu) fn fill_snapshot(
+        &mut self,
+        size: u64,
+        fill: impl FnOnce(&mut [std::mem::MaybeUninit<u8>]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if !self.snapshot || self.imported.is_some() || self.sparse.is_some() {
+            return Err(Error::Memory);
+        }
+        let range = self.checked_range(0, size)?;
+        let pointer = self.host_mapping.ok_or(Error::Memory)?;
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(
+                (pointer as *mut std::mem::MaybeUninit<u8>).add(range.start),
+                range.len(),
+            )
+        };
+        fill(bytes)
+    }
+
     pub(in crate::gpu) fn upload(
         &self,
         device: &ash::Device,

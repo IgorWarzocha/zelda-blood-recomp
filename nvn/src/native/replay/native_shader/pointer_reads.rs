@@ -92,6 +92,12 @@ pub(in crate::native::replay) struct Reads {
 }
 
 impl Reads {
+    pub(in crate::native::replay) fn contains_command(&self, command: Command) -> bool {
+        self.commands
+            .get(&command)
+            .is_some_and(|reads| !reads.is_empty())
+    }
+
     pub(in crate::native::replay) fn bind(
         &mut self,
         batch: Option<vk::SubmittedBatch>,

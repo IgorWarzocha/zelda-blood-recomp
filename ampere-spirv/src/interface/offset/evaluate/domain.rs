@@ -20,18 +20,44 @@ impl ScalarEvaluator {
             let count = u64::from(max) - u64::from(min) + 1;
             combinations = combinations
                 .and_then(|n| n.checked_mul(count))
-                .filter(|&n| n <= MAX_POINTS as u64);
+                .filter(|&n| n <= streaming::MAX_DOMAIN_POINTS);
             domains.push((variable, min, count));
         }
         let Some(combinations) = combinations else {
             return self.interval(id);
         };
-        if combinations > 64 {
-            if let Some(bounds) = self.witnessed_bounds(id, &domains) {
-                return Some(bounds);
+        let extended = combinations > MAX_POINTS as u64;
+        if extended {
+            // The larger proof is limited to immutable geometry. A Range's
+            // source remains only its envelope; its variable stays independent.
+            if !self.plan.nodes[id].words.is_empty() || !self.streaming.begin(combinations) {
+                return self.interval(id);
             }
         }
-        for &(variable, min, _) in &domains {
+        let result = self.enumerate_points(id, &domains, combinations);
+        if extended && self.streaming.finish(result.is_some()) {
+            // A partly visited domain never proves an extremum. Valid cached
+            // subnode values may survive, but discard the partial root result.
+            return self.interval(id);
+        }
+        result
+    }
+
+    fn enumerate_points(
+        &mut self,
+        id: usize,
+        domains: &[(usize, u32, u64)],
+        combinations: u64,
+    ) -> Option<Bounds> {
+        if combinations > 64 {
+            if let Some(bounds) = self.witnessed_bounds(id, domains) {
+                return Some(bounds);
+            }
+            if self.streaming.exhausted() {
+                return None;
+            }
+        }
+        for &(variable, min, _) in domains {
             self.variable_values[variable] = min;
         }
         let mut result = (u32::MAX, 0);
@@ -42,7 +68,7 @@ impl ScalarEvaluator {
             result.1 = result.1.max(value);
             // Preserve the original mixed-radix order without dividing every
             // coordinate for every point. Only the carried digits change.
-            for &(variable, min, count) in &domains {
+            for &(variable, min, count) in domains {
                 let current = self.variable_values[variable];
                 if u64::from(current - min) + 1 < count {
                     self.variable_values[variable] = current + 1;

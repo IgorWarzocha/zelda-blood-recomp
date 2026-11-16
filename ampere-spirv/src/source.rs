@@ -29,7 +29,11 @@ impl Prepared {
         let guest = program::decode(control, code)?;
         let instructions = decode::decode(&guest.words)?;
         let calls = crate::blocks::calls(&guest.words, &instructions);
-        let dispatch = crate::blocks::plan(&instructions, calls.as_ref());
+        let constant_targets = calls
+            .is_none()
+            .then(|| crate::blocks::ConstantTargets::prove(&guest, code, &instructions))
+            .flatten();
+        let dispatch = crate::blocks::plan(&instructions, calls.as_ref(), constant_targets);
         let shared_barriers = crate::blocks::barriers(&guest.words, &dispatch, calls.as_ref());
         let analysis = Arc::new(analysis::analyze_program(
             &guest,
@@ -56,6 +60,12 @@ impl Prepared {
         bytes = bytes.saturating_add(vector_bytes(&self.guest.words));
         bytes = bytes.saturating_add(vector_bytes(&self.instructions));
         bytes = bytes.saturating_add(vector_bytes(&self.dispatch.steps));
+        bytes = bytes.saturating_add(
+            self.dispatch
+                .constant_targets
+                .as_ref()
+                .map_or(0, crate::blocks::ConstantTargets::retained_bytes),
+        );
         bytes = bytes.saturating_add(self.flow.retained_bytes());
         bytes = bytes.saturating_add(self.shared_barriers.0.retained_bytes());
         bytes = bytes.saturating_add(self.shared_barriers.1.retained_bytes());

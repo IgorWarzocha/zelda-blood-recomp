@@ -62,6 +62,7 @@ pub(super) struct State {
     pub resolved: u32,
     pub cb_result: u32,
     constant_loads: [Option<constants::Load>; 3],
+    matrix_loads: [Option<matrix_load::Load>; 2],
     outlined_spans: Option<outlined_spans::Lookup>,
     pub stage: usize,
     pub site: u32,
@@ -207,6 +208,7 @@ impl State {
             resolved: 0,
             cb_result: 0,
             constant_loads: [None; 3],
+            matrix_loads: [None; 2],
             outlined_spans: (span_strategy == span_policy::Strategy::Outlined)
                 .then(|| outlined_spans::declare(module, uint, uint64)),
             stage: guest.stage.native_index(),

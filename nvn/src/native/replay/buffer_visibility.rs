@@ -94,11 +94,19 @@ impl Executor {
             if snapshot {
                 self.cpu_materialization_required = true;
                 self.cpu_buffer_reads.extend_from_slice(spans);
-                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                let epoch = runtime.active_replay_epoch()?;
+                self.observe_clear_dependency("buffer-current-writer", None, epoch, None);
+                return Err(Error::ReplayDependency(epoch));
             }
             if let Some(epoch) = frozen {
                 // The readback already exists. Await its actual canonical job,
                 // not another empty current epoch or the original store's epoch.
+                self.observe_clear_dependency(
+                    "buffer-frozen-publication",
+                    None,
+                    epoch,
+                    Some(epoch),
+                );
                 return Err(Error::ReplayDependency(epoch));
             }
         }

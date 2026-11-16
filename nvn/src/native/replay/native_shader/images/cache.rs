@@ -42,6 +42,35 @@ impl Key {
     }
 }
 
+/// One graphics attempt's original logical plan observation. It grants neither
+/// physical resources nor a cross-operation source/handle proof.
+pub(in crate::native::replay::native_shader) struct Validation {
+    source: [u8; 32],
+    texture_pool: Option<(u64, u32)>,
+    sampler_pool: Option<(u64, u32)>,
+    generation: Generation,
+    admissions: Arc<[diagnostics::Admission]>,
+}
+
+impl Validation {
+    fn new(key: &Key, generation: Generation, admissions: Arc<[diagnostics::Admission]>) -> Self {
+        Self {
+            source: key.source,
+            texture_pool: key.texture_pool,
+            sampler_pool: key.sampler_pool,
+            generation,
+            admissions,
+        }
+    }
+
+    fn matches(&self, executor: &Executor, source: &n::Source) -> bool {
+        let pool = |p: DescriptorPoolRef| (p.addr.value(), p.count);
+        self.source == source.identity()
+            && self.texture_pool == executor.images.texture_pool.map(pool)
+            && self.sampler_pool == executor.images.sampler_pool.map(pool)
+    }
+}
+
 struct Entry {
     plan: Arc<Plan>,
     admissions: Arc<[diagnostics::Admission]>,
@@ -61,6 +90,7 @@ enum Miss {
 #[derive(Default)]
 pub(in crate::native::replay) struct Plans {
     entries: HashMap<Key, Entry>,
+    empty: Arc<Plan>,
     pub(super) maps: maps::Maps,
     uses: u64,
     source_union_uses: u64,
@@ -170,27 +200,29 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         sources: impl IntoIterator<Item = &'a n::Source>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<StageImages>, Error> {
         let mut plans = Vec::new();
         for source in sources {
             let analysis = source.analysis().map_err(|error| {
                 Error::Unsupported(format!("native graphics image analysis: {error:?}"))
             })?;
             let mut banks = Banks::new(analysis.program);
-            plans.push(self.native_image_plan(runtime, source, &analysis, &mut banks)?);
+            let (image_plan, validation) =
+                self.native_image_plan_validated(runtime, source, &analysis, &mut banks, true)?;
+            plans.push(StageImages {
+                source: source.identity(),
+                image_plan,
+                banks,
+                image_validation: validation.filter(|_| immutable_inputs(&analysis)),
+            });
         }
-        let candidates = plans.iter().flat_map(|plan| {
-            plan.specializations
-                .iter()
-                .zip(&plan.entries)
-                .filter(|(spec, _)| spec.shape != n::ImageShape::Buffer)
-                .flat_map(|(_, entries)| entries.iter())
-                .filter_map(|entry| entry.attached.map(|a| a.serial.value()))
-        });
+        let candidates = plans
+            .iter()
+            .flat_map(|plan| plan.image_plan.schedule.images.iter().copied());
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.prepare_texture_source_visibility(runtime, candidates);
         self.preparing_image_consumer = previous;
-        result
+        result.map(|()| plans)
     }
 
     pub(in crate::native::replay::native_shader) fn native_image_plan(
@@ -211,8 +243,20 @@ impl Executor {
         banks: &mut Banks,
         protect: bool,
     ) -> Result<Arc<Plan>, Error> {
+        self.native_image_plan_validated(runtime, source, analysis, banks, protect)
+            .map(|(plan, _)| plan)
+    }
+
+    fn native_image_plan_validated(
+        &mut self,
+        runtime: &Runtime,
+        source: &n::Source,
+        analysis: &n::Analysis,
+        banks: &mut Banks,
+        protect: bool,
+    ) -> Result<(Arc<Plan>, Option<Validation>), Error> {
         if analysis.images.is_empty() || self.images.texture_pool.is_none() {
-            return Ok(Arc::new(Plan::default()));
+            return Ok((self.native_image_plans.empty.clone(), None));
         }
         // These words are resolved afresh from authoritative queued inputs.
         // GPU-owned words remain opaque, not later CPU-value guesses.
@@ -243,7 +287,8 @@ impl Executor {
                         diagnostics::record(source.identity(), &admissions);
                         self.protect_image_plan(&plan);
                     }
-                    return Ok(plan);
+                    let validation = Validation::new(&key, generation, admissions);
+                    return Ok((plan, Some(validation)));
                 }
             };
         }
@@ -258,7 +303,9 @@ impl Executor {
         let plan = Arc::new(plan);
         // Frontend publications can proceed while the renderer is lent. Never
         // memoize a construction that straddled a definition or mapping change.
-        if Generation::read(runtime)? == generation {
+        let stable = Generation::read(runtime)? == generation;
+        let validation = stable.then(|| Validation::new(&key, generation, admissions.clone()));
+        if stable {
             self.native_image_plans.insert(
                 key,
                 Arc::clone(&plan),
@@ -273,16 +320,69 @@ impl Executor {
             diagnostics::record(source.identity(), &admissions);
             self.protect_image_plan(&plan);
         }
-        Ok(plan)
+        Ok((plan, validation))
+    }
+
+    /// Only original immutable handle inputs carried by StageImages enter here.
+    /// Counters, null bytes and descriptor/mapping generations remain live.
+    pub(in crate::native::replay::native_shader) fn refresh_native_image_plan(
+        &mut self,
+        runtime: &Runtime,
+        source: &n::Source,
+        analysis: &n::Analysis,
+        banks: &mut Banks,
+        plan: &Arc<Plan>,
+        mut validation: Validation,
+    ) -> Result<(Arc<Plan>, Option<Validation>), Error> {
+        if validation.matches(self, source) {
+            let generation = Generation::read(runtime)?;
+            let definitions = validation.generation.definitions != generation.definitions;
+            let mappings = validation.generation.mappings != generation.mappings;
+            self.native_image_plans.definition_checks += u64::from(definitions);
+            self.native_image_plans.mapping_checks += u64::from(mappings);
+            if plan
+                .dependencies
+                .changed(runtime, definitions, mappings)?
+                .is_none()
+                && plan.dependencies.validate(runtime)?
+                && Generation::read(runtime)? == generation
+            {
+                validation.generation = generation;
+                self.native_image_plans.outside_changes_reused +=
+                    u64::from(definitions || mappings);
+                self.native_image_plans.record(None, plan);
+                diagnostics::record(source.identity(), &validation.admissions);
+                self.protect_image_plan(plan);
+                observe_operation_plan(true);
+                return Ok((plan.clone(), Some(validation)));
+            }
+        }
+        // A changed observation is never refreshed without the full ordinary
+        // queued-word lookup and typed-plan reconstruction/validation.
+        observe_operation_plan(false);
+        self.native_image_plan_validated(runtime, source, analysis, banks, true)
     }
 
     fn protect_image_plan(&mut self, plan: &Plan) {
         // Retain whole-stage protection on both hits and misses, before the
         // first view can perform residency/eviction or ownership transitions.
-        for entry in plan.entries.iter().flatten() {
-            if let Some(attached) = entry.attached {
-                self.protect_texture(attached.serial.value());
-            }
+        for &serial in &plan.schedule.protected {
+            self.protect_texture(serial);
         }
+    }
+}
+
+fn observe_operation_plan(reused: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static REUSED: AtomicU64 = AtomicU64::new(0);
+    REUSED.fetch_add(u64::from(reused), Relaxed);
+    let calls = CALLS.fetch_add(1, Relaxed) + 1;
+    if calls.is_power_of_two() {
+        let retained = REUSED.load(Relaxed);
+        eprintln!(
+            "nvn: operation image plans checks={calls} reused={retained} full_lookup_fallbacks={}; immutable handles only, fresh counter/null/descriptor/mapping checks, no resource or completion grant",
+            calls.saturating_sub(retained),
+        );
     }
 }

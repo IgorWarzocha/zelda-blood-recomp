@@ -2,6 +2,13 @@
 use super::*;
 use crate::record::DrawMeshIndirect;
 
+#[derive(Clone, Copy)]
+pub(in crate::native::replay::graphics) struct MeshLaunch {
+    pub(in crate::native::replay::graphics) dispatch: g::MeshDispatch,
+    /// GPU-converted {x,y,z,first}; never read back to patch stage parameters.
+    pub(in crate::native::replay::graphics) parameters: Option<g::IndirectBuffer>,
+}
+
 impl Executor {
     pub(in crate::native::replay::graphics) fn graphics_mesh_native_indirect(
         &mut self,

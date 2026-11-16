@@ -3,6 +3,10 @@
 //! The root table and every address it names remain alive through physical
 //! completion. Buffer access metadata is required even for descriptorless BDA
 //! loads: an address is not a replacement for ownership or a queue dependency.
+//! C1 is the immutable original source slice identified by
+//! `ProgramInfo::{constants_offset, constants_bytes}`. Its live binding must name
+//! those exact bytes; mutable guest constant banks never replace that source
+//! owner. Executed C1 loads still retain their ordinary bounds and fault checks.
 
 use crate::program::Stage;
 

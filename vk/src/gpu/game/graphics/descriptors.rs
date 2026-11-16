@@ -12,23 +12,33 @@ use super::{
 use crate::Error;
 use ash::vk;
 
+/// Each validated entry owns its slot, current source and driver facts together.
+/// Heap hits consume these entries directly; set writes marshal contiguous driver arrays.
+pub(super) struct ResolvedBuffer {
+    pub(super) info: vk::DescriptorBufferInfo,
+    pub(super) slot: (u32, u32, vk::DescriptorType),
+    pub(super) source: u64,
+}
+
+pub(super) struct ResolvedImage {
+    pub(super) info: vk::DescriptorImageInfo,
+    pub(super) slot: (u32, u32, vk::DescriptorType),
+    pub(super) source: (Option<u64>, Option<u64>),
+    pub(super) texel: vk::BufferView,
+}
+
 /// Resolved once, before descriptor pool allocation or GPU command recording.
 pub(super) struct ResolvedDescriptors {
-    pub(super) buffers: Vec<vk::DescriptorBufferInfo>,
-    pub(super) images: Vec<vk::DescriptorImageInfo>,
-    pub(super) texels: Vec<vk::BufferView>,
-    pub(super) buffer_keys: Vec<(u32, u32, vk::DescriptorType)>,
-    pub(super) buffer_sources: Vec<u64>,
-    pub(super) image_keys: Vec<(u32, u32, vk::DescriptorType)>,
-    pub(super) image_sources: Vec<(Option<u64>, Option<u64>)>,
+    pub(super) buffers: Vec<ResolvedBuffer>,
+    pub(super) images: Vec<ResolvedImage>,
     sizes: Vec<vk::DescriptorPoolSize>,
 }
 
 impl ResolvedDescriptors {
     pub(super) fn feedback_layout(&mut self, views: &[vk::ImageView]) {
-        for info in &mut self.images {
-            if views.contains(&info.image_view) {
-                info.image_layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+        for image in &mut self.images {
+            if views.contains(&image.info.image_view) {
+                image.info.image_layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
             }
         }
     }

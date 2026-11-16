@@ -1,6 +1,7 @@
 use super::super::Runtime;
 use super::*;
 mod delta;
+mod read;
 
 struct PublicationObservation<'a> {
     original: Option<&'a ::memory::CpuWriteStamp>,
@@ -298,6 +299,14 @@ impl Runtime {
                 .ok_or(Error::Argument)?
                 .finish(&mut memory, spans)?;
             return Ok(Vec::new());
+        }
+        if data.is_none() && expected.is_none() && observation.is_none() && ranges.is_none() {
+            // All backing and permission checks above still precede capture.
+            // A failed span drops private output; no partial read escapes.
+            timing.advance("canonical-read");
+            let current = read::whole(address, size, spans, &memory, &physical)?;
+            timing.advance("canonical-compare");
+            return Ok(current);
         }
         // Plain stores consume no old value. Masked publication only needs
         // current bytes between its first and last declared texels. Keep one

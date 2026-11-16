@@ -8,7 +8,11 @@ mod write;
 use super::GraphicsPipeline;
 use crate::{Error, gpu::descriptor_heap};
 use ash::vk;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct Binding {
@@ -28,10 +32,25 @@ pub(super) struct StagePlan {
     pub push_offset: u32,
     pub bindings: Arc<[Binding]>,
 }
-#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::gpu::game) struct Plan {
-    pub(super) stages: Arc<[StagePlan]>,
-    pub push_base: u32,
+    stages: Arc<[StagePlan]>,
+    push_base: u32,
+    fingerprint: u64,
+}
+
+impl Hash for Plan {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // The immutable layout was hashed at construction. Exact stage and
+        // binding equality still disambiguates any fingerprint collision.
+        self.fingerprint.hash(state);
+    }
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self::from_parts(Arc::default(), 0)
+    }
 }
 
 #[derive(Clone)]
@@ -87,9 +106,20 @@ impl Stage {
     }
 }
 impl Plan {
+    fn from_parts(stages: Arc<[StagePlan]>, push_base: u32) -> Self {
+        let mut hash = DefaultHasher::new();
+        stages.hash(&mut hash);
+        push_base.hash(&mut hash);
+        Self {
+            stages,
+            push_base,
+            fingerprint: hash.finish(),
+        }
+    }
+
     pub(in crate::gpu::game) fn new(stages: &[Stage]) -> Result<Self, Error> {
-        Ok(Self {
-            stages: stages
+        Ok(Self::from_parts(
+            stages
                 .iter()
                 .map(|stage| {
                     Ok(StagePlan {
@@ -99,7 +129,7 @@ impl Plan {
                 })
                 .collect::<Result<Vec<_>, Error>>()?
                 .into(),
-            push_base: if stages
+            if stages
                 .iter()
                 .any(|s| s.push_offset >= super::super::native::NATIVE_HEAP_BASE)
             {
@@ -107,7 +137,7 @@ impl Plan {
             } else {
                 0
             },
-        })
+        ))
     }
 }
 

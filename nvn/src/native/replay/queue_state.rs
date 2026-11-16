@@ -1,11 +1,12 @@
 //! Bindings belong to queues, including queues suspended on GPU events.
-use super::{Executor, Range, graphics, images};
+use super::{Executor, Range, binding_arrays, graphics, images};
 
 pub(super) struct QueueState {
     program: Option<u64>,
-    ubos: [[Range; 18]; 8],
-    ssbos: [[Range; 16]; 8],
-    roots: [[[u32; 64]; 8]; 8],
+    ubos: Box<[[Range; 18]; 8]>,
+    ssbos: Box<[[Range; 16]; 8]>,
+    roots: Box<[[[u32; 64]; 8]; 8]>,
+    native_bank_bytes: super::native_shader::BankBytes,
     graphics: graphics::State,
     images: images::Images,
     copy_strides: [u64; 2],
@@ -17,9 +18,10 @@ impl Default for QueueState {
     fn default() -> Self {
         Self {
             program: None,
-            ubos: [[Range::default(); 18]; 8],
-            ssbos: [[Range::default(); 16]; 8],
-            roots: [[[0; 64]; 8]; 8],
+            ubos: binding_arrays::filled([Range::default(); 18]),
+            ssbos: binding_arrays::filled([Range::default(); 16]),
+            roots: binding_arrays::filled([[0; 64]; 8]),
+            native_bank_bytes: Default::default(),
             graphics: graphics::State::default(),
             images: images::Images::default(),
             copy_strides: [0; 2],
@@ -30,12 +32,14 @@ impl Default for QueueState {
 }
 
 impl QueueState {
+    /// Lookahead owns an independent binding version, unlike a queue handoff.
     pub(super) fn bindings(executor: &Executor) -> Self {
         Self {
             program: executor.program,
-            ubos: executor.ubos,
-            ssbos: executor.ssbos,
-            roots: executor.roots,
+            ubos: executor.ubos.clone(),
+            ssbos: executor.ssbos.clone(),
+            roots: executor.roots.clone(),
+            native_bank_bytes: executor.native_bank_bytes.clone(),
             graphics: executor.graphics.clone(),
             images: executor.images.bindings(),
             copy_strides: executor.copy_strides,
@@ -50,6 +54,7 @@ impl QueueState {
         swap(&mut self.ubos, &mut executor.ubos);
         swap(&mut self.ssbos, &mut executor.ssbos);
         swap(&mut self.roots, &mut executor.roots);
+        swap(&mut self.native_bank_bytes, &mut executor.native_bank_bytes);
         swap(&mut self.graphics, &mut executor.graphics);
         swap(&mut self.images, &mut executor.images);
         swap(&mut self.copy_strides, &mut executor.copy_strides);

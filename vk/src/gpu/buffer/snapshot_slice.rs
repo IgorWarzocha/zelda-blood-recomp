@@ -115,6 +115,7 @@ impl Buffer {
         }
         Ok(Self {
             identity: crate::gpu::resource_identity::Identity::new(),
+            recorded_use: None,
             buffer,
             memory: lease.memory(),
             size,

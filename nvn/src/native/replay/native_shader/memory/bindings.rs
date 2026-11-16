@@ -1,6 +1,6 @@
 //! Bind the exact union of proven windows, retaining permissions and mappings.
 use super::*;
-use crate::native::virtual_pool::Span;
+use crate::native::virtual_pool::{RangeCursor, ResolvedRange, Span};
 
 pub(super) struct Binding {
     pub range: Range,
@@ -9,6 +9,11 @@ pub(super) struct Binding {
     pub physical: Span,
     pub mapping: u64,
     pub start_checked: bool,
+}
+
+struct Candidate<'a> {
+    range: ResolvedRange<'a>,
+    access: u32,
 }
 
 impl Binding {
@@ -49,56 +54,45 @@ impl Binding {
 
 pub(super) fn coalesced(
     runtime: &Runtime,
+    failures: &crate::native::asynchronous::StorageFailures,
     ranges: Vec<(Range, u32)>,
 ) -> Result<(Vec<Binding>, u64), Error> {
     let mut available = Vec::with_capacity(ranges.len());
     for (range, access) in ranges {
-        if range.address != 0
-            && range.size != 0
-            && runtime.captured_storage_failure(range)?.is_none()
-        {
+        if range.address != 0 && range.size != 0 && !failures.unavailable(range) {
             available.push((range, access));
         }
     }
     let mut mapped = Vec::new();
-    {
-        // Preserve each candidate's original failure and complete mapping
-        // check before merging. Resolve identity and spans under the same lock.
+    let parts = {
+        // Every original start keeps its ambiguity and complete logical-bounds
+        // check. The loans and their unions stay inside this catalogue read.
         let catalog = runtime.pool_catalog()?;
+        let mut cursor = RangeCursor::new(&catalog);
+        let mut candidates = Vec::with_capacity(available.len());
         for (range, access) in available {
-            let mapping = catalog
-                .spans_with_pool(range.address, range.size)
-                .map_err(|error| {
-                    error.context(format!(
-                        "resolve GPU range {:#x}+{:#x}",
-                        range.address, range.size,
-                    ))
-                });
-            let (logical, mapping) = match mapping {
-                Ok(mapping) => mapping,
+            let resolved = cursor
+                .resolve(range.address, range.size)
+                .map_err(|error| mapping_error(error, range.address, range.size));
+            let range = match resolved {
+                Ok(range) => range,
                 Err(error) if unavailable_memory(&error) => continue,
                 Err(error) => return Err(error),
             };
-            let mut guest = range.address;
-            for physical in mapping {
-                mapped.push(Binding {
-                    range: Range {
-                        address: guest,
-                        size: physical.size,
-                    },
-                    access,
-                    logical: (logical.serial, logical.generation),
-                    physical,
-                    mapping: catalog.mapping_generation(),
-                    // spans_with_pool checks ambiguity at the original start,
-                    // not at later physical-run starts inside a virtual view.
-                    start_checked: guest == range.address,
-                });
-                guest = guest.checked_add(physical.size).ok_or(Error::Argument)?;
-            }
+            candidates.push(Candidate { range, access });
         }
-    }
-    let parts = mapped.len() as u64;
+        candidates.sort_unstable_by_key(|candidate| {
+            let info = candidate.range.info();
+            (
+                candidate.access,
+                info.serial,
+                info.generation,
+                candidate.range.start(),
+                candidate.range.end(),
+            )
+        });
+        map_unions(&candidates, catalog.mapping_generation(), &mut mapped)?
+    };
     mapped.sort_unstable_by_key(|binding| {
         (
             binding.access,
@@ -124,4 +118,109 @@ pub(super) fn coalesced(
         (binding.range.address, binding.range.size, binding.access)
     });
     Ok((bindings, parts))
+}
+
+fn map_unions(
+    candidates: &[Candidate<'_>],
+    generation: u64,
+    mapped: &mut Vec<Binding>,
+) -> Result<u64, Error> {
+    let mut parts = 0u64;
+    let mut first = 0;
+    while let Some(candidate) = candidates.get(first) {
+        let access = candidate.access;
+        let mut union = candidate.range;
+        let mut end = first + 1;
+        while let Some(next) = candidates.get(end)
+            && next.access == access
+            && union.merge(&next.range)
+        {
+            end += 1;
+        }
+        let group = &candidates[first..end];
+        match union.spans() {
+            Ok(spans) => {
+                // Preserve the original physical-part diagnostic without
+                // constructing and sorting one Span/Binding list per member.
+                parts = parts.saturating_add(member_parts(group, union, &spans));
+                append(mapped, union, access, spans, generation)?;
+            }
+            Err(error) if group.len() == 1 => {
+                let error = mapping_error(error, union.start(), union.end() - union.start());
+                if !unavailable_memory(&error) {
+                    return Err(error);
+                }
+            }
+            Err(_) => {
+                // A missing union extent must not hide a fully mapped member.
+                // Reproduce each original complete walk and its failure rule.
+                for candidate in group {
+                    let range = candidate.range;
+                    let spans = match range.spans().map_err(|error| {
+                        mapping_error(error, range.start(), range.end() - range.start())
+                    }) {
+                        Ok(spans) => spans,
+                        Err(error) if unavailable_memory(&error) => continue,
+                        Err(error) => return Err(error),
+                    };
+                    parts = parts.saturating_add(spans.len() as u64);
+                    append(mapped, range, access, spans, generation)?;
+                }
+            }
+        }
+        first = end;
+    }
+    Ok(parts)
+}
+
+fn member_parts(candidates: &[Candidate<'_>], union: ResolvedRange<'_>, spans: &[Span]) -> u64 {
+    if spans.len() == 1 {
+        return candidates.len() as u64;
+    }
+    let mut guest = union.start();
+    let mut parts = 0u64;
+    for span in spans {
+        let end = guest + span.size;
+        parts = parts.saturating_add(
+            candidates
+                .iter()
+                .filter(|candidate| candidate.range.start() < end && candidate.range.end() > guest)
+                .count() as u64,
+        );
+        guest = end;
+    }
+    parts
+}
+
+fn append(
+    mapped: &mut Vec<Binding>,
+    range: ResolvedRange<'_>,
+    access: u32,
+    spans: Vec<Span>,
+    generation: u64,
+) -> Result<(), Error> {
+    let logical = range.info();
+    let mut guest = range.start();
+    for physical in spans {
+        mapped.push(Binding {
+            range: Range {
+                address: guest,
+                size: physical.size,
+            },
+            access,
+            logical: (logical.serial, logical.generation),
+            physical,
+            mapping: generation,
+            // Union starts are original checked starts. Interior physical-run
+            // starts retain ordinary resolution, even when another member
+            // happened to begin at that same address.
+            start_checked: guest == range.start(),
+        });
+        guest = guest.checked_add(physical.size).ok_or(Error::Argument)?;
+    }
+    Ok(())
+}
+
+fn mapping_error(error: Error, address: u64, size: u64) -> Error {
+    error.context(format!("resolve GPU range {address:#x}+{size:#x}"))
 }

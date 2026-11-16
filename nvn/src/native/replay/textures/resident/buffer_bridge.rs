@@ -161,6 +161,14 @@ impl Executor {
             .collect();
         self.ensure_pool_storage(runtime, backing)?;
         let pool = self.pools[&backing.serial].id;
+        let observation = self.begin_image_buffer_observation(
+            serial,
+            backing,
+            pool,
+            description,
+            allocation,
+            &coverage,
+        );
         let pieces = coverage
             .iter()
             .map(|r| {
@@ -186,23 +194,29 @@ impl Executor {
             .map(|&(id, offset, _, size)| (id, offset, size))
             .collect();
         let copied = pieces.iter().map(|p| p.3).sum::<u64>();
-        self.with_gpu_tiled_image(
+        if !self.try_direct_image_to_buffer(
             serial,
             description,
             allocation.size,
             &subresources,
-            |executor, tiled, bytes| {
-                executor
-                    .gpu
-                    .copy_buffer_pack(tiled, &pieces, false)
-                    .map_err(Error::Renderer)?;
-                let recorded = executor.gpu.recorded().ok_or(Error::Argument)?;
-                let lease = executor.bridge_scratch.retain(recorded, bytes);
-                executor.gpu.retain_until_complete(lease);
-                Ok(())
-            },
-        )?;
-        // The body scatter precedes the consuming operation. Its native buffer
+            &coverage,
+            pool,
+            backing.offset,
+        )? {
+            self.with_gpu_tiled_image(
+                serial,
+                description,
+                allocation.size,
+                &subresources,
+                |executor, tiled| {
+                    executor
+                        .gpu
+                        .copy_buffer_pack(tiled, &pieces, false)
+                        .map_err(Error::Renderer)
+                },
+            )?;
+        }
+        // The body conversion precedes the consuming operation. Its native buffer
         // writer now owns canonical dirtiness, including through later prefixes.
         self.record_buffer_writes(runtime, &ranges)?;
         let shadow = self.pools[&backing.serial].shadow.clone();
@@ -238,6 +252,7 @@ impl Executor {
                 self.gpu.allocated_texture_bytes()
             );
         }
+        self.commit_image_buffer_observation(runtime, observation);
         Ok(Bridge::Recorded)
     }
 }

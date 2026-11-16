@@ -67,7 +67,8 @@ impl Executor {
                         .ok_or(Error::Argument)?)
             })
             .collect::<Result<_, Error>>()?;
-        let inputs = shadow.unseeded_inputs(binding.1, inputs)?;
+        let scope = self.queued_input_scope.get_or_insert_with(Default::default);
+        let inputs = shadow.unseeded_inputs(binding.1, inputs, scope)?;
         let mut pieces = Vec::new();
         let mut seeds = Vec::with_capacity(inputs.len());
         for part in inputs {

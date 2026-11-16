@@ -66,7 +66,17 @@ pub(crate) fn barriers(
         .collect();
     let edges: Vec<Edges> = blocks
         .iter()
-        .map(|(_, _, term)| edges_from(*term, &leaders, &proven))
+        .map(|(_, end, term)| {
+            edges_from(
+                *term,
+                &leaders,
+                &proven,
+                planned
+                    .constant_targets
+                    .as_ref()
+                    .and_then(|targets| targets.at(*end)),
+            )
+        })
         .collect();
     let wants = wants_sync(words, &blocks, &edges);
     let (incoming, seen) = propagate(words, &blocks, &edges, &wants);
@@ -265,6 +275,7 @@ fn edges_from(
     term: Term,
     leaders: &BTreeMap<usize, usize>,
     proven: &Option<BTreeSet<usize>>,
+    constant_targets: Option<&[usize]>,
 ) -> Edges {
     let at = |pc: usize| leaders.get(&pc).copied();
     match term {
@@ -300,15 +311,15 @@ fn edges_from(
             Edges::Some(next)
         }
         Term::Indirect { guard, fall, .. } => {
-            let Some(returns) = proven else {
-                return Edges::All;
-            };
-            let mut next = Vec::new();
-            for pc in returns {
-                if let Some(block) = at(*pc) {
-                    next.push(block);
+            let mut next: Vec<usize> = match constant_targets {
+                Some(targets) => targets.iter().filter_map(|pc| at(*pc)).collect(),
+                None => {
+                    let Some(returns) = proven else {
+                        return Edges::All;
+                    };
+                    returns.iter().filter_map(|pc| at(*pc)).collect()
                 }
-            }
+            };
             if !guard.is_always()
                 && let Some(block) = at(fall)
             {

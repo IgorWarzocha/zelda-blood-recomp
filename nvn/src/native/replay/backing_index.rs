@@ -49,9 +49,14 @@ impl Ranges {
             r.prefix_end = end;
         }
     }
-    fn query(&self, start: u64, size: u64, owners: &mut HashSet<u64>) {
+    fn try_visit<E>(
+        &self,
+        start: u64,
+        size: u64,
+        mut visit: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), E> {
         if size == 0 {
-            return;
+            return Ok(());
         }
         let end = start.saturating_add(size);
         let mut at = self.0.partition_point(|r| r.start < end);
@@ -62,8 +67,19 @@ impl Ranges {
                 break;
             }
             if start < r.end {
-                owners.insert(r.owner);
+                visit(r.owner)?;
             }
+        }
+        Ok(())
+    }
+    fn query(&self, start: u64, size: u64, owners: &mut HashSet<u64>) {
+        let result = self.try_visit(start, size, |owner| {
+            owners.insert(owner);
+            Ok::<(), std::convert::Infallible>(())
+        });
+        match result {
+            Ok(()) => {}
+            Err(never) => match never {},
         }
     }
 }
@@ -120,6 +136,18 @@ impl BackingIndex {
             .into_iter()
             .flat_map(|owners| owners.iter().copied())
     }
+    // This fresh visitor retains the same prefix-maximum overlap predicate.
+    // Each owner has one CPU interval; no temporary deduplication is needed
+    // when the caller deliberately queries only this one index and one span.
+    pub(super) fn try_visit_cpu<E>(
+        &self,
+        address: u64,
+        size: u64,
+        visit: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.cpu.try_visit(address, size, visit)
+    }
+
     pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> Vec<u64> {
         let mut owners = HashSet::new();
         for &(address, size) in ranges {

@@ -13,10 +13,22 @@ struct Display {
     needs_redraw: bool,
 }
 
+struct Availability {
+    started: Instant,
+    guest: [u64; 5],
+    refresh: [u64; 5],
+}
+
 pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>) {
     let mut pending: Option<Frame> = None;
     let mut current: Option<Display> = None;
-    let mut next = Instant::now() + REFRESH;
+    let started = Instant::now();
+    let mut next = started + REFRESH;
+    let mut availability = Availability {
+        started,
+        guest: [0; 5],
+        refresh: [0; 5],
+    };
     let mut refreshes = 0u64;
     let result = (|| -> Result<(), Error> {
         loop {
@@ -63,44 +75,53 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                     display.overlay.as_ref(),
                     false,
                 );
+                // Failed replacements keep the host deadline armed. A new
+                // completed source replaces pixels, not its retry obligation.
                 if let Ok(PresentOutcome::Displayed(_)) = &outcome {
                     display.needs_redraw = false;
+                    next = Instant::now() + REFRESH;
+                }
+                if let Ok(outcome) = &outcome {
+                    availability.observe(outcome, false);
                 }
                 let error = outcome.as_ref().err().copied();
                 let _ = frame.reply.send(outcome);
                 if let Some(error) = error {
                     return Err(error);
                 }
-                next = Instant::now() + REFRESH;
             }
             if Instant::now() >= next {
+                // Rearm before trying WSI, including an unavailable surface.
+                // Continuous guest failures cannot suppress or spin this path.
                 next = Instant::now() + REFRESH;
                 let hooks = *HOOKS.lock().unwrap_or_else(|p| p.into_inner());
-                if let (Some(display), Some(hooks)) = (&mut current, hooks) {
-                    let (overlay, [width, height]) = (hooks.before)().map_err(hook_error)?;
-                    let extent = vk::Extent2D { width, height };
-                    let redraw = display.needs_redraw
-                        || overlay.is_some()
-                        || display.overlay.is_some()
-                        || display.extent != extent;
-                    display.overlay = overlay;
-                    display.extent = extent;
-                    display.needs_redraw = redraw;
-                    if redraw
-                        && let PresentOutcome::Displayed(_) = renderer.present_host_image_overlay(
+                if let Some(display) = &mut current {
+                    if let Some(hooks) = hooks {
+                        let (overlay, [width, height]) = (hooks.before)().map_err(hook_error)?;
+                        let extent = vk::Extent2D { width, height };
+                        display.needs_redraw |= overlay.is_some()
+                            || display.overlay.is_some()
+                            || display.extent != extent;
+                        display.overlay = overlay;
+                        display.extent = extent;
+                    }
+                    if display.needs_redraw {
+                        let outcome = renderer.present_host_image_overlay(
                             IMAGE,
                             display.crop,
                             display.extent,
                             display.overlay.as_ref(),
                             true,
-                        )?
-                    {
-                        display.needs_redraw = false;
-                        refreshes += 1;
-                        if refreshes.is_power_of_two() {
-                            eprintln!(
-                                "vk: host-only retained-frame redraws={refreshes}; no guest present, FPS, movie delivery or completion receipt"
-                            );
+                        )?;
+                        availability.observe(&outcome, true);
+                        if let PresentOutcome::Displayed(_) = outcome {
+                            display.needs_redraw = false;
+                            refreshes += 1;
+                            if refreshes.is_power_of_two() {
+                                eprintln!(
+                                    "vk: host-only retained-frame redraws={refreshes}; no guest present, FPS, movie delivery or completion receipt"
+                                );
+                            }
                         }
                     }
                 }
@@ -112,6 +133,33 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
         eprintln!("vk: independent host presentation failed: {error:?}");
         if let Some(frame) = pending {
             let _ = frame.reply.send(Err(error));
+        }
+    }
+}
+
+impl Availability {
+    fn observe<T>(&mut self, outcome: &PresentOutcome<T>, refresh: bool) {
+        let index = match outcome {
+            PresentOutcome::Displayed(_) => 0,
+            PresentOutcome::NotDisplayed(PresentUnavailable::Timeout) => 1,
+            PresentOutcome::NotDisplayed(PresentUnavailable::NotReady) => 2,
+            PresentOutcome::NotDisplayed(PresentUnavailable::OutOfDate) => 3,
+            PresentOutcome::NotDisplayed(PresentUnavailable::SurfaceUnavailable) => 4,
+        };
+        let counts = if refresh {
+            &mut self.refresh
+        } else {
+            &mut self.guest
+        };
+        counts[index] = counts[index].saturating_add(1);
+        if index != 0 && counts[index].is_power_of_two() {
+            let event = if refresh { "host-refresh" } else { "guest" };
+            eprintln!(
+                "vk: host presentation availability elapsed_ms={} event={event} outcome_index={index} guest={:?} host_refresh={:?} order=displayed,timeout,not_ready,out_of_date,surface_unavailable; cumulative actual outcomes, host refresh never advances guest receipts",
+                self.started.elapsed().as_millis(),
+                self.guest,
+                self.refresh,
+            );
         }
     }
 }

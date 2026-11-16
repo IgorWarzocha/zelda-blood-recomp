@@ -40,7 +40,7 @@ impl Packet {
                 range.address, range.size
             );
         }
-        self.missing_storage.push((range, error));
+        self.missing_storage.push(range, error);
     }
 
     pub(in crate::native::asynchronous) fn retained_len(

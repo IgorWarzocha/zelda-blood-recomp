@@ -43,6 +43,21 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn native_driver_words(&self, stage: usize) -> [u32; 6] {
+        [
+            self.base_instance,
+            self.mesh_index,
+            self.mesh_dim[0],
+            self.mesh_dim[1],
+            self.mesh_dim[2],
+            if stage == self.mesh_initial_stage {
+                self.mesh_first
+            } else {
+                0
+            },
+        ]
+    }
+
     pub(super) fn native_mesh_first(&self) -> u32 {
         self.mesh_first
     }
@@ -177,16 +192,11 @@ impl Executor {
         }
         bytes.resize(bytes.len().max(0x1000), 0);
         bytes[0x610..0x614].copy_from_slice(&2047f32.to_le_bytes());
-        bytes[0x644..0x648].copy_from_slice(&self.graphics.base_instance.to_le_bytes());
-        bytes[0x648..0x64c].copy_from_slice(&self.graphics.mesh_index.to_le_bytes());
-        for (i, dimension) in self.graphics.mesh_dim.iter().enumerate() {
-            bytes[0x8e0 + i * 4..0x8e4 + i * 4].copy_from_slice(&dimension.to_le_bytes());
+        for (at, word) in [0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0]
+            .into_iter()
+            .zip(self.graphics.native_driver_words(stage))
+        {
+            bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
         }
-        let first = if stage == self.graphics.mesh_initial_stage {
-            self.graphics.mesh_first
-        } else {
-            0
-        };
-        bytes[0x8f0..0x8f4].copy_from_slice(&first.to_le_bytes());
     }
 }

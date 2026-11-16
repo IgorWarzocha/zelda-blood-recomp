@@ -14,6 +14,85 @@ impl GameRenderer {
         size: u64,
         fill: impl FnOnce(u64) -> Result<Vec<u8>, Error>,
     ) -> Result<(), Error> {
+        let (buffer, kind, address, supported) = self.acquire_addressed_snapshot(id, size)?;
+        let bytes = match fill(address) {
+            Ok(bytes) if bytes.len() as u64 == size => bytes,
+            Ok(_) => {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(Error::Memory);
+            }
+            Err(error) => {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(error);
+            }
+        };
+        if supported {
+            if let Err(error) = buffer.upload(&self.logical.device, 0, &bytes) {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(error);
+            }
+            self.buffers.insert(id, buffer);
+        } else {
+            report_ordered_fallback();
+            self.buffers.insert(id, buffer);
+            if let Err(error) = self.upload(id, 0, &bytes) {
+                let _ = self.destroy_buffer(id);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fill a fresh private arena directly before insertion or any GPU use.
+    /// The sequential writer rejects overflow and incomplete initialization.
+    pub fn create_filled_snapshot_buffer(
+        &mut self,
+        id: u64,
+        size: u64,
+        fill: impl FnOnce(u64, &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let (mut buffer, kind, address, supported) = self.acquire_addressed_snapshot(id, size)?;
+        if supported {
+            if let Err(error) = buffer.fill_snapshot(size, |bytes| fill_bytes(bytes, address, fill))
+            {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(error);
+            }
+            self.buffers.insert(id, buffer);
+        } else {
+            let length = match usize::try_from(size) {
+                Ok(length) => length,
+                Err(_) => {
+                    self.lifetime.recycle_buffer(kind, buffer);
+                    return Err(Error::Memory);
+                }
+            };
+            let mut bytes = Vec::with_capacity(length);
+            bytes.resize_with(length, std::mem::MaybeUninit::<u8>::uninit);
+            if let Err(error) = fill_bytes(&mut bytes, address, fill) {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(error);
+            }
+            // The sequential writer checked complete initialization before
+            // any initialized view or ordinary ordered upload can observe bytes.
+            let initialized =
+                unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), bytes.len()) };
+            report_ordered_fallback();
+            self.buffers.insert(id, buffer);
+            if let Err(error) = self.upload(id, 0, initialized) {
+                let _ = self.destroy_buffer(id);
+                return Err(error);
+            }
+        }
+        report_fresh_fill(supported, size);
+        Ok(())
+    }
+
+    fn acquire_addressed_snapshot(
+        &self,
+        id: u64,
+        size: u64,
+    ) -> Result<(super::super::buffer::Buffer, Kind, u64, bool), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
@@ -39,33 +118,7 @@ impl GameRenderer {
             self.lifetime.recycle_buffer(kind, buffer);
             return Err(Error::Memory);
         }
-        let bytes = match fill(address) {
-            Ok(bytes) if bytes.len() as u64 == size => bytes,
-            Ok(_) => {
-                self.lifetime.recycle_buffer(kind, buffer);
-                return Err(Error::Memory);
-            }
-            Err(error) => {
-                self.lifetime.recycle_buffer(kind, buffer);
-                return Err(error);
-            }
-        };
-        if supported {
-            if let Err(error) = buffer.upload(&self.logical.device, 0, &bytes) {
-                self.lifetime.recycle_buffer(kind, buffer);
-                return Err(error);
-            }
-            self.buffers.insert(id, buffer);
-        } else {
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("vk: native state arenas use ordered transfer: coherent device-local host mapping unavailable"));
-            self.buffers.insert(id, buffer);
-            if let Err(error) = self.upload(id, 0, &bytes) {
-                let _ = self.destroy_buffer(id);
-                return Err(error);
-            }
-        }
-        Ok(())
+        Ok((buffer, kind, address, supported))
     }
 
     /// Populate a fresh private allocation before any GPU use. Never use this
@@ -127,4 +180,60 @@ impl GameRenderer {
         }
         Ok(())
     }
+}
+
+fn report_ordered_fallback() {
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| eprintln!("vk: native state arenas use ordered transfer: coherent device-local host mapping unavailable"));
+}
+
+fn report_fresh_fill(direct: bool, bytes: u64) {
+    static FILLS: AtomicU64 = AtomicU64::new(0);
+    static DIRECT: AtomicU64 = AtomicU64::new(0);
+    static TRANSFER: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    if direct {
+        DIRECT.fetch_add(1, Ordering::Relaxed);
+    } else {
+        TRANSFER.fetch_add(1, Ordering::Relaxed);
+    }
+    BYTES.fetch_add(bytes, Ordering::Relaxed);
+    let n = FILLS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n.is_power_of_two() {
+        let direct = DIRECT.load(Ordering::Relaxed);
+        eprintln!(
+            "vk.snapshot fresh_state fills={n} direct_mapped_fills={direct} transfer_fills={} bytes_written={}; fresh unpublished arena, actual uses and completion-owned reuse retained",
+            TRANSFER.load(Ordering::Relaxed),
+            BYTES.load(Ordering::Relaxed),
+        );
+    }
+}
+
+fn fill_bytes(
+    bytes: &mut [std::mem::MaybeUninit<u8>],
+    address: u64,
+    fill: impl FnOnce(u64, &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut written = 0usize;
+    fill(address, &mut |part| {
+        let end = written
+            .checked_add(part.len())
+            .filter(|&end| end <= bytes.len())
+            .ok_or(Error::Memory)?;
+        // No initialized slice is formed over fresh mapped or CPU storage.
+        // Each accepted write initializes the next disjoint bounded interval.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                part.as_ptr(),
+                bytes.as_mut_ptr().add(written).cast::<u8>(),
+                part.len(),
+            );
+        }
+        written = end;
+        Ok(())
+    })?;
+    if written != bytes.len() {
+        return Err(Error::Memory);
+    }
+    Ok(())
 }

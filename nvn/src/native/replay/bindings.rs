@@ -11,10 +11,14 @@ impl Executor {
         } else {
             &mut self.ubos[stage]
         };
-        *array.get_mut(index).ok_or(Error::Argument)? = Range {
+        let target = array.get_mut(index).ok_or(Error::Argument)?;
+        let next = Range {
             address: binding.address.value(),
             size: binding.size,
         };
+        let changed = (target.address, target.size) != (next.address, next.size);
+        *target = next;
+        self.native_bank_bytes.buffers_changed(stage, changed);
         Ok(())
     }
 }

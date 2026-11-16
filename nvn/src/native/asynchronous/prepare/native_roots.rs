@@ -36,12 +36,13 @@ fn receipt(
 
 #[derive(Clone)]
 pub(in crate::native::asynchronous) struct NativeRootInputs {
-    roots: [[[u32; 64]; 8]; 8],
+    // Capture clones values; committing the finished queue state moves its owner.
+    roots: Box<[[[u32; 64]; 8]; 8]>,
 }
 impl Default for NativeRootInputs {
     fn default() -> Self {
         Self {
-            roots: [[[0; 64]; 8]; 8],
+            roots: crate::native::replay::binding_arrays::filled([[0; 64]; 8]),
         }
     }
 }
@@ -94,6 +95,7 @@ impl Runtime {
         uniforms: &[[Range; 18]; 8],
         storage: &[[Range; 16]; 8],
         inputs: &NativeRootInputs,
+        uniform_capture: &mut super::uniforms::Uniforms,
         captured: &mut Vec<NativeRoot>,
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {
@@ -103,14 +105,17 @@ impl Runtime {
                 continue;
             };
             let Some(source) = self.native_preparation_source(serial, stage)? else {
+                uniform_capture.require(stage, None);
                 continue;
             };
             let selected = crate::native::asynchronous::root_receipt::selected(source.identity());
             // Unsupported source decoding is reported by the native compiler
             // after remembering the exact original, not by queue preparation.
             let Ok(analysis) = source.analysis() else {
+                uniform_capture.require(stage, None);
                 continue;
             };
+            uniform_capture.require(stage, Some(&analysis));
             let expanded = recipes.get(&source, stage, &uniforms[stage])?;
             for indexed in &expanded.missing {
                 let mut missing =

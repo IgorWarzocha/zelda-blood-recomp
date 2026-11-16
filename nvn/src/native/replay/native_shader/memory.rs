@@ -2,11 +2,17 @@
 use super::*;
 mod bindings;
 mod bounds;
-mod deferred;
+mod capability;
 pub(in crate::native::replay) use bounds::Bounds;
 mod hints;
 pub(super) use hints::Hints;
+mod deferred;
+mod direct;
+mod local;
+mod plan;
+mod planning;
 mod values;
+mod window;
 
 impl Executor {
     pub(super) fn native_global_spans<'a>(
@@ -23,238 +29,119 @@ impl Executor {
         transients: &mut Vec<u64>,
         fault_context: &mut storage_fault::NativeContext,
         admission: &mut Admission,
+        readonly: Option<&ReadOnlyInputs>,
     ) -> Result<(u32, Hints<'a>), Error> {
         let analysis = &source_plan.analysis;
+        if capability::unused(analysis.global_access) {
+            // Every actual global load/store/atomic contributes to this
+            // compiler union, including unresolved addresses. Constants and
+            // typed images have separate live admission in the caller.
+            return Ok((0, Hints::new(&source_plan.hint_keys)));
+        }
+        let mut timing =
+            super::super::phase_profile::Span::begin("native-global", "original-roots");
+        timing.resource(serial, source.code().len() as u64);
         let info = analysis.program;
         let stage = info.stage.nvn_index();
-        let bound = self.ssbos[stage][..usize::from(info.driver.storage_buffers)]
-            .iter()
-            .chain(&self.ubos[stage][..usize::from(info.driver.uniform_buffers)]);
-        let (bound_ranges, bound_bytes) = bound
+        let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
+        let snapshot = runtime.queued_native_root_snapshot(serial, stage, cursor)?;
+        let failures = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.failures.clone())
+            .unwrap_or_default();
+        timing.advance("logical-plan");
+        let plan = match self.direct_global_plan(
+            runtime,
+            source,
+            source_plan,
+            banks,
+            snapshot.as_ref(),
+            &failures,
+        )? {
+            Ok(plan) => {
+                timing.advance("diagnostics-hints");
+                direct::record(None, plan.facts.candidates);
+                plan
+            }
+            Err(reason) => {
+                timing.advance("diagnostics-hints");
+                direct::record(Some(reason), 0);
+                timing.advance("logical-plan");
+                let roots = snapshot
+                    .as_ref()
+                    .map_or_else(Vec::new, |snapshot| snapshot.roots.materialise());
+                self.build_global_plan(
+                    runtime,
+                    source,
+                    source_plan,
+                    banks,
+                    roots,
+                    transients,
+                    fault_context,
+                    &failures,
+                )?
+            }
+        };
+        timing.advance("binding-input-admission");
+        // READ windows normally coalesce to disjoint intervals. Keep the pool
+        // path if an unusual overlapping logical mapping survived that union.
+        let readonly = readonly.filter(|_| {
+            plan.bindings.windows(2).all(|pair| {
+                pair[0]
+                    .range
+                    .address
+                    .checked_add(pair[0].range.size)
+                    .is_some_and(|end| end <= pair[1].range.address)
+            })
+        });
+        for prepared in &plan.bindings {
+            let binding = admission.range_prepared(
+                self,
+                runtime,
+                prepared.range,
+                transients,
+                prepared
+                    .start_checked
+                    .then_some((prepared.mapping, prepared.physical)),
+                readonly.filter(|_| prepared.access & n::ACCESS_WRITE == 0),
+                InputKind::Global,
+            )?;
+            let write = prepared.access & n::ACCESS_WRITE != 0;
+            let physical = self.native_use(binding, write, info.stage, uses)?;
+            diagnostic_constants.memory_source(physical, binding);
+            spans.push(n::MemorySpan {
+                guest: prepared.range.address,
+                physical,
+                bytes: binding.2,
+                access: prepared.access,
+            });
+            if write {
+                written.push(binding);
+            }
+        }
+        timing.advance("diagnostics-hints");
+        let bound = self
+            .global_bound_ranges(info)
             .filter(|range| range.address != 0 && range.size != 0)
             .fold((0u64, 0u64), |(count, bytes), range| {
                 (count + 1, bytes.saturating_add(range.size))
             });
-        let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
-        let mut roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
-        self.resolve_deferred_native_roots(runtime, source, info, banks, &mut roots, transients)?;
-        let candidates = roots.len() as u64;
-        let mut hints = Hints::new(&source_plan.hint_keys);
-        let mut proof_counts = [0u64; 6];
-        let mut narrowed = [0u64; 3];
-        let mut binding_counts = [0u64; 2];
-        let mut capture_failures = std::collections::HashMap::new();
-        let mut unresolved = analysis.unresolved_global_access;
-        if cursor.is_none() {
-            unresolved |= analysis.global_access;
-        }
-        let cached_bounds = std::mem::take(&mut self.native_scalar_bounds);
-        let mut values = values::Words::new(
-            self,
-            runtime,
-            source,
-            info,
-            banks,
-            roots.first().and_then(|root| root.groups),
-            cached_bounds,
-        );
-        for root in &mut roots {
-            if let Some(proof) = &root.proof {
-                let pointer = values.pointer(proof)?;
-                hints.observe(
-                    &proof.origin,
-                    pointer.filter(|pointer| {
-                        *pointer == proof.pointer
-                            && root.range.is_some()
-                            && (root.captured_cpu || root.declared)
-                    }),
-                );
-                if let Some(receipt) = &mut root.receipt {
-                    receipt.replay_pointer = pointer;
-                }
-                if pointer.is_none()
-                    && root.captured_cpu
-                    && let Some(range) = root.range
-                    && let Some(range) = values.candidate_range(proof, range)?
-                {
-                    // Allocation admission is not a pointer/extent proof.
-                    // The executed address must still pass the GPU guard.
-                    proof_counts[2] += 1;
-                    unresolved |= root.access;
-                    root.range = Some(range);
-                    if let Some(receipt) = &mut root.receipt {
-                        receipt.replay = "gpu-opaque-captured-candidate";
-                    }
-                    continue;
-                }
-                if pointer != Some(proof.pointer) {
-                    if let Some(receipt) = &mut root.receipt {
-                        receipt.replay = if pointer.is_some() {
-                            "pointer-changed"
-                        } else {
-                            "pointer-unavailable"
-                        };
-                    }
-                    proof_counts[if pointer.is_some() { 3 } else { 2 }] += 1;
-                    unresolved |= root.access;
-                    root.range = None;
-                    root.captured_cpu = false;
-                    root.declared = false;
-                    continue;
-                }
-                if let Some(receipt) = &mut root.receipt {
-                    receipt.replay = "pointer-matched";
-                }
-            }
-            if root.range.is_none() || !(root.captured_cpu || root.declared || root.ordered_gpu) {
-                proof_counts[2] += 1;
-                unresolved |= root.access;
-            } else if let Some(proof) = &root.proof
-                && proof.leaf
-                && root.access & !unresolved != 0
-            {
-                proof_counts[0] += 1;
-                let verdict = if root.declared {
-                    values.check(proof, root.range.unwrap())?
-                } else {
-                    values::Proof::OutsideAllocation
-                };
-                if let Some(receipt) = &mut root.receipt {
-                    receipt.replay = match verdict {
-                        values::Proof::Covered { .. } => "extent-covered",
-                        values::Proof::MissingInputs => "extent-inputs-missing",
-                        values::Proof::PointerChanged => "pointer-changed",
-                        values::Proof::UnboundedOffset => "extent-unbounded",
-                        values::Proof::OutsideAllocation => "outside-allocation",
-                    };
-                }
-                let counter = match verdict {
-                    values::Proof::Covered { .. } => 1,
-                    values::Proof::MissingInputs => 2,
-                    values::Proof::PointerChanged => 3,
-                    values::Proof::UnboundedOffset => 4,
-                    values::Proof::OutsideAllocation => 5,
-                };
-                proof_counts[counter] += 1;
-                if let values::Proof::Covered { address, bytes } = verdict {
-                    let original = root.range.ok_or(Error::Argument)?;
-                    if bytes < original.size {
-                        let key = (original.address, original.size);
-                        let unavailable = match capture_failures.get(&key) {
-                            Some(&unavailable) => unavailable,
-                            None => {
-                                let unavailable =
-                                    runtime.captured_storage_failure(original)?.is_some();
-                                capture_failures.insert(key, unavailable);
-                                unavailable
-                            }
-                        };
-                        if !unavailable {
-                            // Keep pointer/geometry proofs and the original
-                            // unavailable-binding witness. Narrow only this
-                            // proven leaf; unresolved alternatives stay whole.
-                            root.range = Some(Range {
-                                address,
-                                size: bytes,
-                            });
-                            narrowed[0] += 1;
-                            narrowed[1] = narrowed[1].saturating_add(original.size);
-                            narrowed[2] = narrowed[2].saturating_add(bytes);
-                        }
-                    }
-                } else {
-                    unresolved |= root.access;
-                }
-            }
-        }
-        fault_context.root_receipts(&roots);
-        self.native_scalar_bounds = values.into_bounds();
-        if roots.is_empty()
-            && (!analysis.global_roots.is_empty() || !analysis.indexed_global_roots.is_empty())
-        {
-            unresolved |= analysis.global_access;
-        }
-        if analysis.global_access != 0 {
-            let storage_count = usize::from(info.driver.storage_buffers);
-            let uniform_count = usize::from(info.driver.uniform_buffers);
-            let mut ranges: Vec<_> = self.ssbos[stage][..storage_count]
-                .iter()
-                .chain(&self.ubos[stage][..uniform_count])
-                .copied()
-                .filter(|_| unresolved != 0)
-                .map(|range| (range, unresolved))
-                .collect();
-            ranges.extend(
-                roots
-                    .into_iter()
-                    .filter(|root| root.captured_cpu || root.declared || root.ordered_gpu)
-                    .filter_map(|root| root.range.map(|range| (range, root.access))),
-            );
-            // Consumer proofs stay independent above. Binding preparation is
-            // allocation work: repeated consumers share its exact queued owner,
-            // with the union of their permissions, never a widened allocation.
-            ranges.sort_unstable_by_key(|(range, _)| (range.address, range.size));
-            ranges.dedup_by(|(range, access), (previous, permissions)| {
-                if range.address == previous.address && range.size == previous.size {
-                    *permissions |= *access;
-                    true
-                } else {
-                    false
-                }
-            });
-            let (bindings, parts) = bindings::coalesced(runtime, ranges)?;
-            binding_counts = [parts, bindings.len() as u64];
-            for prepared in bindings {
-                let binding = admission.range_prepared(
-                    self,
-                    runtime,
-                    prepared.range,
-                    transients,
-                    prepared
-                        .start_checked
-                        .then_some((prepared.mapping, prepared.physical)),
-                )?;
-                let write = prepared.access & n::ACCESS_WRITE != 0;
-                let physical = self.native_use(binding, write, info.stage, uses)?;
-                diagnostic_constants.memory_source(physical, binding);
-                spans.push(n::MemorySpan {
-                    guest: prepared.range.address,
-                    physical,
-                    bytes: binding.2,
-                    access: prepared.access,
-                });
-                if write {
-                    written.push(binding);
-                }
-            }
-        }
-        images::record_root_proofs(
-            source.identity(),
-            serial,
-            analysis.unresolved_global_access,
-            candidates,
-            proof_counts[0],
-            proof_counts[1],
-            proof_counts[2],
-            proof_counts[3],
-            proof_counts[4],
-            proof_counts[5],
-            narrowed,
-            binding_counts,
-        );
-        images::record_buffer_admission(
-            source.identity(),
-            serial,
-            analysis.global_access,
-            unresolved,
-            bound_ranges,
-            bound_bytes,
-            written.len() as u64,
-            written
-                .iter()
-                .fold(0u64, |bytes, binding| bytes.saturating_add(binding.2)),
-        );
-        Ok((unresolved, hints))
+        plan.record(source.identity(), serial, analysis, bound, written);
+        Ok((
+            plan.facts.unresolved,
+            Hints::from_candidates(&source_plan.hint_keys, plan.hints),
+        ))
+    }
+
+    fn global_bound_ranges(
+        &self,
+        info: n::ProgramInfo,
+    ) -> impl Iterator<Item = Range> + Clone + '_ {
+        let stage = info.stage.nvn_index();
+        self.ssbos[stage][..usize::from(info.driver.storage_buffers)]
+            .iter()
+            .chain(&self.ubos[stage][..usize::from(info.driver.uniform_buffers)])
+            .copied()
     }
 }
 

@@ -51,6 +51,13 @@ def structure(path):
     payload = output.raw
     count = int.from_bytes(payload[37:41], "little")
     end = 41 + count * 4
+    # Artifact's Interface begins with the one-byte ControlFlow codec tag.
+    # The Rust loader has already validated the complete artifact. Decode this
+    # exact enum again before separating it from every remaining interface and
+    # ProgramInfo byte for the explicitly requested representation comparison.
+    control_flows = ("Structured", "BlockDispatch", "InstructionDispatch")
+    if end >= len(payload) or payload[end] >= len(control_flows):
+        raise ValueError("artifact structure control-flow tag")
     words = struct.unpack("<" + str(count) + "I", payload[41:end])
     if len(words) < 5 or words[0] != 0x07230203:
         raise ValueError("artifact structure SPIR-V header")
@@ -68,7 +75,10 @@ def structure(path):
             phi_widths[(length - 3) // 2] += 1
         at += length
     return dict(abi=int.from_bytes(payload[32:36], "little"), stage=payload[36],
+                control_flow=control_flows[payload[end]],
                 interface_and_program_sha256=hashlib.sha256(payload[end:]).hexdigest(),
+                interface_and_program_without_control_flow_sha256=
+                hashlib.sha256(payload[end + 1:]).hexdigest(),
                 words=count, instructions=dict(instructions), word_totals=dict(word_totals),
                 phi_widths=dict(phi_widths), functions=functions)
 
@@ -234,6 +244,7 @@ def run(args):
         raise ValueError("private comparison output must be separate from the durable source cache")
     args.out.mkdir(parents=True, exist_ok=False)
     report = dict(ok=False, source_run=args.source_run, request_sha256=digest(args.request_tsv),
+                  allow_control_flow_change=args.allow_control_flow_change,
                   scope="one captured cold shader via server SSH loopback; no GPU or game timing")
     try:
         if args.reuse_pair:
@@ -246,7 +257,8 @@ def run(args):
                 previous[mode]["elapsed_ms"] + previous[mode]["validation_ms"]
                 for mode in ("baseline", "candidate")))
             report["reused_pair_sha256"] = digest(args.reuse_pair)
-            if "structure" not in baseline:
+            if ("structure" not in baseline or
+                    (args.allow_control_flow_change and "control_flow" not in baseline["structure"])):
                 baseline["structure"] = structure(args.reuse_pair.parent / "baseline" /
                     "native-source/native-artifacts" / (baseline["artifact"]["key"] + ".spv-cache"))
         else:
@@ -258,7 +270,9 @@ def run(args):
                     "source_files_sha256", "target", "optimize"):
             if baseline[key] != candidate[key]:
                 raise ValueError("comparison changed captured workload: " + key)
-        for key in ("abi", "stage", "interface_and_program_sha256"):
+        interface_key = ("interface_and_program_without_control_flow_sha256"
+                         if args.allow_control_flow_change else "interface_and_program_sha256")
+        for key in ("abi", "stage", interface_key):
             if baseline["structure"][key] != candidate["structure"][key]:
                 raise ValueError("comparison changed the serialized artifact interface: " + key)
         report.update(ok=True, baseline=baseline, candidate=candidate,
@@ -279,6 +293,8 @@ if __name__ == "__main__":
     parser.add_argument("--source-run", required=True)
     parser.add_argument("--token", required=True)
     parser.add_argument("--code-bytes", type=int, required=True)
+    parser.add_argument("--allow-control-flow-change", action="store_true",
+                        help="allow only the validated ControlFlow enum to differ; compare all other interface/program bytes")
     parser.add_argument("--reuse-pair", type=Path,
                         help="reuse the validated baseline and remaining budget of this pair")
     parser.add_argument("--server", default="server")

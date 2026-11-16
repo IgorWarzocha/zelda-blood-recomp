@@ -3,6 +3,8 @@ use super::*;
 
 impl Runtime {
     pub fn commit_replay_work(&mut self, completion: ReplayCompletion) -> Result<bool, Error> {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("replay-commit", "return-renderer");
         let ReplayCompletion { work, result } = completion;
         let ReplayWork {
             mut runtime,
@@ -19,6 +21,7 @@ impl Runtime {
         self.asynchronous.in_flight = None;
         self.asynchronous.in_flight_present = false;
         self.asynchronous.recording_packet_epoch = None;
+        timing.advance("validate-finished");
         let finished = match result {
             Ok(finished) => finished,
             Err(error) => {
@@ -44,11 +47,13 @@ impl Runtime {
             self.fault_replay_with(&Error::Argument);
             return Err(Error::Argument);
         }
+        timing.advance("return-unused-jobs");
         let unused = jobs.split_off(finished.len());
         self.return_loan_jobs(unused);
         let mut pending: VecDeque<_> = jobs.into_iter().zip(finished).collect();
         let mut progress = false;
         while let Some((entry, done)) = pending.pop_front() {
+            timing.advance("register-prefix");
             if let Err(error) = self.register_prefix(&entry, &done) {
                 let mut remaining = vec![entry];
                 remaining.extend(pending.into_iter().map(|(entry, _)| entry));
@@ -56,6 +61,7 @@ impl Runtime {
                 self.fault_replay_with(&error);
                 return Err(error);
             }
+            timing.advance("retain-submitted");
             let complete = matches!(done.progress, ReplayProgress::Complete);
             progress |= complete || matches!(done.progress, ReplayProgress::Yielded);
             let epoch = entry.epoch.ok_or(Error::Argument)?;

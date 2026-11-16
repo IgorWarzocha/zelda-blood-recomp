@@ -7,6 +7,7 @@ use std::sync::{
 };
 
 const BUDGET: u64 = 64 * 1024 * 1024;
+mod workspace;
 
 struct Lease {
     recorded: vk::Recorded,
@@ -24,12 +25,17 @@ impl Drop for Retirement {
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Scratch {
+    workspace: workspace::Workspace,
     leases: Vec<Lease>,
     waiting: std::collections::HashMap<u64, vk::Recorded>,
 }
 
 impl Scratch {
     pub(in crate::native::replay) fn bytes(&self) -> u64 {
+        self.workspace.bytes().saturating_add(self.pending_bytes())
+    }
+
+    pub(in crate::native::replay) fn pending_bytes(&self) -> u64 {
         self.leases
             .iter()
             .filter(|l| !l.retired.load(Ordering::Acquire))

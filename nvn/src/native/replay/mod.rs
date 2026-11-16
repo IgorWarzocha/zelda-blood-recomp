@@ -3,6 +3,7 @@
 mod answers;
 mod audit;
 mod backing_index;
+pub(in crate::native) mod binding_arrays;
 mod bindings;
 mod blit;
 mod buffer_transfer;
@@ -71,6 +72,7 @@ pub(super) struct Executor {
     native_fault_source: Option<[u8; 32]>,
     native_products: native_shader::metadata::Products,
     native_scalar_bounds: native_shader::ScalarBounds,
+    native_fault_mappings: storage_fault::NativeMappings,
     native_input_admission: native_shader::Admission,
     native_draw_recipes: graphics::NativeRecipes,
     native_pipeline_counts: [u64; 2],
@@ -93,9 +95,10 @@ pub(super) struct Executor {
     producer_native_sources: Vec<(shader::native::Stage, [u8; 32])>,
     producer_native_pipeline: Option<std::sync::Arc<crate::native::provenance::NativePipeline>>,
     visual_capture: Option<provenance::visual::Capture>,
-    ubos: [[Range; 18]; 8],
-    ssbos: [[Range; 16]; 8],
-    roots: [[[u32; 64]; 8]; 8],
+    ubos: Box<[[Range; 18]; 8]>,
+    ssbos: Box<[[Range; 16]; 8]>,
+    roots: Box<[[[u32; 64]; 8]; 8]>,
+    native_bank_bytes: native_shader::BankBytes,
     storage_alignment: u32,
     faulted: bool,
     textures: FastMap<u64, textures::Texture>,
@@ -273,11 +276,14 @@ impl Executor {
                     &[0, 1, 2, 3, 4, 6, 7]
                 };
                 for &stage in stages {
-                    self.roots[stage]
+                    let target = self.roots[stage]
                         .get_mut(table)
                         .and_then(|root| root.get_mut(offset..offset + count))
-                        .ok_or(Error::Argument)?
-                        .copy_from_slice(&words[..count]);
+                        .ok_or(Error::Argument)?;
+                    let values = &words[..count];
+                    let changed = target != values;
+                    target.copy_from_slice(values);
+                    self.native_bank_bytes.roots_changed(stage, table, changed);
                 }
             }
             other => {

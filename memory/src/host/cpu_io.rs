@@ -1,6 +1,6 @@
 //! Nonfaulting kernel copies for callers retaining the address-space mutex.
-use super::{Fail, HostMap, IoVec, process_vm_readv, process_vm_writev};
-use std::{ffi::c_void, os::raw::c_int};
+use super::{Fail, HostMap, IoVec, process_identity, process_vm_readv, process_vm_writev};
+use std::ffi::c_void;
 
 // Below Linux IOV_MAX, with bounded temporary metadata and retained pages.
 pub(super) const READ_BATCH_LIMIT: usize = 64;
@@ -43,7 +43,7 @@ impl HostMap {
             .collect();
         let copied = unsafe {
             process_vm_readv(
-                std::process::id() as c_int,
+                process_identity::current(),
                 local.as_ptr(),
                 local.len() as _,
                 remote.as_ptr(),
@@ -88,7 +88,7 @@ impl HostMap {
                 iov_base: addr as *mut c_void,
                 iov_len: data.len(),
             };
-            (unsafe { process_vm_writev(std::process::id() as c_int, &local, 1, &remote, 1, 0) })
+            (unsafe { process_vm_writev(process_identity::current(), &local, 1, &remote, 1, 0) })
                 == data.len() as isize
         };
         if store() {
@@ -154,16 +154,46 @@ impl HostMap {
         if out.is_empty() {
             return true;
         }
-        let local = IoVec {
-            iov_base: out.as_mut_ptr().cast(),
-            iov_len: out.len(),
-        };
-        let remote = IoVec {
-            iov_base: addr as *mut c_void,
-            iov_len: out.len(),
-        };
-        let copied =
-            unsafe { process_vm_readv(std::process::id() as c_int, &local, 1, &remote, 1, 0) };
-        copied == out.len() as isize
+        read_into(
+            addr,
+            IoVec {
+                iov_base: out.as_mut_ptr().cast(),
+                iov_len: out.len(),
+            },
+        )
     }
+
+    /// Fill owned spare capacity without exposing a partially copied suffix.
+    pub(crate) fn read_append(addr: u64, size: usize, out: &mut Vec<u8>) -> bool {
+        if size == 0 {
+            return true;
+        }
+        let Some(end) = out.len().checked_add(size) else {
+            return false;
+        };
+        if out.try_reserve(size).is_err() {
+            return false;
+        }
+        let local = IoVec {
+            iov_base: out.spare_capacity_mut().as_mut_ptr().cast(),
+            iov_len: size,
+        };
+        if !read_into(addr, local) {
+            return false;
+        }
+        // SAFETY: reserve retained at least size writable spare bytes. The
+        // synchronous syscall reported that every byte was initialized. No
+        // u8 slice covered the spare capacity, and failures keep the old len.
+        unsafe { out.set_len(end) };
+        true
+    }
+}
+
+fn read_into(addr: u64, local: IoVec) -> bool {
+    let remote = IoVec {
+        iov_base: addr as *mut c_void,
+        iov_len: local.iov_len,
+    };
+    let copied = unsafe { process_vm_readv(process_identity::current(), &local, 1, &remote, 1, 0) };
+    copied == local.iov_len as isize
 }

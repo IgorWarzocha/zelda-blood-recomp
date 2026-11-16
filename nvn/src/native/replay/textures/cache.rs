@@ -11,6 +11,7 @@ const CANONICAL_HYSTERESIS: u64 = 128 * 1024 * 1024;
 #[derive(Default)]
 pub(in crate::native::replay) struct TextureCache {
     pub(in crate::native::replay::textures) captures: source::Captures,
+    pub(in crate::native::replay::textures) full_coverage: coverage::WholePlans,
     pub(in crate::native::replay) source_backings:
         crate::native::replay::backing_index::BackingIndex,
     pub(in crate::native::replay) inactive: index::Index,

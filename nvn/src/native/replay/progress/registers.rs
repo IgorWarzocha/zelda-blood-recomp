@@ -13,6 +13,7 @@ impl Executor {
         else {
             return false;
         };
+        let _timing = super::super::phase_profile::Span::begin("replay-command", "register-run");
         self.apply_registers(registers);
         let last = pending.cursor + commands - 1;
         self.command_cursor = Some((queue, pending.sequence, last));

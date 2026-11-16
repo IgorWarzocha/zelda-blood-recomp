@@ -29,7 +29,7 @@ impl Executor {
         runtime: &Runtime,
         state: &Snapshot,
         sources: &[BoundSource],
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<native_shader::StageImages>, Error> {
         let targets = state
             .targets
             .as_ref()

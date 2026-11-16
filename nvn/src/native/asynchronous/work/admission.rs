@@ -51,6 +51,8 @@ impl Runtime {
     }
 
     pub fn take_replay_work(&mut self) -> Result<Option<ReplayWork>, Error> {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("replay-admission", "readiness");
         if self.asynchronous.stopped || self.replay_in_flight() {
             return Ok(None);
         }
@@ -63,16 +65,21 @@ impl Runtime {
         if pending >= 32 || self.asynchronous.submitted_bytes >= 64 * 1024 * 1024 {
             return Ok(None);
         }
+        timing.advance("retire-candidates");
         self.retire_texture_candidates()?;
+        timing.advance("ready-head-selection");
         for head in self.asynchronous.replay_heads() {
             if !self.replay_head_ready(head)? {
                 continue;
             }
             let job = self.asynchronous.replay_head(head)?;
+            timing.advance("writer-admission");
             let intervals = self.replay_write_intervals(head.queue, job)?;
             let Some(epoch) = self.begin_pending_writes(&intervals)? else {
+                timing.advance("ready-head-selection");
                 continue;
             };
+            timing.advance("batch-selection");
             let batchable = matches!(job.kind, Kind::Commands { .. })
                 && self.frame_dump.is_none()
                 && self
@@ -111,7 +118,9 @@ impl Runtime {
                     job,
                 });
             }
+            timing.advance("facade-construction");
             let mut runtime = self.replay_facade();
+            timing.advance("renderer-handoff");
             runtime.replay_recording = true;
             runtime.present_hooks = self.present_hooks;
             runtime.window_extent = self.window_extent;

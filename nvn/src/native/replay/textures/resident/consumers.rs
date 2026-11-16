@@ -20,8 +20,13 @@ impl Executor {
     pub(in crate::native::replay) fn materialize_texture_candidates(
         &mut self,
         runtime: &Runtime,
-        candidates: impl IntoIterator<Item = u64>,
+        candidates: &[u64],
     ) -> Result<(), Error> {
+        // Membership was deduplicated when the immutable typed plan was built.
+        // Image-free and texel-buffer-only stages never inspect the resident set.
+        if candidates.is_empty() {
+            return Ok(());
+        }
         if self
             .texture_residents
             .iter()
@@ -36,14 +41,10 @@ impl Executor {
             "image-consumer-batch",
             "exact-alias-dependencies",
         );
-        let mut seen_candidates = HashSet::new();
         let mut seen_owners = HashSet::new();
         let mut owners = Vec::new();
         let mut retained = 0;
-        for serial in candidates {
-            if !seen_candidates.insert(serial) {
-                continue;
-            }
+        for &serial in candidates {
             let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
             let size = layout::layout(&texture.desc).map_err(texture_error)?.size;
             let spans = runtime.gpu_spans(texture.storage, size)?;

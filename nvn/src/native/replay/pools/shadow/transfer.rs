@@ -9,9 +9,11 @@ impl Shadow {
         texels: &[Range<usize>],
     ) -> Result<bool, Error> {
         let range = self.range(offset, size)?;
+        // Immutable texture coverage is relative to this admitted interval;
+        // querying live writers needs no allocation of projected copies.
         if texels
             .iter()
-            .any(|r| r.start < range.start || r.end > range.end || r.start >= r.end)
+            .any(|r| r.end > range.len() || r.start >= r.end)
             || texels.windows(2).any(|r| r[0].end > r[1].start)
         {
             return Err(Error::Argument);
@@ -38,8 +40,10 @@ impl Shadow {
         // was transferred. Importing on those writers would dirty the image
         // again on each replay without consuming any new image bytes.
         if !state.writers.iter().any(|w| {
-            let first = texels.partition_point(|r| r.end <= w.range.start);
-            texels.get(first).is_some_and(|r| r.start < w.range.end)
+            let first = texels.partition_point(|r| r.end + range.start <= w.range.start);
+            texels
+                .get(first)
+                .is_some_and(|r| r.start + range.start < w.range.end)
         }) {
             static PADDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = PADDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -78,6 +82,13 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
+        // Texture coverage is normally sorted and disjoint. Keep arbitrary-cut
+        // callers unchanged, but do not rescan every texel cut for each writer.
+        let ordered = ranges.len() > 1
+            && ranges.iter().all(|range| range.start < range.end)
+            && ranges.windows(2).all(|pair| pair[0].end <= pair[1].start);
+        let mut possible = 0u64;
+        let mut selected = 0u64;
         let mut writers = Vec::new();
         let mut transferred = Vec::new();
         for writer in std::mem::take(&mut state.writers) {
@@ -85,7 +96,17 @@ impl Shadow {
                 writers.push(writer);
                 continue;
             }
-            for cut in ranges {
+            possible = possible.saturating_add(ranges.len() as u64);
+            let cuts = if ordered {
+                let first = ranges.partition_point(|cut| cut.end <= writer.range.start);
+                let suffix = &ranges[first..];
+                let count = suffix.partition_point(|cut| cut.start < writer.range.end);
+                &suffix[..count]
+            } else {
+                ranges
+            };
+            selected = selected.saturating_add(cuts.len() as u64);
+            for cut in cuts {
                 let lo = cut.start.max(writer.range.start);
                 let hi = cut.end.min(writer.range.end);
                 if lo < hi {
@@ -105,6 +126,30 @@ impl Shadow {
         // The transfer reads this native version in the body. A later CPU
         // prologue must not overwrite it after its old writer was retired.
         state.gpu_inputs.extend(transferred);
+        drop(state);
+        if ordered {
+            observe_transfer_cuts(ranges.len(), possible, selected);
+        }
         Ok(())
+    }
+}
+
+fn observe_transfer_cuts(cuts: usize, possible: u64, selected: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static POSSIBLE: AtomicU64 = AtomicU64::new(0);
+    static SELECTED: AtomicU64 = AtomicU64::new(0);
+    static MAX_CUTS: AtomicU64 = AtomicU64::new(0);
+    POSSIBLE.fetch_add(possible, Relaxed);
+    SELECTED.fetch_add(selected, Relaxed);
+    MAX_CUTS.fetch_max(cuts as u64, Relaxed);
+    let calls = CALLS.fetch_add(1, Relaxed) + 1;
+    if calls.is_power_of_two() {
+        eprintln!(
+            "nvn: image writer transfer cuts calls={calls} all_cut_pairs={} selected_cut_pairs={} max_cuts={}; exact original intersections, writer order and body-read protection retained; counts are intersection-loop candidates, not timing or completion",
+            POSSIBLE.load(Relaxed),
+            SELECTED.load(Relaxed),
+            MAX_CUTS.load(Relaxed),
+        );
     }
 }

@@ -12,6 +12,7 @@ mod storage;
 pub(super) use native_roots::NativeRootInputs;
 mod transfers;
 pub(super) use transfers::TransferInputs;
+mod uniforms;
 mod vertices;
 pub(super) use vertices::VertexInputs;
 

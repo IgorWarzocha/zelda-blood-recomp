@@ -91,6 +91,7 @@ impl Executor {
                     shadow: Default::default(),
                     progress: Default::default(),
                     coverage: Default::default(),
+                    full_coverage: None,
                     views: HashMap::new(),
                     resident: None,
                     source: None,

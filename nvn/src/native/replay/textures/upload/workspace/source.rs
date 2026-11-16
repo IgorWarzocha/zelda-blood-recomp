@@ -11,17 +11,22 @@ pub(super) struct Source {
     checks: u64,
     skipped: u64,
     skipped_bytes: u64,
+    covered_remembers: u64,
+    range_updates: u64,
 }
 
 impl Source {
     pub(super) fn unchanged(&mut self, bytes: &Arc<Vec<u8>>, range: &Range<usize>) -> bool {
+        let first = self.initialized.partition_point(|old| old.end < range.end);
         let unchanged = self
             .initialized
-            .iter()
-            .any(|old| old.start <= range.start && old.end >= range.end)
-            && self.capture.upgrade().is_some_and(|old| {
-                Arc::ptr_eq(&old, bytes) || old[range.clone()] == bytes[range.clone()]
-            });
+            .get(first)
+            .is_some_and(|old| old.start <= range.start)
+            && (self.capture.as_ptr() == Arc::as_ptr(bytes)
+                || self
+                    .capture
+                    .upgrade()
+                    .is_some_and(|old| old[range.clone()] == bytes[range.clone()]));
         self.checks += 1;
         if unchanged {
             self.skipped += 1;
@@ -29,8 +34,12 @@ impl Source {
         }
         if self.checks.is_power_of_two() {
             eprintln!(
-                "nvn: detile source workspace checks={} retained_feeds={} retained_bytes={}; exact immutable bytes already initialized in queue order, image conversion and guest source validation retained",
-                self.checks, self.skipped, self.skipped_bytes,
+                "nvn: detile source workspace checks={} retained_feeds={} retained_bytes={} covered_remembers={} range_updates={}; exact immutable bytes already initialized in queue order, image conversion and guest source validation retained",
+                self.checks,
+                self.skipped,
+                self.skipped_bytes,
+                self.covered_remembers,
+                self.range_updates,
             );
         }
         unchanged
@@ -38,23 +47,36 @@ impl Source {
 
     /// Called only after a successful feed or an exact retained-byte check.
     pub(super) fn remember(&mut self, bytes: &Arc<Vec<u8>>, range: Range<usize>) {
-        if !self.capture.ptr_eq(&Arc::downgrade(bytes)) {
+        if self.capture.as_ptr() != Arc::as_ptr(bytes) {
             self.initialized.clear();
             self.capture = Arc::downgrade(bytes);
         }
-        self.initialized.push(range);
-        self.initialized.sort_unstable_by_key(|range| range.start);
-        let mut count = 0;
-        for index in 0..self.initialized.len() {
-            let range = self.initialized[index].clone();
-            if count != 0 && self.initialized[count - 1].end >= range.start {
-                self.initialized[count - 1].end = self.initialized[count - 1].end.max(range.end);
-            } else {
-                self.initialized[count] = range;
-                count += 1;
-            }
+        // A hit has already initialized this exact interval. Preserve the
+        // ordered union instead of appending, sorting and rebuilding it again.
+        let first = self
+            .initialized
+            .partition_point(|old| old.end < range.start);
+        if self
+            .initialized
+            .get(first)
+            .is_some_and(|old| old.start <= range.start && old.end >= range.end)
+        {
+            self.covered_remembers += 1;
+            return;
         }
-        self.initialized.truncate(count);
+        let mut union = range;
+        let mut last = first;
+        while let Some(old) = self
+            .initialized
+            .get(last)
+            .filter(|old| old.start <= union.end)
+        {
+            union.start = union.start.min(old.start);
+            union.end = union.end.max(old.end);
+            last += 1;
+        }
+        drop(self.initialized.splice(first..last, [union]));
+        self.range_updates += 1;
     }
 
     pub(super) fn invalidate(&mut self) {

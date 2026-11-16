@@ -10,7 +10,9 @@ impl Runtime {
         packet: &mut Packet,
         roots: &mut Vec<NativeRoot>,
     ) -> Result<(), Error> {
-        let seeds = seeds::Seeds::new(roots);
+        let Some(seeds) = seeds::Seeds::new(roots) else {
+            return Ok(());
+        };
         let mut prefixes = Vec::new();
         let mut words = HashMap::new();
         let mut observation = ::memory::CpuWriteObservation::default();

@@ -52,12 +52,13 @@ impl State {
 pub(super) fn analyze(
     words: &[Word],
     instructions: &[Inst],
+    dispatch: &crate::blocks::Plan,
     calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
 ) -> consumer::Facts {
     if instructions.is_empty() {
         return consumer::Facts::default();
     }
-    let graph = graph::Graph::new(instructions, calls);
+    let graph = graph::Graph::new(instructions, dispatch, calls);
     let starts = &graph.starts;
     let count = starts.len() - 1;
     let mut incoming = propagate(words, instructions, &graph, &[]);

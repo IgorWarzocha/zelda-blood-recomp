@@ -1,6 +1,8 @@
 //! Original Ampere sources and queue-owned physical resource roots.
 mod admission;
 pub(super) use admission::Admission;
+mod bank_bytes;
+pub(super) use bank_bytes::BankBytes;
 mod banks;
 pub(super) mod compute;
 pub(super) mod constants;
@@ -10,12 +12,15 @@ pub(super) mod images;
 mod memory;
 mod pointer_reads;
 mod product;
+mod readonly_inputs;
 pub(super) use memory::Bounds as ScalarBounds;
 pub(super) use pointer_reads::Reads as PointerReads;
-pub(super) use product::StageProduct;
+pub(super) use product::{StageImages, StageProduct};
+pub(super) use readonly_inputs::{InputKind, ReadOnlyInputs};
 pub(super) mod metadata;
 pub(super) mod pipeline;
 pub(super) mod recipes;
+mod state_arena;
 mod state_specialization;
 
 use super::{Error, Executor, Range, Runtime, storage_fault};
@@ -104,29 +109,6 @@ impl Executor {
         Ok(address)
     }
 
-    pub(super) fn prepare_native_shader(
-        &mut self,
-        runtime: &Runtime,
-        serial: u64,
-        source: &n::Source,
-        input: StageProduct,
-        dispatch_groups: Option<[u32; 3]>,
-        transients: &mut Vec<u64>,
-    ) -> Result<Prepared, Error> {
-        let mut admission = std::mem::take(&mut self.native_input_admission);
-        let result = self.prepare_native_shader_admitted(
-            runtime,
-            serial,
-            source,
-            input,
-            dispatch_groups,
-            transients,
-            &mut admission,
-        );
-        self.native_input_admission = admission;
-        result
-    }
-
     pub(super) fn prepare_native_shader_admitted(
         &mut self,
         runtime: &Runtime,
@@ -136,6 +118,7 @@ impl Executor {
         dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
         admission: &mut Admission,
+        readonly: Option<&ReadOnlyInputs>,
     ) -> Result<Prepared, Error> {
         let mut timing = super::phase_profile::Span::begin("native-stage", "analysis-capabilities");
         timing.resource(serial, source.code().len() as u64);
@@ -143,24 +126,56 @@ impl Executor {
             product,
             image_plan,
             mut banks,
+            ..
         } = self.refresh_native_shader_product(runtime, source, input)?;
         let identity = source.identity();
         let info = product.source_plan.analysis.program;
-        let capture_scalars = product.specialization.fault_capture;
         let artifact = &product.artifact;
-        timing.advance("constant-banks");
+        if platform::frame_trace::event_enabled("native_stage_source") {
+            let interface = &artifact.interface;
+            platform::frame_trace::event(
+                "native_stage_source",
+                format_args!(
+                    "program={serial} source={identity:02x?} stage={:?} global_access={} unresolved_global_access={} descriptor_declarations={} artifact_fingerprint={:02x?} control_flow={:?} spirv_words={} local_bytes={} shared_bytes={} constant_banks={} indexed_constant_banks={}",
+                    info.stage,
+                    product.source_plan.analysis.global_access,
+                    product.source_plan.analysis.unresolved_global_access,
+                    image_plan.declarations.len(),
+                    artifact.fingerprint,
+                    interface.control_flow,
+                    artifact.spirv.len(),
+                    interface.local_bytes,
+                    interface.shared_bytes,
+                    interface.constants.len(),
+                    interface
+                        .constants
+                        .iter()
+                        .filter(|bank| bank.indexed)
+                        .count(),
+                ),
+            );
+        }
+        let capture_scalars = product.specialization.fault_capture;
+        timing.advance("fault-context");
         let stage = info.stage.nvn_index();
         let mut uses = Vec::new();
         let mut diagnostic_constants =
             crate::native::frame_dump::physical::Constants::new(runtime, identity);
         let mut fault_context = storage_fault::NativeContext::new(
             runtime,
+            &mut self.native_fault_mappings,
+            &self.native_bank_bytes,
             serial,
             info,
             &self.ubos[stage][..usize::from(info.driver.uniform_buffers)],
             &self.ssbos[stage][..usize::from(info.driver.storage_buffers)],
-            self.producer_fact(runtime),
+            storage_fault::NativeRecording {
+                command: self.producer_command,
+                replay_epoch: runtime.active_replay_epoch().ok(),
+                recorded: self.gpu.recorded(),
+            },
         );
+        timing.advance("constant-banks");
         let mut root = n::RootState::default();
         if matches!(info.stage, n::Stage::Task | n::Stage::Mesh) {
             root.first_mesh_group = self.graphics.native_mesh_first();
@@ -173,8 +188,7 @@ impl Executor {
             root.flags = function;
             root.alpha_reference = reference;
         }
-        let mut arena = vec![0; n::ROOT_WORDS * 4];
-        let mut internal_banks = Vec::new();
+        let mut arena = state_arena::Banks::new();
         let mut driver = None;
         for constant in &artifact.interface.constants {
             let bank = usize::from(constant.bank);
@@ -209,7 +223,7 @@ impl Executor {
                     if range.size == 0 || range.address == 0 {
                         continue;
                     }
-                    let binding = admission.range(self, runtime, range, transients)?;
+                    let binding = admission.range(self, runtime, range, transients, readonly)?;
                     root.constants[bank] = n::ConstantBank {
                         address: self.native_use(binding, false, info.stage, &mut uses)?,
                         bytes: u32::try_from(range.size).map_err(|_| Error::Argument)?,
@@ -230,10 +244,9 @@ impl Executor {
             if data.is_empty() {
                 continue;
             }
-            let (offset, size) = append_state(&mut arena, data)?;
-            internal_banks.push((bank, offset, size));
+            let (offset, size) = arena.bank(bank, banks.owner(bank)?)?;
             if bank == 0 {
-                fault_context.driver(data);
+                fault_context.driver_owner(banks.driver_owner()?);
                 driver = Some((offset, size));
             }
         }
@@ -253,6 +266,14 @@ impl Executor {
             transients,
             &mut fault_context,
             admission,
+            // Texel views can add overlapping pool-backed global spans later.
+            // Keep their original single-owner map normalization unchanged.
+            readonly.filter(|_| {
+                image_plan
+                    .specializations
+                    .iter()
+                    .all(|spec| spec.shape != n::ImageShape::Buffer)
+            }),
         )?;
         timing.advance("image-resources");
         let (images, image_writes) = self
@@ -289,75 +310,27 @@ impl Executor {
             diagnostic_constants.graphics_memory(runtime, serial, stage, &spans)?;
         }
         timing.advance("root-map-serialization");
-        let fork_arena = self
-            .gpu
-            .scene_enabled()
-            .then(|| Arc::from(arena.as_slice()));
+        let fork_arena = self.gpu.scene_enabled().then(|| arena.snapshot());
         let hints = hints.resolve(&spans);
-        let hint_offset = if hints.is_empty() {
-            0
-        } else {
-            root.hint_count = u32::try_from(hints.len()).map_err(|_| Error::Argument)?;
-            append_state(
-                &mut arena,
-                &bytes(hints.iter().flat_map(|span| span.words())),
-            )?
-            .0
-        };
-        let memory_offset = if spans.is_empty() {
-            0
-        } else {
-            root.memory_count = u32::try_from(spans.len()).map_err(|_| Error::Argument)?;
-            append_state(
-                &mut arena,
-                &bytes(spans.iter().flat_map(|span| span.words())),
-            )?
-            .0
-        };
+        let arena = arena.finish(&hints, &spans, capture_scalars)?;
         let state_id = self.id()?;
-        let mut fault_words = vec![
-            0;
-            n::FAULT_WORDS
-                + if capture_scalars {
-                    n::FAULT_CAPTURE_WORDS
-                } else {
-                    0
-                }
-        ];
-        fault_words[0] = 1;
-        fault_words[7] = storage_fault::NativeContext::cookie(state_id);
-        let fault_offset = append_state(&mut arena, &bytes(fault_words))?.0;
-        let state_size = arena.len() as u64;
+        let fault_offset = arena.fault_offset();
+        let state_size = arena.size();
+        let cookie = storage_fault::NativeContext::cookie(state_id);
         let mut address = 0;
         timing.advance("root-arena-allocation");
         self.gpu
-            .create_addressed_snapshot_buffer(state_id, state_size, |base| {
+            .create_filled_snapshot_buffer(state_id, state_size, |base, write| {
                 address = base;
-                for &(bank, offset, size) in &internal_banks {
-                    root.constants[bank] = n::ConstantBank {
-                        address: base.checked_add(offset).ok_or(vk::Error::Memory)?,
-                        bytes: size,
-                        flags: n::ACCESS_READ,
-                    };
-                }
-                if root.memory_count != 0 {
-                    root.memory_address =
-                        base.checked_add(memory_offset).ok_or(vk::Error::Memory)?;
-                }
-                if root.hint_count != 0 {
-                    root.hint_address = base.checked_add(hint_offset).ok_or(vk::Error::Memory)?;
-                }
-                root.fault_address = base.checked_add(fault_offset).ok_or(vk::Error::Memory)?;
-                arena[..n::ROOT_WORDS * 4].copy_from_slice(&bytes(root.words()));
-                Ok(arena)
+                arena.fill(base, write, &mut root, cookie)
             })
             .map_err(Error::Renderer)?;
         timing.advance("root-use-fault-metadata");
-        let snapshot = fork_arena.map(|arena| {
+        let snapshot = fork_arena.map(|bytes| {
             Arc::new(fork::Snapshot {
-                arena,
+                arena: bytes,
                 root: root.clone(),
-                internal_banks,
+                internal_banks: arena.internal_banks(),
                 spans: spans.clone(),
                 serial,
                 producer: self.producer_fact(runtime),

@@ -52,9 +52,17 @@ def main():
         try:
             # The route was observed on this game's title: Continue, New Game,
             # Options. Never send another accept after entering that selection.
-            deadline = time.monotonic() + 90
+            started = time.monotonic()
+            deadline = started + 90
+            preparation_budget = None
             present = None
             while present is None and time.monotonic() < deadline and wait(.05):
+                manifest = run / "run.json"
+                if preparation_budget is None and manifest.exists():
+                    preparation_budget = json.loads(manifest.read_text())["preparation_seconds"]
+                    if type(preparation_budget) is not int or preparation_budget < 1:
+                        raise RuntimeError("runner has no valid preparation budget")
+                    deadline = started + preparation_budget
                 path = run / "checkpoints.jsonl"
                 for line in path.read_text().splitlines() if path.exists() else []:
                     row = json.loads(line)

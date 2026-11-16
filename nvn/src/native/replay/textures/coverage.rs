@@ -1,7 +1,95 @@
 //! Exact immutable layout plans survive transient guest texture wrappers.
 use super::*;
 
+type Ranges = std::sync::Arc<[std::ops::Range<usize>]>;
+
+#[derive(Default)]
+pub(super) struct WholePlans {
+    entries: crate::native::fast_map::FastMap<[u32; 10], Ranges>,
+    requests: u64,
+    reused: u64,
+}
+
+impl WholePlans {
+    fn record(&mut self, reused: bool) {
+        self.requests += 1;
+        self.reused += u64::from(reused);
+        if self.requests.is_power_of_two() {
+            eprintln!(
+                "nvn: immutable full texture coverage requests={} reused={} plans={}; exact layout texels retained, live writer and CPU proofs remain independent",
+                self.requests,
+                self.reused,
+                self.entries.len(),
+            );
+        }
+    }
+}
+
 impl Executor {
+    pub(in crate::native::replay::textures) fn full_texture_coverage(
+        &mut self,
+        serial: u64,
+        d: layout::TexDesc,
+        geometry: layout::Layout,
+    ) -> Result<Ranges, Error> {
+        if let Some(ranges) = self
+            .textures
+            .get(&serial)
+            .and_then(|t| t.full_coverage.clone())
+        {
+            self.texture_cache.full_coverage.record(true);
+            return Ok(ranges);
+        }
+        let key = [
+            d.target,
+            d.format,
+            d.flags,
+            d.samples,
+            d.width,
+            d.height,
+            d.depth,
+            d.levels,
+            d.stride,
+            u32::from(d.packaged),
+        ];
+        let existing = self.texture_cache.full_coverage.entries.get(&key).cloned();
+        let reused = existing.is_some();
+        let ranges = if let Some(ranges) = existing {
+            ranges
+        } else {
+            let ranges = if geometry.layers == 1 && d.level_count() == 1 {
+                let level = layout::level_geometry(&d, 0, 0).map_err(texture_error)?;
+                self.texture_coverage(serial, d, 0, 0, 0..level.slices)?
+            } else {
+                let mut ranges = Vec::new();
+                for layer in 0..geometry.layers {
+                    for level in 0..d.level_count() {
+                        let shape =
+                            layout::level_geometry(&d, level, layer).map_err(texture_error)?;
+                        ranges.extend_from_slice(&self.texture_coverage(
+                            serial,
+                            d,
+                            layer,
+                            level,
+                            0..shape.slices,
+                        )?);
+                    }
+                }
+                merge(ranges).into()
+            };
+            self.texture_cache
+                .full_coverage
+                .entries
+                .insert(key, ranges.clone());
+            ranges
+        };
+        if let Some(texture) = self.textures.get_mut(&serial) {
+            texture.full_coverage = Some(ranges.clone());
+        }
+        self.texture_cache.full_coverage.record(reused);
+        Ok(ranges)
+    }
+
     pub(in crate::native::replay::textures) fn texture_coverage(
         &mut self,
         serial: u64,
@@ -95,6 +183,19 @@ impl Executor {
         }
         Ok(true)
     }
+}
+
+pub(super) fn merge(mut ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = out.last_mut().filter(|last| last.end >= range.start) {
+            last.end = last.end.max(range.end);
+        } else {
+            out.push(range)
+        }
+    }
+    out
 }
 
 /// Both inputs are sorted unions. Keep only bytes not superseded by a later

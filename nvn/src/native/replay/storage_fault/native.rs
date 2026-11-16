@@ -2,6 +2,19 @@
 #![allow(dead_code)]
 use super::*;
 use shader::native as n;
+mod bindings;
+pub(in crate::native::replay) use bindings::{Cache as BoundCache, Geometry as BoundGeometry};
+mod driver;
+use driver::DriverWords;
+mod mappings;
+pub(in crate::native::replay) use mappings::Mappings;
+
+#[derive(Debug)]
+pub(in crate::native::replay) struct Recording {
+    pub command: Option<crate::native::provenance::Command>,
+    pub replay_epoch: Option<crate::native::ReplayEpoch>,
+    pub recorded: Option<vk::Recorded>,
+}
 
 #[derive(Debug)]
 pub(in crate::native::replay) struct NativeContext {
@@ -11,9 +24,9 @@ pub(in crate::native::replay) struct NativeContext {
     recorded: Option<vk::Recorded>,
     driver_layout: n::DriverLayout,
     // Launch dimensions in bytes 4..16 are patched separately, possibly on GPU.
-    driver_words_from_byte_16: Vec<u32>,
+    driver_words_from_byte_16: DriverWords,
     omitted_driver_bytes: usize,
-    bound: Vec<Bound>,
+    bound: bindings::Observed,
     omitted_provenance: usize,
     state: Option<State>,
     admitted_spans: Vec<(n::MemorySpan, Option<u64>)>,
@@ -26,20 +39,6 @@ pub(in crate::native::replay) struct NativeContext {
     local_bytes: u32,
     shared_bytes: u32,
     launch: Option<Launch>,
-}
-
-#[derive(Debug)]
-struct Bound {
-    kind: &'static str,
-    slot: usize,
-    driver_byte: u32,
-    guest_start: u64,
-    guest_end_exclusive: Option<u64>,
-    bytes: u64,
-    pool: Option<crate::native::virtual_pool::PoolInfo>,
-    first_span: Option<crate::native::virtual_pool::Span>,
-    provenance: Option<crate::native::provenance::RangeFacts>,
-    provenance_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -225,58 +224,24 @@ impl NativeContext {
 
     pub(in crate::native::replay) fn new(
         runtime: &Runtime,
+        mappings: &mut Mappings,
+        bank_bytes: &super::super::native_shader::BankBytes,
         program_serial: u64,
         info: n::ProgramInfo,
         uniforms: &[super::super::Range],
         storage: &[super::super::Range],
-        producer: Arc<crate::native::provenance::Producer>,
+        recording: Recording,
     ) -> Self {
-        let mut bound = Vec::new();
-        let mut omitted_provenance = 0;
-        for (kind, start, ranges) in [
-            ("uniform", info.driver.root_end(), uniforms),
-            ("storage", info.driver.storage_start(), storage),
-        ] {
-            for (slot, range) in ranges.iter().enumerate() {
-                if range.address == 0 || range.size == 0 {
-                    continue;
-                }
-                let pool = runtime.gpu_pool(range.address).ok();
-                let first_span = runtime.gpu_contiguous(range.address).ok();
-                let mut provenance = None;
-                let mut provenance_error = None;
-                if bound.len() < 4 {
-                    if let Some(mut span) = first_span {
-                        span.size = span.size.min(range.size);
-                        match runtime.resource_provenance(span) {
-                            Ok(facts) => provenance = Some(facts),
-                            Err(error) => provenance_error = Some(format!("{error:?}")),
-                        }
-                    }
-                } else {
-                    omitted_provenance += 1;
-                }
-                bound.push(Bound {
-                    kind,
-                    slot,
-                    driver_byte: start + slot as u32 * 16,
-                    guest_start: range.address,
-                    guest_end_exclusive: range.address.checked_add(range.size),
-                    bytes: range.size,
-                    pool,
-                    first_span,
-                    provenance,
-                    provenance_error,
-                });
-            }
-        }
+        let geometry = bank_bytes.fault_geometry(runtime, mappings, info, uniforms, storage);
+        let bound = bindings::Observed::new(runtime, geometry);
+        let omitted_provenance = bound.len().saturating_sub(4);
         Self {
             program_serial,
-            command: producer.command,
-            replay_epoch: producer.epoch,
-            recorded: producer.recorded,
+            command: recording.command,
+            replay_epoch: recording.replay_epoch,
+            recorded: recording.recorded,
             driver_layout: info.driver,
-            driver_words_from_byte_16: Vec::new(),
+            driver_words_from_byte_16: DriverWords::default(),
             omitted_driver_bytes: 0,
             bound,
             omitted_provenance,
@@ -292,16 +257,6 @@ impl NativeContext {
             shared_bytes: info.shared_bytes,
             launch: None,
         }
-    }
-
-    pub(in crate::native::replay) fn driver(&mut self, bytes: &[u8]) {
-        self.driver_words_from_byte_16 = bytes
-            .get(16..bytes.len().min(0x1000))
-            .unwrap_or_default()
-            .chunks_exact(4)
-            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
-            .collect();
-        self.omitted_driver_bytes = bytes.len().saturating_sub(0x1000);
     }
 
     pub(in crate::native::replay) fn root_receipts(

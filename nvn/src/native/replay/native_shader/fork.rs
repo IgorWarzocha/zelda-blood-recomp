@@ -136,11 +136,17 @@ impl Executor {
         let size = arena.len() as u64;
         let mut context = storage_fault::NativeContext::new(
             runtime,
+            &mut self.native_fault_mappings,
+            &self.native_bank_bytes,
             snapshot.serial,
             info,
             &[],
             &[],
-            snapshot.producer.clone(),
+            storage_fault::NativeRecording {
+                command: snapshot.producer.command,
+                replay_epoch: snapshot.producer.epoch,
+                recorded: snapshot.producer.recorded,
+            },
         );
         let driver = snapshot
             .internal_banks

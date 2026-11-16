@@ -60,6 +60,12 @@ impl Shadow {
                 false
             }
         });
+        if !released.is_empty() {
+            state.comparison_reclaims = state
+                .comparison_reclaims
+                .checked_add(1)
+                .ok_or(Error::Argument)?;
+        }
         for range in &released {
             state.page_index.remove(range);
         }

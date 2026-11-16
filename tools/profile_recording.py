@@ -10,7 +10,7 @@ import time
 
 
 class Recording:
-    def __init__(self, output, name, arguments, evidence, save):
+    def __init__(self, output, name, arguments, evidence, save, *, privileged=True):
         self.output, self.name = output, name
         self.evidence, self.save = evidence, save
         self.ctl = output / (name + "-control.fifo")
@@ -20,7 +20,7 @@ class Recording:
         self.fds = []
         self.log = None
         pages = "4096" if name.startswith("futex") else "1024"
-        self.command = ["sudo", "-n", "perf", "record", *arguments,
+        self.command = (["sudo", "-n"] if privileged else []) + ["perf", "record", *arguments,
                         "-k", "mono", "-N", "-B", "-m", pages, "-D", "-1",
                         "--control", f"fifo:{self.ctl},{self.ack}", "-o", str(self.data)]
 
@@ -67,12 +67,18 @@ class Recording:
             path.unlink(missing_ok=True)
         if self.data.exists():
             try:
-                owner = subprocess.run(["sudo", "-n", "chown", "--",
-                                        f"{os.getuid()}:{os.getgid()}", str(self.data)],
-                                       capture_output=True, text=True, timeout=10)
-                self.evidence["ownership_returncode"] = owner.returncode
-                if owner.returncode:
-                    self.evidence["ownership_error"] = owner.stderr.strip()
+                status = self.data.stat()
+                if (status.st_uid, status.st_gid) == (os.getuid(), os.getgid()):
+                    self.evidence.update(ownership_returncode=0, ownership="already-current-user")
+                else:
+                    owner = subprocess.run(["sudo", "-n", "chown", "--",
+                                            f"{os.getuid()}:{os.getgid()}", str(self.data)],
+                                           capture_output=True, text=True, timeout=10)
+                    self.evidence["ownership_returncode"] = owner.returncode
+                    if owner.returncode:
+                        self.evidence["ownership_error"] = owner.stderr.strip()
+                if self.evidence.get("ownership_returncode") == 0:
+                    self.data.chmod(0o600)
             except (OSError, subprocess.TimeoutExpired) as error:
                 self.evidence["ownership_error"] = str(error)
             if "ownership_error" in self.evidence:

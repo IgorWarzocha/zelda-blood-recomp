@@ -7,19 +7,20 @@ mod cpu;
 mod event_attention;
 mod intervals;
 mod publication;
+mod release;
 mod visibility;
 
 use super::*;
 use crate::native::virtual_pool::Span;
 pub use cpu::{CpuAccess, CpuAccessReservations};
-use std::sync::{Arc, Condvar, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 pub(super) use visibility::CpuPublication;
 
 pub(super) struct Coordinator {
     state: Mutex<Writers>,
     failure: Arc<std::sync::OnceLock<Error>>,
     buffer_owners: Mutex<Vec<crate::native::replay::pools::BufferOwner>>,
-    released: Condvar,
+    released: release::Release,
     cpu_publication: std::sync::atomic::AtomicU64,
     event_attention: std::sync::atomic::AtomicU64,
     compiler_cancel: Arc<std::sync::atomic::AtomicBool>,

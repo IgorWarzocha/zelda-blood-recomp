@@ -98,7 +98,9 @@ impl Executor {
             .fold(
                 self.recorded_publications
                     .retained_bytes()
-                    .saturating_add(self.bridge_scratch.bytes()),
+                    // Retained scratch is charged to bridge admission, but it
+                    // is not a pending readback that a prefix can release.
+                    .saturating_add(self.bridge_scratch.pending_bytes()),
                 u64::saturating_add,
             )
     }

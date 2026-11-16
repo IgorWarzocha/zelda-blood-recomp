@@ -26,7 +26,10 @@ impl Texture {
 }
 
 impl Executor {
-    fn gpu_source_copies(&self, backing: Span) -> Result<Vec<(u64, u64, u64, u64)>, Error> {
+    pub(in crate::native::replay::textures) fn gpu_source_copies(
+        &self,
+        backing: Span,
+    ) -> Result<Vec<(u64, u64, u64, u64)>, Error> {
         let mut result = Vec::new();
         for pool in self.pools.overlapping(&[backing]) {
             let owner = pool.shadow.span;
@@ -283,11 +286,18 @@ impl Executor {
         astc: bool,
         stamp: Option<::memory::CpuWriteStamp>,
     ) -> Result<(), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "image-buffer-source",
+            "buffer-owner",
+        );
+        timing.resource(serial, backing.size);
         let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
         let buffer = pool.id;
+        timing.advance("read-protection");
         let scope = self.queued_input_scope.get_or_insert_with(Default::default);
         pool.shadow
             .protect_gpu_read(backing.offset, backing.size, scope)?;
+        timing.advance("source-proof");
         let proof = Proof {
             backing,
             buffer,
@@ -304,6 +314,7 @@ impl Executor {
             .get(&serial)
             .ok_or(Error::Object(serial))?
             .desc;
+        timing.advance("gpu-conversion");
         self.upload_gpu_texture_storage(
             serial,
             self.textures[&serial].id,
@@ -318,6 +329,7 @@ impl Executor {
                 size: backing.size,
             },
         )?;
+        timing.advance("cached-owner-install");
         let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
         native.next_image_generation()?;
         self.texture_cache.canonical_bytes -= native.canonical_bytes;

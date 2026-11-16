@@ -1,7 +1,16 @@
 //! Guest matrix-fragment loads with exact shared-memory admission.
 use super::*;
 use crate::instruction::Word;
+mod outlined;
 mod transpose;
+pub(super) use outlined::Load;
+
+#[derive(Clone, Copy)]
+enum ReadGuard {
+    Proven,
+    Inline,
+    Cold,
+}
 
 impl Gen {
     pub(super) fn native_matrix_load(&mut self, word: Word) -> Result<(), Error> {
@@ -73,7 +82,12 @@ impl Gen {
             return Err(Error::Code);
         }
         if addresses.len() == 1 {
-            return self.native_matrix_load_results(&addresses, destination, transposed, true);
+            return self.native_matrix_load_results(
+                &addresses,
+                destination,
+                transposed,
+                ReadGuard::Inline,
+            );
         }
         // Max proves every complete extent without assuming any row layout.
         // OR retains every low address bit, so its alignment proves them all.
@@ -117,10 +131,10 @@ impl Gen {
         self.module.selection_merge(done);
         self.module.branch_cond(valid, fast, slow);
         self.module.label_id(fast);
-        self.native_matrix_load_results(&addresses, destination, transposed, false)?;
+        self.native_matrix_load_results(&addresses, destination, transposed, ReadGuard::Proven)?;
         self.module.branch(done);
         self.module.label_id(slow);
-        self.native_matrix_load_results(&addresses, destination, transposed, true)?;
+        self.native_matrix_load_results(&addresses, destination, transposed, ReadGuard::Cold)?;
         self.module.branch(done);
         self.module.label_id(done);
         Ok(())
@@ -131,16 +145,19 @@ impl Gen {
         addresses: &[u32],
         destination: u32,
         transposed: bool,
-        checked: bool,
+        guard: ReadGuard,
     ) -> Result<(), Error> {
         let width = if transposed { 2 } else { 4 };
         for (matrix, parts) in addresses.chunks(if transposed { 2 } else { 1 }).enumerate() {
             let mut words = Vec::new();
             for &address in parts {
-                words.push(if checked {
-                    self.native_matrix_shared_read(address, width)?
-                } else {
-                    self.native_matrix_shared_word(address, width)
+                words.push(match guard {
+                    ReadGuard::Proven => self.native_matrix_shared_word(address, width),
+                    ReadGuard::Inline => self.native_matrix_shared_read(address, width)?,
+                    ReadGuard::Cold => match self.native_outlined_matrix_read(address, width) {
+                        Some(value) => value,
+                        None => self.native_matrix_shared_read(address, width)?,
+                    },
                 });
             }
             let value = if transposed {

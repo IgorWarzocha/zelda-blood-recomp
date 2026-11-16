@@ -56,7 +56,7 @@ impl Runtime {
             .get(&queue)
             .cloned()
             .unwrap_or_default();
-        let mut uniforms: Vec<_> = bindings.iter().flatten().copied().collect();
+        let mut uniforms = super::uniforms::Uniforms::new(&bindings);
         let mut storage_ranges = Vec::new();
         let mut fixed = Vec::new();
         let mut roots = Vec::new();
@@ -82,7 +82,7 @@ impl Runtime {
                         storage[stage][slot] = range;
                     } else {
                         bindings[stage][slot] = range;
-                        uniforms.push(range);
+                        uniforms.bind(stage, slot, range);
                     }
                 }
                 Action::Root { cursor, target } => {
@@ -153,6 +153,7 @@ impl Runtime {
                         &bindings,
                         &storage,
                         &native,
+                        &mut uniforms,
                         &mut roots,
                         &mut storage_ranges,
                     )?;
@@ -170,7 +171,7 @@ impl Runtime {
         self.asynchronous.transfer_inputs.insert(queue, transfers);
         self.asynchronous.native_roots.insert(queue, native);
         Ok(Inputs {
-            uniforms,
+            uniforms: uniforms.into_ranges(),
             storage: storage_ranges,
             fixed,
             roots,

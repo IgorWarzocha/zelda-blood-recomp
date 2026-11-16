@@ -108,12 +108,9 @@ impl GameRenderer {
                 .map_err(|_| Error::Memory)?
         ];
         let mut offsets = HashMap::new();
-        for ((info, &(binding, element, kind)), identity) in resolved
-            .buffers
-            .iter()
-            .zip(&resolved.buffer_keys)
-            .zip(&key.buffers)
-        {
+        for (entry, identity) in resolved.buffers.iter().zip(&key.buffers) {
+            let info = &entry.info;
+            let (binding, element, kind) = entry.slot;
             let range = descriptor_heap::AddressRange {
                 address: identity.address,
                 size: info.range,
@@ -139,12 +136,10 @@ impl GameRenderer {
             )?;
         }
         let mut null_sampled = None;
-        for ((info, &(binding, element, kind)), &(view, sampler)) in resolved
-            .images
-            .iter()
-            .zip(&resolved.image_keys)
-            .zip(&resolved.image_sources)
-        {
+        for entry in &resolved.images {
+            let info = &entry.info;
+            let (binding, element, kind) = entry.slot;
+            let (view, sampler) = entry.source;
             if super::super::texel::is_texel(kind) {
                 let view = self
                     .graphics

@@ -2,7 +2,9 @@
 use super::*;
 
 impl Runtime {
-    fn native_content_snapshot(
+    // Immutable version metadata only. A consumer retaining this observation
+    // must keep its original source authority and validate later mutations.
+    pub(in crate::native) fn native_content_snapshot(
         &self,
         serial: u64,
     ) -> Result<Option<crate::native::range_versions::Versions>, Error> {

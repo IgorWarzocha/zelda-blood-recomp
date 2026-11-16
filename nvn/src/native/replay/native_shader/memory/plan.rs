@@ -1,0 +1,85 @@
+//! Operation-owned logical windows and current physical mapping preparation.
+use super::*;
+use crate::native::asynchronous::StorageFailures;
+
+#[derive(Default)]
+pub(super) struct Facts {
+    pub unresolved: u32,
+    pub candidates: u64,
+    pub proof_counts: [u64; 6],
+    pub narrowed: [u64; 3],
+}
+
+pub(super) struct Plan {
+    pub facts: Facts,
+    pub bindings: Vec<bindings::Binding>,
+    pub hints: hints::Candidates,
+    parts: u64,
+}
+
+impl Plan {
+    pub(super) fn finish(
+        runtime: &Runtime,
+        failures: &StorageFailures,
+        mut ranges: Vec<(Range, u32)>,
+        hints: Hints<'_>,
+        facts: Facts,
+    ) -> Result<Self, Error> {
+        // Every original window keeps its unavailable witness and complete
+        // mapping check. Dedup changes neither permissions nor the union.
+        ranges.sort_unstable_by_key(|(range, _)| (range.address, range.size));
+        ranges.dedup_by(|(range, access), (previous, permissions)| {
+            if range.address == previous.address && range.size == previous.size {
+                *permissions |= *access;
+                true
+            } else {
+                false
+            }
+        });
+        let (bindings, parts) = bindings::coalesced(runtime, failures, ranges)?;
+        Ok(Self {
+            facts,
+            bindings,
+            hints: hints.into_candidates(),
+            parts,
+        })
+    }
+}
+
+impl Plan {
+    pub(super) fn record(
+        &self,
+        source: [u8; 32],
+        serial: u64,
+        analysis: &n::Analysis,
+        bound: (u64, u64),
+        written: &[(u64, u64, u64)],
+    ) {
+        images::record_root_proofs(
+            source,
+            serial,
+            analysis.unresolved_global_access,
+            self.facts.candidates,
+            self.facts.proof_counts[0],
+            self.facts.proof_counts[1],
+            self.facts.proof_counts[2],
+            self.facts.proof_counts[3],
+            self.facts.proof_counts[4],
+            self.facts.proof_counts[5],
+            self.facts.narrowed,
+            [self.parts, self.bindings.len() as u64],
+        );
+        images::record_buffer_admission(
+            source,
+            serial,
+            analysis.global_access,
+            self.facts.unresolved,
+            bound.0,
+            bound.1,
+            written.len() as u64,
+            written
+                .iter()
+                .fold(0u64, |bytes, binding| bytes.saturating_add(binding.2)),
+        );
+    }
+}

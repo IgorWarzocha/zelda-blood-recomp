@@ -1,13 +1,15 @@
 //! Immutable consumer membership, separate from fresh replay root proofs.
 use super::*;
 use std::{collections::HashMap, ops::Range, sync::Arc};
+mod selection;
+pub(in crate::native) use selection::{NativeRootSelection, NativeRootSnapshot};
 
 type Consumer = (u64, usize, usize);
 
 #[derive(Default)]
 pub(super) struct Roots {
     entries: Arc<Vec<NativeRoot>>,
-    consumers: HashMap<Consumer, Vec<Range<usize>>>,
+    consumers: HashMap<Consumer, Arc<[Range<usize>]>>,
     retained_bytes: usize,
     deferred_targets: bool,
 }
@@ -30,11 +32,18 @@ impl Roots {
             consumers.entry(consumer).or_default().push(start..end);
             start = end;
         }
+        let consumers: HashMap<_, Arc<[Range<usize>]>> = consumers
+            .into_iter()
+            .map(|(consumer, ranges)| (consumer, ranges.into()))
+            .collect();
         let retained_bytes = entries.capacity() * std::mem::size_of::<NativeRoot>()
-            + consumers.capacity() * std::mem::size_of::<(Consumer, Vec<Range<usize>>)>()
+            + consumers.capacity() * std::mem::size_of::<(Consumer, Arc<[Range<usize>]>)>()
             + consumers
                 .values()
-                .map(|ranges| ranges.capacity() * std::mem::size_of::<Range<usize>>())
+                .map(|ranges| {
+                    ranges.len() * std::mem::size_of::<Range<usize>>()
+                        + 2 * std::mem::size_of::<usize>()
+                })
                 .sum::<usize>();
         // A captured leaf can be redirected by an earlier GPU operation.
         // Its recipe still needs the original generation of the new object.
@@ -47,18 +56,30 @@ impl Roots {
         }
     }
 
-    fn select(&self, program: u64, stage: usize, cursor: Option<usize>) -> Selection {
-        Selection {
-            entries: self.entries.clone(),
-            consumer: cursor.map(|cursor| {
-                self.consumers
-                    .get(&(program, stage, cursor))
-                    .cloned()
-                    .unwrap_or_default()
-            }),
-            program,
-            stage,
-        }
+    fn select(&self, program: u64, stage: usize, cursor: Option<usize>) -> NativeRootSelection {
+        let ranges = if let Some(cursor) = cursor {
+            self.consumers
+                .get(&(program, stage, cursor))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            // Explicit whole-stage diagnostics preserve original capture order.
+            let mut ranges: Vec<Range<usize>> = Vec::new();
+            for (at, root) in self.entries.iter().enumerate() {
+                if root.program != program || root.stage != stage {
+                    continue;
+                }
+                if let Some(last) = ranges.last_mut()
+                    && last.end == at
+                {
+                    last.end += 1;
+                } else {
+                    ranges.push(at..at + 1);
+                }
+            }
+            ranges.into()
+        };
+        NativeRootSelection::new(self.entries.clone(), ranges)
     }
 
     pub(super) fn retained_len(&self) -> usize {
@@ -67,37 +88,6 @@ impl Roots {
 
     pub(super) fn has_deferred_targets(&self) -> bool {
         self.deferred_targets
-    }
-}
-
-struct Selection {
-    entries: Arc<Vec<NativeRoot>>,
-    consumer: Option<Vec<Range<usize>>>,
-    program: u64,
-    stage: usize,
-}
-
-impl Selection {
-    fn materialise(self) -> Vec<NativeRoot> {
-        let Self {
-            entries,
-            consumer,
-            program,
-            stage,
-        } = self;
-        let Some(ranges) = consumer else {
-            // Explicit whole-stage diagnostics retain their original order.
-            return entries
-                .iter()
-                .filter(|root| root.program == program && root.stage == stage)
-                .cloned()
-                .collect();
-        };
-        let mut roots = Vec::with_capacity(ranges.iter().map(Range::len).sum());
-        for range in ranges {
-            roots.extend_from_slice(&entries[range]);
-        }
-        roots
     }
 }
 
@@ -173,19 +163,30 @@ impl Runtime {
         stage: usize,
         cursor: Option<usize>,
     ) -> Result<Vec<NativeRoot>, Error> {
+        Ok(self
+            .queued_native_root_snapshot(program, stage, cursor)?
+            .map_or_else(Vec::new, |snapshot| snapshot.roots.materialise()))
+    }
+
+    pub(in crate::native) fn queued_native_root_snapshot(
+        &self,
+        program: u64,
+        stage: usize,
+        cursor: Option<usize>,
+    ) -> Result<Option<NativeRootSnapshot>, Error> {
         let selected = {
             let visibility = self
                 .asynchronous
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;
-            visibility
-                .active
-                .as_ref()
-                .map(|packet| packet.native_roots.select(program, stage, cursor))
+            visibility.active.as_ref().map(|packet| NativeRootSnapshot {
+                roots: packet.native_roots.select(program, stage, cursor),
+                failures: packet.missing_storage.clone(),
+            })
         };
-        // Mutable replay verdicts remain command-local. Materialise their copies
-        // from retained immutable records after releasing the visibility mutex.
-        Ok(selected.map_or_else(Vec::new, Selection::materialise))
+        // Root membership and unavailable witnesses are immutable packet
+        // facts. Scalar values, mappings and resource admission remain live.
+        Ok(selected)
     }
 }

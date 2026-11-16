@@ -37,7 +37,7 @@ def binary_identity(binary, expected):
 
 
 def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
-                replay_phase_profile=True):
+                replay_phase_profile=True, gpu_operation_causal_profile=False):
     optimize = inherited.get("ZELDA_NATIVE_SPIRV_OPTIMIZE", "1")
     if optimize not in ("0", "1"):
         raise ValueError("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1")
@@ -53,6 +53,7 @@ def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
     env.update(ZELDA_NATIVE_SPIRV_OPTIMIZE=optimize,
                ZELDA_GPU_MEMORY_AUDIT="0", ZELDA_CPU_STATS="1",
                ZELDA_GPU_OPERATION_PROFILE="1",
+               ZELDA_GPU_OPERATION_PROFILE_CAUSAL="1" if gpu_operation_causal_profile else "0",
                ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT="1",
                ZELDA_GPU_OPERATION_PROFILE_AFTER_MS=str(int(delay * 1000)),
                ZELDA_GPU_OPERATION_PROFILE_DURATION_MS="60000",

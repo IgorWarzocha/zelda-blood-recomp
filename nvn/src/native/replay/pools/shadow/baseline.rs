@@ -12,6 +12,8 @@ struct Identity {
 pub(super) struct Bytes {
     bytes: Arc<Vec<u8>>,
     identity: Option<Identity>,
+    // Local to this value owner; exhaustion disables equality reuse forever.
+    revision: u64,
 }
 
 impl From<Vec<u8>> for Bytes {
@@ -19,6 +21,7 @@ impl From<Vec<u8>> for Bytes {
         Self {
             bytes: Arc::new(bytes),
             identity: None,
+            revision: 0,
         }
     }
 }
@@ -33,6 +36,29 @@ impl Deref for Bytes {
 }
 
 impl Bytes {
+    /// Independent comparison owners may share their initial equal value.
+    /// Every mutation still detaches through Arc::make_mut and clears identity.
+    pub(super) fn equal_pair(bytes: Vec<u8>) -> (Self, Self) {
+        let size = bytes.len();
+        let first = Self::from(bytes);
+        let second = Self {
+            bytes: Arc::clone(&first.bytes),
+            identity: None,
+            revision: 0,
+        };
+        observed_initial_pair(size);
+        (first, second)
+    }
+
+    pub(super) fn revision(&self) -> Option<u64> {
+        (self.revision != u64::MAX).then_some(self.revision)
+    }
+
+    fn changed(&mut self) {
+        self.identity = None;
+        self.revision = self.revision.checked_add(1).unwrap_or(u64::MAX);
+    }
+
     pub(super) fn capacity(&self) -> usize {
         self.bytes.capacity()
     }
@@ -42,7 +68,7 @@ impl Bytes {
         if destination.len() != bytes.len() {
             return Err(Error::Argument);
         }
-        self.identity = None;
+        self.changed();
         Arc::make_mut(&mut self.bytes)[range].copy_from_slice(bytes);
         Ok(())
     }
@@ -54,7 +80,7 @@ impl Bytes {
         next: &[u8],
     ) -> Result<(), Error> {
         self.bytes.get(range.clone()).ok_or(Error::Argument)?;
-        self.identity = None;
+        self.changed();
         crate::native::virtual_pool::merge_gpu_bytes(
             &mut Arc::make_mut(&mut self.bytes)[range],
             previous,
@@ -135,5 +161,19 @@ impl Bytes {
         self.write(range.clone(), bytes)?;
         self.remember(range, source, source_offset);
         Ok(false)
+    }
+}
+
+fn observed_initial_pair(bytes: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static PAGES: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    BYTES.fetch_add(bytes as u64, Relaxed);
+    let pages = PAGES.fetch_add(1, Relaxed) + 1;
+    if pages.is_power_of_two() {
+        eprintln!(
+            "nvn: shared initial baselines pages={pages} initial_bytes={}; one initial value copy, independent copy-on-write comparisons; later mutations may allocate a second copy",
+            BYTES.load(Relaxed),
+        );
     }
 }

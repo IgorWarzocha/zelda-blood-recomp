@@ -21,7 +21,6 @@ pub(super) struct Words<'a> {
     groups: Option<[u32; 3]>,
     banks: &'a mut Banks,
     cached: HashMap<(u8, u32), Option<u32>>,
-    ranges: HashMap<usize, Option<(u32, u32)>>,
     // Operation-local attempts, never a coverage or cross-command reuse proof.
     generation_attempts: HashSet<(u64, u64)>,
     bounds: bounds::Bounds,
@@ -37,8 +36,13 @@ impl<'a> Words<'a> {
         info: n::ProgramInfo,
         banks: &'a mut Banks,
         groups: Option<[u32; 3]>,
-        bounds: bounds::Bounds,
+        mut bounds: bounds::Bounds,
     ) -> Self {
+        bounds.begin(bounds::Key {
+            source: source.identity(),
+            groups,
+            local: info.local_size,
+        });
         Self {
             executor,
             runtime,
@@ -47,7 +51,6 @@ impl<'a> Words<'a> {
             groups,
             banks,
             cached: HashMap::new(),
-            ranges: HashMap::new(),
             generation_attempts: HashSet::new(),
             bounds,
             evaluator: n::ScalarEvaluator::new(groups.unwrap_or([0; 3]), info.local_size),
@@ -160,7 +163,8 @@ impl<'a> Words<'a> {
             }
             17 if stage != 2 => self.banks.word(self.executor, self.source, bank, byte),
             3..=17 => {
-                let range = self.executor.ubos[stage][usize::from(bank) - 3];
+                let slot = usize::from(bank) - 3;
+                let range = self.executor.ubos[stage][slot];
                 if range.address == 0
                     || u64::from(byte)
                         .checked_add(4)
@@ -186,16 +190,32 @@ impl<'a> Words<'a> {
     }
 
     pub(super) fn pointer_origin(&mut self, origin: &n::GlobalRoot) -> Result<Option<u64>, Error> {
-        let Some(high_byte) = origin.byte.checked_add(4) else {
-            return Ok(None);
+        let mut pointer = if local::owned(self.info, origin.bank) {
+            let Some(pointer) = local::pointer(
+                self.executor,
+                self.source,
+                self.info,
+                self.banks,
+                self.groups,
+                origin.bank,
+                origin.byte,
+            )?
+            else {
+                return Ok(None);
+            };
+            pointer
+        } else {
+            let Some(high_byte) = origin.byte.checked_add(4) else {
+                return Ok(None);
+            };
+            let (Some(low), Some(high)) = (
+                self.word(origin.bank, origin.byte)?,
+                self.word(origin.bank, high_byte)?,
+            ) else {
+                return Ok(None);
+            };
+            u64::from(low) | u64::from(high) << 32
         };
-        let (Some(low), Some(high)) = (
-            self.word(origin.bank, origin.byte)?,
-            self.word(origin.bank, high_byte)?,
-        ) else {
-            return Ok(None);
-        };
-        let mut pointer = u64::from(low) | u64::from(high) << 32;
         let Some(offsets) = origin.path.offsets.get(..usize::from(origin.path.depth)) else {
             return Err(Error::Argument.context("native queued pointer path depth"));
         };
@@ -212,28 +232,23 @@ impl<'a> Words<'a> {
 
     fn bounds(&mut self, expression: &n::ScalarExpr) -> Result<Option<(u32, u32)>, Error> {
         let identity = expression.runtime_identity();
-        if let Some(bounds) = self.ranges.get(&identity) {
-            return Ok(*bounds);
-        }
-        let key = bounds::Key {
-            source: self.source.identity(),
-            expression: identity,
-            groups: self.groups,
-            local: self.info.local_size,
-        };
-        if let Some(fact) = self.bounds.get(&key) {
-            let mut unchanged = true;
-            for &(bank, byte, previous) in &fact.inputs {
-                if self.word(bank, byte)? != previous {
-                    unchanged = false;
-                    break;
+        match self.bounds.get(identity) {
+            Some(bounds::Observation::Current(value)) => return Ok(value),
+            Some(bounds::Observation::Retained(fact)) => {
+                let mut unchanged = true;
+                for &(bank, byte, previous) in &fact.inputs {
+                    if self.word(bank, byte)? != previous {
+                        unchanged = false;
+                        break;
+                    }
+                }
+                if unchanged {
+                    self.bounds.checked(identity);
+                    self.bounds.record(true);
+                    return Ok(fact.bounds);
                 }
             }
-            if unchanged {
-                self.ranges.insert(identity, fact.bounds);
-                self.bounds.record(true);
-                return Ok(fact.bounds);
-            }
+            None => {}
         }
         let mut failure = None;
         let mut inputs = Vec::new();
@@ -252,6 +267,7 @@ impl<'a> Words<'a> {
                     None
                 }
             });
+        self.bounds.record_domain_work(evaluator.take_domain_work());
         self.evaluator = evaluator;
         if let Some(error) = failure {
             return Err(error);
@@ -261,7 +277,7 @@ impl<'a> Words<'a> {
         inputs.sort_unstable();
         inputs.dedup();
         self.bounds.insert(
-            key,
+            identity,
             bounds::Fact {
                 _expression: expression.clone(),
                 inputs,
@@ -269,7 +285,6 @@ impl<'a> Words<'a> {
             },
         );
         self.bounds.record(false);
-        self.ranges.insert(identity, bounds);
         Ok(bounds)
     }
 
@@ -291,7 +306,12 @@ impl<'a> Words<'a> {
         Ok(offsets)
     }
 
-    pub(super) fn check(&mut self, proof: &NativeRootProof, range: Range) -> Result<Proof, Error> {
+    pub(super) fn check_extent(
+        &mut self,
+        proof: &NativeRootProof,
+        range: Range,
+        pointer: Option<u64>,
+    ) -> Result<Proof, Error> {
         let extent = &proof.origin.extent;
         let Some(displacement) = &extent.displacement else {
             return Ok(Proof::UnboundedOffset);
@@ -299,7 +319,10 @@ impl<'a> Words<'a> {
         if extent.bytes == 0 {
             return Ok(Proof::UnboundedOffset);
         }
-        match self.pointer(proof)? {
+        // The caller just observed this pointer, then performed only local
+        // hint/receipt bookkeeping. Consume that exact observation before
+        // offset evaluation; do not repeat nested scalar discovery here.
+        match pointer {
             None => return Ok(Proof::MissingInputs),
             Some(pointer) if pointer != proof.pointer => return Ok(Proof::PointerChanged),
             Some(_) => {}
@@ -307,23 +330,10 @@ impl<'a> Words<'a> {
         let Some(offsets) = self.displacement_bounds(displacement)? else {
             return Ok(Proof::MissingInputs);
         };
-        let start = proof.pointer.checked_add_signed(offsets.min);
-        let end = proof
-            .pointer
-            .checked_add_signed(offsets.max)
-            .and_then(|last| last.checked_add(u64::from(extent.bytes)));
-        if let Some(((address, end), _)) = start
-            .zip(end)
-            .zip(range.address.checked_add(range.size))
-            .filter(|&((start, end), limit)| {
-                offsets.min <= offsets.max && start < end && start >= range.address && end <= limit
-            })
-        {
-            // This is the complete proven consumer window inside the ORIGINAL
-            // allocation, not merely a verdict about its containing object.
+        if let Some(covered) = window::covered(proof.pointer, extent.bytes, range, offsets) {
             return Ok(Proof::Covered {
-                address,
-                bytes: end - address,
+                address: covered.address,
+                bytes: covered.size,
             });
         }
         self.bounds.reject(

@@ -1,6 +1,12 @@
 //! Dense, epoch-marked point execution: no maps or allocations per invocation.
 use super::*;
 
+pub(super) enum Cache {
+    Dense(Table),
+    Oversized,
+    Deferred,
+}
+
 pub(super) struct Table {
     axes: Vec<(usize, u32, usize)>,
     values: Vec<Option<u32>>,
@@ -8,6 +14,7 @@ pub(super) struct Table {
 
 impl ScalarEvaluator {
     pub(super) fn next_point(&mut self) {
+        self.streaming.start_point();
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
             self.point_epochs.fill(0);
@@ -16,6 +23,9 @@ impl ScalarEvaluator {
     }
 
     pub(super) fn point<const CACHE: bool>(&mut self, id: usize) -> Option<u32> {
+        if !self.streaming.visit() {
+            return None;
+        }
         if self.point_epochs[id] == self.epoch {
             return Some(self.point_values[id]);
         }
@@ -31,13 +41,12 @@ impl ScalarEvaluator {
             self.point_epochs[id] = self.epoch;
             return Some(value);
         }
-        let index = if CACHE {
-            Some(self.point_index(id)?)
-        } else {
-            None
-        };
+        let index = if CACHE { self.point_index(id)? } else { None };
         if let Some(index) = index {
-            if let Some(value) = self.point_tables[id].as_ref()?.values[index] {
+            let Some(Cache::Dense(table)) = self.point_tables[id].as_ref() else {
+                return None;
+            };
+            if let Some(value) = table.values[index] {
                 self.point_values[id] = value;
                 self.point_epochs[id] = self.epoch;
                 return Some(value);
@@ -72,32 +81,47 @@ impl ScalarEvaluator {
         self.point_values[id] = value;
         self.point_epochs[id] = self.epoch;
         if let Some(index) = index {
-            self.point_tables[id].as_mut()?.values[index] = Some(value);
+            let Some(Cache::Dense(table)) = self.point_tables[id].as_mut() else {
+                return None;
+            };
+            table.values[index] = Some(value);
         }
         Some(value)
     }
 
-    fn point_index(&mut self, id: usize) -> Option<usize> {
+    fn point_index(&mut self, id: usize) -> Option<Option<usize>> {
         // Geometry and variable bounds are immutable throughout this evaluator.
-        // Admit each subdomain once, retaining distinct independent variables.
-        if self.point_tables[id].is_none() {
-            let mut count = 1usize;
-            let mut axes = Vec::with_capacity(self.plan.nodes[id].variables.len());
-            for &variable in &self.plan.nodes[id].variables {
-                let (min, max) = self.variable_ranges[variable]??;
-                axes.push((variable, min, count));
-                count = count
-                    .checked_mul(usize::try_from(u64::from(max) - u64::from(min) + 1).ok()?)?;
-                if count > MAX_POINTS {
-                    return None;
+        // A streamed node keeps the epoch cache but no Cartesian value vector.
+        match self.point_tables[id].as_ref() {
+            Some(Cache::Dense(_)) => {}
+            Some(Cache::Oversized) => return Some(None),
+            Some(Cache::Deferred) if self.streaming.active() => return Some(None),
+            _ => {
+                let mut count = 1usize;
+                let mut axes = Vec::with_capacity(self.plan.nodes[id].variables.len());
+                for &variable in &self.plan.nodes[id].variables {
+                    let (min, max) = self.variable_ranges[variable]??;
+                    let width = u64::from(max) - u64::from(min) + 1;
+                    if width > (MAX_POINTS / count) as u64 {
+                        self.point_tables[id] = Some(Cache::Oversized);
+                        return Some(None);
+                    }
+                    axes.push((variable, min, count));
+                    count *= width as usize;
                 }
+                if !self.streaming.reserve_table(count) {
+                    self.point_tables[id] = Some(Cache::Deferred);
+                    return Some(None);
+                }
+                self.point_tables[id] = Some(Cache::Dense(Table {
+                    axes,
+                    values: vec![None; count],
+                }));
             }
-            self.point_tables[id] = Some(Table {
-                axes,
-                values: vec![None; count],
-            });
         }
-        let table = self.point_tables[id].as_ref()?;
+        let Some(Cache::Dense(table)) = self.point_tables[id].as_ref() else {
+            return None;
+        };
         // All point callers assign coordinates from those admitted domains.
         // A child's axes are a subset of its caller's correlated coordinates.
         let index = table
@@ -107,6 +131,6 @@ impl ScalarEvaluator {
                 (self.variable_values[variable] - min) as usize * stride
             })
             .sum();
-        (index < table.values.len()).then_some(index)
+        (index < table.values.len()).then_some(Some(index))
     }
 }

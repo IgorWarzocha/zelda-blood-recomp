@@ -3,7 +3,7 @@ use super::*;
 use std::ops::Range as Interval;
 mod gaps;
 
-pub(super) struct Plan {
+pub(in crate::native::replay) struct Plan {
     pub copies: Vec<CapturedInputPart>,
     pub gpu: Vec<Interval<u64>>,
     pub owners: Vec<Interval<u64>>,
@@ -11,21 +11,36 @@ pub(super) struct Plan {
 
 fn union(ranges: &mut Vec<Interval<u64>>) {
     ranges.sort_unstable_by_key(|r| r.start);
-    let mut merged: Vec<Interval<u64>> = Vec::with_capacity(ranges.len());
-    for range in ranges.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            if range.start <= last.end {
-                last.end = last.end.max(range.end);
-                continue;
-            }
+    let mut kept = 0;
+    for index in 0..ranges.len() {
+        let range = ranges[index].clone();
+        if kept != 0 && range.start <= ranges[kept - 1].end {
+            ranges[kept - 1].end = ranges[kept - 1].end.max(range.end);
+        } else {
+            ranges[kept] = range;
+            kept += 1;
         }
-        merged.push(range);
     }
-    *ranges = merged;
+    ranges.truncate(kept);
 }
 
 impl Plan {
-    pub(super) fn gpu_fully_owned(&self) -> bool {
+    pub(in crate::native::replay) fn single_cpu_input(
+        &self,
+        size: u64,
+    ) -> Option<&CapturedInputPart> {
+        let [part] = self.copies.as_slice() else {
+            return None;
+        };
+        (size != 0
+            && self.gpu.is_empty()
+            && self.owners.is_empty()
+            && !part.completed_gpu
+            && part.output == (0..size))
+            .then_some(part)
+    }
+
+    pub(in crate::native::replay) fn gpu_fully_owned(&self) -> bool {
         self.gpu.iter().all(|g| {
             self.owners
                 .iter()
@@ -66,18 +81,23 @@ impl Executor {
         Ok(missing)
     }
 
-    pub(super) fn queued_input_plan(&self, runtime: &Runtime, range: Range) -> Result<Plan, Error> {
-        let spans = runtime.gpu_spans(range.address, range.size)?;
+    pub(in crate::native::replay) fn queued_input_plan(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<Plan, Error> {
+        let geometry = runtime.input_geometry(range.address, range.size)?;
+        let spans = geometry.spans();
         let cut = runtime.queued_native_input_cut()?;
         let mut owners = Vec::new();
         // Captures made after recording can still contain old canonical RAM.
         // Exact actual GPU-owned bytes override them, not an entire pool bit.
         self.pools.ensure_healthy(runtime)?;
-        for pool in self.pools.overlapping(&spans) {
-            let coverage = pool.shadow.owned_capture_ranges(&spans)?;
+        for pool in self.pools.overlapping(spans) {
+            let coverage = pool.shadow.owned_capture_ranges(spans)?;
             if let Some(cut) = &cut {
                 pool.shadow
-                    .remember_packet_capture(runtime, cut, &spans, &coverage)?;
+                    .remember_packet_capture(runtime, cut, spans, &coverage)?;
             }
             owners.extend(coverage);
         }
@@ -87,7 +107,7 @@ impl Executor {
         // vice versa: a completed owner may remain conservatively included,
         // but a retired owner can never pair with its stale valid CPU capture.
         // No other thread records new GPU writers during this renderer loan.
-        let captured = runtime.captured_input_parts(range.address, range.size)?;
+        let captured = runtime.captured_input_parts_mapped(&geometry)?;
         let mut cpu = Vec::new();
         for part in captured {
             if part.cpu_changed {
@@ -131,8 +151,8 @@ impl Executor {
             // invalidate ordinary current-source reuse. They grant no CPU
             // delta authority and cannot mask a newer live producer.
             completed.extend(runtime.captured_gpu_generation_inputs(range)?);
-            for pool in self.pools.overlapping(&spans) {
-                completed.extend(pool.shadow.completed_inputs(runtime, &spans)?);
+            for pool in self.pools.overlapping(spans) {
+                completed.extend(pool.shadow.completed_inputs(runtime, spans)?);
             }
         }
         for part in completed {
@@ -168,7 +188,7 @@ impl Executor {
         // values and captures without a cpu_changed claim.
         // Earlier sources already own covered bytes. Proving their resident
         // fallback again cannot contribute an input, even for a huge binding.
-        let gaps = gaps::Gaps::new(&spans, &covered)?;
+        let gaps = gaps::Gaps::new(spans, &covered)?;
         for pool in self.pools.overlapping(&gaps.spans) {
             let mut coverage = pool.shadow.resident_ranges(runtime, &gaps.spans)?;
             if let Some(cut) = &cut {

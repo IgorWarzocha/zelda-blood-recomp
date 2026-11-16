@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
 };
 use vk::graphics::api as v;
+mod immutable;
 
 fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -135,6 +136,7 @@ impl Executor {
         }
         let allocation = layout::layout(&desc)
             .map_err(|e| Error::Unsupported(format!("resident transfer layout: {e:?}")))?;
+        let alias_mapping = runtime.pool_catalog()?.mapping_generation();
         let image_spans = runtime.gpu_spans(texture.storage, allocation.size)?;
         // A linear buffer alias of this very tiled image cannot be treated as
         // an independent owner, even when the logical copy region is disjoint.
@@ -199,6 +201,43 @@ impl Executor {
         };
         let _ = self.resolve_texture_view(runtime, prepared, false, true)?;
         let image = self.textures[&serial.value()].id;
+        let copy = v::BufferImageCopy::default()
+            .image_subresource(
+                v::ImageSubresourceLayers::default()
+                    .aspect_mask(v::ImageAspectFlags::COLOR)
+                    .mip_level(level)
+                    .base_array_layer(layer)
+                    .layer_count(layers),
+            )
+            .image_offset(v::Offset3D {
+                x: region.x,
+                y: region.y,
+                z: if volume { region.z } else { 0 },
+            })
+            .image_extent(v::Extent3D {
+                width: region.width as u32,
+                height: region.height as u32,
+                depth: if volume { region.depth as u32 } else { 1 },
+            });
+        let mut prepared_input = if to_texture {
+            match self.immutable_texture_source(
+                runtime,
+                image,
+                copy,
+                &ranges,
+                alias_mapping,
+                transients,
+            )? {
+                immutable::Selection::Copied => {
+                    self.resident_texture_written(runtime, prepared, region, volume)?;
+                    return Ok(true);
+                }
+                immutable::Selection::Seed(input) => Some(input),
+                immutable::Selection::Unavailable => None,
+            }
+        } else {
+            None
+        };
         // Image preparation can submit a prefix. Seed queued CPU sources only
         // afterwards, into the same buffer owner the actual transfer consumes.
         // GPU-produced complements and destination bytes retain normal ownership.
@@ -223,7 +262,17 @@ impl Executor {
                     size,
                 };
                 let piece = if to_texture {
-                    self.range_with_queued_inputs(runtime, range, transients)?
+                    if let Some(input) = prepared_input.take().filter(|input| {
+                        input.range.address == range.address && input.range.size == range.size
+                    }) {
+                        if input.mapping == runtime.pool_catalog()?.mapping_generation() {
+                            self.seed_pool_inputs(runtime, input.binding, input.copies, transients)?
+                        } else {
+                            self.range_with_queued_inputs(runtime, range, transients)?
+                        }
+                    } else {
+                        self.range_with_queued_inputs(runtime, range, transients)?
+                    }
                 } else {
                     self.range(runtime, range)?
                 };
@@ -244,24 +293,6 @@ impl Executor {
                 at += size;
             }
         }
-        let copy = v::BufferImageCopy::default()
-            .image_subresource(
-                v::ImageSubresourceLayers::default()
-                    .aspect_mask(v::ImageAspectFlags::COLOR)
-                    .mip_level(level)
-                    .base_array_layer(layer)
-                    .layer_count(layers),
-            )
-            .image_offset(v::Offset3D {
-                x: region.x,
-                y: region.y,
-                z: if volume { region.z } else { 0 },
-            })
-            .image_extent(v::Extent3D {
-                width: region.width as u32,
-                height: region.height as u32,
-                depth: if volume { region.depth as u32 } else { 1 },
-            });
         let bytes = u64::from(info.block.bytes);
         let tight_row = u64::from(region.width as u32) * bytes;
         let rows = u64::from(region.height as u32);
@@ -368,21 +399,30 @@ impl Executor {
         }
         let pieces = plans.len();
         if to_texture {
-            let mut written = prepared;
-            if volume {
-                selected.min_layer = u16::try_from(region.z).map_err(|_| Error::Argument)?;
-                selected.layers = u16::try_from(region.depth).map_err(|_| Error::Argument)?;
-                written.view = Some(selected);
-            }
-            // Partial XY copies preserve the existing image. Existing writeback
-            // coverage snapshots complete affected slices and merges untouched
-            // guest bytes, without making the transfer itself a CPU roundtrip.
-            self.texture_written(runtime, written)?;
+            self.resident_texture_written(runtime, prepared, region, volume)?;
         } else {
             let writes: Vec<_> = plans.into_iter().map(|(piece, _)| piece).collect();
             self.record_buffer_writes(runtime, &writes)?;
         }
         observed(to_texture, mode, pieces);
         Ok(true)
+    }
+
+    fn resident_texture_written(
+        &mut self,
+        runtime: &Runtime,
+        mut written: AttachedTexture,
+        region: CopyRegion,
+        volume: bool,
+    ) -> Result<(), Error> {
+        if volume {
+            let mut selected = written.view.ok_or(Error::Argument)?;
+            selected.min_layer = u16::try_from(region.z).map_err(|_| Error::Argument)?;
+            selected.layers = u16::try_from(region.depth).map_err(|_| Error::Argument)?;
+            written.view = Some(selected);
+        }
+        // Partial XY copies retain the existing full-slice comparison witness
+        // and canonical merge; direct immutable sources do not widen the write.
+        self.texture_written(runtime, written)
     }
 }

@@ -2,6 +2,8 @@
 //! Plan before recording; transfer exact canonical ownership only after the
 //! real native clear has been recorded successfully.
 use super::*;
+mod buffer;
+use buffer::BufferOverwrite;
 mod commit;
 mod decision;
 use decision::ClearFallback;
@@ -21,6 +23,7 @@ pub(in crate::native::replay) struct ClearOverwrite {
     baseline: std::sync::Arc<Vec<u8>>,
     stamp: Option<::memory::CpuWriteStamp>,
     owners: Vec<PriorOwner>,
+    buffer: Option<BufferOverwrite>,
     discarded_dirty_texels: u64,
 }
 
@@ -41,6 +44,15 @@ impl ClearOverwrite {
                 return Ok(());
             }
             let address = self.backing.cpu_address.ok_or(Error::Argument)?;
+            if self.buffer.is_some() {
+                // This stamp carries original buffer authority. Equal bytes
+                // cannot refresh it after a native/host/ABA store.
+                return Err(Error::ConcurrentWrite {
+                    address,
+                    size: self.baseline.len(),
+                }
+                .context("full clear original buffer ownership changed"));
+            }
             let next = runtime
                 .memory
                 .lock()
@@ -193,7 +205,9 @@ impl Executor {
         for &span in &spans {
             runtime.arm_native_gpu_span(span)?;
         }
-        runtime.counter_span_dependency(&spans)?;
+        runtime
+            .counter_span_dependency(&spans)
+            .map_err(|error| self.clear_dependency_error("counter-producer", serial, error))?;
         let [backing] = spans.as_slice() else {
             return Ok(ClearPreparation::Fallback(ClearFallback::SplitBacking));
         };
@@ -203,7 +217,9 @@ impl Executor {
             .get(&serial)
             .is_some_and(|t| t.progress.pending())
         {
-            return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+            let epoch = runtime.active_replay_epoch()?;
+            self.observe_clear_dependency("target-image-publication", Some(serial), epoch, None);
+            return Err(Error::ReplayDependency(epoch));
         }
         let selected = self.texture_coverage(serial, d, 0, 0, 0..1)?;
         let mut discarded_dirty_texels = 0u64;
@@ -236,7 +252,9 @@ impl Executor {
         let mut owners = Vec::new();
         for owner in candidates {
             if self.textures[&owner].progress.pending() {
-                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                let epoch = runtime.active_replay_epoch()?;
+                self.observe_clear_dependency("alias-image-publication", Some(owner), epoch, None);
+                return Err(Error::ReplayDependency(epoch));
             }
             if self.operation_textures.contains(&owner) {
                 // Never reassign an image already prepared by this operation.
@@ -291,15 +309,27 @@ impl Executor {
                     && !self.operation_textures.residency_pinned(owner),
             });
         }
-        if runtime.previous_span_epoch(&spans)?.is_some() {
+        if let Some(producer) = runtime.previous_span_epoch(&spans)? {
             // Capture CPU conflict baselines only after earlier canonical
             // tickets have published. Sealing a prefix does not force the old
             // large resident image through RAM under the selected fence policy.
-            return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+            let epoch = runtime.active_replay_epoch()?;
+            self.observe_clear_dependency(
+                "previous-canonical-writer",
+                Some(serial),
+                epoch,
+                Some(producer),
+            );
+            return Err(Error::ReplayDependency(epoch));
         }
-        // A buffer writer may also precede this clear. Its genuine canonical
-        // consumer boundary still has to complete before capturing a baseline.
-        self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
+        // Full clears consume no old texel output. A transferable buffer
+        // owner may hand over its original conflict witness after exact E
+        // comparison; every unsupported/pending owner keeps its CPU boundary.
+        let buffer = self.prepare_clear_buffer_overwrite(runtime, backing, &selected)?;
+        if buffer.is_none() {
+            self.materialize_buffer_address(runtime, texture.storage, geometry.size)
+                .map_err(|error| self.clear_dependency_error("buffer-consumer", serial, error))?;
+        }
         // A clear consumes canonical bytes only as conflict evidence, not as
         // native image input. Share that immutable evidence across repeated
         // clears and aliases until a real canonical mutation invalidates it.
@@ -312,11 +342,19 @@ impl Executor {
                 .clone(),
             None => Default::default(),
         };
-        let capture =
-            self.capture_texture_baseline(runtime, texture.storage, geometry.size, previous)?;
+        let capture = self
+            .capture_texture_baseline(runtime, texture.storage, geometry.size, previous)
+            .map_err(|error| self.clear_dependency_error("conflict-baseline", serial, error))?;
         let stamp = capture.proof.as_ref().and_then(|proof| proof.stamp.clone());
         if backing.cpu_address.is_some() && stamp.is_none() {
             return Ok(ClearPreparation::Fallback(ClearFallback::CpuObservation));
+        }
+        if let Some(buffer) = &buffer
+            && !buffer.matches_baseline(&capture.bytes)?
+        {
+            self.materialize_buffer_address(runtime, texture.storage, geometry.size)
+                .map_err(|error| self.clear_dependency_error("buffer-witness", serial, error))?;
+            return Ok(ClearPreparation::Fallback(ClearFallback::BufferWitness));
         }
         let baseline = capture.bytes;
         // Normal cache trimming during view allocation cannot retire or detach
@@ -332,6 +370,7 @@ impl Executor {
             baseline,
             stamp,
             owners,
+            buffer,
             discarded_dirty_texels,
         }))
     }
@@ -387,15 +426,4 @@ pub(super) fn project(
     Ok(out)
 }
 
-pub(super) fn merge(mut ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
-    ranges.sort_unstable_by_key(|r| r.start);
-    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
-    for range in ranges {
-        if let Some(last) = out.last_mut().filter(|last| last.end >= range.start) {
-            last.end = last.end.max(range.end);
-        } else {
-            out.push(range)
-        }
-    }
-    out
-}
+pub(super) use super::super::coverage::merge;

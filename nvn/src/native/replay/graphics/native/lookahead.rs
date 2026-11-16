@@ -76,8 +76,8 @@ impl Executor {
             first_instance: self.graphics.base_instance,
             index: None,
         };
-        let products =
-            self.native_graphics_products_for(runtime, &state, &draw, &sources, &formats, true)?;
+        let products = self
+            .native_graphics_products_for(runtime, &state, &draw, &sources, &formats, true, None)?;
         let recipe = self
             .native_draw_recipes
             .get(products.iter().map(|stage| &stage.product));

@@ -60,22 +60,11 @@ impl GameRenderer {
         plan: &Plan,
         resolved: &ResolvedDescriptors,
     ) -> Result<Key, Error> {
-        if resolved.buffers.len() != resolved.buffer_keys.len()
-            || resolved.buffers.len() != resolved.buffer_sources.len()
-            || resolved.images.len() != resolved.image_keys.len()
-            || resolved.images.len() != resolved.image_sources.len()
-            || resolved.images.len() != resolved.texels.len()
-        {
-            return Err(Error::Phase);
-        }
         let mut buffers = Vec::with_capacity(resolved.buffers.len());
-        for ((info, &slot), source) in resolved
-            .buffers
-            .iter()
-            .zip(&resolved.buffer_keys)
-            .zip(&resolved.buffer_sources)
-        {
-            let owner = self.buffers.get(source).ok_or(Error::Missing)?;
+        for entry in &resolved.buffers {
+            let info = &entry.info;
+            let slot = entry.slot;
+            let owner = self.buffers.get(&entry.source).ok_or(Error::Missing)?;
             if owner.buffer != info.buffer || info.range == 0 {
                 return Err(Error::Phase);
             }
@@ -97,13 +86,11 @@ impl GameRenderer {
             });
         }
         let mut images = Vec::with_capacity(resolved.images.len());
-        for (((info, &slot), &(view, sampler)), &texel) in resolved
-            .images
-            .iter()
-            .zip(&resolved.image_keys)
-            .zip(&resolved.image_sources)
-            .zip(&resolved.texels)
-        {
+        for entry in &resolved.images {
+            let info = &entry.info;
+            let slot = entry.slot;
+            let (view, sampler) = entry.source;
+            let texel = entry.texel;
             let view = view
                 .filter(|_| slot.2 != vk::DescriptorType::SAMPLER)
                 .map(|id| {

@@ -112,6 +112,10 @@ impl Buffer {
                 return;
             }
         }
+        if write {
+            self.record_write(start, end, stage, barrier);
+            return;
+        }
         if !write && self.read_covered(start, end, stage) {
             return;
         }
@@ -142,6 +146,48 @@ impl Buffer {
             }
             index += 1;
         }
+        self.coalesce(start, end);
+    }
+
+    fn record_write(
+        &mut self,
+        start: u64,
+        end: u64,
+        stage: vk::PipelineStageFlags2,
+        barrier: &mut Barrier,
+    ) {
+        let first = self.ranges.partition_point(|span| span.end <= start);
+        let last = self.ranges.partition_point(|span| span.start < end);
+        // A write replaces every overlapping state with the same new writer.
+        // Fold all prior readers/writers before replacing geometry once; no
+        // boundary split, gap insertion or transient history is needed.
+        for span in &self.ranges[first..last] {
+            let mut previous = span.state;
+            barrier.include(previous.record(stage, true));
+        }
+        let mut state = State::default();
+        state.record(stage, true);
+        let written = Span { start, end, state };
+        let mut replacement = [written; 3];
+        let mut count = 0;
+        if first < last && self.ranges[first].start < start {
+            replacement[count] = Span {
+                end: start,
+                ..self.ranges[first]
+            };
+            count += 1;
+        }
+        replacement[count] = written;
+        count += 1;
+        if first < last && self.ranges[last - 1].end > end {
+            replacement[count] = Span {
+                start: end,
+                ..self.ranges[last - 1]
+            };
+            count += 1;
+        }
+        self.ranges
+            .splice(first..last, replacement.into_iter().take(count));
         self.coalesce(start, end);
     }
 

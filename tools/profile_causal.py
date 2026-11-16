@@ -31,7 +31,9 @@ def launch(command):
         if child.poll() is not None or time.monotonic() >= deadline:
             raise RuntimeError("runner exited or did not publish a run path within 120 seconds")
         time.sleep(0.05)
-    run = published[0].resolve()
+    # Trigger flags retain the runner's published spelling, including a linked
+    # diagnostics directory. Resolving that alias here changes the PID key.
+    run = published[0].absolute()
     expected = f"ZELDA_FRAME_CAUSAL_TRIGGER={run / 'frame-causal-now'}".encode()
     while time.monotonic() < deadline and child.poll() is None:
         for proc in Path("/proc").iterdir():
@@ -57,6 +59,10 @@ def main():
                         help="profile CPU and process scheduler continuously until the game exits")
     parser.add_argument("--cpu-only", action="store_true",
                         help="with --whole-run: omit scheduler events; retain CPU stacks, pressure and frame timeline")
+    parser.add_argument("--perf-unprivileged", action="store_true",
+                        help="sample this user's host with cpu-clock:u without sudo; excludes scheduler/futex events")
+    parser.add_argument("--perf-stack-bytes", type=int, metavar="BYTES",
+                        help="CPU DWARF stack bytes: 4096..65528, multiple of 8 (default: 4096, or 16384 with --wait-evidence)")
     parser.add_argument("--record-window", action="store_true",
                         help="record the game window during a whole-run capture")
     parser.add_argument("--record-seconds", type=float, default=61,
@@ -72,6 +78,10 @@ def main():
         parser.error("--whole-run and --wait-evidence are separate captures")
     if args.cpu_only and not args.whole_run:
         parser.error("--cpu-only requires --whole-run")
+    if args.perf_unprivileged and (args.wait_evidence or (args.whole_run and not args.cpu_only)):
+        parser.error("--perf-unprivileged supports CPU sampling only; omit --wait-evidence and use --cpu-only with --whole-run")
+    if args.perf_stack_bytes is not None and (not 4096 <= args.perf_stack_bytes <= 65528 or args.perf_stack_bytes % 8):
+        parser.error("--perf-stack-bytes must be 4096..65528 and a multiple of 8")
     if args.record_window and (not args.whole_run or args.record_seconds <= 0):
         parser.error("--record-window requires --whole-run and positive --record-seconds")
     runner = None
@@ -90,11 +100,13 @@ def main():
         parser.error("--whole-run requires a configured whole-run frame trace")
     trigger = Path(flags.get("ZELDA_FRAME_CAUSAL_TRIGGER", ""))
     trace = Path(flags.get("ZELDA_FRAME_CAUSAL_TRACE", ""))
-    if trigger != run / "frame-causal-now" or trace != run / "frame-causal.tsv":
+    if trigger.resolve() != run / "frame-causal-now" or trace.resolve() != run / "frame-causal.tsv":
         parser.error("run must use --frame-causal-manual and its run-local trigger")
     if trigger.exists() or trace.exists() or (run / "result.json").exists():
         parser.error("capture/run already started or finished; refusing to rearm")
     proc_root = Path(f"/proc/{args.pid}")
+    if args.perf_unprivileged and proc_root.stat().st_uid != os.getuid():
+        parser.error("--perf-unprivileged requires a host owned by the current user")
     live_flags = (proc_root / "environ").read_bytes().split(b"\0")
     if f"ZELDA_FRAME_CAUSAL_TRIGGER={trigger}".encode() not in live_flags:
         parser.error("PID does not own this run's causal trigger")
@@ -106,18 +118,19 @@ def main():
     metadata = output / "synchronization.json"
     if metadata.exists():
         parser.error("synchronization already attempted for this run")
+    stack = args.perf_stack_bytes if args.perf_stack_bytes is not None else (16384 if args.wait_evidence else 4096)
     evidence = dict(pid=args.pid, clock="CLOCK_MONOTONIC", trigger=str(trigger),
                     status="starting", timing_acceptance=False,
                     after_present_seconds=args.after_present, whole_run=args.whole_run,
-                    cpu_only=args.cpu_only)
+                    cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
+                    perf_stack_bytes=stack)
 
     def save():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
 
     save()
-    stack = "16384" if args.wait_evidence else "4096"
     configurations = [("perf", ["-p", str(args.pid), "-e", "cpu-clock:u",
-                                 "-F", "199" if args.whole_run else "999", "--call-graph", "dwarf," + stack])]
+                                 "-F", "199" if args.whole_run else "999", "--call-graph", f"dwarf,{stack}"])]
     if args.whole_run and not args.cpu_only:
         configurations.append(("scheduler", ["-p", str(args.pid), "-e", "sched:sched_switch",
                                              "-e", "sched:sched_waking", "-e", "sched:sched_wakeup"]))
@@ -132,7 +145,8 @@ def main():
                            "-e", "sched:sched_wakeup"]),
         ]
     evidence["recordings"] = {name: {} for name, _ in configurations}
-    recordings = [Recording(output, name, arguments, evidence["recordings"][name], save)
+    recordings = [Recording(output, name, arguments, evidence["recordings"][name], save,
+                            privileged=not args.perf_unprivileged)
                   for name, arguments in configurations]
     pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence or args.whole_run else None
     video = None

@@ -18,6 +18,7 @@ mod guard_linux;
 mod native_watch;
 mod page_states;
 mod pinned;
+mod process_identity;
 mod protect;
 mod shared;
 mod synchronous;

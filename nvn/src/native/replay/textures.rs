@@ -6,6 +6,7 @@ pub(in crate::native) use attachment::attachment_write;
 pub(super) use cache::TextureCache;
 mod description;
 mod multisample;
+mod observations;
 use description::{components, shape, texture_error};
 mod readback;
 pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
@@ -31,6 +32,7 @@ pub(super) struct Texture {
     shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
     progress: std::sync::Arc<readback::CanonicalProgress>,
     coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
+    full_coverage: Option<std::sync::Arc<[std::ops::Range<usize>]>>,
     pub(super) views: HashMap<view::Key, view::View>,
     resident: Option<resident::Resident>,
     source: Option<source::Proof>,
@@ -136,6 +138,12 @@ impl Executor {
             source_reusable,
         );
         self.preparing_image_consumer = previous;
+        self.observe_view_admitted(
+            runtime,
+            (guest_serial, attached.serial.value()),
+            (storage, attachment, overwrite, write),
+            &result,
+        );
         result
     }
 

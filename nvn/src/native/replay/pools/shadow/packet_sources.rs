@@ -1,15 +1,16 @@
 //! A private native input keeps its complete admitted CPU-cut lineage.
 use super::*;
 use crate::native::asynchronous::NativeInputCut;
+mod lineage;
+use lineage::{Lineage, Observed, Revision};
 
 type Cut = (u64, u64);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Source {
     end: u64,
     cut: Cut,
-    native: u64,
-    copy: u64,
+    lineage: Lineage,
 }
 
 #[derive(Default)]
@@ -20,12 +21,18 @@ pub(super) struct Sources {
 struct Generation {
     scope: NativeInputCut,
     ranges: BTreeMap<u64, Source>,
+    // Observation identity retains no historical trees. Each admitted interval
+    // owns only its original selected values, independent of later mutations.
+    current: Revision,
 }
 
 impl Sources {
-    fn query(map: &BTreeMap<u64, Source>, range: &Range<u64>) -> Vec<(u64, Source)> {
+    fn query<'a>(
+        map: &'a BTreeMap<u64, Source>,
+        range: &Range<u64>,
+    ) -> std::collections::btree_map::Range<'a, u64, Source> {
         if range.is_empty() {
-            return Vec::new();
+            return map.range(range.end..range.end);
         }
         let first = map
             .range(..=range.start)
@@ -33,56 +40,159 @@ impl Sources {
             .filter(|(_, source)| source.end > range.start)
             .map_or(range.start, |(&start, _)| start);
         map.range(first..range.end)
-            .map(|(&start, &source)| (start, source))
-            .collect()
     }
 
-    fn overlapping(&self, cut: &NativeInputCut, range: &Range<u64>) -> Vec<(u64, Source)> {
+    fn overlapping<'a>(
+        &'a self,
+        cut: &NativeInputCut,
+        range: &Range<u64>,
+    ) -> impl Iterator<Item = (&'a u64, &'a Source)> {
         self.cuts
             .get(&cut.key())
             .filter(|generation| generation.scope.alive() && generation.scope.same(cut))
-            .map_or_else(Vec::new, |generation| {
-                Self::query(&generation.ranges, range)
-            })
+            .map(|generation| Self::query(&generation.ranges, range))
+            .into_iter()
+            .flatten()
     }
 
-    fn all_overlapping(&self, range: &Range<u64>) -> Vec<(u64, Source)> {
+    fn all_overlapping<'a>(
+        &'a self,
+        range: &'a Range<u64>,
+    ) -> impl Iterator<Item = (&'a u64, &'a Source)> {
         self.cuts
             .values()
             .flat_map(|generation| Self::query(&generation.ranges, range))
-            .collect()
     }
 
     fn prune(&mut self) {
         self.cuts.retain(|_, generation| generation.scope.alive());
     }
 
-    fn replace(
+    fn remember(
         &mut self,
         cut: &NativeInputCut,
-        mut start: u64,
-        mut source: Source,
+        ranges: &[Range<u64>],
+        observed: &Observed<'_>,
     ) -> Result<(), Error> {
-        let same = |a: Source, b: Source| a.native == b.native && a.copy == b.copy;
-        let generation = self.cuts.entry(cut.key()).or_insert_with(|| Generation {
-            scope: cut.clone(),
-            ranges: BTreeMap::new(),
-        });
-        if !generation.scope.same(cut) {
-            return Err(Error::Argument);
+        self.prune();
+        if ranges.iter().all(Range::is_empty) {
+            return Ok(());
         }
-        let map = &mut generation.ranges;
+        let mut unchanged = false;
+        let generation = match self.cuts.entry(cut.key()) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let generation = entry.into_mut();
+                if !generation.scope.same(cut) {
+                    return Err(Error::Argument);
+                }
+                if generation.current == observed.revision {
+                    unchanged = true;
+                } else {
+                    generation.current = observed.revision;
+                }
+                generation
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Generation {
+                scope: cut.clone(),
+                ranges: BTreeMap::new(),
+                current: observed.revision,
+            }),
+        };
+        let mut covered = 0;
+        let mut admitted = 0;
+        for range in ranges.iter().filter(|range| !range.is_empty()) {
+            admitted += 1;
+            if generation.covered(range, observed)? {
+                covered += 1;
+                continue;
+            }
+            covered += usize::from(generation.replace(
+                range.start,
+                Source {
+                    end: range.end,
+                    cut: cut.key(),
+                    lineage: Lineage::capture(observed, range)?,
+                },
+            ));
+        }
+        self.report(unchanged, admitted, covered);
+        Ok(())
+    }
+
+    fn report(&self, unchanged: bool, ranges: usize, covered: usize) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static REQUESTS: AtomicU64 = AtomicU64::new(0);
+        static UNCHANGED: AtomicU64 = AtomicU64::new(0);
+        static RANGES: AtomicU64 = AtomicU64::new(0);
+        static COVERED: AtomicU64 = AtomicU64::new(0);
+        UNCHANGED.fetch_add(u64::from(unchanged), Relaxed);
+        RANGES.fetch_add(ranges as u64, Relaxed);
+        COVERED.fetch_add(covered as u64, Relaxed);
+        let requests = REQUESTS.fetch_add(1, Relaxed) + 1;
+        if !requests.is_power_of_two() {
+            return;
+        }
+        let mut intervals = 0;
+        let mut uniform = 0;
+        let mut segments = 0;
+        let mut trees = 0;
+        let mut bytes = 0usize;
+        for generation in self.cuts.values() {
+            intervals += generation.ranges.len();
+            bytes = bytes.saturating_add(std::mem::size_of::<Generation>() + 32);
+            for source in generation.ranges.values() {
+                uniform += usize::from(source.lineage.uniform());
+                let footprint = source.lineage.footprint();
+                segments += footprint.0;
+                trees += footprint.1;
+                // Split witnesses can share segments/subtrees; this owner
+                // charge remains a conservative bound, not an RSS reading.
+                bytes = bytes.saturating_add(footprint.2);
+            }
+        }
+        bytes = bytes.saturating_add(intervals.saturating_mul(std::mem::size_of::<Source>() + 32));
+        eprintln!(
+            "nvn: packet source lineage requests={requests} unchanged_pairs={} admitted_ranges={} already_covered={} owner_intervals={intervals} owner_pairs={intervals} uniform_pairs={uniform} original_segments={segments} selected_trees={trees} owner_metadata_upper_bound_bytes={bytes}; immutable range witnesses, bounded original segments, no unrelated tree ownership",
+            UNCHANGED.load(Relaxed),
+            RANGES.load(Relaxed),
+            COVERED.load(Relaxed),
+        );
+    }
+}
+
+impl Generation {
+    fn covered(&self, range: &Range<u64>, observed: &Observed<'_>) -> Result<bool, Error> {
+        match self.ranges.range(..=range.start).next_back() {
+            Some((_, source)) if source.end >= range.end => source.lineage.covered(observed, range),
+            _ => Ok(false),
+        }
+    }
+
+    // True means this exact original pair already covers the request. No
+    // source interval replacement or witness allocation is required.
+    fn replace(&mut self, mut start: u64, mut source: Source) -> bool {
+        let same = |a: &Source, b: &Source| a.lineage.same(&b.lineage);
+        let map = &mut self.ranges;
         if map
             .range(..=start)
             .next_back()
-            .is_some_and(|(_, old)| old.end >= source.end && same(*old, source))
+            .is_some_and(|(_, old)| old.end >= source.end && same(old, &source))
         {
-            return Ok(());
+            return true;
         }
-        for (old_start, old) in Self::query(map, &(start..source.end)) {
+        let replaced: Vec<_> = Sources::query(map, &(start..source.end))
+            .map(|(&start, source)| (start, source.clone()))
+            .collect();
+        for (old_start, old) in replaced {
             map.remove(&old_start);
             if old_start < start {
-                map.insert(old_start, Source { end: start, ..old });
+                map.insert(
+                    old_start,
+                    Source {
+                        end: start,
+                        ..old.clone()
+                    },
+                );
             }
             if old.end > source.end {
                 map.insert(source.end, old);
@@ -91,21 +201,21 @@ impl Sources {
         if let Some((&before, _)) = map
             .range(..start)
             .next_back()
-            .filter(|(_, previous)| previous.end == start && same(**previous, source))
+            .filter(|(_, previous)| previous.end == start && same(previous, &source))
         {
             map.remove(&before);
             start = before;
         }
         if let Some(next) = map
             .get(&source.end)
-            .copied()
-            .filter(|&next| same(next, source))
+            .filter(|next| same(next, &source))
+            .cloned()
         {
             map.remove(&source.end);
             source.end = next.end;
         }
         map.insert(start, source);
-        Ok(())
+        false
     }
 }
 
@@ -120,21 +230,30 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let records = state
-            .packet_sources
-            .all_overlapping(&(offset..offset + size));
-        let copies = state.copies.snapshot();
+        let range = offset..offset + size;
+        let current = Observed::new(
+            self.span.serial,
+            runtime.native_content_snapshot(self.span.serial)?,
+            state.copies.versions(),
+            state.copies.current(),
+        )?;
         let mut facts = Vec::new();
-        for &(start, source) in records.iter().take(8) {
+        let mut count = 0;
+        for (&start, source) in state.packet_sources.all_overlapping(&range) {
             let lo = start.max(offset);
             let hi = source.end.min(offset + size);
-            let native = runtime.native_content_version(self.span.serial, lo, hi - lo)?;
-            let copy = copies.version(lo, hi - lo)?;
-            facts.push(format!("offset={lo:#x} bytes={} cut={:?} native-original-current={}-{} copy-original-current={}-{}",
-                hi - lo, source.cut, source.native, native, source.copy, copy));
+            source.lineage.each_segment(&(lo..hi), |start, size, original_native, original_copy| {
+                count += 1;
+                if facts.len() < 8 {
+                    let native = current.native.version(start, size)?;
+                    let copy = current.copies.version(start, size)?;
+                    facts.push(format!("offset={start:#x} bytes={size} cut={:?} native-original-current={original_native}-{native} copy-original-current={original_copy}-{copy}", source.cut));
+                }
+                Ok(())
+            })?;
         }
-        if records.len() > 8 {
-            facts.push(format!("omitted={}", records.len() - 8));
+        if count > 8 {
+            facts.push(format!("omitted={}", count - 8));
         }
         Ok(facts)
     }
@@ -175,29 +294,25 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        state.packet_sources.prune();
-        let requests: Vec<_> = ranges
-            .iter()
-            .map(|range| (range.start, range.end - range.start))
-            .collect();
-        let versions = runtime.native_content_segments(self.span.serial, &requests)?;
-        let copies = state.copies.snapshot();
-        for (offset, size, native) in versions {
-            self.range(offset, size)?;
-            for (start, size, copy) in copies.segments(offset, size)? {
-                state.packet_sources.replace(
-                    cut,
-                    start,
-                    Source {
-                        end: start + size,
-                        cut: cut.key(),
-                        native,
-                        copy,
-                    },
-                )?;
+        let native = runtime.native_content_snapshot(self.span.serial)?;
+        for range in ranges {
+            let size = range.end.checked_sub(range.start).ok_or(Error::Argument)?;
+            if size != 0 {
+                self.range(range.start, size)?;
             }
         }
-        Ok(())
+        let State {
+            packet_sources,
+            copies,
+            ..
+        } = &mut *state;
+        let observed = Observed::new(
+            self.span.serial,
+            native,
+            copies.versions(),
+            copies.current(),
+        )?;
+        packet_sources.remember(cut, ranges, &observed)
     }
 
     pub(in crate::native::replay) fn packet_source_ranges(
@@ -210,26 +325,21 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let mut candidates = Vec::new();
-        let copies = state.copies.snapshot();
+        let current = Observed::new(
+            self.span.serial,
+            runtime.native_content_snapshot(self.span.serial)?,
+            state.copies.versions(),
+            state.copies.current(),
+        )?;
+        let mut admitted = Vec::new();
         for range in ranges {
-            for (start, source) in state.packet_sources.overlapping(cut, range) {
+            for (&start, source) in state.packet_sources.overlapping(cut, range) {
                 let lo = start.max(range.start);
                 let hi = source.end.min(range.end);
-                if copies.version(lo, hi - lo)? == source.copy {
-                    candidates.push((lo, hi, source.native));
-                }
+                source.lineage.admit(&current, lo..hi, &mut admitted)?;
             }
         }
-        let requests: Vec<_> = candidates
-            .iter()
-            .map(|&(lo, hi, _)| (lo, hi - lo))
-            .collect();
-        Ok(candidates
-            .into_iter()
-            .zip(runtime.native_content_versions(self.span.serial, &requests)?)
-            .filter_map(|((lo, hi, original), current)| (original == current).then_some(lo..hi))
-            .collect())
+        Ok(admitted)
     }
 
     pub(in crate::native::replay) fn remember_packet_capture(

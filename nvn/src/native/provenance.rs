@@ -183,7 +183,9 @@ pub(in crate::native) struct Writer {
 
 #[derive(Default)]
 pub(in crate::native) struct Writers {
-    pub records: VecDeque<Writer>,
+    // Published writer facts never mutate. Fault contexts retain this owner
+    // instead of copying every input-capture and image-view vector per stage.
+    pub records: VecDeque<Arc<Writer>>,
     pub omitted: u64,
 }
 
@@ -191,6 +193,6 @@ pub(in crate::native) struct Writers {
 pub(in crate::native) struct RangeFacts {
     pub queued_inputs: Inputs,
     pub invalidations: Vec<(u64, u64, Option<Invalidation>, Option<Invalidation>)>,
-    pub writers: Vec<Writer>,
+    pub writers: Vec<Arc<Writer>>,
     pub omitted_writers: u64,
 }

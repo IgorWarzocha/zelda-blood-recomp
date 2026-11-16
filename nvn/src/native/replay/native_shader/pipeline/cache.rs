@@ -11,6 +11,7 @@ const HOT_REUSES: u32 = 32;
 struct Observed {
     values: Arc<[vk::NativeStageSpecialization]>,
     uses: u32,
+    declined: bool,
 }
 
 #[derive(Default)]
@@ -27,6 +28,8 @@ pub(in crate::native::replay) struct Pipelines {
     requests: u64,
     hits: u64,
     fallback: u64,
+    declined_reuses: u64,
+    generic_state: Arc<[vk::NativeStageSpecialization]>,
 }
 
 impl Drop for Pipelines {
@@ -86,7 +89,7 @@ impl Pipelines {
             Ok(enabled)
         }).as_ref().map_err(|error| Error::Unsupported(error.clone()))?;
         if !enabled {
-            return Ok(Arc::from([]));
+            return Ok(self.generic_state.clone());
         }
         self.requests = self.requests.saturating_add(1);
         if let Some(variants) = self.variants.get_mut(base) {
@@ -95,10 +98,11 @@ impl Pipelines {
                 .find(|existing| existing.values == state)
             {
                 existing.uses = existing.uses.saturating_add(1);
-                let value = if existing.uses >= HOT_REUSES {
+                self.declined_reuses += u64::from(existing.declined);
+                let value = if !existing.declined && existing.uses >= HOT_REUSES {
                     existing.values.clone()
                 } else {
-                    Arc::from([])
+                    self.generic_state.clone()
                 };
                 self.hits = self.hits.saturating_add(1);
                 if self.requests.is_power_of_two() {
@@ -124,7 +128,7 @@ impl Pipelines {
                     self.fallback
                 );
             }
-            return Ok(Arc::from([]));
+            return Ok(self.generic_state.clone());
         }
         self.variants
             .entry(base.clone())
@@ -132,22 +136,45 @@ impl Pipelines {
             .push(Observed {
                 values: state,
                 uses: 1,
+                declined: false,
             });
         self.retained += 1;
         if self.requests.is_power_of_two() {
             self.report();
         }
-        Ok(Arc::from([]))
+        Ok(self.generic_state.clone())
+    }
+
+    /// A completed cache-only rejection already selected the exact generic
+    /// executable for this base and metadata state. Keep that outcome with the
+    /// existing observation so each later draw need not rebuild its failed key.
+    pub(super) fn observe_declined_variant(&mut self, key: &Key) {
+        let state = match key {
+            Key::Compute { options, .. } => &options.specialization,
+            Key::Graphics(graphics) => &graphics.options.specialization,
+        };
+        if state.is_empty() {
+            return;
+        }
+        let base = key.clone().with_specialization(self.generic_state.clone());
+        if let Some(variants) = self.variants.get_mut(&base)
+            && let Some(existing) = variants
+                .iter_mut()
+                .find(|existing| existing.values.as_ref() == state.as_ref())
+        {
+            existing.declined = true;
+        }
     }
 
     fn report(&self) {
         eprintln!(
-            "nvn: native queued-state requests={} reused={} retained_variants={} retained_bases={} generic_fallback={}; flags/reference/CB extents/directory counts only, no guest data or GPU addresses",
+            "nvn: native queued-state requests={} reused={} retained_variants={} retained_bases={} generic_fallback={} retained_decline_reuses={}; flags/reference/CB extents/directory counts only, no guest data or GPU addresses",
             self.requests,
             self.hits,
             self.retained,
             self.variants.len(),
-            self.fallback
+            self.fallback,
+            self.declined_reuses,
         );
     }
 }

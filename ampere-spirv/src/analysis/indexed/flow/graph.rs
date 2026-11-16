@@ -1,4 +1,4 @@
-//! Resource-analysis CFG, sharing the emitter's actual link/return proof.
+//! Resource-analysis CFG, sharing the emitter's exact source-control proofs.
 //! A failed proof keeps every legal unknown indirect entry, not a guessed edge.
 use super::*;
 use crate::{blocks, decode::Guard};
@@ -10,18 +10,23 @@ pub(super) struct Graph<'a> {
     pub unknown_indirect: bool,
     calls: Option<&'a BTreeMap<usize, blocks::Call>>,
     returns: BTreeMap<usize, Vec<usize>>,
+    constant_targets: Option<&'a blocks::ConstantTargets>,
 }
 
 impl<'a> Graph<'a> {
     pub(super) fn new(
         instructions: &[Inst],
+        dispatch: &'a blocks::Plan,
         calls: Option<&'a BTreeMap<usize, blocks::Call>>,
     ) -> Self {
-        let unknown_indirect = calls.is_none();
+        let unknown_indirect = dispatch.instruction_dispatch;
         let mut returns = BTreeMap::<usize, Vec<usize>>::new();
         let mut leaders = BTreeSet::from([0, instructions.len()]);
         if unknown_indirect {
             leaders.extend(0..instructions.len());
+        }
+        if let Some(targets) = &dispatch.constant_targets {
+            leaders.extend(targets.entries().iter().copied());
         }
         for (index, instruction) in instructions.iter().enumerate() {
             match instruction {
@@ -51,6 +56,7 @@ impl<'a> Graph<'a> {
             unknown_indirect,
             calls,
             returns,
+            constant_targets: dispatch.constant_targets.as_ref(),
         }
     }
 
@@ -74,6 +80,12 @@ impl<'a> Graph<'a> {
             return targets
                 .iter()
                 .filter_map(|&target| self.block_at.get(target).map(|&block| (block, None)))
+                .collect();
+        }
+        if let Some(targets) = self.constant_targets.and_then(|targets| targets.at(index)) {
+            return targets
+                .iter()
+                .map(|&target| (self.block_at[target], None))
                 .collect();
         }
         let fall = block + 1;

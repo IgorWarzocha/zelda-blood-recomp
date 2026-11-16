@@ -1,5 +1,6 @@
 //! Exact immutable seed membership, never a cached pointer-read verdict.
 use super::*;
+mod statistics;
 
 #[derive(Hash, Eq, PartialEq)]
 struct Key {
@@ -26,28 +27,50 @@ impl Key {
     }
 }
 
-pub(super) struct Seeds(HashMap<Key, NativeRoot>);
+pub(super) struct Seeds(HashMap<Key, Option<NativeRoot>>);
 
 impl Seeds {
-    pub(super) fn new(roots: &[NativeRoot]) -> Self {
-        let mut seeds = HashMap::new();
+    pub(super) fn new(roots: &[NativeRoot]) -> Option<Self> {
+        let mut seeds: HashMap<Key, Option<NativeRoot>> = HashMap::new();
+        let mut deferred = 0;
+        for root in roots {
+            let Some(origin) = &root.deferred else {
+                continue;
+            };
+            deferred += 1;
+            if source_bank(root.stage, origin.bank) {
+                seeds.entry(Key::new(root, origin)).or_insert(None);
+            }
+        }
+        let requested = seeds.len();
+        if requested == 0 {
+            statistics::record(roots.len(), deferred, 0, 0);
+            return None;
+        }
+        let mut retained = 0;
         for root in roots {
             let Some(proof) = &root.proof else { continue };
             if proof.origin.path.depth == 0
-                && matches!(proof.origin.bank, 0 | 1 | 17)
-                && (proof.origin.bank != 17 || root.stage != 2)
+                && source_bank(root.stage, proof.origin.bank)
+                && let Some(seed) = seeds.get_mut(&Key::new(root, &proof.origin))
+                && seed.is_none()
             {
-                // The former ordered search selected the first matching seed.
-                // Retain that exact root, including its geometry and pool proof.
-                seeds
-                    .entry(Key::new(root, &proof.origin))
-                    .or_insert_with(|| root.clone());
+                // Only deferred consumers request closure seeds. Keep the
+                // first original match and its complete queued proof; neither
+                // later roots nor live memory may replace that observation.
+                *seed = Some(root.clone());
+                retained += 1;
             }
         }
-        Self(seeds)
+        statistics::record(roots.len(), deferred, requested, retained);
+        (retained != 0).then_some(Self(seeds))
     }
 
     pub(super) fn get(&self, root: &NativeRoot, origin: &n::GlobalRoot) -> Option<&NativeRoot> {
-        self.0.get(&Key::new(root, origin))
+        self.0.get(&Key::new(root, origin)).and_then(Option::as_ref)
     }
+}
+
+fn source_bank(stage: usize, bank: u8) -> bool {
+    matches!(bank, 0 | 1 | 17) && (bank != 17 || stage != 2)
 }

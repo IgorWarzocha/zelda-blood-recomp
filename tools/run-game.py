@@ -106,6 +106,8 @@ def main():
                         help="delay the 60-second telemetry window after first guest present")
     parser.add_argument("--no-replay-phase-profile", action="store_true",
                         help="disable replay CPU phase spans and summaries; GPU operation samples and CPU statistics remain enabled")
+    parser.add_argument("--gpu-operation-causal-profile", action="store_true",
+                        help="capture up to 4096 draw/dispatch intervals while the bounded causal trace is active; diagnostic, not timing acceptance")
     parser.add_argument("--gpu-dpm-compare", action="store_true",
                         help="explicitly activate one auto/profile_peak stock DPM comparison; requires AMD telemetry, restores original auto on exit")
     parser.add_argument("--native-code", type=Path,
@@ -199,7 +201,8 @@ def main():
         env = environment(capture.inherited(os.environ) if capture else os.environ,
                           args.gpu_telemetry_after, capture is not None,
                           native_fault_source=args.native_fault_source,
-                          replay_phase_profile=not args.no_replay_phase_profile)
+                          replay_phase_profile=not args.no_replay_phase_profile,
+                          gpu_operation_causal_profile=args.gpu_operation_causal_profile)
     except ValueError as error:
         parser.error(str(error))
     causal_trigger = run_capture.causal_environment(args, env, out)
@@ -214,6 +217,7 @@ def main():
                     instrumentation=dict(
                         replay_phase_profile=env.get("ZELDA_REPLAY_PHASE_PROFILE") == "1",
                         gpu_operation_profile=env.get("ZELDA_GPU_OPERATION_PROFILE") == "1",
+                        gpu_operation_causal_profile=env.get("ZELDA_GPU_OPERATION_PROFILE_CAUSAL") == "1",
                         cpu_stats=env.get("ZELDA_CPU_STATS") == "1",
                         frame_causal_armed="ZELDA_FRAME_CAUSAL_TRACE" in env),
                     shader_preparation=dict(policy="local", startup="desktop", live_cold="desktop"),

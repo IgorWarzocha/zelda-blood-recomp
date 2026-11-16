@@ -67,9 +67,11 @@ impl Pipelines {
         let entries = &mut self.entries;
         let declined = &mut self.declined;
         let mut invalid = false;
+        let mut rejected = Vec::new();
         compiler.poll_optional(gpu, |_, id, _, _, rejection| {
             let Some(key) = pending.remove(&id) else { invalid = true; return false; };
             if let Some(error) = rejection {
+                rejected.push(key.clone());
                 declined.insert(key, error);
                 eprintln!("nvn: optional native state variant DECLINED id={id} pending={} reason={error:?}; exact generic retained, no retry this session", pending.len());
             } else {
@@ -79,6 +81,9 @@ impl Pipelines {
             }
             true
         }).map_err(Error::Renderer)?;
+        for key in rejected {
+            self.observe_declined_variant(&key);
+        }
         if invalid {
             return Err(Error::Argument);
         }

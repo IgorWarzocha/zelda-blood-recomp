@@ -39,37 +39,48 @@ impl Executor {
         serial: u64,
         size: u64,
     ) -> Result<(), Error> {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("image-alias-admission", "mapping");
+        timing.resource(serial, size);
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         // Exact aliases retain one image owner. Other layouts merge through
         // the actual native pool writer or an explicit canonical fallback.
         let spans = runtime.gpu_spans(texture.storage, size)?;
+        timing.advance("counter-dependency");
         runtime.counter_span_dependency(&spans)?;
+        timing.advance("owner-selection");
         let owners: Vec<_> = self
             .texture_residents
             .overlapping(&spans)
             .into_iter()
             .filter(|&owner| owner != serial)
             .collect();
+        timing.advance("alias-overlap");
         for owner in owners {
             let r = self.textures[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
+                timing.advance("alias-adoption");
                 if self.adopt_texture_alias(runtime, serial, owner, &spans)? {
                     continue;
                 }
+                timing.advance("cut-owner-selection");
                 if !self.cut_owner_needed(runtime, owner, serial, &spans)? {
                     continue;
                 }
+                timing.advance("image-to-buffer");
                 if matches!(
                     self.move_image_to_buffer(runtime, owner)?,
                     super::buffer_bridge::Bridge::Recorded
                 ) {
                     continue;
                 }
+                timing.advance("canonical-fallback");
                 self.materialize_texture(runtime, owner)?;
                 self.textures.get_mut(&owner).unwrap().resident = None;
                 self.texture_residents.remove(&owner);
             }
         }
+        timing.advance("cut-owner-handoff");
         if self
             .textures
             .get(&serial)
@@ -93,6 +104,7 @@ impl Executor {
                 }
             }
         }
+        timing.advance("backing-validation");
         if let Some(r) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) {
             if spans.len() != 1
                 || spans[0].serial != r.backing.serial

@@ -4,6 +4,7 @@ use crate::Error;
 use ash::vk;
 
 mod accesses;
+mod address;
 mod compute;
 mod mesh_arguments;
 mod preparation;
@@ -432,34 +433,5 @@ impl GameRenderer {
                 0
             },
         }
-    }
-}
-
-impl GameRenderer {
-    pub fn buffer_device_address(&self, id: u64, offset: u64, size: u64) -> Result<u64, Error> {
-        if self.is_faulted() || !self.logical.buffer_device_address {
-            return Err(Error::Unsupported);
-        }
-        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if size == 0 || offset.checked_add(size).is_none_or(|end| end > buffer.size) {
-            return Err(Error::Memory);
-        }
-        if buffer
-            .sparse
-            .as_ref()
-            .is_some_and(|pages| !pages.covers(offset, size))
-        {
-            eprintln!(
-                "vk sparse BDA rejected unadmitted range buffer={id} offset={offset:#x} size={size:#x}"
-            );
-            return Err(Error::Memory);
-        }
-        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
-        let address = unsafe { self.logical.device.get_buffer_device_address(&info) };
-        if address == 0 {
-            return Err(Error::Memory);
-        }
-        super::super::buffer::address_ledger::refresh(buffer, Some(id), "address-exposed");
-        address.checked_add(offset).ok_or(Error::Memory)
     }
 }

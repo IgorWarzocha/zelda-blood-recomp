@@ -5,6 +5,15 @@ use super::{Range, Shadow, State, publication::uncovered, union};
 pub(super) struct Ranges(Vec<Range<usize>>);
 
 impl Ranges {
+    pub(super) fn covers(&self, range: &Range<usize>) -> bool {
+        let at = self.0.partition_point(|old| old.end <= range.start);
+        range.is_empty()
+            || self
+                .0
+                .get(at)
+                .is_some_and(|old| old.start <= range.start && old.end >= range.end)
+    }
+
     pub(super) fn insert(&mut self, mut range: Range<usize>) {
         if range.is_empty() {
             return;

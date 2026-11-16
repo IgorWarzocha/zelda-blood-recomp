@@ -33,7 +33,7 @@ fn augment(ranges: &mut [Interval]) -> u64 {
     root.subtree_end
 }
 
-fn query(ranges: &[Interval], start: u64, end: u64, found: &mut Vec<usize>) {
+fn query(ranges: &[Interval], start: u64, end: u64, visit: &mut impl FnMut(usize)) {
     if ranges.is_empty() {
         return;
     }
@@ -42,14 +42,14 @@ fn query(ranges: &[Interval], start: u64, end: u64, found: &mut Vec<usize>) {
     if root.subtree_end <= start {
         return;
     }
-    query(&ranges[..mid], start, end, found);
+    query(&ranges[..mid], start, end, visit);
     if root.start >= end {
         return;
     }
     if root.end > start {
-        found.push(root.snapshot);
+        visit(root.snapshot);
     }
-    query(&ranges[mid + 1..], start, end, found);
+    query(&ranges[mid + 1..], start, end, visit);
 }
 
 fn merge(left: Vec<Interval>, right: Vec<Interval>) -> Vec<Interval> {
@@ -139,19 +139,32 @@ impl Index {
 
     pub(super) fn overlapping(&self, serial: u64, start: u64, size: u64) -> Vec<usize> {
         let mut found = Vec::new();
-        if size != 0 {
-            if let Some(backing) = self.backings.get(&serial) {
-                let end = start.saturating_add(size);
-                query(&backing.base, start, end, &mut found);
-                for run in &backing.additions {
-                    query(run, start, end, &mut found);
-                }
-            }
-        }
-        // Input overlays and provenance retain original capture order, even
-        // where separate GPU wrappers captured overlapping physical intervals.
+        self.visit_overlapping(serial, start, size, &mut |snapshot| found.push(snapshot));
+        // Input overlays retain original capture order, even where separate
+        // GPU wrappers captured overlapping physical intervals.
         found.sort_unstable();
         found
+    }
+
+    /// Visit each indexed capture exactly once in interval-tree order. Callers
+    /// that expose capture order must retain/sort the original snapshot indices.
+    pub(super) fn visit_overlapping(
+        &self,
+        serial: u64,
+        start: u64,
+        size: u64,
+        visit: &mut impl FnMut(usize),
+    ) {
+        if size == 0 {
+            return;
+        }
+        if let Some(backing) = self.backings.get(&serial) {
+            let end = start.saturating_add(size);
+            query(&backing.base, start, end, visit);
+            for run in &backing.additions {
+                query(run, start, end, visit);
+            }
+        }
     }
 
     pub(super) fn retained_len(&self) -> usize {

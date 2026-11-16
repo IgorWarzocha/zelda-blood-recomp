@@ -1,0 +1,138 @@
+//! Queue-capture geometry from one catalogue loan, without content authority.
+use super::{Error, Packet, Runtime, storage};
+use crate::native::{
+    replay::Range,
+    virtual_pool::{RangeCursor, Span},
+};
+
+pub(super) struct Capture {
+    pub(super) spans: Result<Vec<Span>, Error>,
+    pub(super) storage: bool,
+}
+
+pub(super) fn prepare(
+    runtime: &Runtime,
+    packet: &mut Packet,
+    ranges: Vec<Range>,
+    storage_ranges: Vec<Range>,
+    fixed_ranges: Vec<Range>,
+) -> Result<Vec<Capture>, Error> {
+    let mut inputs = ranges
+        .into_iter()
+        .map(|range| (range, true, false))
+        .chain(
+            storage_ranges
+                .into_iter()
+                .map(|range| (range, false, false)),
+        )
+        .chain(fixed_ranges.into_iter().map(|range| (range, false, true)))
+        .filter(|(range, _, fixed)| range.address != 0 && (*fixed || range.size != 0))
+        .peekable();
+    // Empty capture previously made no catalogue request, including poison.
+    if inputs.peek().is_none() {
+        return Ok(Vec::new());
+    }
+    let catalog = runtime.pool_catalog()?;
+    let mut cursor = RangeCursor::new(&catalog);
+    let mut intervals = Vec::new();
+    for (mut range, uniform, fixed) in inputs {
+        let original = range;
+        // A zero-length logical range retains exactly the pool-start lookup.
+        // It performs no physical walk and grants no byte or page authority.
+        let pool = match cursor.resolve(range.address, 0).map(|range| range.info()) {
+            Ok(pool) => pool,
+            Err(error) if !uniform && storage::missing_memory(&error) => {
+                packet.storage_unavailable(original, error);
+                continue;
+            }
+            Err(error) if fixed && storage::unavailable_fixed_input(&error) => {
+                packet.storage_unavailable(original, error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if pool.flags & 0x309 != 0 || pool.cpu_base.is_none() {
+            continue;
+        }
+        if fixed && range.size == 0 {
+            let contiguous = catalog.contiguous(range.address).map_err(|error| {
+                error.context(format!(
+                    "resolve unsized GPU buffer at {:#x}",
+                    range.address
+                ))
+            });
+            match contiguous {
+                Ok(span) => range.size = span.size,
+                Err(error) if storage::unavailable_fixed_input(&error) => {
+                    packet.storage_unavailable(original, error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if !uniform {
+            if let Err(error) = spans(&mut cursor, range.address, range.size) {
+                if storage::missing_memory(&error)
+                    || (fixed && storage::unavailable_fixed_input(&error))
+                {
+                    packet.storage_unavailable(original, error);
+                    continue;
+                }
+                return Err(error.context(format!(
+                    "queued buffer capture candidate {:#x}+{:#x} pool={} generation={}",
+                    range.address, range.size, pool.serial, pool.generation
+                )));
+            }
+        }
+        let length = if uniform {
+            range.size.min(65536)
+        } else {
+            range.size
+        };
+        let start = range.address & !255;
+        let end = range
+            .address
+            .checked_add(length)
+            .and_then(|n| n.checked_add(255))
+            .ok_or(Error::Argument)?
+            & !255;
+        let start = start.max(pool.base);
+        let end = end.min(pool.base.checked_add(pool.size).ok_or(Error::Argument)?);
+        intervals.push((pool.serial, pool.generation, start, end, !uniform));
+    }
+    // Preserve the exact identity and ordering of the original interval union.
+    intervals.sort_unstable();
+    let mut merged: Vec<(u64, u64, u64, u64, bool)> = Vec::new();
+    for (serial, generation, start, end, storage) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if last.0 == serial && last.1 == generation && start <= last.3 {
+                last.3 = last.3.max(end);
+                last.4 |= storage;
+                continue;
+            }
+        }
+        merged.push((serial, generation, start, end, storage));
+    }
+    // Keep mapping errors at their original capture position. A later mapping
+    // failure cannot overtake an earlier source/canonical failure. All range
+    // loans end here; only owned descriptors escape for fresh content checks.
+    Ok(merged
+        .into_iter()
+        .map(|(serial, generation, start, end, storage)| Capture {
+            spans: spans(&mut cursor, start, end - start).map_err(|error| {
+                error.context(format!(
+                    "merged queued capture pool={serial} generation={generation} range={start:#x}+{:#x}",
+                    end - start
+                ))
+            }),
+            storage,
+        })
+        .collect())
+}
+
+fn spans(cursor: &mut RangeCursor<'_>, address: u64, size: u64) -> Result<Vec<Span>, Error> {
+    cursor
+        .resolve(address, size)
+        .and_then(|range| range.spans())
+        .map_err(|error| error.context(format!("resolve GPU range {address:#x}+{size:#x}")))
+}

@@ -1,11 +1,8 @@
 //! Touched CPU pages seed this body without overwriting earlier sealed producers.
+use super::baseline::Bytes;
+use super::canonical_input::{Counts, intersects};
 use super::{Arc, BackingLease, Baseline, Error, Shadow, State, union};
 use std::ops::Range;
-
-struct ReadPage {
-    range: Range<usize>,
-    proof: Option<::memory::CpuWriteStamp>,
-}
 
 impl Shadow {
     fn prepare_inner(&self, state: &mut State) -> Result<Vec<vk::BufferUpload>, Error> {
@@ -59,7 +56,15 @@ impl Shadow {
             }
         }
         timing.advance("CPU-page-read-and-upload-diff");
-        let mut pages = self.pages_to_read(state, pages, &plan.ownership, &mut observation)?;
+        let mut counts = Counts::default();
+        let mut pages = self.pages_to_read(
+            state,
+            pages,
+            &plan.ownership,
+            &blocked,
+            &mut observation,
+            &mut counts,
+        )?;
         let mut at = 0;
         while at < pages.len() {
             let first = at;
@@ -78,6 +83,7 @@ impl Shadow {
             let bytes = Arc::new(self.backing.read(start as u64, end - start)?);
             for page in &mut pages[first..at] {
                 let next_proof = page.proof.take();
+                let source = page.source.take();
                 let range = &page.range;
                 let current = &bytes[range.start - start..range.end - start];
                 state
@@ -85,16 +91,18 @@ impl Shadow {
                     .observation(range.clone(), next_proof.is_some());
                 let Some(baseline) = state.pages.get_mut(&range.start) else {
                     // Initialize only actually exposed pages, never allocation
-                    // holes. The two baselines still own separate byte storage.
-                    state.pages.insert(
-                        range.start,
-                        Baseline {
-                            canonical: current.to_vec().into(),
-                            gpu: current.to_vec().into(),
-                            proof: next_proof,
-                            ownership_proof: None,
-                        },
-                    );
+                    // holes. Equal initial values share bytes; each comparison
+                    // detaches before its own mutation, with independent proofs.
+                    let (canonical, gpu) = Bytes::equal_pair(current.to_vec());
+                    let mut baseline = Baseline {
+                        canonical,
+                        canonical_input: None,
+                        gpu,
+                        proof: next_proof,
+                        ownership_proof: None,
+                    };
+                    counts.established += u64::from(baseline.remember_canonical_input(source));
+                    state.pages.insert(range.start, baseline);
                     state.page_index.complete.insert(range.clone());
                     for part in uncovered(range.clone(), &blocked) {
                         append_upload(
@@ -110,7 +118,9 @@ impl Shadow {
                 for part in uncovered(range.clone(), &blocked) {
                     copy_changed(baseline, &bytes, start, range.start, part, &mut uploads)?;
                 }
-                if baseline.ownership_proof.is_none() && needs_ownership(range, &plan.ownership) {
+                let fresh_writer =
+                    baseline.ownership_proof.is_none() && intersects(range, &plan.ownership);
+                if fresh_writer {
                     // A fresh writer proof witnesses this CPU capture, not the
                     // older canonical bytes hidden by a queued/private input.
                     // Preserve its GPU comparison and actual protected copy.
@@ -119,6 +129,11 @@ impl Shadow {
                         report_new_witness(self.span.serial, range.start);
                         baseline.canonical.write(0..current.len(), current)?;
                     }
+                }
+                // Only complete equality can name this incoming read. Protected
+                // holes may retain a different original canonical witness.
+                if fresh_writer || !intersects(range, &blocked) {
+                    counts.established += u64::from(baseline.remember_canonical_input(source));
                 }
             }
         }
@@ -150,60 +165,9 @@ impl Shadow {
         // Writer ownership proofs above remain frozen independently.
         let protected = state.queued_inputs.ranges().to_vec();
         self.invalidate_page_observations(state, &protected);
+        counts.report();
         Ok(uploads)
     }
-
-    fn pages_to_read(
-        &self,
-        state: &State,
-        pages: Vec<Range<usize>>,
-        ownership: &[Range<usize>],
-        observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<Vec<ReadPage>, Error> {
-        if pages.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut guest = match &self.backing {
-            BackingLease::Guest { memory, base, .. } => {
-                Some((memory.lock().map_err(|_| Error::Argument)?, *base))
-            }
-            BackingLease::Physical(_) => None,
-        };
-        let mut selected = Vec::new();
-        for range in pages {
-            let mut proof = None;
-            if let Some((memory, base)) = &mut guest {
-                if let Some(previous) = state.pages.get(&range.start).and_then(|p| p.proof.as_ref())
-                {
-                    if !needs_ownership(&range, ownership)
-                        && memory
-                            .cpu_write_unchanged_observed(previous, observation)
-                            .map_err(|_| Error::Argument)?
-                    {
-                        continue;
-                    }
-                }
-                proof = memory
-                    .cpu_write_stamp_observed(
-                        ::memory::GuestAddr::new(*base + range.start as u64),
-                        range.len() as u64,
-                        observation,
-                    )
-                    .map_err(|_| Error::Argument)?;
-                if proof.is_none() {
-                    static REPORT: std::sync::Once = std::sync::Once::new();
-                    REPORT.call_once(|| eprintln!("nvn: shadow CPU watch unavailable; comparing touched pages at each submission"));
-                }
-            }
-            selected.push(ReadPage { range, proof });
-        }
-        Ok(selected)
-    }
-}
-
-fn needs_ownership(range: &Range<usize>, ownership: &[Range<usize>]) -> bool {
-    let at = ownership.partition_point(|part| part.end <= range.start);
-    ownership.get(at).is_some_and(|part| part.start < range.end)
 }
 
 fn report_new_witness(backing: u64, page: usize) {
@@ -330,6 +294,9 @@ impl vk::BufferPublication for Shadow {
     }
     fn overwrite(&self, offset: u64, size: u64) -> Result<(), vk::Error> {
         Shadow::overwrite(self, offset, size).map_err(|_| vk::Error::Memory)
+    }
+    fn overwrite_ranges(&self, ranges: &[(u64, u64)]) -> Result<(), vk::Error> {
+        Shadow::overwrite_ranges(self, ranges).map_err(|_| vk::Error::Memory)
     }
     fn prepare(&self, last: vk::Recorded) -> Result<Vec<vk::BufferUpload>, vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;

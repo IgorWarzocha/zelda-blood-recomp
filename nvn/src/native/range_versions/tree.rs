@@ -93,6 +93,14 @@ fn split_keys(root: Link, at: u64) -> (Link, Link) {
     let Some(mut root) = root else {
         return (None, None);
     };
+    // A whole subtree already proves which side owns every start key.
+    // Preserve that owner before descending or cloning any retained path.
+    if at <= root.first {
+        return (None, Some(root));
+    }
+    if at >= root.last {
+        return (Some(root), None);
+    }
     if root.lo < at {
         if root.right.is_none() {
             return (Some(root), None);
@@ -176,9 +184,37 @@ fn split(root: Link, at: u64) -> (Link, Link) {
     (before, after)
 }
 
-pub(super) fn replace(root: Link, mut lo: u64, mut hi: u64, version: u64) -> Link {
-    let (mut left, tail) = split(root, lo);
-    let (mut replaced, mut right) = split(tail, hi);
+pub(super) fn replace(root: Link, lo: u64, hi: u64, version: u64) -> Link {
+    let (left, tail) = split(root, lo);
+    let (replaced, right) = split(tail, hi);
+    replace_between(left, replaced, right, lo, hi, version)
+}
+
+/// Divide the sorted writes before descending: each partition owns its tree,
+/// avoiding a root-to-leaf round trip for every member of a dense mutation.
+pub(super) fn replace_sorted(root: Link, updates: &[(u64, u64, u64)]) -> Link {
+    let Some(&(lo, hi, version)) = updates.get(updates.len() / 2) else {
+        return root;
+    };
+    if updates.len() == 1 {
+        return replace(root, lo, hi, version);
+    }
+    let middle = updates.len() / 2;
+    let (left, tail) = split(root, lo);
+    let (replaced, right) = split(tail, hi);
+    let left = replace_sorted(left, &updates[..middle]);
+    let right = replace_sorted(right, &updates[middle + 1..]);
+    replace_between(left, replaced, right, lo, hi, version)
+}
+
+fn replace_between(
+    mut left: Link,
+    mut replaced: Link,
+    mut right: Link,
+    mut lo: u64,
+    mut hi: u64,
+    version: u64,
+) -> Link {
     if left.as_ref().is_some_and(|root| {
         let last = last(root);
         last.hi == lo && last.version == version
@@ -223,26 +259,57 @@ pub(super) fn maximum(root: &Link, lo: u64, hi: u64) -> u64 {
         .max(maximum(&root.right, lo, hi))
 }
 
-pub(super) fn segments(
+pub(super) fn uniform(mut root: &Link, lo: u64, hi: u64) -> Option<u64> {
+    while let Some(node) = root {
+        if hi <= node.lo {
+            root = &node.left;
+        } else if lo >= node.hi {
+            root = &node.right;
+        } else {
+            return (node.lo <= lo && hi <= node.hi).then_some(node.version);
+        }
+    }
+    Some(0)
+}
+
+pub(super) fn selected(root: &Link, lo: u64, hi: u64) -> Link {
+    if lo == hi {
+        return None;
+    }
+    let (_, tail) = split(root.clone(), lo);
+    let (selected, _) = split(tail, hi);
+    selected
+}
+
+pub(super) fn segments<const BOUNDED: bool>(
     root: &Link,
     lo: u64,
     hi: u64,
     at: &mut u64,
     result: &mut Vec<(u64, u64, u64)>,
-) {
-    let Some(root) = root else { return };
+    limit: usize,
+) -> bool {
+    let Some(root) = root else { return true };
     if root.last <= lo || root.first >= hi {
-        return;
+        return true;
     }
-    segments(&root.left, lo, hi, at, result);
+    if !segments::<BOUNDED>(&root.left, lo, hi, at, result, limit) {
+        return false;
+    }
     let start = root.lo.max(lo);
     let end = root.hi.min(hi);
     if start < end {
         if *at < start {
+            if BOUNDED && result.len() == limit {
+                return false;
+            }
             result.push((*at, start - *at, 0));
+        }
+        if BOUNDED && result.len() == limit {
+            return false;
         }
         result.push((start, end - start, root.version));
         *at = end;
     }
-    segments(&root.right, lo, hi, at, result);
+    segments::<BOUNDED>(&root.right, lo, hi, at, result, limit)
 }

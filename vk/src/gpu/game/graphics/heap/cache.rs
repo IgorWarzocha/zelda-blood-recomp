@@ -1,7 +1,7 @@
 //! Bounded exact snapshot reuse; target resource contents are never cached here.
 use super::{Bound, key::Key};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{HashMap, VecDeque},
     sync::Arc,
 };
 
@@ -10,15 +10,14 @@ const MAX_ENTRIES: usize = 1024;
 
 struct Entry {
     bound: Bound,
-    age: u64,
+    referenced: bool,
     bytes: u64,
 }
 
 #[derive(Default)]
 pub(in crate::gpu::game::graphics) struct Cache {
     entries: HashMap<Arc<Key>, Entry>,
-    order: BTreeMap<u64, Arc<Key>>,
-    next_age: u64,
+    order: VecDeque<Arc<Key>>,
     bytes: u64,
     requests: u64,
     hits: u64,
@@ -26,28 +25,15 @@ pub(in crate::gpu::game::graphics) struct Cache {
 }
 
 impl Cache {
-    fn age(&mut self) -> u64 {
-        self.next_age = self
-            .next_age
-            .checked_add(1)
-            .expect("descriptor cache age exhausted");
-        self.next_age
-    }
-
     pub(super) fn get(&mut self, key: &Key) -> Option<Bound> {
         self.requests += 1;
-        let found = self
-            .entries
-            .get_key_value(key)
-            .map(|(key, entry)| (key.clone(), entry.bound.clone(), entry.age));
-        let bound = found.map(|(key, bound, prior)| {
+        let bound = if let Some(entry) = self.entries.get_mut(key) {
             self.hits += 1;
-            self.order.remove(&prior);
-            let age = self.age();
-            self.entries.get_mut(key.as_ref()).unwrap().age = age;
-            self.order.insert(age, key);
-            bound
-        });
+            entry.referenced = true;
+            Some(entry.bound.clone())
+        } else {
+            None
+        };
         if self.requests.is_power_of_two() || self.requests % 65536 == 0 {
             eprintln!(
                 "vk.heap snapshot reuse requests={} hits={} builds={} retained_entries={} retained_bytes={} evictions={}; exact resolved resource incarnations/layout, current command roots and fault tickets unchanged",
@@ -67,23 +53,38 @@ impl Cache {
         if bytes > MAX_BYTES {
             return;
         }
-        if let Some(prior) = self.entries.remove(&key) {
-            self.order.remove(&prior.age);
+        if let Some((prior_key, prior)) = self.entries.remove_entry(&key) {
+            self.order.retain(|key| !Arc::ptr_eq(key, &prior_key));
             self.bytes -= prior.bytes;
         }
         while self.bytes + bytes > MAX_BYTES || self.entries.len() >= MAX_ENTRIES {
-            let Some((_, key)) = self.order.pop_first() else {
+            let Some(key) = self.order.pop_front() else {
                 break;
             };
+            if let Some(entry) = self.entries.get_mut(key.as_ref()) {
+                if entry.referenced {
+                    // Revisit only under capacity pressure. Hits do not need
+                    // another semantic key lookup or recency-tree mutation.
+                    entry.referenced = false;
+                    self.order.push_back(key);
+                    continue;
+                }
+            }
             if let Some(entry) = self.entries.remove(key.as_ref()) {
                 self.bytes -= entry.bytes;
                 self.evictions += 1;
             }
         }
         let key = Arc::new(key);
-        let age = self.age();
-        self.order.insert(age, key.clone());
-        self.entries.insert(key, Entry { bound, age, bytes });
+        self.order.push_back(key.clone());
+        self.entries.insert(
+            key,
+            Entry {
+                bound,
+                referenced: true,
+                bytes,
+            },
+        );
         self.bytes += bytes;
     }
 

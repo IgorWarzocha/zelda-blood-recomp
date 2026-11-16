@@ -101,6 +101,23 @@ impl PinnedHostRange {
         self.lock()?.write(addr, bytes)
     }
 
+    /// Complete internal canonical read into owned output, without a zero pass.
+    /// The live pin retains the same backing and permissions through the copy.
+    /// A short/error copy exposes no partial bytes and grants no CPU admission.
+    pub fn canonical_read(&self, offset: u64, size: u64) -> Result<Vec<u8>, Error> {
+        let addr = self.at(offset, size)?;
+        let length = usize::try_from(size).map_err(|_| Error::TooLarge { size })?;
+        let mut bytes = Vec::new();
+        if HostMap::read_append(self.canonical + offset, length, &mut bytes) {
+            Ok(bytes)
+        } else {
+            Err(Error::Unreadable {
+                addr: addr.get(),
+                size,
+            })
+        }
+    }
+
     pub fn canonical_read_into(&self, offset: u64, out: &mut [u8]) -> Result<(), Error> {
         let addr = self.at(offset, out.len() as u64)?;
         if HostMap::read(self.canonical + offset, out) {

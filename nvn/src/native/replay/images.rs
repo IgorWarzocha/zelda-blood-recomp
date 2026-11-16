@@ -1,13 +1,13 @@
-use super::{Error, Executor};
+use super::{Error, Executor, binding_arrays};
 use crate::record::{BindHandles, DescriptorPoolRef, Operand};
 use std::collections::HashMap;
 use vk::graphics::api as v;
 mod sampler_use;
 
 pub(super) struct Images {
-    pub(super) textures: [[u64; 128]; 8],
-    pub(super) samplers: [[u64; 128]; 8],
-    pub(super) images: [[u64; 32]; 8],
+    pub(super) textures: Box<[[u64; 128]; 8]>,
+    pub(super) samplers: Box<[[u64; 128]; 8]>,
+    pub(super) images: Box<[[u64; 32]; 8]>,
     pub(super) texture_pool: Option<DescriptorPoolRef>,
     pub(super) sampler_pool: Option<DescriptorPoolRef>,
     sampler_ids: HashMap<[u8; 44], u64>,
@@ -17,9 +17,9 @@ pub(super) struct Images {
 impl Default for Images {
     fn default() -> Self {
         Self {
-            textures: [[0; 128]; 8],
-            samplers: [[0; 128]; 8],
-            images: [[0; 32]; 8],
+            textures: binding_arrays::filled([0; 128]),
+            samplers: binding_arrays::filled([0; 128]),
+            images: binding_arrays::filled([0; 32]),
             texture_pool: None,
             sampler_pool: None,
             sampler_ids: HashMap::new(),
@@ -31,12 +31,13 @@ impl Default for Images {
 impl Images {
     pub(super) fn bindings(&self) -> Self {
         Self {
-            textures: self.textures,
-            samplers: self.samplers,
-            images: self.images,
+            textures: self.textures.clone(),
+            samplers: self.samplers.clone(),
+            images: self.images.clone(),
             texture_pool: self.texture_pool,
             sampler_pool: self.sampler_pool,
-            ..Default::default()
+            sampler_ids: HashMap::new(),
+            sampler_use: Default::default(),
         }
     }
 
@@ -66,10 +67,14 @@ impl Executor {
         } else {
             &mut self.images.textures[stage]
         };
-        array
+        let target = array
             .get_mut(first..first.checked_add(count).ok_or(Error::Argument)?)
-            .ok_or(Error::Argument)?
-            .copy_from_slice(&handles[..count]);
+            .ok_or(Error::Argument)?;
+        let values = &handles[..count];
+        let changed = target != values;
+        target.copy_from_slice(values);
+        self.native_bank_bytes
+            .handles_changed(stage, sampler, changed);
         Ok(())
     }
 

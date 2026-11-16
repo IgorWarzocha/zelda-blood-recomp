@@ -4,8 +4,10 @@ use crate::native::{replay::Range, virtual_pool::Span};
 mod cache;
 mod capture;
 mod delta;
+mod failures;
 pub(in crate::native::asynchronous) use cache::Sources;
 use cache::{FRAGMENT_BYTES, Source};
+pub(in crate::native) use failures::StorageFailures;
 
 pub(super) fn missing_memory(error: &Error) -> bool {
     match error {
@@ -28,19 +30,18 @@ impl Runtime {
         &self,
         range: Range,
     ) -> Result<Option<Error>, Error> {
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        let Some(packet) = &visibility.active else {
-            return Ok(None);
+        let failures = {
+            let visibility = self
+                .asynchronous
+                .visibility
+                .lock()
+                .map_err(|_| Error::Argument)?;
+            let Some(packet) = &visibility.active else {
+                return Ok(None);
+            };
+            packet.missing_storage.clone()
         };
-        Ok(packet.missing_storage.iter().find_map(|(missing, error)| {
-            (missing.address == range.address
-                && (range.size == 0 || missing.size == 0 || missing.size == range.size))
-                .then(|| error.clone())
-        }))
+        Ok(failures.failure(range))
     }
 
     /// Bytes already merged and stored behind physical completion. Their fresh

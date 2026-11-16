@@ -189,6 +189,8 @@ pub(super) struct Submissions {
     pub recording: Option<super::recording::RecordingBatch>,
     pub sealed: VecDeque<Sealed>,
     pub generation: u64,
+    buffer_use_requests: u64,
+    buffer_use_reused: u64,
     pub last_batch: Option<super::SubmittedBatch>,
     pub slots: VecDeque<Slot>,
     pub releases: VecDeque<(u64, Release)>,
@@ -208,6 +210,8 @@ impl Default for Submissions {
             recording: None,
             sealed: VecDeque::new(),
             generation: 0,
+            buffer_use_requests: 0,
+            buffer_use_reused: 0,
             last_batch: None,
             slots: VecDeque::new(),
             releases: VecDeque::new(),
@@ -241,17 +245,23 @@ impl GameRenderer {
     pub(super) fn note_buffer_uses(&mut self, buffers: impl IntoIterator<Item = u64>) {
         if let Some(batch) = self.submissions.recording.as_mut() {
             for id in buffers {
-                if let Some(buffer) = self.buffers.get(&id) {
-                    super::super::buffer::address_ledger::used(
-                        buffer,
-                        id,
-                        self.lifetime.owner,
-                        batch.generation,
-                    );
-                }
-                batch.buffers.insert(id);
-                if let Some(source) = self.buffer_publications.get(&id) {
-                    if let Some(buffer) = self.buffers.get(&id) {
+                let Some(buffer) = self.buffers.get_mut(&id) else {
+                    batch.buffers.insert(id);
+                    continue;
+                };
+                super::super::buffer::address_ledger::used(
+                    buffer,
+                    id,
+                    self.lifetime.owner,
+                    batch.generation,
+                );
+                let identity = (self.lifetime.owner, batch.generation, id);
+                self.submissions.buffer_use_requests += 1;
+                if buffer.recorded_use == Some(identity) {
+                    self.submissions.buffer_use_reused += 1;
+                } else {
+                    batch.buffers.insert(id);
+                    if let Some(source) = self.buffer_publications.get(&id) {
                         batch.publications.entry(id).or_insert_with(|| {
                             super::buffer_publication::PublicationUse {
                                 buffer: buffer.buffer,
@@ -261,6 +271,13 @@ impl GameRenderer {
                             }
                         });
                     }
+                    buffer.recorded_use = Some(identity);
+                }
+                if self.submissions.buffer_use_requests.is_power_of_two() {
+                    eprintln!(
+                        "vk: recording buffer membership requests={} reused={}; exact physical buffer, renderer, body and logical ID; current ranges, residency and publication touches retained",
+                        self.submissions.buffer_use_requests, self.submissions.buffer_use_reused,
+                    );
                 }
             }
         }

@@ -44,11 +44,26 @@ impl Executor {
         self.texture_cache.canonical_bytes -= texture.canonical_bytes;
         texture.canonical_bytes = clear.baseline.len() as u64;
         self.texture_cache.canonical_bytes += texture.canonical_bytes;
-        texture
-            .shadow
-            .lock()
-            .map_err(|_| Error::Argument)?
-            .replace(clear.baseline, texture.image_generation);
+        {
+            let mut shadow = texture.shadow.lock().map_err(|_| Error::Argument)?;
+            if clear.buffer.is_some() {
+                // E matched the canonical capture over every cleared texel.
+                // The actual full clear defines all their new values, so the
+                // discarded buffer G is not an image input. Keep E as both
+                // comparisons with the ORIGINAL validated CPU stamp; padding
+                // remains outside this image's exact publication coverage.
+                let baseline =
+                    crate::native::replay::comparison::Comparison::from(clear.baseline.clone());
+                shadow.replace_transferred(
+                    baseline.clone(),
+                    baseline,
+                    texture.image_generation,
+                    clear.stamp.clone(),
+                );
+            } else {
+                shadow.replace(clear.baseline, texture.image_generation);
+            }
+        }
         texture.source = None;
         texture.resident = Some(Resident {
             backing: clear.backing,
@@ -63,6 +78,9 @@ impl Executor {
             overwritten: Vec::new(),
         });
         self.texture_residents.insert(clear.serial, clear.backing);
+        if let Some(buffer) = clear.buffer {
+            buffer.commit()?;
+        }
         static CLEARS: AtomicU64 = AtomicU64::new(0);
         static RETIRED: AtomicU64 = AtomicU64::new(0);
         let n = CLEARS.fetch_add(1, Relaxed) + 1;

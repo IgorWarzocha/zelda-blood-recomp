@@ -204,7 +204,10 @@ impl CompletionWork {
 
 impl Runtime {
     pub(super) fn replay_facade(&self) -> Runtime {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("runtime-facade", "default-owners");
         let mut runtime = Runtime::new(self.memory.clone());
+        timing.advance("share-existing-owners");
         runtime.cpu_api = self.cpu_api.clone();
         runtime.texture_owners = self.texture_owners.clone();
         runtime.programs = self.programs.clone();
@@ -234,6 +237,10 @@ impl Runtime {
     }
 
     pub fn take_completion_work(&mut self, wait: bool) -> Result<Option<CompletionWork>, Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "completion-admission",
+            "select-prefix",
+        );
         if self.asynchronous.completion_in_flight.is_some() {
             return Ok(None);
         }
@@ -242,7 +249,9 @@ impl Runtime {
         };
         self.asynchronous.completion_in_flight = Some(submitted.epoch);
         self.asynchronous.completion_present = submitted.present;
+        timing.advance("facade-construction");
         let mut runtime = self.replay_facade();
+        timing.advance("completion-owner");
         runtime.canonical_completion = true;
         runtime.canonical_source_ticket = Some(submitted.source_ticket);
         Ok(Some(CompletionWork {

@@ -43,9 +43,38 @@ uint output_byte(uint i) {
     if(p.mode==4) return read_byte(x*p.pixel_bytes+(p.pixel_bytes==4?3:4),y,z);
     return read_byte(x,y,z);
 }
+uint linear_address(uint at) {
+    // Both at and p.base include the target descriptor delta exactly once;
+    // their difference is the original allocation-relative mip address.
+    at-=p.base;
+    if(p.stride!=0) return (at/p.stride)*p.row_bytes+at%p.stride;
+    uint bh=1u<<p.tile_h, bd=1u<<p.tile_d;
+    uint gx=(p.row_bytes+63)/64, by=(p.rows+8*bh-1)/(8*bh);
+    uint block=512*bh*bd, outer=at/block, gob=(at%block)/512, intra=at%512;
+    // Invert disjoint block/GOB coordinates, then the native bit order
+    // x[3:0],y[0],y[1],x[4],y[2],x[5]. Exact texel coverage excludes padding.
+    uint x=(outer%gx)*64+((intra>>8)&1)*32+((intra>>6)&1)*16+(intra&15);
+    uint y=((outer/gx)%by)*(8*bh)+(gob%bh)*8
+        +((intra>>7)&1)*4+((intra>>5)&1)*2+((intra>>4)&1);
+    uint z=(outer/(gx*by))*bd+gob/bh;
+    return (z*p.rows+y)*p.row_bytes+x;
+}
 void main() {
     uint word=p.first_word+gl_GlobalInvocationID.x;
     if(word>=(p.output_size+3)/4) return;
+    if(p.mode==6) { // Table is (descriptor-relative word, cumulative word end).
+        uint lo=0, hi=p.alpha;
+        while(lo<hi) {
+            uint mid=(lo+hi)/2;
+            if(word>=src[p.component+mid*2+1]) lo=mid+1;
+            else hi=mid;
+        }
+        uint prefix=0;
+        if(lo!=0) prefix=src[p.component+(lo-1)*2+1];
+        uint target=src[p.component+lo*2]+word-prefix;
+        dst[target]=src[linear_address(target*4)/4];
+        return;
+    }
     if(p.mode==5) { // Raw linear -> guest tiled storage; padding is not a texel.
         uint i=word*4;
         if((p.row_bytes%4)==0 && (p.base%4)==0 && (p.stride%4)==0) {

@@ -1,6 +1,14 @@
 //! All original stage artifacts must be ready before live resource uploads.
 use super::*;
 
+pub(super) fn native_scalar(scalar: shader::ScalarType) -> n::Scalar {
+    match scalar {
+        shader::ScalarType::Float => n::Scalar::Float,
+        shader::ScalarType::Sint => n::Scalar::Sint,
+        shader::ScalarType::Uint => n::Scalar::Uint,
+    }
+}
+
 impl Executor {
     pub(super) fn native_graphics_products(
         &mut self,
@@ -9,10 +17,20 @@ impl Executor {
         draw: &Draw,
         sources: &[BoundSource],
         color_formats: &[v::Format],
+        images: Vec<native_shader::StageImages>,
     ) -> Result<Vec<native_shader::StageProduct>, Error> {
-        self.native_graphics_products_for(runtime, state, draw, sources, color_formats, false)
+        self.native_graphics_products_for(
+            runtime,
+            state,
+            draw,
+            sources,
+            color_formats,
+            false,
+            Some(images),
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn native_graphics_products_for(
         &mut self,
         runtime: &Runtime,
@@ -21,7 +39,15 @@ impl Executor {
         sources: &[BoundSource],
         color_formats: &[v::Format],
         anticipated: bool,
+        images: Option<Vec<native_shader::StageImages>>,
     ) -> Result<Vec<native_shader::StageProduct>, Error> {
+        if images
+            .as_ref()
+            .is_some_and(|images| images.len() != sources.len())
+        {
+            return Err(Error::Argument);
+        }
+        let mut images = images.map(Vec::into_iter);
         let mut specifications = Vec::with_capacity(sources.len());
         for bound in sources {
             let source = &bound.source;
@@ -89,6 +115,13 @@ impl Executor {
         for (bound, spec) in sources.iter().zip(specifications) {
             let product = if anticipated {
                 self.anticipate_native_shader_product(runtime, &bound.source, spec)
+            } else if let Some(images) = &mut images {
+                self.native_shader_product_with_images(
+                    runtime,
+                    &bound.source,
+                    spec,
+                    images.next().ok_or(Error::Argument)?,
+                )
             } else {
                 self.native_shader_product(runtime, &bound.source, spec)
             };
@@ -117,11 +150,20 @@ impl Executor {
         runtime: &Runtime,
         sources: &[BoundSource],
         products: Vec<native_shader::StageProduct>,
+        attachments: &[crate::record::AttachedTexture],
+        attachment_mapping: u64,
         transients: &mut Vec<u64>,
-    ) -> Result<Vec<Prepared>, Error> {
+    ) -> Result<(Vec<Prepared>, Option<native_shader::ReadOnlyInputs>), Error> {
         if sources.len() != products.len() {
             return Err(Error::Argument);
         }
+        let readonly = native_shader::ReadOnlyInputs::new(
+            self,
+            runtime,
+            &products,
+            attachments,
+            Some(attachment_mapping),
+        )?;
         let mut admission = std::mem::take(&mut self.native_input_admission);
         let result = (|| {
             let mut stages = Vec::with_capacity(sources.len());
@@ -134,11 +176,12 @@ impl Executor {
                     None,
                     transients,
                     &mut admission,
+                    readonly.as_ref(),
                 )?);
             }
             Ok(stages)
         })();
         self.native_input_admission = admission;
-        result
+        result.map(|stages| (stages, readonly))
     }
 }

@@ -115,7 +115,7 @@ pub(super) fn initialize() {
         };
         if enabled {
             let epoch = if after_present { "first-displayed-present" } else { "native-renderer-open" };
-            eprintln!("nvn.replay_cpu armed after_ms={after_ms} duration_ms={duration_ms} epoch={epoch} windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window native_and_image_consumer_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
+            eprintln!("nvn.replay_cpu armed after_ms={after_ms} duration_ms={duration_ms} epoch={epoch} windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window selected_kind_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
         }
         Capture {
             started: Instant::now(),
@@ -201,13 +201,27 @@ impl Drop for Span {
         let aggregate = matches!(
             self.kind,
             "native-draw"
+                | "draw"
                 | "native-stage"
+                | "native-global"
+                | "native-input-admission"
+                | "native-input-reuse"
+                | "image-alias-admission"
+                | "image-buffer-producer"
+                | "image-buffer-import"
+                | "image-buffer-source"
                 | "texture-view"
                 | "image-consumer"
                 | "image-consumer-batch"
                 | "image-device-batch"
                 | "completion-prefix"
+                | "completion-admission"
+                | "runtime-facade"
+                | "replay-admission"
                 | "replay-job"
+                | "replay-loan"
+                | "replay-commit"
+                | "replay-command"
                 | "compute"
                 | "canonical-access"
                 | "cpu-input-acquire"

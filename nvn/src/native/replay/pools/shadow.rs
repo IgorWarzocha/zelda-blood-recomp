@@ -1,8 +1,11 @@
 //! Private GPU storage publishes canonical snapshots behind physical proof.
 mod baseline;
 mod batch;
+mod canonical_input;
+mod compacted_inputs;
 mod completed;
 mod content;
+pub(in crate::native::replay) use content::{InputCopy, InputCopyReuse};
 mod entry_inputs;
 mod generations;
 pub(in crate::native) use generations::GpuGeneration;
@@ -17,6 +20,7 @@ mod resident;
 mod seed_batch;
 mod seed_store;
 mod transfer;
+mod writer_batch;
 mod writer_index;
 mod writers;
 use super::{Error, Runtime};
@@ -58,6 +62,7 @@ struct Seed {
     bytes: Comparison,
     offset: usize,
     input_generation: u64,
+    copy_version: u64,
     write_generation: u64,
     authority: SeedAuthority,
 }
@@ -79,14 +84,20 @@ struct State {
     // Exact geometric summaries of the page records, changed under this lock.
     // They grant no CPU visibility or GPU ownership and retain no proof values.
     page_index: pages::Index,
+    // Recreated pages must not masquerade as a retained copy's original G.
+    comparison_reclaims: u64,
     touched: Vec<Range<usize>>,
     entry_inputs: entry_inputs::Inputs,
     seeded_inputs: seed_store::Seeds,
+    compacted_inputs: compacted_inputs::Cache,
     gpu_inputs: Vec<Range<usize>>,
     queued_inputs: queued::Protection,
     prepared_uploads: Vec<(vk::Recorded, u64, u64)>,
     input_generation: u64,
     write_generation: u64,
+    // Latest actual write clock per byte, independent of writer retirement.
+    // Seeds retain their original threshold; no version snapshots are needed.
+    write_versions: crate::native::range_versions::Versions,
     writers: Vec<Writer>,
     writer_index: writer_index::Index,
     copies: content::Copies,
@@ -101,6 +112,8 @@ struct State {
 
 struct Baseline {
     canonical: Bytes,
+    // This page owns both the complete C value and its original read witness.
+    canonical_input: Option<canonical_input::Witness>,
     gpu: Bytes,
     proof: Option<::memory::CpuWriteStamp>,
     // Frozen across queued writers. A later input scan must not acknowledge
@@ -177,14 +190,17 @@ impl Shadow {
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
                 page_index: Default::default(),
+                comparison_reclaims: 0,
                 touched: Vec::new(),
                 entry_inputs: Default::default(),
                 seeded_inputs: Default::default(),
+                compacted_inputs: Default::default(),
                 gpu_inputs: Vec::new(),
                 queued_inputs: Default::default(),
                 prepared_uploads: Vec::new(),
                 input_generation: 0,
                 write_generation: 0,
+                write_versions: Default::default(),
                 writers: Vec::new(),
                 writer_index: Default::default(),
                 copies: Default::default(),
@@ -226,6 +242,8 @@ impl Shadow {
             .write_generation
             .checked_add(1)
             .ok_or(Error::Argument)?;
+        let generation = state.write_generation;
+        state.write_versions.write(offset, size, generation)?;
         Self::invalidate_resident(&mut state, std::slice::from_ref(&range));
         state.writers.push(Writer {
             range,

@@ -10,17 +10,58 @@ type SourceMiss = (u64, u64, u64, u64, ::memory::CpuSourceStatus);
 
 impl Lineage {
     pub(super) fn remove(&mut self, cuts: &[Range<usize>]) {
-        self.0 = std::mem::take(&mut self.0)
-            .into_iter()
-            .flat_map(|fragment| {
-                super::publication::uncovered(fragment.range.clone(), cuts)
-                    .into_iter()
-                    .map(move |range| Fragment {
-                        range,
+        if self.0.is_empty() || cuts.is_empty() {
+            return;
+        }
+        if cuts.iter().any(|cut| cut.start >= cut.end)
+            || cuts.windows(2).any(|pair| pair[0].end > pair[1].start)
+        {
+            // Other callers retain their original arbitrary-cut semantics.
+            self.0 = std::mem::take(&mut self.0)
+                .into_iter()
+                .flat_map(|fragment| {
+                    super::publication::uncovered(fragment.range.clone(), cuts)
+                        .into_iter()
+                        .map(move |range| Fragment {
+                            range,
+                            ..fragment.clone()
+                        })
+                })
+                .collect();
+            return;
+        }
+        let old = std::mem::take(&mut self.0);
+        let mut retained = Vec::with_capacity(old.len());
+        let mut first = 0;
+        for fragment in old {
+            while first < cuts.len() && cuts[first].end <= fragment.range.start {
+                first += 1;
+            }
+            let mut at = fragment.range.start;
+            for cut in cuts[first..]
+                .iter()
+                .take_while(|cut| cut.start < fragment.range.end)
+            {
+                if at < cut.start {
+                    retained.push(Fragment {
+                        range: at..cut.start,
                         ..fragment.clone()
-                    })
-            })
-            .collect();
+                    });
+                }
+                at = at.max(cut.end).min(fragment.range.end);
+            }
+            if at < fragment.range.end {
+                retained.push(Fragment {
+                    range: at..fragment.range.end,
+                    ..fragment
+                });
+            }
+        }
+        self.0 = if retained.is_empty() {
+            Vec::new()
+        } else {
+            retained
+        };
     }
 
     pub(super) fn retain(&mut self, segments: &[Fragment]) {

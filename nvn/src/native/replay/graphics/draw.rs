@@ -36,6 +36,7 @@ impl Executor {
         count: u32,
         indirect: Option<g::IndirectBuffer>,
         transients: &mut Vec<u64>,
+        readonly: Option<&super::super::native_shader::ReadOnlyInputs>,
     ) -> Result<Option<g::IndexBuffer>, Error> {
         Ok(if let Some((address, kind)) = index {
             let (mut ty, stride) = enums::index(kind)?;
@@ -83,7 +84,13 @@ impl Executor {
                 // Preserve GPU-produced indices and their dependencies through
                 // the same resident buffer path as uint16/uint32 indices.
                 // UINT8 uses 0xff restart directly; only widening remaps it.
-                self.fixed_buffer_input(runtime, Range { address, size }, transients)?
+                self.fixed_buffer_input(
+                    runtime,
+                    Range { address, size },
+                    transients,
+                    readonly.filter(|_| indirect.is_none()),
+                    super::super::native_shader::InputKind::Index,
+                )?
             };
             Some(g::IndexBuffer {
                 buffer,

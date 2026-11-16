@@ -142,14 +142,16 @@ impl BackingLease {
                 let mut merged = Vec::with_capacity(coverage.len());
                 for region in &coverage {
                     let address = base.checked_add(region.start).ok_or(Error::Argument)?;
-                    let mut current = vec![
-                        0;
-                        usize::try_from(region.end - region.start)
-                            .map_err(|_| Error::Argument)?
-                    ];
+                    let size =
+                        usize::try_from(region.end - region.start).map_err(|_| Error::Argument)?;
+                    let mut current = Vec::new();
                     memory
-                        .canonical_read(::memory::GuestAddr::new(address), &mut current)
-                        .map_err(|_| missing(address, current.len() as u64))?;
+                        .canonical_read_append(
+                            ::memory::GuestAddr::new(address),
+                            size,
+                            &mut current,
+                        )
+                        .map_err(|_| missing(address, size as u64))?;
                     while at < plans.len() && pages[plans[at].index].offset < region.end {
                         let plan = &plans[at];
                         let page = &pages[plan.index];

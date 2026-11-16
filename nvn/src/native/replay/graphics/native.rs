@@ -6,6 +6,7 @@ use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
 
 mod indirect;
+pub(super) use indirect::MeshLaunch;
 mod key;
 mod lookahead;
 mod pipeline;
@@ -13,19 +14,8 @@ mod preflight;
 pub(super) mod recipe;
 mod resources;
 mod sources;
+use sources::BoundSource;
 mod stages;
-
-#[derive(Clone, Copy)]
-pub(super) struct MeshLaunch {
-    pub(super) dispatch: g::MeshDispatch,
-    /// GPU-converted {x,y,z,first}; never read back to patch stage parameters.
-    pub(super) parameters: Option<g::IndirectBuffer>,
-}
-
-struct BoundSource {
-    serial: u64,
-    source: Arc<n::Source>,
-}
 
 impl Executor {
     pub(super) fn graphics_draw_native(
@@ -40,7 +30,8 @@ impl Executor {
         let mut transients = Vec::new();
         let result = (|| {
             let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
-            self.prepare_native_graphics_resources(runtime, state, &sources)?;
+            let image_plans = self.prepare_native_graphics_resources(runtime, state, &sources)?;
+            let attachment_mapping = runtime.pool_catalog()?.mapping_generation();
             let targets = self.graphics_targets(runtime, state)?;
             let samples = self.native_graphics_samples(runtime, &targets.written)?;
             let fragment = if self.gpu.scene_enabled() {
@@ -82,6 +73,7 @@ impl Executor {
                 draw,
                 &sources,
                 &targets.color_formats,
+                image_plans,
             )?;
             let (mut plan, layout) = self.preflight_native_graphics_pipeline(
                 runtime,
@@ -94,8 +86,14 @@ impl Executor {
                 mesh.is_some(),
                 samples,
             )?;
-            let stages =
-                self.prepare_native_graphics_stages(runtime, &sources, products, &mut transients)?;
+            let (stages, readonly) = self.prepare_native_graphics_stages(
+                runtime,
+                &sources,
+                products,
+                &targets.written,
+                attachment_mapping,
+                &mut transients,
+            )?;
             timing.advance("vertex-index");
             let recipe = if plan
                 .recipe
@@ -111,8 +109,14 @@ impl Executor {
             } else {
                 vertex::Layout::new(state, &recipe.inputs.clone()?)?
             };
-            let vertices =
-                self.graphics_vertices_layout(runtime, state, layout, &mut transients)?;
+            let vertices = self.graphics_vertices_layout(
+                runtime,
+                state,
+                layout,
+                &mut transients,
+                readonly.as_ref(),
+                draw.index.is_none() && indirect.is_none() && mesh.is_none(),
+            )?;
             let index = self.graphics_index(
                 runtime,
                 state,
@@ -120,6 +124,7 @@ impl Executor {
                 draw.count,
                 indirect,
                 &mut transients,
+                readonly.as_ref(),
             )?;
             let selected = recipe.selector;
             let shading = state.shading_rate.native(selected)?.0;
@@ -478,13 +483,6 @@ impl Executor {
     }
 }
 
-fn native_scalar(scalar: shader::ScalarType) -> n::Scalar {
-    match scalar {
-        shader::ScalarType::Float => n::Scalar::Float,
-        shader::ScalarType::Sint => n::Scalar::Sint,
-        shader::ScalarType::Uint => n::Scalar::Uint,
-    }
-}
 fn portable_scalar(scalar: n::Scalar) -> shader::ScalarType {
     match scalar {
         n::Scalar::Float => shader::ScalarType::Float,

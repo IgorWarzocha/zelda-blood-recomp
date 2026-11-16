@@ -130,7 +130,7 @@ pub(crate) fn analyze_program(
     }
     let (mut global_roots, _) = provenance::roots(&guest.words, &instructions, dispatch);
     let (indexed_global_roots, unresolved_global_access, covered) =
-        indexed::roots(&guest.words, &instructions, calls);
+        indexed::roots(&guest.words, &instructions, dispatch, calls);
     // Only final exhaustive consumer facts supersede older may-candidates.
     global_roots.retain(|root| !covered.contains(&root.instruction));
     Analysis {

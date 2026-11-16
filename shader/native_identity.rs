@@ -151,7 +151,10 @@ fn optimizer_inputs(identity: &mut Vec<u8>) {
     println!("cargo:rerun-if-env-changed=CXX");
     let native_optimizer =
         PathBuf::from(env::var_os("OUT_DIR").expect("build output")).join("native-spirv-opt");
-    let built = Command::new(env::var_os("CXX").unwrap_or("clang++".into()))
+    let cxx = env::var_os("CXX").unwrap_or("clang++".into());
+    track_compiler(&cxx);
+    // Keep the selected spelling: compiler drivers can interpret argv[0].
+    let built = Command::new(cxx)
         .args(["-std=c++20", "-O2"])
         .arg(source)
         .args(["-lSPIRV-Tools-opt", "-lSPIRV-Tools", "-o"])
@@ -174,12 +177,43 @@ fn optimizer_inputs(identity: &mut Vec<u8>) {
         ("OPT_LIBRARY", libdir.join("libSPIRV-Tools-opt.so")),
         ("CORE_LIBRARY", libdir.join("libSPIRV-Tools.so")),
     ] {
-        println!("cargo:rerun-if-changed={}", path.display());
+        // The owned executable is an output, rebuilt by this script. Watching
+        // its fresh mtime as an input makes the script invalidate itself. Its
+        // exact bytes still belong to the identity and runtime validation.
+        if name != "NATIVE_OPT" {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
         let digest =
             crate::sha256::sha256(&fs::read(&path).expect("read SPIRV-Tools compiler input"));
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         identity.extend_from_slice(&digest);
         println!("cargo:rustc-env=ZELDA_SPIRV_{name}_PATH={}", path.display());
         println!("cargo:rustc-env=ZELDA_SPIRV_{name}_HASH={hex}");
+    }
+}
+
+fn track_compiler(program: &std::ffi::OsStr) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let program = Path::new(program);
+    let selected = if program.components().count() > 1 {
+        program.to_path_buf()
+    } else {
+        env::split_paths(&env::var_os("PATH").expect("C++ compiler PATH"))
+            .map(|directory| directory.join(program))
+            .find(|path| {
+                fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            })
+            .expect("C++ compiler executable is missing")
+    };
+    // CXX/PATH changes are tracked separately. Keep both the selected path
+    // and its real binary so symlink retargeting and in-place tool updates
+    // remain build inputs without adding new bytes to the emission identity.
+    println!("cargo:rerun-if-changed={}", selected.display());
+    let resolved = selected.canonicalize().expect("canonical C++ compiler");
+    if resolved != selected {
+        println!("cargo:rerun-if-changed={}", resolved.display());
     }
 }

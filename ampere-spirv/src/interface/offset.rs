@@ -2,7 +2,7 @@
 use std::sync::Arc;
 mod domain;
 mod evaluate;
-pub use evaluate::ScalarEvaluator;
+pub use evaluate::{ScalarDomainWork, ScalarEvaluator};
 mod range;
 mod rebind;
 mod retained;

@@ -1,6 +1,7 @@
 //! A native view transfer retains the producer's original conflict witness.
 use super::*;
 use crate::native::replay::comparison::Projection;
+mod page_values;
 
 impl Shadow {
     pub(in crate::native::replay) fn inherit_image_producer(
@@ -80,6 +81,7 @@ impl Shadow {
                 bytes: bytes.clone(),
                 offset: part.start,
                 input_generation: state.input_generation,
+                copy_version: 0,
                 write_generation: state.write_generation,
                 authority: SeedAuthority::ImageProducer(authority.clone()),
             };
@@ -121,7 +123,8 @@ impl Shadow {
             })
             .collect();
         union(&mut owned);
-        for part in &owned {
+        let selected = page_values::select(&state, &range, &owned)?;
+        for part in selected.pages.as_deref().unwrap_or(&owned) {
             let mut lo = part.start;
             while lo < part.end {
                 let page = self.page_start(lo);
@@ -156,33 +159,25 @@ impl Shadow {
                 lo = hi;
             }
         }
-        for seed in state.seeded_inputs.iter() {
+        expected.next_layer();
+        gpu.next_layer();
+        for part in selected.images {
+            let start = part.seed.offset + part.range.start - part.seed.range.start;
+            let destination = part.range.start - range.start..part.range.end - range.start;
+            expected.insert(destination.clone(), &part.seed.bytes, start)?;
+            gpu.insert(destination, &part.source.gpu_baseline, start)?;
+        }
+        gpu.next_layer();
+        for seed in state.seeded_inputs.queued() {
             if seed.range.start >= range.end || range.start >= seed.range.end {
                 continue;
             }
-            let SeedAuthority::ImageProducer(source) = &seed.authority else {
-                // Queued CPU input copies also supply unowned texels of the
-                // view. They change G, not E, even without a buffer writer.
-                let lo = range.start.max(seed.range.start);
-                let hi = range.end.min(seed.range.end);
-                let start = seed.offset + lo - seed.range.start;
-                gpu.insert(lo - range.start..hi - range.start, &seed.bytes, start)?;
-                continue;
-            };
-            let first = owned.partition_point(|part| part.end <= seed.range.start);
-            for part in owned[first..]
-                .iter()
-                .take_while(|part| part.start < seed.range.end)
-            {
-                let lo = part.start.max(seed.range.start);
-                let hi = part.end.min(seed.range.end);
-                if lo < hi {
-                    let start = seed.offset + lo - seed.range.start;
-                    let destination = lo - range.start..hi - range.start;
-                    expected.insert(destination.clone(), &seed.bytes, start)?;
-                    gpu.insert(destination, &source.gpu_baseline, start)?;
-                }
-            }
+            // Queued CPU copies follow image witnesses in their own disjoint
+            // layer. They change G, not E, including currently unowned texels.
+            let lo = range.start.max(seed.range.start);
+            let hi = range.end.min(seed.range.end);
+            let start = seed.offset + lo - seed.range.start;
+            gpu.insert(lo - range.start..hi - range.start, &seed.bytes, start)?;
         }
         // Retain E and G as flat source intervals. Native view changes need
         // their original values later, not a comparison or flattened image now.

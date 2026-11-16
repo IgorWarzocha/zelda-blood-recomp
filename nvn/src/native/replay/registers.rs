@@ -17,10 +17,15 @@ impl Executor {
             } else {
                 &mut self.ubos[binding.stage][..]
             };
-            array[binding.slot] = Range {
+            let target = &mut array[binding.slot];
+            let next = Range {
                 address: binding.range.address.value(),
                 size: binding.range.size,
             };
+            let changed = (target.address, target.size) != (next.address, next.size);
+            *target = next;
+            self.native_bank_bytes
+                .buffers_changed(binding.stage, changed);
         }
         for root in &registers.roots {
             let stages: &[usize] = if root.group == 1 {
@@ -29,8 +34,12 @@ impl Executor {
                 &[0, 1, 2, 3, 4, 6, 7]
             };
             for &stage in stages {
-                self.roots[stage][root.table][root.first..root.first + root.values.len()]
-                    .copy_from_slice(&root.values);
+                let target =
+                    &mut self.roots[stage][root.table][root.first..root.first + root.values.len()];
+                let changed = target != &root.values[..];
+                target.copy_from_slice(&root.values);
+                self.native_bank_bytes
+                    .roots_changed(stage, root.table, changed);
             }
         }
         for binding in &registers.handles {
@@ -39,8 +48,11 @@ impl Executor {
                 1 => &mut self.images.samplers[binding.table],
                 _ => &mut self.images.textures[binding.table],
             };
-            array[binding.first..binding.first + binding.values.len()]
-                .copy_from_slice(&binding.values);
+            let target = &mut array[binding.first..binding.first + binding.values.len()];
+            let changed = target != &binding.values[..];
+            target.copy_from_slice(&binding.values);
+            self.native_bank_bytes
+                .handles_changed(binding.table, binding.group == 1, changed);
         }
         if let Some(pool) = registers.pools[0] {
             self.images.texture_pool = Some(pool);

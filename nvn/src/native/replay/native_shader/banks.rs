@@ -3,9 +3,9 @@ use super::*;
 
 pub(super) struct Banks {
     info: n::ProgramInfo,
-    driver: Option<Vec<u8>>,
-    textures: Option<Vec<u8>>,
-    roots: Option<Vec<u8>>,
+    driver: Option<Arc<[u8]>>,
+    textures: Option<Arc<[u8]>>,
+    roots: Option<Arc<[u8]>>,
 }
 
 impl Banks {
@@ -18,23 +18,27 @@ impl Banks {
         }
     }
 
-    // Executor binding state cannot advance within a draw/dispatch attempt.
-    // Suspension drops this owner; the retried operation constructs fresh banks.
+    // The attempt pins immutable CPU bytes. A retry asks its current queue owner
+    // again; guest banks, admission, fault roots and GPU arenas remain fresh.
     pub(super) fn data(&mut self, executor: &Executor, bank: u8) -> Result<&[u8], Error> {
         let stage = self.info.stage.nvn_index();
         match bank {
             0 => {
                 if self.driver.is_none() {
-                    self.driver = Some(executor.native_driver(self.info)?);
+                    self.driver = Some(
+                        executor
+                            .native_bank_bytes
+                            .driver(executor, self.info, None)?,
+                    );
                 }
                 Ok(self.driver.as_deref().unwrap())
             }
             2 if self.info.stage != n::Stage::Compute => Ok(self
                 .textures
-                .get_or_insert_with(|| executor.native_texture_bank(stage))),
+                .get_or_insert_with(|| executor.native_bank_bytes.textures(executor, stage))),
             17 if self.info.stage != n::Stage::Geometry => Ok(self
                 .roots
-                .get_or_insert_with(|| bytes(executor.roots[stage][0]))),
+                .get_or_insert_with(|| executor.native_bank_bytes.roots(executor, stage))),
             _ => Err(Error::Argument),
         }
     }
@@ -44,18 +48,31 @@ impl Banks {
         executor: &Executor,
         groups: Option<[u32; 3]>,
     ) -> Result<&[u8], Error> {
-        self.data(executor, 0)?;
-        if let Some(groups) = groups {
-            if self.info.stage != n::Stage::Compute {
-                return Err(Error::Argument);
-            }
-            let driver = self.driver.as_mut().unwrap();
-            for (index, group) in groups.into_iter().enumerate() {
-                let at = 4 + index * 4;
-                driver[at..at + 4].copy_from_slice(&group.to_le_bytes());
-            }
+        if groups.is_some() {
+            self.driver = Some(
+                executor
+                    .native_bank_bytes
+                    .driver(executor, self.info, groups)?,
+            );
+        } else {
+            self.data(executor, 0)?;
         }
         Ok(self.driver.as_deref().unwrap())
+    }
+
+    pub(super) fn owner(&self, bank: usize) -> Result<Arc<[u8]>, Error> {
+        match bank {
+            0 => self.driver.as_ref(),
+            2 => self.textures.as_ref(),
+            17 => self.roots.as_ref(),
+            _ => None,
+        }
+        .cloned()
+        .ok_or(Error::Argument)
+    }
+
+    pub(super) fn driver_owner(&self) -> Result<Arc<[u8]>, Error> {
+        self.owner(0)
     }
 
     pub(super) fn word(

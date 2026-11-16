@@ -8,15 +8,157 @@ pub(super) struct Request {
     pub size: u64,
 }
 
+/// The original start is unambiguous and the whole logical range is in bounds.
+/// Physical coverage is unresolved; this loan cannot outlive its catalogue read.
+#[derive(Clone, Copy)]
+pub(in crate::native) struct ResolvedRange<'a> {
+    catalog: &'a Pools,
+    object: u64,
+    pool: &'a Pool,
+    start: u64,
+    end: u64,
+}
+
+impl ResolvedRange<'_> {
+    fn at(self, address: u64, size: u64) -> Result<Self, Error> {
+        bounds(address - self.pool.info.base, size, self.pool.info.size)?;
+        Ok(Self {
+            start: address,
+            end: address.checked_add(size).ok_or(Error::Argument)?,
+            ..self
+        })
+    }
+
+    pub(in crate::native) fn info(&self) -> PoolInfo {
+        self.pool.info
+    }
+
+    pub(in crate::native) fn start(&self) -> u64 {
+        self.start
+    }
+
+    pub(in crate::native) fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// A logical union adds no holes; physical discontinuities still split it.
+    pub(in crate::native) fn merge(&mut self, next: &Self) -> bool {
+        if !std::ptr::eq(self.catalog, next.catalog)
+            || !std::ptr::eq(self.pool, next.pool)
+            || next.start > self.end
+            || self.start > next.end
+        {
+            return false;
+        }
+        self.start = self.start.min(next.start);
+        self.end = self.end.max(next.end);
+        true
+    }
+
+    pub(in crate::native) fn spans(&self) -> Result<Vec<Span>, Error> {
+        let mut offset = self.start - self.pool.info.base;
+        let mut left = self.end - self.start;
+        let mut spans: Vec<Span> = Vec::new();
+        while left != 0 {
+            let span = self
+                .catalog
+                .span_at(self.object, self.pool, offset, left)
+                .ok_or_else(|| missing(self.start, self.end - self.start))?;
+            if let Some(last) = spans
+                .last_mut()
+                .filter(|last| last.serial == span.serial && last.offset + last.size == span.offset)
+            {
+                last.size += span.size;
+            } else {
+                spans.push(span);
+            }
+            offset += span.size;
+            left -= span.size;
+        }
+        Ok(spans)
+    }
+}
+
+/// Reuse one exact logical owner only within this immutable catalogue loan.
+pub(in crate::native) struct RangeCursor<'a> {
+    catalog: &'a Pools,
+    previous: Option<ResolvedRange<'a>>,
+    limit: Option<u64>,
+}
+
+impl<'a> RangeCursor<'a> {
+    pub(in crate::native) fn new(catalog: &'a Pools) -> Self {
+        Self {
+            catalog,
+            previous: None,
+            limit: None,
+        }
+    }
+
+    pub(in crate::native) fn resolve(
+        &mut self,
+        address: u64,
+        size: u64,
+    ) -> Result<ResolvedRange<'a>, Error> {
+        if let Some(previous) = self.previous
+            && address >= previous.start
+            && let Some(pool_end) = previous.pool.info.base.checked_add(previous.pool.info.size)
+            && address < pool_end
+        {
+            // Equal starts retain the exact find. Only a second distinct start
+            // needs the next-allocation boundary. An earlier interval that did
+            // not cover the original start cannot begin covering a later one.
+            let admitted = address == previous.start || {
+                let catalog = self.catalog;
+                let limit = self.limit.get_or_insert_with(|| {
+                    let next = catalog
+                        .address_ranges
+                        .partition_point(|range| range.base <= previous.start);
+                    catalog
+                        .address_ranges
+                        .get(next)
+                        .map_or(pool_end, |range| pool_end.min(range.base))
+                });
+                address < *limit
+            };
+            if admitted && let Ok(range) = previous.at(address, size) {
+                self.previous = Some(range);
+                return Ok(range);
+            }
+        }
+        // A decreasing start, competing allocation, pool end or bounds failure
+        // retains the ordinary exact lookup and original error path.
+        self.previous = None;
+        self.limit = None;
+        let range = self.catalog.resolve_range(address, size)?;
+        self.previous = Some(range);
+        Ok(range)
+    }
+}
+
 impl Pools {
     pub(in crate::native) fn contiguous(&self, address: u64) -> Result<Span, Error> {
+        self.contiguous_with_pool(address)?
+            .1
+            .ok_or_else(|| missing(address, 1))
+    }
+
+    /// One catalogue observation retains the original virtual allocation even
+    /// when its first backing extent is missing. The optional span is no proof
+    /// that the remainder of an arbitrary consumer range is mapped.
+    pub(in crate::native) fn contiguous_with_pool(
+        &self,
+        address: u64,
+    ) -> Result<(PoolInfo, Option<Span>), Error> {
         let (object, info) = self.find(address)?;
         let offset = address - info.base;
         // Extents are already maximal linear runs. Keep the original catalogue
         // resolution through the physical serial check, without a second lookup
         // and a temporary one-element span vector.
-        self.span_at(object, &self.entries[&object], offset, info.size - offset)
-            .ok_or_else(|| missing(address, 1))
+        Ok((
+            info,
+            self.span_at(object, &self.entries[&object], offset, info.size - offset),
+        ))
     }
 
     fn span_at(&self, object: u64, pool: &Pool, offset: u64, size: u64) -> Option<Span> {
@@ -126,27 +268,23 @@ impl Pools {
         address: u64,
         size: u64,
     ) -> Result<(PoolInfo, Vec<Span>), Error> {
+        let range = self.resolve_range(address, size)?;
+        range.spans().map(|spans| (range.info(), spans))
+    }
+
+    pub(in crate::native) fn resolve_range(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<ResolvedRange<'_>, Error> {
         let (object, info) = self.find(address)?;
         bounds(address - info.base, size, info.size)?;
-        let mut offset = address - info.base;
-        let mut left = size;
-        let pool = &self.entries[&object];
-        let mut spans: Vec<Span> = Vec::new();
-        while left != 0 {
-            let span = self
-                .span_at(object, pool, offset, left)
-                .ok_or_else(|| missing(address, size))?;
-            if let Some(last) = spans
-                .last_mut()
-                .filter(|last| last.serial == span.serial && last.offset + last.size == span.offset)
-            {
-                last.size += span.size;
-            } else {
-                spans.push(span);
-            }
-            offset += span.size;
-            left -= span.size;
-        }
-        Ok((info, spans))
+        Ok(ResolvedRange {
+            catalog: self,
+            object,
+            pool: &self.entries[&object],
+            start: address,
+            end: address.checked_add(size).ok_or(Error::Argument)?,
+        })
     }
 }

@@ -2,6 +2,7 @@
 use super::super::textures::{ClearPreparation, observe_command_clear};
 use super::*;
 use vk::graphics::api as v;
+mod dependency;
 
 impl Executor {
     pub(super) fn clear_texture_region(
@@ -21,7 +22,11 @@ impl Executor {
         if clear.mask & 15 != 15 {
             return Err(Error::Unsupported("masked texture clear".into()));
         }
-        runtime.pending_texture_write(clear.texture.value())?;
+        runtime
+            .pending_texture_write(clear.texture.value())
+            .map_err(|error| {
+                self.clear_dependency_error("pending-texture-write", clear.texture.value(), error)
+            })?;
         // Validate all coordinates against native subresource geometry first.
         runtime.validate_texture_region(clear.texture.value(), clear.view, clear.region)?;
         let desc = texture.desc;
@@ -94,15 +99,25 @@ impl Executor {
             match self.prepare_clear_overwrite(runtime, attached, aspects)? {
                 ClearPreparation::Ready(plan) => (Some(plan), None),
                 ClearPreparation::Fallback(reason) => {
-                    self.materialize_transfer_texture(runtime, clear.texture.value())?;
+                    self.materialize_transfer_texture(runtime, clear.texture.value())
+                        .map_err(|error| {
+                            self.clear_dependency_error(
+                                "fallback-materialize",
+                                clear.texture.value(),
+                                error,
+                            )
+                        })?;
                     (None, Some(reason))
                 }
             };
-        let (id, _, _) = if overwrite.is_some() {
-            self.clear_texture_view(runtime, attached)?
+        let view = if overwrite.is_some() {
+            self.clear_texture_view(runtime, attached)
         } else {
-            self.resolve_texture_view(runtime, attached, false, true)?
+            self.resolve_texture_view(runtime, attached, false, true)
         };
+        let (id, _, _) = view.map_err(|error| {
+            self.clear_dependency_error("clear-view", clear.texture.value(), error)
+        })?;
         if let Some(plan) = &mut overwrite {
             plan.validate(runtime)?;
         }

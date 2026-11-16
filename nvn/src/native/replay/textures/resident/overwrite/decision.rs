@@ -11,6 +11,7 @@ pub(in crate::native::replay) enum ClearFallback {
     AuditedAlias,
     Fragmented,
     CpuObservation,
+    BufferWitness,
 }
 pub(in crate::native::replay) enum ClearPreparation {
     Ready(ClearOverwrite),
@@ -34,7 +35,7 @@ pub(in crate::native::replay) fn observe_command_clear(
     static TRANSACTIONS: AtomicU64 = AtomicU64::new(0);
     static DIRTY: AtomicU64 = AtomicU64::new(0);
     static TEXELS: AtomicU64 = AtomicU64::new(0);
-    static FALLBACKS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    static FALLBACKS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
     let n = if let Some(reason) = fallback {
         FALLBACKS[reason as usize].fetch_add(1, Relaxed) + 1
     } else {

@@ -1,6 +1,20 @@
 //! Physical input-copy revisions are not guest GPU writes or canonical releases.
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(in crate::native::replay) struct InputCopy {
+    version: u64,
+    comparison_reclaims: u64,
+}
+
+pub(in crate::native::replay) enum InputCopyReuse {
+    Reused,
+    Changed,
+    MissingBaseline,
+    ReclaimedBaseline,
+    MissingNativeCoverage,
+}
+
 #[derive(Default)]
 pub(super) struct Copies {
     clock: u64,
@@ -8,8 +22,21 @@ pub(super) struct Copies {
 }
 
 impl Copies {
+    pub(super) fn current(&self) -> u64 {
+        self.clock
+    }
+
+    pub(super) fn version(&self, range: &Range<usize>) -> Result<u64, Error> {
+        self.versions
+            .version(range.start as u64, range.len() as u64)
+    }
+
     pub(super) fn snapshot(&self) -> crate::native::range_versions::Versions {
         self.versions.clone()
+    }
+
+    pub(super) fn versions(&self) -> &crate::native::range_versions::Versions {
+        &self.versions
     }
 
     pub(super) fn record(&mut self, ranges: &[Range<usize>]) -> Result<(), Error> {
@@ -48,12 +75,23 @@ impl Shadow {
         offset: u64,
         size: u64,
     ) -> Result<u64, Error> {
+        Ok(self.input_copy_receipt(offset, size)?.version)
+    }
+
+    pub(in crate::native::replay) fn input_copy_receipt(
+        &self,
+        offset: u64,
+        size: u64,
+    ) -> Result<InputCopy, Error> {
         self.range(offset, size)?;
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        state.copies.versions.version(offset, size)
+        Ok(InputCopy {
+            version: state.copies.versions.version(offset, size)?,
+            comparison_reclaims: state.comparison_reclaims,
+        })
     }
 
     // The caller retains the original complete CPU-input proof and checks its
@@ -61,21 +99,104 @@ impl Shadow {
     // this consumer's bytes together, without reconstructing or reseeding them.
     pub(in crate::native::replay) fn reuse_input_copy(
         &self,
-        original: (u64, u64, u64),
+        original: (u64, u64, InputCopy),
         offset: u64,
         size: u64,
+        across_body: bool,
         scope: &InputScope,
-    ) -> Result<bool, Error> {
+    ) -> Result<InputCopyReuse, Error> {
         let range = self.range(offset, size)?;
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        if state.copies.versions.version(original.0, original.1)? != original.2 {
-            return Ok(false);
+        if state.copies.versions.version(original.0, original.1)? != original.2.version {
+            return Ok(InputCopyReuse::Changed);
+        }
+        if across_body {
+            // Completed prologues compact queued G into these comparison pages.
+            // Reclamation can lose G without changing private native bytes;
+            // mere presence of later recreated pages cannot renew that witness.
+            if state.comparison_reclaims != original.2.comparison_reclaims {
+                return Ok(InputCopyReuse::ReclaimedBaseline);
+            }
+            if !state.page_index.complete.covers(&range) {
+                return Ok(InputCopyReuse::MissingBaseline);
+            }
         }
         state.queued_inputs.protect(scope, &[range])?;
-        Ok(true)
+        Ok(InputCopyReuse::Reused)
+    }
+
+    // A mixed admission has already run its ordinary live GPU-owner gates.
+    // Retain only its original copied subranges, expressed relative to the
+    // complete original request. Its native complement is never copy authority.
+    pub(in crate::native::replay) fn reuse_input_copy_parts(
+        &self,
+        original: (u64, u64, InputCopy),
+        offset: u64,
+        size: u64,
+        copies: &[Range<u64>],
+        across_body: bool,
+        scope: &InputScope,
+    ) -> Result<InputCopyReuse, Error> {
+        let consumer = self.range(offset, size)?;
+        let complete = self.range(original.0, original.1)?;
+        if consumer.start < complete.start || consumer.end > complete.end {
+            return Err(Error::Argument);
+        }
+        let project = |copy: &Range<u64>| -> Result<Option<Range<usize>>, Error> {
+            if copy.start >= copy.end || copy.end > original.1 {
+                return Err(Error::Argument);
+            }
+            let start = original.0.checked_add(copy.start).ok_or(Error::Argument)?;
+            let copy = self.range(start, copy.end - copy.start)?;
+            let lo = consumer.start.max(copy.start);
+            let hi = consumer.end.min(copy.end);
+            Ok((lo < hi).then_some(lo..hi))
+        };
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        // Keep the whole original copy version, never a subrange maximum.
+        if state.copies.versions.version(original.0, original.1)? != original.2.version {
+            return Ok(InputCopyReuse::Changed);
+        }
+        // Reclamation can retire native fallback's original G without a copy.
+        // Recreated pages cannot renew this mixed admission's witness either.
+        if state.comparison_reclaims != original.2.comparison_reclaims {
+            return Ok(InputCopyReuse::ReclaimedBaseline);
+        }
+        let mut at = consumer.start;
+        for copy in copies {
+            if let Some(range) = project(copy)? {
+                if range.start < at {
+                    return Err(Error::Argument);
+                }
+                if !state.queued_inputs.covers(scope, &(at..range.start)) {
+                    return Ok(InputCopyReuse::MissingNativeCoverage);
+                }
+                if across_body && !state.page_index.complete.covers(&range) {
+                    return Ok(InputCopyReuse::MissingBaseline);
+                }
+                at = range.end;
+            }
+        }
+        if !state.queued_inputs.covers(scope, &(at..consumer.end)) {
+            return Ok(InputCopyReuse::MissingNativeCoverage);
+        }
+        // Check every original baseline before installing any new protection.
+        // The exact current scope must ALREADY cover the native complement
+        // through range_span's live source gates. A version stamp alone does not.
+        for copy in copies {
+            if let Some(range) = project(copy)? {
+                state
+                    .queued_inputs
+                    .protect(scope, std::slice::from_ref(&range))?;
+            }
+        }
+        Ok(InputCopyReuse::Reused)
     }
 
     pub(in crate::native::replay) fn protect_gpu_read(

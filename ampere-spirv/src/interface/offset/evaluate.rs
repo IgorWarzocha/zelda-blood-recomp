@@ -4,11 +4,13 @@ mod domain;
 mod extrema;
 mod plan;
 mod point;
+mod streaming;
 use plan::{Operation, Plan, Variable};
+pub use streaming::ScalarDomainWork;
 
 type Bounds = (u32, u32);
 // Captured reached-consumer domains combine tile geometry with loop counters.
-// Larger domains retain conservative interval evaluation, never clipping points.
+// Larger no-word domains may use the separately budgeted streaming fallback.
 const MAX_POINTS: usize = 65_536;
 
 /// Reuse only within one operation's immutable queued inputs and geometry.
@@ -24,7 +26,8 @@ pub struct ScalarEvaluator {
     variable_values: Vec<u32>,
     point_values: Vec<u32>,
     point_epochs: Vec<u64>,
-    point_tables: Vec<Option<point::Table>>,
+    point_tables: Vec<Option<point::Cache>>,
+    streaming: streaming::Streaming,
     epoch: u64,
     valid: bool,
 }
@@ -43,6 +46,7 @@ impl ScalarEvaluator {
             point_values: Vec::new(),
             point_epochs: Vec::new(),
             point_tables: Vec::new(),
+            streaming: streaming::Streaming::default(),
             epoch: 0,
             valid: true,
         }
@@ -81,6 +85,11 @@ impl ScalarEvaluator {
             return None;
         }
         self.domain(root)
+    }
+
+    /// Drain diagnostic work only. Per-evaluator limits remain consumed.
+    pub fn take_domain_work(&mut self) -> ScalarDomainWork {
+        self.streaming.take_work()
     }
 
     fn builtin(&self, builtin: ScalarBuiltin) -> Option<Bounds> {

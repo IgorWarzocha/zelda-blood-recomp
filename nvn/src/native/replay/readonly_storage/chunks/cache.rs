@@ -1,12 +1,15 @@
 //! Indexed immutable content ownership with constant-time source hits and LRU.
-use super::CHUNK;
+use super::{
+    CHUNK,
+    content::{Content, Key},
+};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Weak},
 };
 
 const BASE_BYTES: usize = 128 * CHUNK;
-const ENTRIES: usize = 4096;
+pub(super) const ENTRIES: usize = 4096;
 const SOURCES: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,7 +35,7 @@ struct Witness {
 }
 
 struct Entry {
-    hash: u64,
+    content: u64,
     bytes: Vec<u8>,
     sources: VecDeque<Source>,
     previous: Option<u64>,
@@ -41,7 +44,7 @@ struct Entry {
 
 pub(in crate::native::replay::readonly_storage) struct Chunks {
     entries: HashMap<u64, Entry>,
-    hashes: HashMap<u64, Vec<u64>>,
+    content: Content,
     sources: HashMap<Source, Witness>,
     oldest: Option<u64>,
     newest: Option<u64>,
@@ -49,13 +52,17 @@ pub(in crate::native::replay::readonly_storage) struct Chunks {
     pub(super) budget: usize,
     pub(super) hits: u64,
     pub(super) uploads: u64,
+    pub(super) window: super::window::Window,
+    pub(super) generation: u64,
+    pub(super) window_hits: u64,
+    pub(super) window_chunks: u64,
 }
 
 impl Default for Chunks {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
-            hashes: HashMap::new(),
+            content: Content::default(),
             sources: HashMap::new(),
             oldest: None,
             newest: None,
@@ -63,6 +70,10 @@ impl Default for Chunks {
             budget: BASE_BYTES,
             hits: 0,
             uploads: 0,
+            window: Default::default(),
+            generation: 0,
+            window_hits: 0,
+            window_chunks: 0,
         }
     }
 }
@@ -100,22 +111,25 @@ impl Chunks {
         );
     }
 
-    pub(super) fn get(&mut self, hash: u64, bytes: &[u8]) -> Option<u64> {
-        // Hashes only select candidates. Full byte equality proves immutable
-        // source reuse; it grants no destination or queued CPU authority.
-        let buffer = self.hashes.get(&hash)?.iter().copied().find(|buffer| {
-            self.entries
-                .get(buffer)
-                .is_some_and(|entry| entry.bytes == bytes)
-        })?;
-        self.touch(buffer);
-        self.hits += 1;
-        Some(buffer)
+    pub(super) fn lookup(&mut self, bytes: &[u8]) -> (Key, Option<u64>) {
+        // Content keys only select candidates; exact original bytes decide reuse.
+        let entries = &self.entries;
+        let (key, buffer) = self.content.lookup(bytes, |id| {
+            &entries
+                .get(&id)
+                .expect("immutable chunk candidate retained")
+                .bytes
+        });
+        if let Some(buffer) = buffer {
+            self.touch(buffer);
+            self.hits += 1;
+        }
+        (key, buffer)
     }
 
     pub(super) fn insert(
         &mut self,
-        hash: u64,
+        key: Key,
         bytes: &[u8],
         buffer: u64,
         transients: &mut Vec<u64>,
@@ -127,16 +141,17 @@ impl Chunks {
                 .entries
                 .remove(&old)
                 .expect("oldest immutable chunk retained");
+            // Every retained source window must still name live cache owners.
+            // Callers retain evicted IDs through their actual copy or direct read.
+            self.generation = self
+                .generation
+                .checked_add(1)
+                .expect("immutable chunk eviction generation exhausted");
             self.bytes -= entry.bytes.len();
             for source in entry.sources {
                 self.sources.remove(&source);
             }
-            if let Some(bucket) = self.hashes.get_mut(&entry.hash) {
-                bucket.retain(|&id| id != old);
-                if bucket.is_empty() {
-                    self.hashes.remove(&entry.hash);
-                }
-            }
+            self.content.remove(entry.content, old);
             // Cache eviction still joins this command's physical retirement.
             transients.push(old);
         }
@@ -145,14 +160,20 @@ impl Chunks {
         self.entries.insert(
             buffer,
             Entry {
-                hash,
+                content: key.sampled,
                 bytes: bytes.to_vec(),
                 sources: VecDeque::new(),
                 previous: self.newest,
                 next: None,
             },
         );
-        self.hashes.entry(hash).or_default().push(buffer);
+        let entries = &self.entries;
+        self.content.insert(key, buffer, bytes, |id| {
+            &entries
+                .get(&id)
+                .expect("immutable chunk candidate retained")
+                .bytes
+        });
         self.append(buffer);
     }
 

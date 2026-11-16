@@ -21,11 +21,6 @@ impl GameRenderer {
         });
         let mut buffers = Vec::with_capacity(bound_buffers.len());
         let mut images = Vec::with_capacity(bound_images.len());
-        let mut texels = Vec::with_capacity(bound_images.len());
-        let mut buffer_keys = Vec::with_capacity(bound_buffers.len());
-        let mut buffer_sources = Vec::with_capacity(bound_buffers.len());
-        let mut image_keys = Vec::with_capacity(bound_images.len());
-        let mut image_sources = Vec::with_capacity(bound_images.len());
         for binding in declared {
             for element in 0..binding.count {
                 if is_buffer(binding.kind) {
@@ -47,9 +42,11 @@ impl GameRenderer {
                             limits,
                             validation,
                         ) {
-                            buffers.push(info);
-                            buffer_keys.push((binding.binding, element, binding.kind));
-                            buffer_sources.push(bound.buffer);
+                            buffers.push(ResolvedBuffer {
+                                info,
+                                slot: (binding.binding, element, binding.kind),
+                                source: bound.buffer,
+                            });
                         }
                     }
                 } else {
@@ -65,23 +62,22 @@ impl GameRenderer {
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_images count={count}", binding.binding));
                     if let Some((bound, _)) = matches {
-                        if super::super::texel::is_texel(binding.kind) {
-                            texels.push(self.validate_texel_descriptor(
-                                binding.kind,
-                                bound,
-                                validation,
-                            ));
-                            images.push(vk::DescriptorImageInfo::default());
+                        let (info, texel) = if super::super::texel::is_texel(binding.kind) {
+                            let texel =
+                                self.validate_texel_descriptor(binding.kind, bound, validation);
+                            (vk::DescriptorImageInfo::default(), texel)
                         } else {
-                            texels.push(vk::BufferView::null());
-                            images.push(self.validate_image_descriptor(
-                                binding.kind,
-                                bound,
-                                validation,
-                            ));
-                        }
-                        image_keys.push((binding.binding, element, binding.kind));
-                        image_sources.push((bound.view, bound.sampler));
+                            (
+                                self.validate_image_descriptor(binding.kind, bound, validation),
+                                vk::BufferView::null(),
+                            )
+                        };
+                        images.push(ResolvedImage {
+                            info,
+                            slot: (binding.binding, element, binding.kind),
+                            source: (bound.view, bound.sampler),
+                            texel,
+                        });
                     }
                 }
             }
@@ -162,11 +158,6 @@ impl GameRenderer {
         ResolvedDescriptors {
             buffers,
             images,
-            texels,
-            buffer_keys,
-            buffer_sources,
-            image_keys,
-            image_sources,
             sizes,
         }
     }

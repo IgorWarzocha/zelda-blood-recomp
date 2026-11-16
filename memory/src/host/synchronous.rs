@@ -283,11 +283,16 @@ impl CpuGuard {
         let mut state = self.state()?;
         state.sync.preserve(addr, size)?;
         let mut protected = Vec::new();
-        for (lo, hi, synchronous) in state.sync.spans(addr & !(PAGE_SIZE - 1), end) {
-            if synchronous {
-                for (start, end) in state.sync.writable.gaps(lo, hi) {
-                    protected.extend(state.pages.gaps(start, end));
-                }
+        let start = addr & !(PAGE_SIZE - 1);
+        let first = state.sync.ranges.partition_point(|&(_, hi)| hi <= start);
+        // This locked, sorted owner already identifies the selected spans;
+        // nonsynchronous gaps do not need an intermediate allocation.
+        for &(lo, hi) in &state.sync.ranges[first..] {
+            if lo >= end {
+                break;
+            }
+            for (first, limit) in state.sync.writable.gaps(lo.max(start), hi.min(end)) {
+                protected.extend(state.pages.gaps(first, limit));
             }
         }
         // Captures, permission changes and GPU revocation update this ledger

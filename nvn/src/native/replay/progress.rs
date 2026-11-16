@@ -228,6 +228,10 @@ impl Executor {
                     .commands
                     .get(pending.cursor)
                     .ok_or(Error::Argument)?;
+                // The command name attributes all boundary preparation as well
+                // as execution; nested draw/stage spans remain non-additive.
+                let _command_timing =
+                    super::phase_profile::Span::begin("replay-command", command.op().name());
                 if Self::bridge_scratch_consumer(command) && !self.admit_bridge_scratch(queue)? {
                     return Ok(ReplayProgress::Yielded);
                 }

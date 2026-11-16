@@ -9,7 +9,7 @@ mod clear;
 pub(super) mod command;
 mod descriptors;
 mod detile;
-pub use detile::TextureDetile;
+pub use detile::{TextureDetile, TextureRetileWords};
 mod download;
 pub(super) mod heap;
 pub(in crate::gpu) mod libraries;

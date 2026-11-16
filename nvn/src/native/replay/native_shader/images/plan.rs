@@ -20,6 +20,7 @@ pub(in crate::native::replay::native_shader) struct Plan {
     pub(super) sampler_entries: Vec<(u32, Option<[u8; 44]>)>,
     pub(super) map: Vec<n::ImageMapEntry>,
     pub(super) dependencies: dependencies::Dependencies,
+    pub(super) schedule: schedule::Schedule,
 }
 
 impl Plan {
@@ -78,6 +79,7 @@ impl Plan {
         }
         self.map
             .sort_unstable_by_key(|entry| (entry.binding, entry.guest_handle));
+        self.schedule = schedule::Schedule::new(self);
         // Construction indexes are not retained. Immutable readers keep the
         // ordered handles and their own access unions alongside the typed ABI.
         self.handles = Vec::new();

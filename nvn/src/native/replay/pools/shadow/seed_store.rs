@@ -1,6 +1,7 @@
 //! Unclaimed copy metadata, indexed without changing publication ownership.
 use super::{Error, Range, Seed, SeedAuthority};
 use crate::native::asynchronous::CapturedInputPart;
+use crate::native::range_versions::Versions;
 use std::collections::BTreeMap;
 
 type Layer = BTreeMap<usize, Seed>;
@@ -9,6 +10,27 @@ type Layer = BTreeMap<usize, Seed>;
 pub(super) struct Seeds {
     images: Layer,
     queued: Layer,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Coverage {
+    Unchanged,
+    DisjointWrites,
+    Missing,
+    InputGeneration,
+    OverlappingWrite,
+    Source,
+    Offset,
+    Compacted,
+}
+
+impl Coverage {
+    pub(super) fn reusable(self) -> bool {
+        matches!(
+            self,
+            Self::Unchanged | Self::DisjointWrites | Self::Compacted
+        )
+    }
 }
 
 impl Seeds {
@@ -21,6 +43,14 @@ impl Seeds {
     // each layer is disjoint and only image-before-queued overlap can exist.
     pub(super) fn iter(&self) -> impl Iterator<Item = &Seed> {
         self.images.values().chain(self.queued.values())
+    }
+
+    pub(super) fn images(&self) -> impl Iterator<Item = &Seed> {
+        self.images.values()
+    }
+
+    pub(super) fn queued(&self) -> impl Iterator<Item = &Seed> {
+        self.queued.values()
     }
 
     pub(super) fn insert(&mut self, seed: Seed) -> Result<(), Error> {
@@ -78,9 +108,10 @@ impl Seeds {
         part: &CapturedInputPart,
         input_generation: u64,
         write_generation: u64,
-    ) -> bool {
+        write_versions: &Versions,
+    ) -> Result<Coverage, Error> {
         if range.is_empty() {
-            return true;
+            return Ok(Coverage::Unchanged);
         }
         let first = self
             .queued
@@ -89,22 +120,44 @@ impl Seeds {
             .filter(|(_, seed)| seed.range.end > range.start)
             .map_or(range.start, |(&start, _)| start);
         let mut at = range.start;
+        let mut disjoint_writes = false;
         for seed in self.queued.range(first..range.end).map(|(_, seed)| seed) {
-            if seed.range.start > at
-                || seed.input_generation != input_generation
-                || seed.write_generation != write_generation
-                || !seed.bytes.same_flat(&part.bytes)
-                || seed.offset.checked_add(at - seed.range.start)
-                    != part.offset.checked_add(at - range.start)
-            {
-                return false;
+            if seed.range.start > at {
+                return Ok(Coverage::Missing);
             }
-            at = seed.range.end.min(range.end);
+            if seed.input_generation != input_generation {
+                return Ok(Coverage::InputGeneration);
+            }
+            let end = seed.range.end.min(range.end);
+            if seed.write_generation != write_generation {
+                // A different resource in this backing can advance the clock.
+                // Only the currently covered seed slice matters, but every
+                // intervening overlapping write must survive writer retirement.
+                if seed.write_generation > write_generation
+                    || write_versions.version(at as u64, (end - at) as u64)? > seed.write_generation
+                {
+                    return Ok(Coverage::OverlappingWrite);
+                }
+                disjoint_writes = true;
+            }
+            if !seed.bytes.same_flat(&part.bytes) {
+                return Ok(Coverage::Source);
+            }
+            if seed.offset.checked_add(at - seed.range.start)
+                != part.offset.checked_add(at - range.start)
+            {
+                return Ok(Coverage::Offset);
+            }
+            at = end;
             if at == range.end {
-                return true;
+                return Ok(if disjoint_writes {
+                    Coverage::DisjointWrites
+                } else {
+                    Coverage::Unchanged
+                });
             }
         }
-        false
+        Ok(Coverage::Missing)
     }
 }
 

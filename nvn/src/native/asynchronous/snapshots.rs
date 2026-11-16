@@ -11,11 +11,15 @@ mod pending;
 mod provenance;
 mod renewal;
 mod roots;
-pub(in crate::native) use roots::{NativeRoot, NativeRootProof};
+pub(in crate::native) use roots::{
+    NativeRoot, NativeRootProof, NativeRootSelection, NativeRootSnapshot,
+};
 pub(in crate::native) mod root_receipt;
 mod source;
 pub(super) mod storage;
+pub(in crate::native) use storage::StorageFailures;
 mod uniforms;
+mod version_batch;
 use super::*;
 use renewal::CpuProof;
 use source::SourceSlice;
@@ -51,7 +55,7 @@ pub(super) struct Packet {
     native_input_lifetime: std::sync::Arc<()>,
     ranges: Vec<Snapshot>,
     index: index::Index,
-    missing_storage: Vec<(crate::native::replay::Range, Error)>,
+    missing_storage: StorageFailures,
     native_roots: roots::Roots,
     target_checkpoint: Option<std::sync::Arc<checkpoint::Checkpoint>>,
 }
@@ -181,13 +185,12 @@ impl Visibility {
             None,
             changes_native_content,
         )?;
-        for alias in aliases {
+        version_batch::apply(aliases, self.epoch, |serial, updates| {
             self.canonical_sources
-                .entry(alias.serial)
+                .entry(serial)
                 .or_default()
-                .write(alias.offset, alias.size, self.epoch)?;
-        }
-        Ok(())
+                .write_sorted(updates)
+        })
     }
 
     /// Ordered GPU content invalidates captured CPU inputs immediately, but
@@ -218,18 +221,19 @@ impl Visibility {
     ) -> Result<(), Error> {
         self.epoch = self.epoch.checked_add(1).ok_or(Error::Argument)?;
         let epoch = self.epoch;
-        for alias in aliases {
+        version_batch::apply(aliases, epoch, |serial, updates| {
             if changes_native_content {
-                self.native_content.entry(alias.serial).or_default().write(
-                    alias.offset,
-                    alias.size,
-                    epoch,
-                )?;
+                self.native_content
+                    .entry(serial)
+                    .or_default()
+                    .write_sorted(updates)?;
             }
             self.texture_sources
-                .entry(alias.serial)
+                .entry(serial)
                 .or_default()
-                .write(alias.offset, alias.size, epoch)?;
+                .write_sorted(updates)
+        })?;
+        for alias in aliases {
             let event = crate::native::provenance::Mutation {
                 epoch,
                 ticket,

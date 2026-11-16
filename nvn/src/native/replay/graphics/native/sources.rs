@@ -1,6 +1,11 @@
 //! Stage ownership follows immutable program serials, never a live source reread.
 use super::*;
 
+pub(super) struct BoundSource {
+    pub(super) serial: u64,
+    pub(super) source: Arc<n::Source>,
+}
+
 impl Executor {
     pub(super) fn native_graphics_sources(
         &mut self,

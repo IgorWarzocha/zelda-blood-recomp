@@ -9,12 +9,90 @@ pub(in crate::native::replay) struct Pool {
 }
 impl Pool {}
 
+/// This operation passed source dependencies. The selected physical consumer
+/// still chooses either the pool's ordinary gates or an immutable CPU chunk.
+pub(in crate::native::replay) struct SourceRange {
+    span: crate::native::virtual_pool::Span,
+    id: u64,
+}
+
+impl SourceRange {
+    pub(in crate::native::replay) fn binding(&self) -> (u64, u64, u64) {
+        (self.id, self.span.offset, self.span.size)
+    }
+
+    pub(in crate::native::replay) fn pool(
+        self,
+        executor: &mut Executor,
+        runtime: &Runtime,
+    ) -> Result<(u64, u64, u64), Error> {
+        let span = self.span;
+        let pool = executor
+            .pools
+            .get(&span.serial)
+            .filter(|pool| pool.id == self.id)
+            .ok_or(Error::Object(self.id))?;
+        if executor.command_cursor.is_some() {
+            let scope = executor
+                .queued_input_scope
+                .get_or_insert_with(Default::default);
+            // Writer retirement does not authorize a later prologue to replace
+            // this command's already-admitted native producer bytes.
+            pool.shadow
+                .protect_gpu_read(span.offset, span.size, scope)?;
+            if let Some(cut) = runtime.queued_native_input_cut()? {
+                pool.shadow
+                    .protect_packet_sources(runtime, &cut, span.offset, span.size, scope)?;
+            }
+            let resident = pool.shadow.resident_ranges(runtime, &[span])?;
+            if !resident.is_empty() {
+                let scope = executor
+                    .queued_input_scope
+                    .get_or_insert_with(Default::default);
+                pool.shadow
+                    .protect_resident(span.offset, &resident, scope)?;
+            }
+        }
+        // The shader's guarded span can cover every byte of this range, not
+        // only its queued CPU fragments. Unknown dynamic tails stay fully backed.
+        executor
+            .gpu
+            .ensure_buffer_resident(pool.id, span.offset, span.size)
+            .map_err(Error::Renderer)?;
+        Ok(self.binding())
+    }
+
+    /// The caller selected its complete original CPU input under the fresh
+    /// readonly proof. Its actual chunk uses retain physical completion.
+    pub(in crate::native::replay) fn replaced_by_immutable(self) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static SELECTED: AtomicU64 = AtomicU64::new(0);
+        static BYTES: AtomicU64 = AtomicU64::new(0);
+        BYTES.fetch_add(self.span.size, Relaxed);
+        let selected = SELECTED.fetch_add(1, Relaxed) + 1;
+        if selected.is_power_of_two() {
+            eprintln!(
+                "nvn: immutable source-only admissions selected={selected} requested_bytes={}; fresh counter/image/alias/source gates retained; unused pool protection and residency omitted, actual chunk uses retain completion",
+                BYTES.load(Relaxed),
+            );
+        }
+    }
+}
+
 impl Executor {
     pub(in crate::native::replay) fn range(
         &mut self,
         runtime: &Runtime,
         range: Range,
     ) -> Result<(u64, u64, u64), Error> {
+        self.range_source(runtime, range)?.pool(self, runtime)
+    }
+
+    pub(in crate::native::replay) fn range_source(
+        &mut self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<SourceRange, Error> {
         if range.address == 0 {
             return Err(Error::Unsupported("unbound buffer descriptor".into()));
         }
@@ -29,16 +107,26 @@ impl Executor {
             };
             *span
         };
-        self.range_span(runtime, span)
+        self.range_source_span(runtime, span)
     }
 
-    // Structural mapping has already been checked by the caller. Every live
-    // dependency and content-authority check remains here, even on receipt reuse.
+    // Ordinary callers select a pool consumer immediately. Only a complete
+    // readonly CPU source can choose a different physical binding afterward.
     pub(in crate::native::replay) fn range_span(
         &mut self,
         runtime: &Runtime,
         span: crate::native::virtual_pool::Span,
     ) -> Result<(u64, u64, u64), Error> {
+        self.range_source_span(runtime, span)?.pool(self, runtime)
+    }
+
+    // Structural mapping was checked by the caller. Keep every logical source
+    // dependency in its original order, including the shared health check.
+    pub(in crate::native::replay) fn range_source_span(
+        &mut self,
+        runtime: &Runtime,
+        span: crate::native::virtual_pool::Span,
+    ) -> Result<SourceRange, Error> {
         runtime.counter_span_dependency(&[span])?;
         // Image publication changes canonical bytes, not this native buffer.
         // Admit its source before any bridge records copies or transfers ownership.
@@ -49,30 +137,10 @@ impl Executor {
         // The same shadow consumes prior GPU results in queue order. Distinct
         // canonical aliases must publish their producer before capturing RAM.
         self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
-        let pool = &self.pools[&span.serial];
-        if self.command_cursor.is_some() {
-            let scope = self.queued_input_scope.get_or_insert_with(Default::default);
-            // Writer retirement does not authorize a later prologue to replace
-            // this command's already-admitted native producer bytes.
-            pool.shadow
-                .protect_gpu_read(span.offset, span.size, scope)?;
-            if let Some(cut) = runtime.queued_native_input_cut()? {
-                pool.shadow
-                    .protect_packet_sources(runtime, &cut, span.offset, span.size, scope)?;
-            }
-            let resident = pool.shadow.resident_ranges(runtime, &[span])?;
-            if !resident.is_empty() {
-                let scope = self.queued_input_scope.get_or_insert_with(Default::default);
-                pool.shadow
-                    .protect_resident(span.offset, &resident, scope)?;
-            }
-        }
-        // The shader's guarded span can cover every byte of this range, not
-        // only its queued CPU fragments. Unknown dynamic tails stay fully backed.
-        self.gpu
-            .ensure_buffer_resident(pool.id, span.offset, span.size)
-            .map_err(Error::Renderer)?;
-        Ok((pool.id, span.offset, span.size))
+        Ok(SourceRange {
+            span,
+            id: self.pools[&span.serial].id,
+        })
     }
 
     pub(in crate::native::replay) fn ensure_pool_storage(

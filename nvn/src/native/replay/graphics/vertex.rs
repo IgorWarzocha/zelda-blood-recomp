@@ -1,4 +1,5 @@
 use super::super::Range;
+use super::super::native_shader::{InputKind, ReadOnlyInputs};
 use super::{Error, Executor, Runtime, state::Snapshot};
 use shader::ScalarType;
 use vk::graphics::{self as g, api as v};
@@ -105,16 +106,29 @@ impl Executor {
         runtime: &Runtime,
         range: Range,
         transients: &mut Vec<u64>,
+        readonly: Option<&ReadOnlyInputs>,
+        kind: InputKind,
     ) -> Result<(u64, u64, u64), Error> {
         if let Some(error) = runtime.captured_storage_failure(range)? {
             return Err(error.context("queued fixed-function buffer input"));
         }
-        // Keep the real pool owner, including any same-command shader alias.
-        // Immutable queue-time CPU fragments are copied before this consumer;
-        // later live arena uploads cannot replace them after recording.
+        let binding = self.range(runtime, range)?;
+        let range = Range {
+            size: binding.2,
+            ..range
+        };
+        let plan = self.queued_input_plan(runtime, range)?;
+        if let Some(readonly) = readonly
+            && let Some(direct) =
+                readonly.binding(self, runtime, kind, binding, &plan, transients)?
+        {
+            return Ok(direct);
+        }
+        // Writable aliases and incomplete CPU inputs keep their real pool
+        // owner and the exact queued copies before this fixed consumer.
         static OWNER: std::sync::Once = std::sync::Once::new();
         OWNER.call_once(|| eprintln!("nvn: vertex/index same-owner input path retained for writable aliases or inputs without queued CPU fragments"));
-        self.range_with_queued_inputs(runtime, range, transients)
+        self.seed_pool_inputs(runtime, binding, plan.copies, transients)
     }
 
     pub(super) fn graphics_vertices_layout(
@@ -123,7 +137,12 @@ impl Executor {
         state: &Snapshot,
         layout: Layout,
         transients: &mut Vec<u64>,
+        readonly: Option<&ReadOnlyInputs>,
+        known_vertices: bool,
     ) -> Result<Vertices, Error> {
+        // Indexed maxima and indirect counts are GPU-owned. Their actual fetch
+        // extent cannot be proved by CPU binding validation alone.
+        let readonly = readonly.filter(|_| known_vertices);
         let mut out = Vertices {
             bindings: layout.bindings,
             attributes: layout.attributes,
@@ -150,6 +169,8 @@ impl Executor {
                         size: range.size,
                     },
                     transients,
+                    readonly,
+                    InputKind::Vertex,
                 )
                 .map_err(|error| {
                     error.context(format!(

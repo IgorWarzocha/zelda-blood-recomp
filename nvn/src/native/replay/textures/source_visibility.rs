@@ -13,6 +13,21 @@ impl Executor {
             // synchronous CPU consumers retain their explicit loan boundary.
             return Ok(());
         }
+        let mut candidates = candidates.into_iter();
+        let Some(first) = candidates.next() else {
+            single_consumer(false);
+            return Ok(());
+        };
+        let Some(second) = candidates.find(|&serial| serial != first) else {
+            // With one destination there are no independent source prerequisites
+            // to batch. Its real view admission resolves every current owner,
+            // alias, mapping, counter and CPU source before allocating or using it.
+            single_consumer(true);
+            return Ok(());
+        };
+        let candidates = std::iter::once(first)
+            .chain(std::iter::once(second))
+            .chain(candidates);
         let mut seen = HashSet::new();
         let mut canonical = Vec::new();
         let mut cohort = source::Cohort::default();
@@ -69,6 +84,20 @@ impl Executor {
         let result = self.buffer_span_read_barrier(runtime, &canonical);
         report(seen.len(), canonical.len(), physical_work, &result);
         result
+    }
+}
+
+fn single_consumer(present: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static EMPTY: AtomicU64 = AtomicU64::new(0);
+    static SINGLE: AtomicU64 = AtomicU64::new(0);
+    let count = if present { &SINGLE } else { &EMPTY }.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: direct image source admission empty={} single={}; whole-stage protection retained, ordinary live view route owns all source/alias/counter checks",
+            EMPTY.load(Relaxed),
+            SINGLE.load(Relaxed),
+        );
     }
 }
 

@@ -7,7 +7,12 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
         geometry: layout::Layout,
-    ) -> Result<Option<(Span, Vec<std::ops::Range<usize>>)>, Error> {
+    ) -> Result<Option<(Span, std::sync::Arc<[std::ops::Range<usize>]>)>, Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "image-buffer-producer",
+            "eligibility",
+        );
+        timing.resource(serial, geometry.size);
         if !runtime.replay_recording
             || self.audit.enabled()
             || self
@@ -21,6 +26,7 @@ impl Executor {
         if texture.desc.samples > 1 {
             return Ok(None);
         }
+        timing.advance("mapping");
         let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
         let [backing] = spans.as_slice() else {
             return Ok(None);
@@ -28,33 +34,19 @@ impl Executor {
         if backing.cpu_address.is_some() && !runtime.native_gpu_guard_active() {
             return Ok(None);
         }
+        timing.advance("buffer-owner");
         let Some(pool) = self.pools.get(&backing.serial) else {
             return Ok(None);
         };
         let shadow = pool.shadow.clone();
         let desc = texture.desc;
-        let mut coverage = Vec::new();
-        for layer in 0..geometry.layers {
-            for level in 0..desc.level_count() {
-                let shape = layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
-                coverage.extend_from_slice(&self.texture_coverage(
-                    serial,
-                    desc,
-                    layer,
-                    level,
-                    0..shape.slices,
-                )?);
-            }
-        }
-        coverage = overwrite::merge(coverage);
-        let projected: Vec<_> = coverage
-            .iter()
-            .map(|r| backing.offset as usize + r.start..backing.offset as usize + r.end)
-            .collect();
-        if !shadow.transferable(backing.offset, backing.size, &projected)? {
+        timing.advance("texel-coverage");
+        let coverage = self.full_texture_coverage(serial, desc, geometry)?;
+        timing.advance("unpublished-writers");
+        if !shadow.transferable(backing.offset, backing.size, &coverage)? {
             return Ok(None);
         }
-        Ok(Some((*backing, projected)))
+        Ok(Some((*backing, coverage)))
     }
 
     pub(in crate::native::replay::textures) fn import_buffer_texture(
@@ -67,16 +59,23 @@ impl Executor {
         astc: bool,
         write: bool,
     ) -> Result<bool, Error> {
-        let Some((backing, projected)) = self.buffer_texture_producer(runtime, serial, geometry)?
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "image-buffer-import",
+            "producer-selection",
+        );
+        timing.resource(serial, geometry.size);
+        let Some((backing, coverage)) = self.buffer_texture_producer(runtime, serial, geometry)?
         else {
             return Ok(false);
         };
+        timing.advance("owner-selection");
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let desc = texture.desc;
         let spans = [backing];
         let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
         let shadow = pool.shadow.clone();
         let pool_id = pool.id;
+        timing.advance("dependencies");
         runtime.counter_span_dependency(&spans)?;
         if write {
             runtime.pending_gpu_spans(&spans)?;
@@ -85,6 +84,7 @@ impl Executor {
         // Original CPU stores must already be accounted for before replacing
         // the owner's conflict witness. Continuously guarded pages cannot
         // acquire new native stores while the copy is recorded.
+        timing.advance("cpu-proof");
         let stamp = if let Some(address) = backing.cpu_address {
             runtime
                 .memory
@@ -99,15 +99,27 @@ impl Executor {
             return Ok(false);
         }
         if !write && runtime.frame_dump.is_none() {
+            timing.advance("readonly-source");
             self.cache_buffer_texture_source(
                 runtime, serial, backing, geometry, extent, info, astc, stamp,
             )?;
             return Ok(true);
         }
+        // Read-only routing borrows the immutable relative plan. Allocate
+        // absolute writer cuts only for a real authority transfer below.
+        timing.advance("writer-coverage");
+        let base = usize::try_from(backing.offset).map_err(|_| Error::Argument)?;
+        let projected: Vec<_> = coverage
+            .iter()
+            .map(|r| base + r.start..base + r.end)
+            .collect();
         let storage = texture.storage;
+        timing.advance("conflict-capture");
         let canonical =
             self.capture_texture_baseline(runtime, storage, geometry.size, Default::default())?;
+        timing.advance("conflict-inheritance");
         let (baseline, gpu_baseline) = shadow.transfer_baseline(backing.offset, canonical.bytes)?;
+        timing.advance("cpu-proof-recheck");
         if let Some(stamp) = &stamp
             && !runtime
                 .memory
@@ -118,6 +130,7 @@ impl Executor {
         {
             return Ok(false);
         }
+        timing.advance("write-metadata");
         let writes = (0..desc.level_count())
             .map(|level| AttachedTexture {
                 serial: crate::record::TextureSerial::new(serial),
@@ -140,6 +153,7 @@ impl Executor {
             })
             .collect::<Vec<_>>();
         let id = self.textures[&serial].id;
+        timing.advance("gpu-conversion");
         self.upload_gpu_texture_storage(
             serial,
             id,
@@ -154,6 +168,7 @@ impl Executor {
                 size: backing.size,
             },
         )?;
+        timing.advance("ownership-transfer");
         let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
         let generation = native.next_image_generation()?;
         self.texture_cache.canonical_bytes -= native.canonical_bytes;

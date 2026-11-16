@@ -3,163 +3,17 @@ use super::buffer_pool::Kind;
 use super::{GameRenderer, dependencies::Access};
 use crate::Error;
 use ash::vk;
-use std::collections::HashMap;
-
-// Scatter order is internal to one merged ledger operation. Keep this
-// memory-scoped for imported aliases, but do not stall unrelated shader stages.
-fn transfer_write_barrier(device: &ash::Device, command: vk::CommandBuffer) {
-    let barrier = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
-    unsafe {
-        device.cmd_pipeline_barrier2(
-            command,
-            &vk::DependencyInfo::default().memory_barriers(&[barrier]),
-        )
-    };
-}
+mod packed;
 
 impl GameRenderer {
-    /// Gather/scatter an immutable packed snapshot. `packed` must be a private,
-    /// non-imported allocation distinct from every guest owner. Adjacent pieces
-    /// for one owner share a Vulkan call and the batch shares its dependencies.
-    /// Packed offsets must be ascending and nonoverlapping.
-    pub fn copy_buffer_pack(
-        &mut self,
-        packed: u64,
-        pieces: &[(u64, u64, u64, u64)],
-        to_packed: bool,
-    ) -> Result<(), Error> {
-        let scratch = self.buffers.get(&packed).ok_or(Error::Missing)?;
-        if scratch.is_imported() {
+    /// Physical requirement bytes for a dedicated native buffer allocation.
+    /// Imported, sparse and shared snapshot owners have separate accounting.
+    pub fn buffer_allocation_bytes(&self, id: u64) -> Result<u64, Error> {
+        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+        if buffer.is_imported() || buffer.is_sparse() || buffer.is_snapshot() {
             return Err(Error::Unsupported);
         }
-        let mut groups: Vec<(vk::Buffer, Vec<vk::BufferCopy>)> = Vec::new();
-        let mut reads = Vec::with_capacity(pieces.len());
-        let mut overwrites = Vec::with_capacity(pieces.len());
-        // Scatter destinations may physically alias through distinct imported
-        // wrappers. Keep their original order with a dependency in that case.
-        let mut ordered = false;
-        let mut destinations: HashMap<vk::Buffer, Vec<(u64, u64)>> = HashMap::new();
-        let mut imported_owner = None;
-        let mut packed_end = 0;
-        for &(id, offset, at, size) in pieces {
-            let owner = self.transfer_buffer(id, offset, size)?;
-            let storage = self.transfer_buffer(packed, at, size)?;
-            if owner == storage {
-                return Err(Error::Unsupported);
-            }
-            if size == 0 {
-                continue;
-            }
-            if at < packed_end {
-                return Err(Error::Memory);
-            }
-            packed_end = at + size;
-            if !to_packed {
-                if self.buffers[&id].is_imported() {
-                    ordered |= *imported_owner.get_or_insert(owner) != owner;
-                }
-                destinations
-                    .entry(owner)
-                    .or_default()
-                    .push((offset, offset + size));
-            }
-            let (source, destination) = if to_packed {
-                ((id, offset, size), (packed, at, size))
-            } else {
-                ((packed, at, size), (id, offset, size))
-            };
-            reads.push(source);
-            overwrites.push(destination);
-            let region = vk::BufferCopy::default()
-                .src_offset(if to_packed { offset } else { at })
-                .dst_offset(if to_packed { at } else { offset })
-                .size(size);
-            if groups.last().is_none_or(|group| group.0 != owner) {
-                groups.push((owner, Vec::new()));
-            }
-            groups.last_mut().unwrap().1.push(region);
-        }
-        if groups.is_empty() {
-            return Ok(());
-        }
-        for ranges in destinations.values_mut() {
-            ranges.sort_unstable();
-            ordered |= ranges.windows(2).any(|pair| pair[1].0 < pair[0].1);
-        }
-        if ordered {
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("vk: packed scatter uses ordered per-piece dependencies for overlapping or potentially aliased imported destinations"));
-        }
-        let storage = self.buffers[&packed].buffer;
-        let command = self.transfer_recording_command()?;
-        self.note_buffer_ranges(reads)?;
-        // Admit and retain every destination before recording, without
-        // declaring its old bytes as input. Copy coverage is reported below.
-        for &(id, offset, size) in &overwrites {
-            self.ensure_buffer_resident(id, offset, size)?;
-            self.note_buffer_uses([id]);
-        }
-        let accesses = pieces
-            .iter()
-            .filter(|piece| piece.3 != 0)
-            .flat_map(|&(id, offset, at, size)| {
-                [
-                    self.buffer_range_access(
-                        packed,
-                        at,
-                        size,
-                        vk::PipelineStageFlags2::COPY,
-                        to_packed,
-                    ),
-                    self.buffer_range_access(
-                        id,
-                        offset,
-                        size,
-                        vk::PipelineStageFlags2::COPY,
-                        !to_packed,
-                    ),
-                ]
-            })
-            .collect();
-        self.order_accesses(command, accesses);
-        for (owner, regions) in groups {
-            let (src, dst) = if to_packed {
-                (owner, storage)
-            } else {
-                (storage, owner)
-            };
-            if ordered {
-                // Snapshot is immutable; overlapping destinations retain the
-                // guest row order rather than invoking undefined multi-region copies.
-                for region in regions {
-                    unsafe {
-                        self.logical
-                            .device
-                            .cmd_copy_buffer(command, src, dst, &[region])
-                    };
-                    transfer_write_barrier(&self.logical.device, command);
-                }
-            } else {
-                unsafe {
-                    self.logical
-                        .device
-                        .cmd_copy_buffer(command, src, dst, &regions)
-                };
-            }
-        }
-        self.finish_graphics()?;
-        // Only successful recording establishes an overwrite. Keep the real
-        // ordered scatter and source dependencies above, including aliases.
-        for (id, offset, size) in overwrites {
-            if let Some(source) = self.buffer_publications.get(&id) {
-                source.overwrite(offset, size)?;
-            }
-        }
-        Ok(())
+        Ok(buffer.allocation_size)
     }
 
     fn transfer_buffer(&self, id: u64, offset: u64, size: u64) -> Result<vk::Buffer, Error> {

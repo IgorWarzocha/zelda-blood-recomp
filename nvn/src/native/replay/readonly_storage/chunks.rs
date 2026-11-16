@@ -1,8 +1,11 @@
-//! Copy-only immutable sources share unchanged chunks across queued generations.
+//! Immutable physical sources share unchanged chunks across queued generations.
 use super::*;
-use std::{collections::hash_map::DefaultHasher, hash::Hasher, sync::Arc};
+use std::sync::Arc;
 mod cache;
+mod content;
+mod window;
 pub(super) use cache::Chunks;
+use window::Copies;
 
 pub(super) const CHUNK: usize = 1024 * 1024;
 
@@ -23,7 +26,6 @@ impl Executor {
         let mut retired = Vec::new();
         let pieces = self
             .immutable_source_chunks(capture, offset, size, &mut retired)?
-            .into_iter()
             .map(|(relative, buffer, source_offset, size)| {
                 Ok((
                     buffer,
@@ -51,44 +53,69 @@ impl Executor {
         &mut self,
         part: &CapturedInputPart,
         transients: &mut Vec<u64>,
-    ) -> Result<Vec<(u64, u64, u64, u64)>, Error> {
+    ) -> Result<Copies<'_>, Error> {
         let size =
             usize::try_from(part.output.end - part.output.start).map_err(|_| Error::Argument)?;
         self.immutable_source_chunks(&part.bytes, part.offset, size, transients)
     }
 
-    /// Private captured bytes only; callers retain their original authority
-    /// and copy just the returned exact interval into their own destination.
+    /// Private captured bytes only. Callers separately retain source authority
+    /// and use only the exact returned interval, whether copying or binding it.
     pub(in crate::native::replay) fn immutable_source_chunks(
         &mut self,
         capture: &Arc<Vec<u8>>,
         offset: usize,
         size: usize,
         transients: &mut Vec<u64>,
-    ) -> Result<Vec<(u64, u64, u64, u64)>, Error> {
+    ) -> Result<Copies<'_>, Error> {
         let end = offset
             .checked_add(size)
             .filter(|&end| end <= capture.len())
             .ok_or(Error::Argument)?;
+        if size == 0 {
+            return Ok(Copies::empty());
+        }
         // Retain one admitted working capture's chunks, rather than allocating
         // another full-size snapshot when one page or its Arc identity changes.
-        let coverage = end
-            .div_ceil(CHUNK)
-            .checked_mul(CHUNK)
-            .and_then(|end| end.checked_sub(offset / CHUNK * CHUNK))
-            .ok_or(Error::Argument)?;
+        let first = offset / CHUNK;
+        let last = end.div_ceil(CHUNK);
+        let coverage = (last - first).checked_mul(CHUNK).ok_or(Error::Argument)?;
         self.readonly_storage.chunks.budget = self.readonly_storage.chunks.budget.max(coverage);
-        let mut copies = Vec::new();
-        for start in (offset / CHUNK * CHUNK..end).step_by(CHUNK) {
-            let limit = (start + CHUNK).min(capture.len());
+        let cache = &self.readonly_storage.chunks;
+        if cache.window.covers(capture, first, last, cache.generation) {
+            let cache = &mut self.readonly_storage.chunks;
+            cache.hits += (last - first) as u64;
+            cache.window_hits += 1;
+            cache.window_chunks += (last - first) as u64;
+        } else if let Some(buffers) =
+            self.prepare_source_chunk_window(capture, first, last, transients)?
+        {
+            report(&self.readonly_storage.chunks);
+            return Ok(Copies::owned(buffers, first, offset, end));
+        }
+        report(&self.readonly_storage.chunks);
+        Ok(self.readonly_storage.chunks.window.copies(offset, end))
+    }
+
+    fn prepare_source_chunk_window(
+        &mut self,
+        capture: &Arc<Vec<u8>>,
+        first: usize,
+        last: usize,
+        transients: &mut Vec<u64>,
+    ) -> Result<Option<Vec<u64>>, Error> {
+        let generation = self.readonly_storage.chunks.generation;
+        let mut buffers = self.readonly_storage.chunks.window.take();
+        buffers.reserve(last - first);
+        for chunk in first..last {
+            let start = chunk * CHUNK;
+            let limit = start.saturating_add(CHUNK).min(capture.len());
             let bytes = &capture[start..limit];
             let buffer = if let Some(buffer) = self.readonly_storage.chunks.source(capture, start) {
                 buffer
             } else {
-                let mut hash = DefaultHasher::new();
-                hash.write(bytes);
-                let hash = hash.finish();
-                let buffer = if let Some(buffer) = self.readonly_storage.chunks.get(hash, bytes) {
+                let (key, cached) = self.readonly_storage.chunks.lookup(bytes);
+                let buffer = if let Some(buffer) = cached {
                     buffer
                 } else {
                     let buffer = self.id()?;
@@ -97,7 +124,7 @@ impl Executor {
                         .map_err(Error::Renderer)?;
                     self.readonly_storage
                         .chunks
-                        .insert(hash, bytes, buffer, transients);
+                        .insert(key, bytes, buffer, transients);
                     buffer
                 };
                 self.readonly_storage
@@ -105,29 +132,33 @@ impl Executor {
                     .remember(buffer, capture, start);
                 buffer
             };
-            let lo = start.max(offset);
-            let hi = limit.min(end);
-            // Extra chunk bytes are private copied capture data, never an
-            // admitted guest span. Copy only this part's authoritative interval.
-            copies.push((
-                (lo - offset) as u64,
-                buffer,
-                (lo - start) as u64,
-                (hi - lo) as u64,
-            ));
+            buffers.push(buffer);
         }
-        let cache = &self.readonly_storage.chunks;
-        let operations = cache.hits + cache.uploads;
-        if operations.is_power_of_two() {
-            eprintln!(
-                "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={}; content equality only, destination seeds retained",
-                cache.hits,
-                cache.uploads,
-                cache.bytes,
-                cache.budget,
-                cache.len()
-            );
+        if buffers.len() > cache::ENTRIES {
+            // An oversized admitted operation still copies every exact piece,
+            // but its temporary ID table does not become retained metadata.
+            return Ok(Some(buffers));
         }
-        Ok(copies)
+        self.readonly_storage
+            .chunks
+            .window
+            .remember(capture, first, generation, buffers);
+        Ok(None)
+    }
+}
+
+fn report(cache: &cache::Chunks) {
+    let operations = cache.hits + cache.uploads;
+    if operations.is_power_of_two() {
+        eprintln!(
+            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={}; content equality only, exact source intervals and caller-owned authority retained",
+            cache.hits,
+            cache.uploads,
+            cache.bytes,
+            cache.budget,
+            cache.len(),
+            cache.window_hits,
+            cache.window_chunks,
+        );
     }
 }

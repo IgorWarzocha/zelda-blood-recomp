@@ -43,6 +43,10 @@ impl Executor {
         global_access: u32,
         transients: &mut Vec<u64>,
     ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
+        if plan.declarations.is_empty() {
+            schedule::empty_resources();
+            return Ok((Vec::new(), Vec::new()));
+        }
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.native_image_resources_inner(
             runtime,
@@ -72,25 +76,9 @@ impl Executor {
         let mut images = Vec::with_capacity(plan.map.len());
         let mut written = Vec::new();
         if stage == n::Stage::Compute {
-            self.prepare_texture_source_visibility(
-                runtime,
-                plan.specializations
-                    .iter()
-                    .zip(&plan.entries)
-                    .filter(|(spec, _)| spec.shape != n::ImageShape::Buffer)
-                    .flat_map(|(_, entries)| entries.iter())
-                    .filter_map(|entry| entry.attached.map(|a| a.serial.value())),
-            )?;
+            self.prepare_texture_source_visibility(runtime, plan.schedule.images.iter().copied())?;
         }
-        self.materialize_texture_candidates(
-            runtime,
-            plan.specializations
-                .iter()
-                .zip(&plan.entries)
-                .filter(|(spec, _)| spec.shape != n::ImageShape::Buffer)
-                .flat_map(|(_, entries)| entries.iter())
-                .filter_map(|entry| entry.attached.map(|attached| attached.serial.value())),
-        )?;
+        self.materialize_texture_candidates(runtime, &plan.schedule.images)?;
         for (spec, entries) in plan.specializations.iter().zip(&plan.entries) {
             let storage = spec.kind == n::ImageKind::Storage;
             let texel = spec.shape == n::ImageShape::Buffer;
