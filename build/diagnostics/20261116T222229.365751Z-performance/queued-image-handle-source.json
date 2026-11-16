@@ -1,0 +1,381 @@
+{
+  "schema": 1,
+  "observed_run": "20261116T222229.365751Z-performance",
+  "runtime_source": "5e1bb767c5ec1d0114e6bf003b8b62fe19333707",
+  "source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+  "original": "82c7b6a87fed223bc5d79854cb098440a3ecb63df966491301b808e8c610c113",
+  "original_file_sha256": "7fbcf363fdab1852b99db2a2f38a1e3a03687fe63869298090a94609981bf281",
+  "source_bytes": {
+    "control": 224,
+    "code": 9728,
+    "instructions": 9216
+  },
+  "image_uses": [
+    {
+      "pc": 64,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 72
+      },
+      "dimension": 1,
+      "comparison": false
+    },
+    {
+      "pc": 1568,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 40
+      },
+      "dimension": 1,
+      "comparison": false
+    },
+    {
+      "pc": 1968,
+      "opcode": "0xf60",
+      "predicate": 0,
+      "handle": {
+        "register": 12,
+        "uniform": true
+      },
+      "dimension": 5,
+      "comparison": false
+    },
+    {
+      "pc": 1984,
+      "opcode": "0xf60",
+      "predicate": 0,
+      "handle": {
+        "register": 14,
+        "uniform": true
+      },
+      "dimension": 5,
+      "comparison": false
+    },
+    {
+      "pc": 2000,
+      "opcode": "0xf60",
+      "predicate": 3,
+      "handle": {
+        "register": 10,
+        "uniform": true
+      },
+      "dimension": 1,
+      "comparison": false
+    },
+    {
+      "pc": 2144,
+      "opcode": "0xf60",
+      "predicate": 1,
+      "handle": {
+        "register": 14,
+        "uniform": true
+      },
+      "dimension": 5,
+      "comparison": false
+    },
+    {
+      "pc": 2160,
+      "opcode": "0xf60",
+      "predicate": 1,
+      "handle": {
+        "register": 12,
+        "uniform": true
+      },
+      "dimension": 5,
+      "comparison": false
+    },
+    {
+      "pc": 2176,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 56
+      },
+      "dimension": 1,
+      "comparison": false
+    },
+    {
+      "pc": 5520,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 32
+      },
+      "dimension": 1,
+      "comparison": false
+    },
+    {
+      "pc": 5536,
+      "opcode": "0xf60",
+      "predicate": 1,
+      "handle": {
+        "register": 12,
+        "uniform": true
+      },
+      "dimension": 5,
+      "comparison": false
+    },
+    {
+      "pc": 5552,
+      "opcode": "0xf60",
+      "predicate": 1,
+      "handle": {
+        "register": 14,
+        "uniform": true
+      },
+      "dimension": 5,
+      "comparison": false
+    },
+    {
+      "pc": 5568,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 80
+      },
+      "dimension": 5,
+      "comparison": false
+    },
+    {
+      "pc": 5584,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 136
+      },
+      "dimension": 1,
+      "comparison": false
+    },
+    {
+      "pc": 5600,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 112
+      },
+      "dimension": 1,
+      "comparison": false
+    },
+    {
+      "pc": 5616,
+      "opcode": "0xb60",
+      "predicate": 7,
+      "handle": {
+        "constant_bank": 2,
+        "byte": 104
+      },
+      "dimension": 1,
+      "comparison": false
+    }
+  ],
+  "routes": [
+    {
+      "uniform_register": 10,
+      "image_instructions": [
+        2000
+      ],
+      "global_load": 1296,
+      "loaded_register": 16,
+      "r2ur": 1664,
+      "uniform_move": 1952
+    },
+    {
+      "uniform_register": 12,
+      "image_instructions": [
+        1968,
+        2160,
+        5536
+      ],
+      "global_load": 1312,
+      "loaded_register": 20,
+      "r2ur": 1712,
+      "uniform_move": 1904
+    },
+    {
+      "uniform_register": 14,
+      "image_instructions": [
+        1984,
+        2144,
+        5552
+      ],
+      "global_load": 1280,
+      "loaded_register": 22,
+      "r2ur": 1632,
+      "uniform_move": 1936
+    }
+  ],
+  "source_dependencies": {
+    "pointer": {
+      "bank": 0,
+      "byte": 1312,
+      "width": 8,
+      "load_instruction": 1232
+    },
+    "scalar_words": [
+      {
+        "bank": 4,
+        "byte": 132
+      },
+      {
+        "bank": 4,
+        "byte": 136
+      },
+      {
+        "bank": 5,
+        "byte": 748
+      }
+    ],
+    "operations": [
+      "bit masks",
+      "integer addition",
+      "predicate selection",
+      "left shift by five",
+      "constant displacement"
+    ]
+  },
+  "global_operations": [
+    {
+      "pc": 1280,
+      "op": "0x981",
+      "p": 7,
+      "d": 22,
+      "a": 22,
+      "ur": 4,
+      "words": 2,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 0,
+      "offset": 0
+    },
+    {
+      "pc": 1296,
+      "op": "0x981",
+      "p": 7,
+      "d": 16,
+      "a": 5,
+      "ur": 4,
+      "words": 2,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 0,
+      "offset": 0
+    },
+    {
+      "pc": 1312,
+      "op": "0x981",
+      "p": 7,
+      "d": 20,
+      "a": 20,
+      "ur": 4,
+      "words": 2,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 0,
+      "offset": 0
+    },
+    {
+      "pc": 1424,
+      "op": "0x981",
+      "p": 7,
+      "d": 4,
+      "a": 255,
+      "ur": 16,
+      "words": 4,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 1,
+      "offset": 48
+    },
+    {
+      "pc": 1440,
+      "op": "0x981",
+      "p": 7,
+      "d": 8,
+      "a": 255,
+      "ur": 16,
+      "words": 4,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 1,
+      "offset": 64
+    },
+    {
+      "pc": 1488,
+      "op": "0x981",
+      "p": 7,
+      "d": 0,
+      "a": 255,
+      "ur": 16,
+      "words": 4,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 1,
+      "offset": 80
+    },
+    {
+      "pc": 1552,
+      "op": "0x981",
+      "p": 7,
+      "d": 12,
+      "a": 255,
+      "ur": 16,
+      "words": 4,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 1,
+      "offset": 96
+    },
+    {
+      "pc": 5216,
+      "op": "0x981",
+      "p": 7,
+      "d": 4,
+      "a": 255,
+      "ur": 16,
+      "words": 4,
+      "uniform64": 1,
+      "descriptor": 0,
+      "register64": 1,
+      "offset": 16
+    }
+  ],
+  "semantic_bound": {
+    "direct_handle_operands": 8,
+    "register_sites": 7,
+    "register_values": 3,
+    "maximum_distinct_handle_values": 11,
+    "requires": "Complete same-operation queued generation and singleton evaluation; no shader writes in any active stage, no attachment/backing CPU aliases."
+  },
+  "pressure": {
+    "log_lines": [
+      49224,
+      49225,
+      49293,
+      49321
+    ],
+    "logical_bytes": 15572616192,
+    "physical_bytes": 15588344832,
+    "next_physical_bytes": 3932160,
+    "budget_bytes": 15591453696,
+    "cpu_guard_fault": {
+      "address": 11271671808,
+      "generation": 252187,
+      "write": false
+    }
+  },
+  "limits": [
+    "No current-draw scene/admission receipt or queued UBO/global values survived in this run. The target is the prior known required fragment; these metadata do not independently join the final 6b stalled draw to that source.",
+    "Source dataflow proves three potential immutable selectors; actual queued values and accepted physical resources require runtime validation.",
+    "Directory handles and unique physical texture serials differ. No precise simultaneously protected image count is inferred from catalogue count.",
+    "No build, compiler invocation or game run performed while collecting this evidence."
+  ]
+}
