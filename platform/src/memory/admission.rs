@@ -193,15 +193,15 @@ impl CompilationPermit {
             let reserved = state.reserved;
             state.drivers.observe(pressure, reserve, reserved);
             let estimate = driver_work.map_or(estimate, |work| state.drivers.estimate(work));
-            let allocation_limited = driver_work.map_or_else(
-                || state.drivers.priority(),
-                |work| !state.drivers.eligible(work),
-            );
             // Outstanding credits are conservative: resident portions may
             // already be charged in MemAvailable. Never count swap as RAM.
             let headroom = available
                 .saturating_sub(reserve)
                 .saturating_sub(state.reserved);
+            let allocation_limited = driver_work.map_or_else(
+                || state.drivers.priority(),
+                |work| !state.drivers.eligible(work, headroom),
+            );
             let ordered = !allocation_limited
                 && !state.exclusive
                 && if exclusive {
@@ -319,7 +319,8 @@ impl CompilationPermit {
                 }
                 state.active += 1;
                 state.reserved += bytes;
-                let driver = driver_work.map(|work| state.drivers.admit(work, pressure, bytes));
+                let driver =
+                    driver_work.map(|work| state.drivers.admit(work, pressure, bytes, headroom));
                 return Ok(DriverAdmission::Granted(Self {
                     bytes,
                     exclusive: isolated,
