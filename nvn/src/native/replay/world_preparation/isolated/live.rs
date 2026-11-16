@@ -97,11 +97,13 @@ impl LiveCompiler {
             compiler
                 .remember_live_request(source, spec)
                 .map_err(|e| e.to_string())?;
-            if let Some(predictions) = &self.predictions {
-                predictions.observe(source, spec);
-            }
         }
         let identity = n::compilation_identity(source, spec).map_err(|e| e.to_string())?;
+        if !anticipated {
+            if let Some(predictions) = &mut self.predictions {
+                predictions.observe(identity, source, spec);
+            }
+        }
         if let Some(error) = self.failed.get(&identity) {
             return Err(error.clone());
         }
