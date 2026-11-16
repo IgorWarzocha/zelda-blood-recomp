@@ -228,7 +228,8 @@ record!(RequiredFeatures {
     buffer_int64_atomics,
     shared_int64_atomics,
     storage_image_read_without_format,
-    storage_image_write_without_format
+    storage_image_write_without_format,
+    runtime_descriptor_array
 });
 record!(Interface {
     control_flow,
@@ -296,7 +297,8 @@ record!(Specialization {
     patch_vertices,
     tess_eval,
     preserved_float16,
-    denorm_flush_32
+    denorm_flush_32,
+    runtime_sampled_images
 });
 
 /// Graphics request schema 1 never enabled packed F16 outside compute. Decode
@@ -316,5 +318,6 @@ pub(super) fn graphics_specialization_v1(input: &mut &[u8]) -> ReadResult<Specia
         tess_eval: Codec::get(input)?,
         preserved_float16: false,
         denorm_flush_32: false,
+        runtime_sampled_images: false,
     })
 }

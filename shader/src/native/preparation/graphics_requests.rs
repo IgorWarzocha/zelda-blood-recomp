@@ -3,7 +3,8 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNGFX03";
+const MAGIC: &[u8; 8] = b"TKNGFX04";
+const SCHEMA3_MAGIC: &[u8; 8] = b"TKNGFX03";
 const SCHEMA2_MAGIC: &[u8; 8] = b"TKNGFX02";
 const LEGACY_MAGIC: &[u8; 8] = b"TKNGFX01";
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -42,6 +43,9 @@ impl GraphicsRequest {
         spec.cooperative_matrix = cooperative_matrix;
         spec.preserved_float16 = preserved_float16;
         spec.denorm_flush_32 = denorm_flush_32;
+        // The current renderer selects its actual heap route separately.
+        // Retained occupancy remains available to a descriptor-set fallback.
+        spec.runtime_sampled_images = false;
         spec.fault_capture = false;
         spec
     }
@@ -87,7 +91,10 @@ impl GraphicsRequest {
             .map_err(|e| e.to_string())?;
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
-            || (&bytes[..8] != MAGIC && &bytes[..8] != SCHEMA2_MAGIC && &bytes[..8] != LEGACY_MAGIC)
+            || (&bytes[..8] != MAGIC
+                && &bytes[..8] != SCHEMA3_MAGIC
+                && &bytes[..8] != SCHEMA2_MAGIC
+                && &bytes[..8] != LEGACY_MAGIC)
             || crate::sha256::sha256(&bytes) != identity
         {
             return Err(format!(
@@ -103,15 +110,18 @@ impl GraphicsRequest {
         let specialization = if &bytes[..8] == LEGACY_MAGIC {
             crate::native::artifact_codec::graphics_specialization_v1(&mut input)
                 .map_err(str::to_owned)?
-        } else if &bytes[..8] == SCHEMA2_MAGIC {
-            // Schema 2 ended at preserved_float16. for_device replaces the
-            // device flush fact, so the missing byte is false here.
+        } else if &bytes[..8] == SCHEMA2_MAGIC || &bytes[..8] == SCHEMA3_MAGIC {
+            // Old schemas omit enabled runtime arrays; schema 2 also omits
+            // flush32. for_device replaces both execution-device facts.
             let mut extended = input.to_vec();
+            if &bytes[..8] == SCHEMA2_MAGIC {
+                extended.push(0);
+            }
             extended.push(0);
             let mut view = extended.as_slice();
             let spec = Specialization::get(&mut view).map_err(str::to_owned)?;
             if !view.is_empty() {
-                return Err("graphics request schema 2 trailing bytes".into());
+                return Err("legacy graphics request trailing bytes".into());
             }
             input = &[];
             spec
