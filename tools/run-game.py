@@ -98,6 +98,8 @@ def main():
                         help="aggregate workload CPU budget on each machine (1-75 percent; default: 75)")
     parser.add_argument("--host-bda-ledger", action="store_true",
                         help="retain a bounded host buffer-address ledger for GPU fault diagnosis")
+    parser.add_argument("--gpu-memory-audit", action="store_true",
+                        help="record allocation roles and memory-type selection for residency diagnosis; not timing acceptance")
     parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")
     parser.add_argument("--native-fault-source", metavar="SHA256",
                         help="retain fault scalars and pointer admission evidence for one exact native source; diagnostic, not timing acceptance")
@@ -201,6 +203,7 @@ def main():
         env = environment(capture.inherited(os.environ) if capture else os.environ,
                           args.gpu_telemetry_after, capture is not None,
                           native_fault_source=args.native_fault_source,
+                          gpu_memory_audit=args.gpu_memory_audit,
                           replay_phase_profile=not args.no_replay_phase_profile,
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
     except ValueError as error:
@@ -215,6 +218,7 @@ def main():
     env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
                     instrumentation=dict(
+                        gpu_memory_audit=env.get("ZELDA_GPU_MEMORY_AUDIT") == "1",
                         replay_phase_profile=env.get("ZELDA_REPLAY_PHASE_PROFILE") == "1",
                         gpu_operation_profile=env.get("ZELDA_GPU_OPERATION_PROFILE") == "1",
                         gpu_operation_causal_profile=env.get("ZELDA_GPU_OPERATION_PROFILE_CAUSAL") == "1",
