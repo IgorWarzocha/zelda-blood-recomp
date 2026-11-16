@@ -10,6 +10,8 @@ impl GameRenderer {
         limits: &vk::PhysicalDeviceLimits,
         validation: &mut Validation,
     ) -> ResolvedDescriptors {
+        let declared = runtime::counts(self, declared, bound_images, limits, validation);
+        let declared = declared.as_ref();
         // Native callers already emit complete arrays in declaration order.
         // Prove that shape without allocating element maps. Current resource
         // validity still belongs to the ordinary validators below.
