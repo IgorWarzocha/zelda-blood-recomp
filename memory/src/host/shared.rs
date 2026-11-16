@@ -4,7 +4,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::raw::c_int;
 
-use super::{MAP_NORESERVE, PROT_READ, PROT_WRITE, mmap, mmap_failed, munmap};
+use super::{MAP_NORESERVE, PROT_READ, PROT_WRITE, exclude_from_core, mmap, mmap_failed, munmap};
 
 const MAP_SHARED: c_int = 1;
 unsafe extern "C" {
@@ -42,6 +42,10 @@ impl Shared {
         };
         if view == mmap_failed() {
             return Err(io::Error::last_os_error());
+        }
+        if let Err(error) = exclude_from_core(view, len as usize) {
+            unsafe { munmap(view, len as usize) };
+            return Err(error);
         }
         Ok(Self {
             fd,
