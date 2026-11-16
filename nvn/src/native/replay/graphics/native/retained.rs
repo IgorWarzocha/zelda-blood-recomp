@@ -2,12 +2,15 @@
 use super::*;
 use std::{collections::HashMap, fs, io::Read, path::Path};
 mod codec;
+mod pending;
 mod rebuild;
 
 const MAGIC: &[u8; 8] = b"NVNGPS01";
+const PENDING_MAGIC: &[u8; 8] = b"NVNGPS02";
 const MAX_BYTES: u64 = 16384;
 
 struct Record {
+    interface_pending: bool,
     requests: Vec<[u8; 32]>,
     state: Snapshot,
     primitive: i32,
@@ -75,6 +78,7 @@ impl Executor {
             return Ok(());
         }
         let record = Record {
+            interface_pending: false,
             requests: plan
                 .recipe
                 .products
@@ -93,6 +97,14 @@ impl Executor {
             attributes: attributes.to_vec(),
             shading,
         };
+        self.persist_graphics_recipe(&record)?;
+        self.native_pipelines
+            .retained_graphics
+            .insert(plan.key.clone());
+        Ok(())
+    }
+
+    fn persist_graphics_recipe(&mut self, record: &Record) -> Result<(), Error> {
         let payload = codec::encode(&record);
         let digest = n::preparation_digest(&payload);
         let directory = self
@@ -101,7 +113,11 @@ impl Executor {
             .join("native-graphics-pipelines");
         let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let path = directory.join(format!("{name}.pipeline"));
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = if record.interface_pending {
+            PENDING_MAGIC.to_vec()
+        } else {
+            MAGIC.to_vec()
+        };
         bytes.extend_from_slice(&digest);
         bytes.extend_from_slice(&payload);
         if bytes.len() as u64 > MAX_BYTES {
@@ -114,14 +130,12 @@ impl Executor {
         } else {
             n::publish_preparation_record(&path, &bytes).map_err(Error::Unsupported)?;
             eprintln!(
-                "nvn: complete native graphics recipe retained stages={} bytes={}; next startup prepares real PSO, no guest resources",
+                "nvn: complete native graphics recipe retained stages={} bytes={} interface_pending={}; next startup prepares real PSO, no guest resources",
                 record.requests.len(),
-                bytes.len()
+                bytes.len(),
+                record.interface_pending,
             );
         }
-        self.native_pipelines
-            .retained_graphics
-            .insert(plan.key.clone());
         Ok(())
     }
 
@@ -162,12 +176,12 @@ impl Executor {
                 .map_err(io_error)?;
             if bytes.len() < 40
                 || bytes.len() as u64 > MAX_BYTES
-                || &bytes[..8] != MAGIC
+                || (&bytes[..8] != MAGIC && &bytes[..8] != PENDING_MAGIC)
                 || bytes[8..40] != n::preparation_digest(&bytes[40..])
             {
                 return Err(Error::Argument.context(format!("graphics recipe {}", path.display())));
             }
-            let record = codec::decode(&bytes[40..])?;
+            let record = codec::decode(&bytes[40..], &bytes[..8] == PENDING_MAGIC)?;
             let Some((job, key)) = self.rebuild_graphics_recipe(root, record)? else {
                 skipped += 1;
                 continue;

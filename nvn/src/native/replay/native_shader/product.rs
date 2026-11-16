@@ -29,7 +29,7 @@ impl Executor {
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
-        self.native_shader_product_with_plan(runtime, source, specialization, None, false)
+        self.native_shader_product_with_plan(runtime, source, specialization, None, false, None)
     }
 
     pub(in crate::native::replay) fn native_shader_product_with_images(
@@ -38,6 +38,7 @@ impl Executor {
         source: &n::Source,
         specialization: n::Specialization,
         images: StageImages,
+        pending_request: &mut Option<[u8; 32]>,
     ) -> Result<StageProduct, Error> {
         self.native_shader_product_with_plan(
             runtime,
@@ -45,6 +46,7 @@ impl Executor {
             specialization,
             Some(ProductImages::Early(images)),
             false,
+            Some(pending_request),
         )
     }
 
@@ -54,7 +56,7 @@ impl Executor {
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
-        self.native_shader_product_with_plan(runtime, source, specialization, None, true)
+        self.native_shader_product_with_plan(runtime, source, specialization, None, true, None)
     }
 
     pub(super) fn refresh_native_shader_product(
@@ -99,6 +101,7 @@ impl Executor {
                 prepared.product.specialization.clone(),
                 Some(ProductImages::Checked(plan, prepared.banks, validation)),
                 false,
+                None,
             );
         }
         prepared.image_plan = plan;
@@ -113,6 +116,7 @@ impl Executor {
         mut specialization: n::Specialization,
         prepared: Option<ProductImages>,
         anticipated: bool,
+        pending_request: Option<&mut Option<[u8; 32]>>,
     ) -> Result<StageProduct, Error> {
         let identity = source.identity();
         self.native_compiler.remember(source).map_err(|error| {
@@ -269,6 +273,11 @@ impl Executor {
                 .and_then(|product| match product {
                     world_preparation::LiveProduct::Ready(artifact) => Ok(artifact),
                     world_preparation::LiveProduct::Pending(ready) => {
+                        if let Some(request) = pending_request {
+                            // The complete live request was persisted above.
+                            // Hash only this cold dependency, never a warm draw.
+                            *request = Some(n::GraphicsRequest::key(identity, specialization));
+                        }
                         Err(Error::NativeCompilationPending(ready))
                     }
                 })
