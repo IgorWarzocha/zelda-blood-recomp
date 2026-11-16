@@ -84,6 +84,7 @@ unsafe impl Sync for Playback {}
 pub struct Opened {
     pub playback: std::sync::Arc<Playback>,
     pub target: i32,
+    pub period: i32,
     pub stall_ns: u64,
 }
 
@@ -163,6 +164,7 @@ pub fn open(rate: i32, frame: i32, prefill: i32, playing: bool) -> Option<Opened
     Some(Opened {
         playback: std::sync::Arc::new(playback),
         target,
+        period,
         stall_ns,
     })
 }
