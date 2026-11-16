@@ -1,0 +1,175 @@
+{
+  "game_err": {
+    "sha256": "81df39a8220c19d340986fbcd4cfa7b68e518c4ad50a8397497e08d7a427aef2",
+    "bytes": 8314815,
+    "lines": 49321
+  },
+  "stable_pressure": {
+    "logical_bytes": 15572616192,
+    "physical_bytes": 15588344832,
+    "gap_bytes": 15728640,
+    "next_logical_bytes": 3932160,
+    "next_physical_bytes": 3932160,
+    "budget_bytes": 15591453696,
+    "physical_deficit_bytes": 823296,
+    "logical_headroom_bytes": 14905344
+  },
+  "records": [
+    {
+      "line": 49184,
+      "text": "nvn: native texture LRU evictions=1 live_images=5414 gpu_bytes=14443996416 canonical_bytes=6093949696 physically_allocated_bytes=14462018816"
+    },
+    {
+      "line": 49185,
+      "text": "nvn: native texture LRU evictions=2 live_images=5413 gpu_bytes=14441702656 canonical_bytes=6093949696 physically_allocated_bytes=14462018816"
+    },
+    {
+      "line": 49186,
+      "text": "nvn: native texture LRU evictions=4 live_images=5411 gpu_bytes=14441534720 canonical_bytes=6093949696 physically_allocated_bytes=14462018816"
+    },
+    {
+      "line": 49187,
+      "text": "nvn: native texture LRU evictions=8 live_images=5407 gpu_bytes=14431610112 canonical_bytes=6093949696 physically_allocated_bytes=14462018816"
+    },
+    {
+      "line": 49204,
+      "text": "nvn: native texture LRU evictions=16 live_images=5958 gpu_bytes=15556166656 canonical_bytes=4160515840 physically_allocated_bytes=15639004160"
+    },
+    {
+      "line": 49217,
+      "text": "nvn: native texture LRU evictions=32 live_images=5962 gpu_bytes=15569994752 canonical_bytes=4173655808 physically_allocated_bytes=15589655552"
+    },
+    {
+      "line": 49224,
+      "text": "nvn: prepared command working sets exceed native texture cache budget; current and suspended resources remain owned, not dropped"
+    },
+    {
+      "line": 49225,
+      "text": "nvn: physical image retirement yields=1 logical_bytes=15556887552 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591449600; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49226,
+      "text": "nvn: physical image retirement yields=2 logical_bytes=15572616192 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591449600; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49228,
+      "text": "nvn: physical image retirement yields=4 logical_bytes=15572616192 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591449600; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49230,
+      "text": "nvn: physical image retirement yields=8 logical_bytes=15572616192 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591453696; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49234,
+      "text": "nvn: physical image retirement yields=16 logical_bytes=15572616192 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591453696; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49245,
+      "text": "nvn: physical image retirement yields=32 logical_bytes=15572616192 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591453696; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49265,
+      "text": "nvn: physical image retirement yields=64 logical_bytes=15572616192 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591453696; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49293,
+      "text": "nvn: physical image retirement yields=128 logical_bytes=15572616192 physical_bytes=15588344832 next_logical_bytes=3932160 next_physical_bytes=3932160 budget_bytes=15591453696; submit real recording prefix before retry/allocation, pending users retained"
+    },
+    {
+      "line": 49321,
+      "text": "memory: native CPU fault broker failed: native page visibility stalled: CpuGuardFault { address: 11271671808, generation: 252187, write: false }"
+    }
+  ],
+  "traffic_after_first_yield": [
+    {
+      "interval_ms": 5155,
+      "completed_readbacks": 4,
+      "completed_source_uploads": 2,
+      "completed_resident_edges": 0,
+      "line": 49236
+    },
+    {
+      "interval_ms": 5098,
+      "completed_readbacks": 0,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49247
+    },
+    {
+      "interval_ms": 5086,
+      "completed_readbacks": 0,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49257
+    },
+    {
+      "interval_ms": 5125,
+      "completed_readbacks": 0,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49269
+    },
+    {
+      "interval_ms": 5150,
+      "completed_readbacks": 1,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49279
+    },
+    {
+      "interval_ms": 5098,
+      "completed_readbacks": 0,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49287
+    },
+    {
+      "interval_ms": 5112,
+      "completed_readbacks": 0,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49297
+    },
+    {
+      "interval_ms": 5179,
+      "completed_readbacks": 0,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49308
+    },
+    {
+      "interval_ms": 5200,
+      "completed_readbacks": 0,
+      "completed_source_uploads": 0,
+      "completed_resident_edges": 0,
+      "line": 49316
+    }
+  ],
+  "core": {
+    "present": true,
+    "readable": true,
+    "compressed_bytes": 873899877,
+    "truncated": true,
+    "signal": 6,
+    "private_decompressed_bytes": 34359738368,
+    "gdb_exit": 0,
+    "symbolized_relevant_frames": 0,
+    "exact_live_owner_attribution": null
+  },
+  "exit": -6,
+  "run": "20261116T222229.365751Z-performance",
+  "source": "5e1bb767c5ec1d0114e6bf003b8b62fe19333707",
+  "schema": 1,
+  "observed_cursor": null,
+  "fix_commits": {
+    "vk": "dbd724c05c287f231f855f3750e831dd05cbe56d",
+    "nvn": "46bf5bb916ac81e0890ab9789b5463cd6bd7391c"
+  },
+  "limitations": [
+    "Exact 15 MiB live allocation owner composition is unproven. Physical-minus-logical bytes are not a valid retirement-debt measure.",
+    "No late replay cursor, queued-input byte capture, or CPU page producer epoch was recorded.",
+    "The final four traffic windows have zero completed readbacks, source uploads and resident edges for 20,589 ms; earlier post-yield windows include five readbacks and two uploads.",
+    "The failure is the original SIGABRT after CPU visibility admission stayed Pending. It is not proof of a GPU execution fault or of a specific producer deadlock.",
+    "This is pre-fix evidence, with no actual acceptance run, forest gameplay or whole-area readiness claim."
+  ]
+}
