@@ -32,21 +32,7 @@ impl Executor {
         if size == 0 || part.offset / chunks::CHUNK != (end - 1) / chunks::CHUNK {
             return Ok(None);
         }
-        // Bind one bounded immutable owner, not every unrelated byte in the
-        // surrounding transfer chunk. Preserve the original fallback when a
-        // binding crosses the smaller aligned window.
-        let chunk = if part.offset / chunks::BINDING_CHUNK == (end - 1) / chunks::BINDING_CHUNK {
-            chunks::BINDING_CHUNK
-        } else {
-            chunks::CHUNK
-        };
-        let mut chunks = self.immutable_source_window(
-            &part.bytes,
-            part.offset,
-            usize::try_from(size).map_err(|_| Error::Argument)?,
-            chunk,
-            transients,
-        )?;
+        let mut chunks = self.queued_source_chunks(part, transients)?;
         let Some((0, buffer, offset, bytes)) = chunks.next() else {
             return Err(Error::Argument);
         };

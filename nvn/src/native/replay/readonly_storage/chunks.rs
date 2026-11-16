@@ -8,7 +8,6 @@ pub(super) use cache::Chunks;
 use window::Copies;
 
 pub(super) const CHUNK: usize = 1024 * 1024;
-pub(super) const BINDING_CHUNK: usize = 64 * 1024;
 
 impl Executor {
     /// Small ranges keep direct staging; large immutable sources share this
@@ -69,17 +68,6 @@ impl Executor {
         size: usize,
         transients: &mut Vec<u64>,
     ) -> Result<Copies<'_>, Error> {
-        self.immutable_source_window(capture, offset, size, CHUNK, transients)
-    }
-
-    pub(super) fn immutable_source_window(
-        &mut self,
-        capture: &Arc<Vec<u8>>,
-        offset: usize,
-        size: usize,
-        chunk_bytes: usize,
-        transients: &mut Vec<u64>,
-    ) -> Result<Copies<'_>, Error> {
         let end = offset
             .checked_add(size)
             .filter(|&end| end <= capture.len())
@@ -89,27 +77,21 @@ impl Executor {
         }
         // Retain one admitted working capture's chunks, rather than allocating
         // another full-size snapshot when one page or its Arc identity changes.
-        let first = offset / chunk_bytes;
-        let last = end.div_ceil(chunk_bytes);
-        let coverage = (last - first)
-            .checked_mul(chunk_bytes)
-            .ok_or(Error::Argument)?;
+        let first = offset / CHUNK;
+        let last = end.div_ceil(CHUNK);
+        let coverage = (last - first).checked_mul(CHUNK).ok_or(Error::Argument)?;
         self.readonly_storage.chunks.budget = self.readonly_storage.chunks.budget.max(coverage);
-        self.readonly_storage.chunks.small_windows += u64::from(chunk_bytes == BINDING_CHUNK);
         let cache = &self.readonly_storage.chunks;
-        if cache
-            .window
-            .covers(capture, first, last, chunk_bytes, cache.generation)
-        {
+        if cache.window.covers(capture, first, last, cache.generation) {
             let cache = &mut self.readonly_storage.chunks;
             cache.hits += (last - first) as u64;
             cache.window_hits += 1;
             cache.window_chunks += (last - first) as u64;
         } else if let Some(buffers) =
-            self.prepare_source_chunk_window(capture, first, last, chunk_bytes, transients)?
+            self.prepare_source_chunk_window(capture, first, last, transients)?
         {
             report(&self.readonly_storage.chunks);
-            return Ok(Copies::owned(buffers, first, offset, end, chunk_bytes));
+            return Ok(Copies::owned(buffers, first, offset, end));
         }
         report(&self.readonly_storage.chunks);
         Ok(self.readonly_storage.chunks.window.copies(offset, end))
@@ -120,21 +102,16 @@ impl Executor {
         capture: &Arc<Vec<u8>>,
         first: usize,
         last: usize,
-        chunk_bytes: usize,
         transients: &mut Vec<u64>,
     ) -> Result<Option<Vec<u64>>, Error> {
         let generation = self.readonly_storage.chunks.generation;
         let mut buffers = self.readonly_storage.chunks.window.take();
         buffers.reserve(last - first);
         for chunk in first..last {
-            let start = chunk * chunk_bytes;
-            let limit = start.saturating_add(chunk_bytes).min(capture.len());
+            let start = chunk * CHUNK;
+            let limit = start.saturating_add(CHUNK).min(capture.len());
             let bytes = &capture[start..limit];
-            let buffer = if let Some(buffer) =
-                self.readonly_storage
-                    .chunks
-                    .source(capture, start, bytes.len())
-            {
+            let buffer = if let Some(buffer) = self.readonly_storage.chunks.source(capture, start) {
                 buffer
             } else {
                 let (key, cached) = self.readonly_storage.chunks.lookup(bytes);
@@ -152,7 +129,7 @@ impl Executor {
                 };
                 self.readonly_storage
                     .chunks
-                    .remember(buffer, capture, start, bytes.len());
+                    .remember(buffer, capture, start);
                 buffer
             };
             buffers.push(buffer);
@@ -162,13 +139,10 @@ impl Executor {
             // but its temporary ID table does not become retained metadata.
             return Ok(Some(buffers));
         }
-        self.readonly_storage.chunks.window.remember(
-            capture,
-            first,
-            chunk_bytes,
-            generation,
-            buffers,
-        );
+        self.readonly_storage
+            .chunks
+            .window
+            .remember(capture, first, generation, buffers);
         Ok(None)
     }
 }
@@ -177,16 +151,14 @@ fn report(cache: &cache::Chunks) {
     let operations = cache.hits + cache.uploads;
     if operations.is_power_of_two() {
         eprintln!(
-            "nvn: queued immutable source chunks hits={} uploads={} uploaded_bytes={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} binding_64k_windows={}; content equality only, exact source intervals and caller-owned authority retained",
+            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={}; content equality only, exact source intervals and caller-owned authority retained",
             cache.hits,
             cache.uploads,
-            cache.uploaded_bytes,
             cache.bytes,
             cache.budget,
             cache.len(),
             cache.window_hits,
             cache.window_chunks,
-            cache.small_windows,
         );
     }
 }

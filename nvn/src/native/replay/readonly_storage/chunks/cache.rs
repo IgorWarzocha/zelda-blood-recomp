@@ -16,15 +16,13 @@ const SOURCES: usize = 64;
 struct Source {
     allocation: usize,
     offset: usize,
-    bytes: usize,
 }
 
 impl Source {
-    fn new(bytes: &Arc<Vec<u8>>, offset: usize, size: usize) -> Self {
+    fn new(bytes: &Arc<Vec<u8>>, offset: usize) -> Self {
         Self {
             allocation: Arc::as_ptr(bytes) as usize,
             offset,
-            bytes: size,
         }
     }
 }
@@ -54,8 +52,6 @@ pub(in crate::native::replay::readonly_storage) struct Chunks {
     pub(super) budget: usize,
     pub(super) hits: u64,
     pub(super) uploads: u64,
-    pub(super) uploaded_bytes: u64,
-    pub(super) small_windows: u64,
     pub(super) window: super::window::Window,
     pub(super) generation: u64,
     pub(super) window_hits: u64,
@@ -74,8 +70,6 @@ impl Default for Chunks {
             budget: BASE_BYTES,
             hits: 0,
             uploads: 0,
-            uploaded_bytes: 0,
-            small_windows: 0,
             window: Default::default(),
             generation: 0,
             window_hits: 0,
@@ -89,26 +83,15 @@ impl Chunks {
         self.entries.len()
     }
 
-    pub(super) fn source(
-        &mut self,
-        bytes: &Arc<Vec<u8>>,
-        offset: usize,
-        size: usize,
-    ) -> Option<u64> {
-        let buffer = self.sources.get(&Source::new(bytes, offset, size))?.buffer;
+    pub(super) fn source(&mut self, bytes: &Arc<Vec<u8>>, offset: usize) -> Option<u64> {
+        let buffer = self.sources.get(&Source::new(bytes, offset))?.buffer;
         self.touch(buffer);
         self.hits += 1;
         Some(buffer)
     }
 
-    pub(super) fn remember(
-        &mut self,
-        buffer: u64,
-        bytes: &Arc<Vec<u8>>,
-        offset: usize,
-        size: usize,
-    ) {
-        let source = Source::new(bytes, offset, size);
+    pub(super) fn remember(&mut self, buffer: u64, bytes: &Arc<Vec<u8>>, offset: usize) {
+        let source = Source::new(bytes, offset);
         let entry = self
             .entries
             .get_mut(&buffer)
@@ -174,7 +157,6 @@ impl Chunks {
         }
         self.bytes += bytes.len();
         self.uploads += 1;
-        self.uploaded_bytes = self.uploaded_bytes.saturating_add(bytes.len() as u64);
         self.entries.insert(
             buffer,
             Entry {

@@ -9,7 +9,6 @@ use std::{
 pub(super) struct Window {
     capture: Weak<Vec<u8>>,
     first: usize,
-    chunk_bytes: usize,
     buffers: Vec<u64>,
     generation: u64,
 }
@@ -20,12 +19,10 @@ impl Window {
         capture: &Arc<Vec<u8>>,
         first: usize,
         last: usize,
-        chunk_bytes: usize,
         generation: u64,
     ) -> bool {
         self.capture.as_ptr() == Arc::as_ptr(capture)
             && self.generation == generation
-            && self.chunk_bytes == chunk_bytes
             && first >= self.first
             && last <= self.first + self.buffers.len()
     }
@@ -41,22 +38,19 @@ impl Window {
         &mut self,
         capture: &Arc<Vec<u8>>,
         first: usize,
-        chunk_bytes: usize,
         generation: u64,
         buffers: Vec<u64>,
     ) {
         self.capture = Arc::downgrade(capture);
         self.first = first;
-        self.chunk_bytes = chunk_bytes;
         self.generation = generation;
         self.buffers = buffers;
     }
 
     pub(super) fn copies(&self, offset: usize, end: usize) -> Copies<'_> {
-        let first = offset / self.chunk_bytes;
-        let buffers =
-            &self.buffers[first - self.first..end.div_ceil(self.chunk_bytes) - self.first];
-        Copies::new(Cow::Borrowed(buffers), first, offset, end, self.chunk_bytes)
+        let first = offset / CHUNK;
+        let buffers = &self.buffers[first - self.first..end.div_ceil(CHUNK) - self.first];
+        Copies::new(Cow::Borrowed(buffers), first, offset, end)
     }
 }
 
@@ -66,40 +60,26 @@ pub(in crate::native::replay) struct Copies<'a> {
     first: usize,
     offset: usize,
     end: usize,
-    chunk_bytes: usize,
     index: usize,
 }
 
 impl<'a> Copies<'a> {
-    fn new(
-        buffers: Cow<'a, [u64]>,
-        first: usize,
-        offset: usize,
-        end: usize,
-        chunk_bytes: usize,
-    ) -> Self {
+    fn new(buffers: Cow<'a, [u64]>, first: usize, offset: usize, end: usize) -> Self {
         Self {
             buffers,
             first,
             offset,
             end,
-            chunk_bytes,
             index: 0,
         }
     }
 
     pub(super) fn empty() -> Self {
-        Self::new(Cow::Borrowed(&[]), 0, 0, 0, CHUNK)
+        Self::new(Cow::Borrowed(&[]), 0, 0, 0)
     }
 
-    pub(super) fn owned(
-        buffers: Vec<u64>,
-        first: usize,
-        offset: usize,
-        end: usize,
-        chunk_bytes: usize,
-    ) -> Self {
-        Self::new(Cow::Owned(buffers), first, offset, end, chunk_bytes)
+    pub(super) fn owned(buffers: Vec<u64>, first: usize, offset: usize, end: usize) -> Self {
+        Self::new(Cow::Owned(buffers), first, offset, end)
     }
 }
 
@@ -108,10 +88,10 @@ impl Iterator for Copies<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let buffer = *self.buffers.get(self.index)?;
-        let start = (self.first + self.index) * self.chunk_bytes;
+        let start = (self.first + self.index) * CHUNK;
         self.index += 1;
         let lo = start.max(self.offset);
-        let hi = start.saturating_add(self.chunk_bytes).min(self.end);
+        let hi = start.saturating_add(CHUNK).min(self.end);
         Some((
             (lo - self.offset) as u64,
             buffer,
