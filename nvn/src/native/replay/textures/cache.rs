@@ -220,6 +220,9 @@ impl Executor {
                 self.texture_cache
                     .inactive
                     .oldest()
+                    // A published ticket can still own its native identity
+                    // until the renderer validates and retires its consumer receipt.
+                    .filter(|serial| !self.image_consumers.pinned(*serial))
                     .map(|serial| (serial, &self.textures[&serial]))
             };
             let clean = candidates()

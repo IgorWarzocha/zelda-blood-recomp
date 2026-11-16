@@ -241,7 +241,12 @@ impl Executor {
         {
             return Ok(false);
         }
-        let old = runtime.textures.get(&owner).ok_or(Error::Object(owner))?;
+        let old = runtime.textures.get(&owner).ok_or_else(|| {
+            Error::Object(owner).context(format!(
+                "image alias owner logical definition missing: owner={owner} target={serial} native_owner_present={}",
+                self.textures.contains_key(&owner),
+            ))
+        })?;
         let new = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let resident = self.textures[&owner]
             .resident
