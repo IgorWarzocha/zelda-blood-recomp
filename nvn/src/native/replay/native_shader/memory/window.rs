@@ -6,7 +6,7 @@ pub(super) fn possible(pointer: u64, width: u32, offsets: n::OffsetRange) -> Opt
     let end = pointer
         .checked_add_signed(offsets.max)?
         .checked_add(u64::from(width))?;
-    (width != 0 && offsets.min <= offsets.max && start < end).then_some(Range {
+    (width != 0 && offsets.min <= offsets.max && start < end).then(|| Range {
         address: start,
         size: end - start,
     })
