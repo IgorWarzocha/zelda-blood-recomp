@@ -104,6 +104,8 @@ def main():
     parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
+    parser.add_argument("--no-replay-phase-profile", action="store_true",
+                        help="disable replay CPU phase spans and summaries; GPU operation samples and CPU statistics remain enabled")
     parser.add_argument("--gpu-dpm-compare", action="store_true",
                         help="explicitly activate one auto/profile_peak stock DPM comparison; requires AMD telemetry, restores original auto on exit")
     parser.add_argument("--native-code", type=Path,
@@ -196,7 +198,8 @@ def main():
     try:
         env = environment(capture.inherited(os.environ) if capture else os.environ,
                           args.gpu_telemetry_after, capture is not None,
-                          native_fault_source=args.native_fault_source)
+                          native_fault_source=args.native_fault_source,
+                          replay_phase_profile=not args.no_replay_phase_profile)
     except ValueError as error:
         parser.error(str(error))
     causal_trigger = run_capture.causal_environment(args, env, out)
@@ -208,6 +211,11 @@ def main():
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
     env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
+                    instrumentation=dict(
+                        replay_phase_profile=env.get("ZELDA_REPLAY_PHASE_PROFILE") == "1",
+                        gpu_operation_profile=env.get("ZELDA_GPU_OPERATION_PROFILE") == "1",
+                        cpu_stats=env.get("ZELDA_CPU_STATS") == "1",
+                        frame_causal_armed="ZELDA_FRAME_CAUSAL_TRACE" in env),
                     shader_preparation=dict(policy="local", startup="desktop", live_cold="desktop"),
                     cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
