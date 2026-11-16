@@ -165,10 +165,7 @@ impl Shadow {
                 let lo = range.start.max(seed.range.start);
                 let hi = range.end.min(seed.range.end);
                 let start = seed.offset + lo - seed.range.start;
-                gpu.insert(
-                    lo - range.start..hi - range.start,
-                    &seed.bytes[start..start + hi - lo],
-                );
+                gpu.insert_shared(lo - range.start..hi - range.start, &seed.bytes, start);
                 continue;
             };
             let first = owned.partition_point(|part| part.end <= seed.range.start);
@@ -181,9 +178,8 @@ impl Shadow {
                 if lo < hi {
                     let start = seed.offset + lo - seed.range.start;
                     let destination = lo - range.start..hi - range.start;
-                    let witness = &seed.bytes[start..start + hi - lo];
-                    expected.insert(destination.clone(), witness);
-                    gpu.insert(destination, &source.gpu_baseline[start..start + hi - lo]);
+                    expected.insert_shared(destination.clone(), &seed.bytes, start);
+                    gpu.insert_shared(destination, &source.gpu_baseline, start);
                 }
             }
         }
