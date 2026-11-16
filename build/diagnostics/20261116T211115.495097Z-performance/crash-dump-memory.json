@@ -1,0 +1,141 @@
+{
+  "journal_exit": 0,
+  "journal_error": "",
+  "events": [
+    {
+      "__REALTIME_TIMESTAMP": "1794863626550635",
+      "_PID": "1634105",
+      "_COMM": "systemd-coredum",
+      "SYSLOG_IDENTIFIER": "systemd-coredump",
+      "MESSAGE": "Process 1619108 (host) of user 1000 terminated abnormally with signal 6/ABRT, processing...",
+      "utc_time": "2026-11-16T21:13:46.550Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863653393414",
+      "SYSLOG_IDENTIFIER": "kernel",
+      "MESSAGE": "sshd-session invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=0",
+      "utc_time": "2026-11-16T21:14:13.393Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863655492896",
+      "_PID": "1128",
+      "_COMM": "systemd",
+      "SYSLOG_IDENTIFIER": "systemd",
+      "MESSAGE": "run-p1619108-i5829389.scope: The kernel OOM killer killed some processes in this unit.",
+      "utc_time": "2026-11-16T21:14:15.492Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863655558257",
+      "_PID": "1128",
+      "_COMM": "systemd",
+      "SYSLOG_IDENTIFIER": "systemd",
+      "MESSAGE": "run-p1619108-i5829389.scope: Failed with result 'oom-kill'.",
+      "utc_time": "2026-11-16T21:14:15.558Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863655562267",
+      "_PID": "1128",
+      "_COMM": "systemd",
+      "SYSLOG_IDENTIFIER": "systemd",
+      "MESSAGE": "run-p1619108-i5829389.scope: Consumed 7min 32.191s CPU time over 2min 57.943s wall clock time, 19.7G memory peak.",
+      "utc_time": "2026-11-16T21:14:15.562Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863655606235",
+      "SYSLOG_IDENTIFIER": "kernel",
+      "MESSAGE": "[1619108]  1000 1619108 50276064  5234484   939046        4   4295434 181907456        0           200 host",
+      "utc_time": "2026-11-16T21:14:15.606Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863655606467",
+      "SYSLOG_IDENTIFIER": "kernel",
+      "MESSAGE": "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=user.slice,mems_allowed=0,global_oom,task_memcg=/user.slice/user-1000.slice/user@1000.service/zelda_cpu.slice/zelda_cpu-run81e22fa1d8c04a6cb2b89084279ac5f2.slice/run-p1619108-i5829389.scope,task=host,pid=1619108,uid=1000",
+      "utc_time": "2026-11-16T21:14:15.606Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863655606502",
+      "SYSLOG_IDENTIFIER": "kernel",
+      "MESSAGE": "Out of memory: Killed process 1619108 (host) total-vm:201104256kB, anon-rss:3756184kB, file-rss:16kB, shmem-rss:17181736kB, UID:1000 pgtables:177644kB oom_score_adj:200",
+      "utc_time": "2026-11-16T21:14:15.606Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863655738668",
+      "SYSLOG_IDENTIFIER": "kernel",
+      "MESSAGE": "oom_reaper: reaped process 1619108 (host), now anon-rss:0kB, file-rss:0kB, shmem-rss:1170384kB",
+      "utc_time": "2026-11-16T21:14:15.738Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863672529102",
+      "_PID": "1634109",
+      "_COMM": "systemd-coredum",
+      "SYSLOG_IDENTIFIER": "systemd-coredump",
+      "COREDUMP_PID": "1619108",
+      "COREDUMP_SIGNAL": "6",
+      "COREDUMP_EXE": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/target/release/host",
+      "utc_time": "2026-11-16T21:14:32.529Z",
+      "COREDUMP_PROC_STATUS_SELECTED": {
+        "State": "I (idle)",
+        "VmHWM": "9890364 kB",
+        "VmRSS": "9748752 kB",
+        "RssAnon": "3760296 kB",
+        "RssFile": "240632 kB",
+        "RssShmem": "5747824 kB",
+        "CoreDumping": "1",
+        "Threads": "40"
+      },
+      "MESSAGE_FIRST_LINE": "Process 1619108 (host) of user 1000 dumped core."
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863674487211",
+      "_PID": "1",
+      "_COMM": "systemd",
+      "SYSLOG_IDENTIFIER": "systemd",
+      "MESSAGE": "systemd-coredump@114-45065-1634105_5811016-0.service: Deactivated successfully.",
+      "utc_time": "2026-11-16T21:14:34.487Z"
+    },
+    {
+      "__REALTIME_TIMESTAMP": "1794863674713083",
+      "_PID": "1",
+      "_COMM": "systemd",
+      "SYSLOG_IDENTIFIER": "systemd",
+      "MESSAGE": "systemd-coredump@114-45065-1634105_5811016-0.service: Consumed 41.874s CPU time over 47.923s wall clock time, 14.4G memory peak, 2.9M memory swap peak.",
+      "utc_time": "2026-11-16T21:14:34.713Z"
+    }
+  ],
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T211115.495097Z-performance",
+  "core_pattern": "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F %I",
+  "observed_parent_coredump_filter": "00000033",
+  "journal_window": {
+    "from": "2026-11-16 21:13:00 UTC",
+    "until": "2026-11-16 21:15:30 UTC"
+  },
+  "source_change": {
+    "commit": "094fd0e",
+    "files": [
+      "memory/src/host/mod.rs",
+      "memory/src/host/shared.rs"
+    ],
+    "behavior": "Checked MADV_DONTDUMP for all guest reservations and canonical shared aliases at creation; preserve live permissions/bytes and fatal abort; no global core policy change."
+  },
+  "mechanism": {
+    "observed": "The recorded native broker failure aborts. The journal records SIGABRT, CoreDumping=1 with 40 threads, then higher shmem and a global OOM 29 seconds later; the coredump service itself peaks at 14.4G.",
+    "source": "Sparse guest-pages memfd has both guest and canonical shared mappings. Neither mapping previously excluded core dumping. Core traversal can populate untouched shmem pages; host teardown Drop only removes views/unmaps.",
+    "limits": "No post-fix build/run or induced fault was performed by this agent. The earlier compute resource fault remains independently fail-closed."
+  },
+  "references": [
+    {
+      "url": "https://docs.kernel.org/filesystems/proc.html",
+      "section": "3.4 /proc/<pid>/coredump_filter",
+      "fact": "The default 0x33 filter includes anonymous shared memory; filtering is per process."
+    },
+    {
+      "url": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux.git/+/26b77009ee74f6122a067a4f9926ff6e09fffb94/fs/coredump.c",
+      "fact": "vma_dump_size excludes VM_DONTDUMP before selecting whole anonymous-file shared mappings."
+    },
+    {
+      "url": "https://code.googlesource.com/linux/torvalds/linux/+/0d19d9e14687ff6f43d6c4806ace9ff682d7703f/mm/gup.c",
+      "fact": "get_dump_page uses get-user-pages with FOLL_FORCE|FOLL_DUMP|FOLL_GET; documented sparse skipping refers to zero pages and anonymous pte_none."
+    }
+  ],
+  "evidence_selection": "Allowlisted journal metadata only: event times, process identifiers, selected status counters, and ABRT/OOM/service messages. The core event retains only the first message line. No environment, core memory, mapping payload, or core-file content was collected for this receipt."
+}
