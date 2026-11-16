@@ -1,0 +1,17 @@
+nvn: operation mapping witnesses resolved=1 reused=0; original full extents and capture failures retained, live storage admission unchanged
+nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias/residency and queued input checks retained
+nvn: operation mapping witnesses resolved=812 reused=1; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=4096 reused=1568; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=8192 reused=3528; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=9118 reused=4096; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=16384 reused=7408; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=17996 reused=8192; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=32768 reused=15177; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=35321 reused=16384; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=65536 reused=30857; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=69658 reused=32768; original full extents and capture failures retained, live storage admission unchanged
+nvn: operation mapping witnesses resolved=138630 reused=65536; original full extents and capture failures retained, live storage admission unchanged
+nvn: transfer witness projections uses=2048 identity_bytes=1892817184 compared_bytes=9638579936 copied_bytes=0; final intervals and canonical holes retained, identity is not ownership
+nvn.replay_cpu summary=10 kind=texture-view calls=34376 total_wall_us=821093 first_elapsed_ms=45005 last_elapsed_ms=49999 emit_wall_ns=1794790768541112782 phases_wall_us=alias-residency:354269,buffer-materialization:14,buffer-owner-import:377259,canonical-read:26,cpu-owner-refresh:6780,description:3626,source-proof:3798,source-reuse-validation:375,source-upload:313,stage-residency:333,view-resolution:16725 contended_samples=1251 nested_not_additive=true
+nvn.replay_cpu summary=10 kind=native-stage calls=32927 total_wall_us=1915351 first_elapsed_ms=45005 last_elapsed_ms=49999 emit_wall_ns=1794790768541922442 phases_wall_us=analysis-capabilities:13730,constant-banks:462724,global-span-admission:685818,image-resources:598686,root-arena-allocation:28169,root-map-serialization:9021,root-use-fault-metadata:13685,span-map-normalization:118 contended_samples=1252 nested_not_additive=true
+nvn: immutable texture captures uses=8192 reused=5148 reads=3044 read_bytes=6218393600 equal_refreshes=929 entries=187 local_proof_misses=[missing:106,mapping:0,gpu:0,cpu:942] shared_misses=[absent:187,changed:2625,expired:232] metadata_evictions=0; physical/CPU/GPU proofs retained, weak payload ownership, changed sources still uploaded
