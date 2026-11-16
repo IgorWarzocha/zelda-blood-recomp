@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) fn run<J: NativeComputeJob>(
     logical: &crate::gpu::logical::Logical,
     job: &J,
+    worker_ceiling: usize,
     cancel: &AtomicBool,
     progress: &mut super::progress::Attempt<'_>,
     graphics_compile: &impl Fn(
@@ -25,7 +26,7 @@ pub(super) fn run<J: NativeComputeJob>(
     let mut permit = if options.cache_only {
         None
     } else {
-        Some(admit(job, cancel)?)
+        Some(admit(job, worker_ceiling, cancel)?)
     };
     progress.admitted();
     job.driver_started();
@@ -84,17 +85,25 @@ fn create<J: NativeComputeJob>(
 
 fn admit<J: NativeComputeJob>(
     job: &J,
+    worker_ceiling: usize,
     cancel: &AtomicBool,
 ) -> Result<platform::memory::CompilationPermit, Error> {
     // SPIR-V words expand into driver IR; reserve transient compilation, not
     // installed GPU memory. Shared headroom also covers cold CPU compilation.
     let waiting_since = std::time::Instant::now();
     let mut last_report = None;
-    let mut request = if let Some((ceiling, required)) = job.live_admission() {
-        platform::memory::DriverAdmissionRequest::live(job.spirv_words(), ceiling, required)
+    let kind = if job.graphics().is_some() {
+        platform::memory::DriverKind::Graphics
     } else {
-        platform::memory::DriverAdmissionRequest::new(job.spirv_words())
+        platform::memory::DriverKind::Compute
     };
+    let (ceiling, required) = job.live_admission().unwrap_or((worker_ceiling, true));
+    let mut request = platform::memory::DriverAdmissionRequest::for_pipeline(
+        job.spirv_words(),
+        kind,
+        ceiling,
+        required,
+    );
     loop {
         if let Some((_, required)) = job.live_admission() {
             request.set_required(required);

@@ -123,16 +123,18 @@ impl GameRenderer {
         if self.programs.contains_key(&id) {
             return Err(Error::Phase);
         }
-        let _permit = if options.cache_only {
+        let mut permit = if options.cache_only {
             None
         } else {
             Some(
-                platform::memory::CompilationPermit::try_acquire_driver(words.len()).map_err(
-                    |error| {
-                        eprintln!("vk: live compute admission failed id={id}: {error}");
-                        Error::Memory
-                    },
-                )?,
+                platform::memory::CompilationPermit::try_acquire_driver_for(
+                    words.len(),
+                    platform::memory::DriverKind::Compute,
+                )
+                .map_err(|error| {
+                    eprintln!("vk: live compute admission failed id={id}: {error}");
+                    Error::Memory
+                })?,
             )
         };
         let shard = self.logical.pipeline_cache.shader_artifact(
@@ -141,6 +143,9 @@ impl GameRenderer {
         )?;
         let program = create_program(&self.logical, shard.cache(), words, bindings, options)?;
         drop(shard);
+        if let Some(permit) = &mut permit {
+            permit.driver_completed();
+        }
         self.programs.insert(id, program);
         Ok(())
     }
