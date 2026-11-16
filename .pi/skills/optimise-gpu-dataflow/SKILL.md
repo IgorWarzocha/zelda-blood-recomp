@@ -7,6 +7,12 @@ Follow one delayed draw, copy or presentation through its actual producer. A gap
 
 Follow the bytes and challenge each representation change. Try an existing resident source before forcing a CPU round trip. Different layouts, partial overwrites and a busy renderer do not themselves require CPU materialisation. Name the consumer or hardware constraint that does. A copy can still be worthwhile when it releases a more expensive dependency.
 
+When an operation is proven read-only and alias-free, consider binding its
+complete immutable captured input directly instead of seeding a mutable pool.
+Keep fresh fault, dependency and lifetime checks; the capture grants no pool
+authority. For conversion, write directly to the final owner only when exact
+coverage and store granularity preserve untouched bytes; otherwise use scratch.
+
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
 
 Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.

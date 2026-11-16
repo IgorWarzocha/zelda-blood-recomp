@@ -16,6 +16,11 @@ Look for architectural multipliers before tuning instructions:
 - Workers starved by serial discovery or locks retained during slow work.
 - Generated code expanding facts the compiler already knows.
 
+Trace a cache hit from the operation's entry, not only inside the cache. Root
+discovery, range normalization, copies and resource seeding may already have
+repeated before the hit. Move reuse above the expensive work when its exact
+dependencies can be retained; keep current per-operation checks below it.
+
 Follow the implicated boundary into an applicable skill for proof reuse, GPU dataflow, concurrency or generated code.
 
 A source-visible redundant copy or scan is enough to try a substantial reversible fix. Use targeted measurement to resolve uncertainty about frequency or the critical path, not as a prerequisite for every edit. Change the owning policy and every interface that would otherwise discard its benefit. Prefer a semantic class predicate over a scene, address or shader hash.

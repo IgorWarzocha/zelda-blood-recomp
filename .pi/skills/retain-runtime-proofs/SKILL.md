@@ -16,6 +16,11 @@ Make readers pay for changes:
 - Query uncovered gaps first. Coalesce compatible regions before expensive admission, preserving holes, permissions, generations, physical identity and offset interpretation.
 - Consume an immediately adjacent admission only when no relevant execution or mutation intervenes.
 
+Separate reusable immutable layout or source selection from live authority.
+For a mixed CPU/GPU input, retain only the proven copied intervals and their
+original invalidation witness; re-establish current coverage of the GPU-owned
+complement. A match must not renew its own proof or bypass fresh dependencies.
+
 Retaining an immutable owner permits work outside a broad lock. Recheck mutable publication facts afterwards. Version checks cannot repair an unsafe read or a lost snapshot. A pointer or weak upgrade supplies allocation identity, not current authority.
 
 When copies dominate, trace the exact caller and built type layout, including wrappers. Box a repeatedly moved unique owner once. Box a rare large enum variant rather than allocating on the ordinary path. Share immutable payloads instead of deep cloning them. Repaint only exclusively owned buffers.
