@@ -48,6 +48,7 @@ impl Executor {
         }
         let mut hints = Hints::new(&source_plan.hint_keys);
         let mut ranges = Vec::with_capacity(facts.candidates as usize);
+        let mut fallback_windows = Vec::new();
         for root in roots.into_iter().flat_map(|roots| roots.iter()) {
             if let Some(proof) = &root.proof {
                 let pointer = pointers.get(&proof.origin);
@@ -106,7 +107,10 @@ impl Executor {
                         }
                     } else {
                         facts.proof_counts[5] += 1;
-                        facts.unresolved |= root.access;
+                        match window::possible(proof.pointer, proof.origin.extent.bytes, offsets) {
+                            Some(window) => fallback_windows.push((window, root.access)),
+                            None => facts.unresolved |= root.access,
+                        }
                         self.native_scalar_bounds.reject(
                             source.identity(),
                             proof,
@@ -125,12 +129,21 @@ impl Executor {
         {
             facts.unresolved |= analysis.global_access;
         }
-        if facts.unresolved != 0 {
+        if facts.unresolved != 0 || !fallback_windows.is_empty() {
             ranges.extend(
                 self.global_bound_ranges(info)
-                    .map(|range| (range, facts.unresolved)),
+                    .map(|range| {
+                        (
+                            range,
+                            window::fallback_access(range, facts.unresolved, &fallback_windows),
+                        )
+                    })
+                    .filter(|(_, access)| *access != 0),
             );
         }
+        facts.unresolved |= fallback_windows
+            .iter()
+            .fold(0, |bits, (_, access)| bits | access);
         // These are fresh logical windows. Physical mapping, dependency/input
         // admission, writer footprints and executed fault guards stay ordinary.
         Plan::finish(runtime, failures, ranges, hints, facts).map(Ok)

@@ -25,6 +25,7 @@ impl Executor {
         let mut proof_counts = [0u64; 6];
         let mut narrowed = [0u64; 3];
         let mut unresolved = analysis.unresolved_global_access;
+        let mut fallback_windows = Vec::new();
         if cursor.is_none() {
             unresolved |= analysis.global_access;
         }
@@ -99,7 +100,7 @@ impl Executor {
                 let verdict = if root.declared {
                     values.check_extent(proof, root.range.unwrap(), matched_pointer)?
                 } else {
-                    values::Proof::OutsideAllocation
+                    values::Proof::OutsideAllocation { reachable: None }
                 };
                 if let Some(receipt) = &mut root.receipt {
                     receipt.replay = match verdict {
@@ -107,7 +108,7 @@ impl Executor {
                         values::Proof::MissingInputs => "extent-inputs-missing",
                         values::Proof::PointerChanged => "pointer-changed",
                         values::Proof::UnboundedOffset => "extent-unbounded",
-                        values::Proof::OutsideAllocation => "outside-allocation",
+                        values::Proof::OutsideAllocation { .. } => "outside-allocation",
                     };
                 }
                 let counter = match verdict {
@@ -115,7 +116,7 @@ impl Executor {
                     values::Proof::MissingInputs => 2,
                     values::Proof::PointerChanged => 3,
                     values::Proof::UnboundedOffset => 4,
-                    values::Proof::OutsideAllocation => 5,
+                    values::Proof::OutsideAllocation { .. } => 5,
                 };
                 proof_counts[counter] += 1;
                 if let values::Proof::Covered { address, bytes } = verdict {
@@ -135,6 +136,14 @@ impl Executor {
                             narrowed[2] = narrowed[2].saturating_add(bytes);
                         }
                     }
+                } else if let values::Proof::OutsideAllocation {
+                    reachable: Some((address, size)),
+                } = verdict
+                {
+                    // This matched pointer and complete displacement domain
+                    // can reach alternatives beyond its declared allocation,
+                    // but cannot create writes to disjoint lower/upper objects.
+                    fallback_windows.push((Range { address, size }, root.access));
                 } else {
                     unresolved |= root.access;
                 }
@@ -153,9 +162,19 @@ impl Executor {
             .iter()
             .chain(&self.ubos[stage][..uniform_count])
             .copied()
-            .filter(|_| unresolved != 0)
-            .map(|range| (range, unresolved))
+            .map(|range| {
+                (
+                    range,
+                    window::fallback_access(range, unresolved, &fallback_windows),
+                )
+            })
+            .filter(|(_, access)| *access != 0)
             .collect();
+        // Texel image candidates retain their existing conservative global
+        // permissions. Only ordinary bound alternatives used these windows.
+        unresolved |= fallback_windows
+            .iter()
+            .fold(0, |bits, (_, access)| bits | access);
         ranges.extend(
             roots
                 .into_iter()
