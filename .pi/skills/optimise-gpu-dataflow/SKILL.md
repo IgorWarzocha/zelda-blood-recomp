@@ -1,0 +1,19 @@
+---
+name: optimise-gpu-dataflow
+description: "Use for GPU submission gaps, repeated uploads or readbacks, broad hazards, resource residency and physical retirement."
+---
+
+Follow one delayed draw, copy or presentation through its actual producer. A gap before enqueue belongs to the supply path. A queued gap needs dependency or execution evidence. Completion envelopes are not GPU busy time.
+
+Follow the bytes and challenge each representation change. Try an existing resident source before forcing a CPU round trip. Different layouts, partial overwrites and a busy renderer do not themselves require CPU materialisation. Name the consumer or hardware constraint that does. A copy can still be worthwhile when it releases a more expensive dependency.
+
+Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
+
+Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.
+
+Capture dependencies when work seals. Later unrelated submissions must not widen an earlier receipt. Batch host calls while preserving each producer's completion and failure boundary.
+
+Tie staging, descriptors, present sources and deferred releases to their last physical consumer. Cache eviction and return of a renderer loan do not retire device use. Skipping an unchanged upload needs both exact content-version identity and a safely retired destination slot. Requested draws still execute.
+
+Check the predicted mechanism on the exercised route: fewer transferred bytes, narrower hazards, earlier enqueue or earlier producer-specific completion. Declared binding bytes, recorded copies, completed transfers and successful displays are different measurements.
+

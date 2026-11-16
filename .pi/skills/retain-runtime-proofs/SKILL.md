@@ -1,0 +1,24 @@
+---
+name: retain-runtime-proofs
+description: "Use when hot paths repeat validation, scan unchanged metadata, copy immutable data or move unexpectedly large values."
+---
+
+Identify the fact each repeated check establishes, its exact object incarnation and range, its owner, and every invalidating transition. Keep immutable value identity, mutation history, current permission, CPU authority, GPU lineage and physical completion distinct.
+
+Put invalidation at the authoritative mutation site. Invalidate before mutation when readers or partial failures could otherwise expose stale evidence. Include remapping, destruction and new members in cached-absence checks. Read-only release must not impersonate a store.
+
+Same-value and ABA writes can invalidate ownership without changing bytes. A content hash cannot prove no write occurred. Validate clipped reuse against the clipped ORIGINAL witness, not a freshly minted stamp. A matching coarse generation may avoid traversal. A changed summary calls for exact range evidence where available.
+
+Make readers pay for changes:
+
+- Maintain live membership and interval indexes at transitions instead of repeatedly scanning the population. Keep live decision inputs out of structural caches.
+- Retain immutable roots and payloads through their real consumers. Preserve allocation identity and source offsets across slices, splits and copies.
+- Query uncovered gaps first. Coalesce compatible regions before expensive admission, preserving holes, permissions, generations, physical identity and offset interpretation.
+- Consume an immediately adjacent admission only when no relevant execution or mutation intervenes.
+
+Retaining an immutable owner permits work outside a broad lock. Recheck mutable publication facts afterwards. Version checks cannot repair an unsafe read or a lost snapshot. A pointer or weak upgrade supplies allocation identity, not current authority.
+
+When copies dominate, trace the exact caller and built type layout, including wrappers. Box a repeatedly moved unique owner once. Box a rare large enum variant rather than allocating on the ordinary path. Share immutable payloads instead of deep cloning them. Repaint only exclusively owned buffers.
+
+Account for what remains physically retained. Cache eviction does not retire outstanding consumers, and reduced capacity accounting is not measured RSS recovery. Avoid pinning a whole historical image for a tiny reusable fragment.
+
