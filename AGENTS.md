@@ -66,6 +66,9 @@ correctness and benchmark wins are not game acceptance.
   C reference sources are read-only at `/home/igorw/Work/zelda-pc`, the desktop SSHFS
   view of the server checkout. `Documents/zelda_pc` is staging, not source. Consult
   `SOURCE-MAP.md` first and resolve stale paths inside the real checkout.
+- Read-only upstream OoT recomp and emulator checkouts live on the server at
+  `~/Frameworks/zelda-references` (desktop: `~/Server/Frameworks/zelda-references`).
+  Hookshot and Longshot use their own Forgejo hosts, not GitHub.
 - Own architecture and maintenance within your area. Extract coherent
   responsibilities and consolidate nearby duplicated logic before extending an
   overloaded module; coordinate shared boundaries. No unrelated cleanup detours.
