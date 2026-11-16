@@ -207,8 +207,6 @@ impl Drop for Span {
                 | "native-global"
                 | "native-input-admission"
                 | "native-input-reuse"
-                | "immutable-input-binding"
-                | "immutable-input-reuse"
                 | "image-alias-admission"
                 | "image-buffer-producer"
                 | "image-buffer-import"

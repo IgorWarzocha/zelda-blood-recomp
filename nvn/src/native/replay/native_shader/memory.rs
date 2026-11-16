@@ -106,7 +106,6 @@ impl Executor {
                 readonly.filter(|_| prepared.access & n::ACCESS_WRITE == 0),
                 InputKind::Global,
             )?;
-            timing.advance("physical-use");
             let write = prepared.access & n::ACCESS_WRITE != 0;
             let physical = self.native_use(binding, write, info.stage, uses)?;
             diagnostic_constants.memory_source(physical, binding);
@@ -119,7 +118,6 @@ impl Executor {
             if write {
                 written.push(binding);
             }
-            timing.advance("binding-input-admission");
         }
         timing.advance("diagnostics-hints");
         let bound = self
