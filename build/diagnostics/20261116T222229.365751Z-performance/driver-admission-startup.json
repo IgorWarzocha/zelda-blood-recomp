@@ -1,0 +1,199 @@
+{
+  "schema": "driver-admission-startup-v1",
+  "capture": "20261116T222229.365751Z-performance",
+  "revision": "5e1bb767c5ec1d0114e6bf003b8b62fe19333707",
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+    "sha256": "8217eee96d7e2b8a65ed26d9165f8c58fba40e8af34d8c11862dd206ce06e48c",
+    "expected_compiler_id": "ed6564ef0e149ff9e37d9a61bae1759e27ae78c3ca215ac9232b1d494b0a7924",
+    "compiler_id_verified": true
+  },
+  "native_code": {
+    "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+    "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+  },
+  "log_prefix": {
+    "through_line": 9074,
+    "bytes": 1938746,
+    "sha256": "dbd8e8923ab785c06a89d1503c69bfc2b2440cfec7b0a84be403863da2eea3e5",
+    "boundary": "Ends at successful pipeline preparation marker. Later gameplay output is excluded."
+  },
+  "preparation_record": "nvn: pipeline preparation finished original_ampere=585 elapsed_ms=311073; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness",
+  "startup_checkpoints": [
+    {
+      "stage": "shader-preparation-started",
+      "elapsed": 1.2510183220001636,
+      "source": "game.err",
+      "marker": "pipeline preparation PREPARING"
+    },
+    {
+      "stage": "shader-preparation-complete",
+      "elapsed": 312.38543483099784,
+      "source": "game.err",
+      "marker": "pipeline preparation finished"
+    },
+    {
+      "stage": "first-guest-present",
+      "elapsed": 321.40513260499574,
+      "source": "game.err",
+      "marker": "first guest image successfully presented"
+    }
+  ],
+  "cohorts": 446,
+  "admitted_calls": 585,
+  "incomplete_members_at_startup_end": 0,
+  "membership_violations": [],
+  "all_measured": true,
+  "all_successful": true,
+  "pressure_cohorts": 2,
+  "underestimated_cohorts": 1,
+  "classes": {
+    "4": {
+      "cohorts": 32,
+      "max_members": 1,
+      "last_single_call_envelope": 268435456,
+      "last_parallel_envelope": 0,
+      "last_window": 12
+    },
+    "5": {
+      "cohorts": 28,
+      "max_members": 1,
+      "last_single_call_envelope": 268435456,
+      "last_parallel_envelope": 0,
+      "last_window": 12
+    },
+    "6": {
+      "cohorts": 33,
+      "max_members": 1,
+      "last_single_call_envelope": 268435456,
+      "last_parallel_envelope": 0,
+      "last_window": 12
+    },
+    "7": {
+      "cohorts": 1,
+      "max_members": 1,
+      "last_single_call_envelope": 268435456,
+      "last_parallel_envelope": 0,
+      "last_window": 2
+    },
+    "8": {
+      "cohorts": 179,
+      "max_members": 6,
+      "last_single_call_envelope": 268435456,
+      "last_parallel_envelope": 268435456,
+      "last_window": 12
+    },
+    "9": {
+      "cohorts": 133,
+      "max_members": 6,
+      "last_single_call_envelope": 268435456,
+      "last_parallel_envelope": 268435456,
+      "last_window": 12
+    },
+    "10": {
+      "cohorts": 29,
+      "max_members": 5,
+      "last_single_call_envelope": 536870912,
+      "last_parallel_envelope": 3489660928,
+      "last_window": 12
+    },
+    "11": {
+      "cohorts": 11,
+      "max_members": 2,
+      "last_single_call_envelope": 4026531840,
+      "last_parallel_envelope": 2952790016,
+      "last_window": 2
+    }
+  },
+  "selected_long_waits": [
+    {
+      "job": {
+        "line": 8993,
+        "worker": 10,
+        "job": 118,
+        "id": 219,
+        "typed": "true",
+        "spirv_words": 14010,
+        "start_ms": 37345,
+        "elapsed_ms": 143229,
+        "success": "true",
+        "compile_required": "false\n"
+      },
+      "last_wait": {
+        "line": 8897,
+        "elapsed_ms": 140322,
+        "words": 14010,
+        "record": "vk: native driver credit wait id=219 words=14010 elapsed_ms=140322 CompilationWait { available_bytes: 9976598528, requested_bytes: 536870912, reserve_bytes: 2097726976, reserved_bytes: 2147483648, active: 1, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"
+      }
+    },
+    {
+      "job": {
+        "line": 9070,
+        "worker": 1,
+        "job": 131,
+        "id": 234,
+        "typed": "true",
+        "spirv_words": 334177,
+        "start_ms": 35741,
+        "elapsed_ms": 180161,
+        "success": "true",
+        "compile_required": "false\n"
+      },
+      "last_wait": {
+        "line": 9036,
+        "elapsed_ms": 155709,
+        "words": 334177,
+        "record": "vk: native driver credit wait id=234 words=334177 elapsed_ms=155709 CompilationWait { available_bytes: 8473014272, requested_bytes: 4026531840, reserve_bytes: 2097726976, reserved_bytes: 4026531840, active: 1, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"
+      }
+    }
+  ],
+  "last_native_calls": [
+    {
+      "line": 9043,
+      "id": 584,
+      "kind": "graphics",
+      "pipelines": 1,
+      "thread": "vk-stream-2",
+      "elapsed_ms": 15678,
+      "success": "Some(true)"
+    },
+    {
+      "line": 9068,
+      "id": 585,
+      "kind": "graphics",
+      "pipelines": 1,
+      "thread": "vk-stream-1",
+      "elapsed_ms": 19429,
+      "success": "Some(true)"
+    }
+  ],
+  "memory_observation": {
+    "elapsed_seconds": 459.0536029000068,
+    "peak_bytes": 13673844736,
+    "events": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0,
+      "sock_throttled": 0
+    }
+  },
+  "interpretation": "Preparation completed. Long job elapsed values include admission and are not driver-call durations. Final class11 call585 on vk-stream-1 took19429ms within job234 total180161ms. No recurrence of four-class aggregate credit poisoning is observed. Homogeneous cohorts intentionally serialize different classes. Older pending work can be overtaken because requests poll independently without a FIFO grant queue. The capture does not prove that alternative ordering would shorten total startup. This receipt does not establish optimal ordering or gameplay correctness.",
+  "recovered_admission_fragments": [
+    {
+      "lines": [
+        2277,
+        2278
+      ],
+      "reason": "One parent admission record interleaved with a CPU compiler subprocess stderr record. Its complete continuation retains class, words, membership, limit and credits.",
+      "class": 4,
+      "words": 6629,
+      "members": 1,
+      "limit": 1,
+      "whole_call_credits": 536870912
+    }
+  ],
+  "admission_records_reconstructed": 585
+}

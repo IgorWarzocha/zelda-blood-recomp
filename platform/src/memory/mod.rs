@@ -16,7 +16,7 @@ mod watch;
 
 pub use access::{Aligned, is_readable, read_bytes};
 pub use admission::{
-    CompilationPermit, CompilationWait, DriverAdmission, DriverAdmissionRequest,
+    CompilationPermit, CompilationWait, DriverAdmission, DriverAdmissionRequest, DriverKind,
     IsolatedAdmissionRequest,
 };
 pub use fault::{Crash, FaultAccess, set_crash_hook, set_write_fault_hook};
