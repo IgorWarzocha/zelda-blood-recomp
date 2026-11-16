@@ -196,6 +196,9 @@ impl Executor {
             }
             None => {
                 let mut banks = Banks::new(info);
+                if !anticipated && info.stage == n::Stage::Compute {
+                    banks.handle_inputs = images::HandleInputs::new(self, runtime, &[source], &[])?;
+                }
                 let plan = self.native_image_plan_for(
                     runtime,
                     source,
