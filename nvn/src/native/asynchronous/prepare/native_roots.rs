@@ -131,10 +131,17 @@ impl Runtime {
             for root in &expanded.roots {
                 let mut evidence =
                     selected.then(|| crate::native::asynchronous::root_receipt::Receipt::new(root));
+                // Guest constant banks can select an unavailable or changed
+                // leaf at replay even without another pointer-table hop. Keep
+                // its recipe; the consumer still requires the original queued
+                // target generation, mapping and complete source coverage.
+                let deferred = root.path.depth != 0
+                    || matches!(root.bank, 3..=16)
+                    || root.bank == 17 && analysis.program.stage == n::Stage::Geometry;
                 let unresolved = || {
                     let mut missing =
                         NativeRoot::unresolved(serial, stage, cursor, groups, root.access);
-                    missing.deferred = (root.path.depth != 0).then(|| root.clone());
+                    missing.deferred = deferred.then(|| root.clone());
                     missing
                 };
                 let depth = usize::from(root.path.depth);
@@ -248,7 +255,7 @@ impl Runtime {
                         captured_cpu: cpu,
                         declared,
                         ordered_gpu: false,
-                        deferred: (hop == depth && depth != 0).then(|| root.clone()),
+                        deferred: (hop == depth && deferred).then(|| root.clone()),
                         proof: Some(NativeRootProof {
                             origin: {
                                 let mut origin = root.clone();
