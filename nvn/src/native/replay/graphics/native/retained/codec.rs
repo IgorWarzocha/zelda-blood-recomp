@@ -61,10 +61,24 @@ pub(super) fn encode(r: &Record) -> Vec<u8> {
         w.put(value);
     }
     w.put(r.shading.combiner.as_raw() as u32);
+    if r.interface_pending {
+        for value in s.attributes {
+            w.put(value);
+        }
+        for stream in s.streams {
+            w.put(stream.stride);
+            w.put(stream.divisor);
+        }
+        w.put(s.shading_rate.bound as u32);
+        w.put(s.shading_rate.viewport as u32);
+        for palette in s.shading_rate.palettes {
+            w.long(palette);
+        }
+    }
     w.0
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Record, Error> {
+pub(super) fn decode(bytes: &[u8], interface_pending: bool) -> Result<Record, Error> {
     let mut r = Reader(bytes);
     let mut requests = Vec::new();
     for _ in 0..r.count(8)? {
@@ -134,10 +148,28 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Record, Error> {
         *value = r.word()?;
     }
     shading.combiner = v::FragmentShadingRateCombinerOpKHR::from_raw(r.word()? as i32);
+    if interface_pending {
+        if !bindings.is_empty() || !attributes.is_empty() {
+            return Err(Error::Argument.context("pending graphics interface has compiled fields"));
+        }
+        for value in &mut state.attributes {
+            *value = r.word()?;
+        }
+        for stream in &mut state.streams {
+            stream.stride = r.word()?;
+            stream.divisor = r.word()?;
+        }
+        state.shading_rate.bound = r.boolean()?;
+        state.shading_rate.viewport = r.boolean()?;
+        for palette in &mut state.shading_rate.palettes {
+            *palette = r.long()?;
+        }
+    }
     if !r.0.is_empty() {
         return Err(Error::Argument);
     }
     Ok(Record {
+        interface_pending,
         requests,
         state,
         primitive,

@@ -110,9 +110,11 @@ impl Executor {
         // Carry the actual result into preparation instead of repeating source
         // persistence, capability specialization and the same product lookup.
         let mut products = Vec::with_capacity(sources.len());
+        let mut pending_requests = Vec::new();
         let mut pending = None;
         let mut unavailable = None;
-        for (bound, spec) in sources.iter().zip(specifications) {
+        for (index, (bound, spec)) in sources.iter().zip(specifications).enumerate() {
+            let mut pending_request = None;
             let product = if anticipated {
                 self.anticipate_native_shader_product(runtime, &bound.source, spec)
             } else if let Some(images) = &mut images {
@@ -121,6 +123,7 @@ impl Executor {
                     &bound.source,
                     spec,
                     images.next().ok_or(Error::Argument)?,
+                    &mut pending_request,
                 )
             } else {
                 self.native_shader_product(runtime, &bound.source, spec)
@@ -132,12 +135,55 @@ impl Executor {
                     // session. Discover all of this draw's exact requests before
                     // parking it, rather than compiling vertex then fragment.
                     pending.get_or_insert(error);
+                    pending_requests.push((index, pending_request));
                 }
                 Err(error) if anticipated => {
                     unavailable.get_or_insert(error);
                 }
                 Err(error) => return Err(error),
             }
+        }
+        if pending.is_some()
+            && !anticipated
+            && pending_requests
+                .iter()
+                .all(|(_, request)| request.is_some())
+            && !sources
+                .iter()
+                .any(|bound| self.native_fault_source == Some(bound.source.identity()))
+        {
+            let mut ready = products.iter();
+            let requests = (0..sources.len())
+                .map(|index| {
+                    pending_requests
+                        .iter()
+                        .find(|(stage, _)| *stage == index)
+                        .and_then(|(_, request)| *request)
+                        .or_else(|| {
+                            ready.next().map(|stage| {
+                                n::GraphicsRequest::key(
+                                    stage.product.identity,
+                                    &stage.product.specialization,
+                                )
+                            })
+                        })
+                        .ok_or(Error::Argument)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mesh = sources.iter().any(|bound| {
+                bound
+                    .source
+                    .info()
+                    .is_ok_and(|info| info.stage == n::Stage::Mesh)
+            });
+            self.retain_pending_graphics_recipe(
+                runtime,
+                state,
+                draw,
+                color_formats,
+                requests,
+                mesh,
+            )?;
         }
         if let Some(error) = unavailable.or(pending) {
             return Err(error);
