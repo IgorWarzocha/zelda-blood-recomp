@@ -12,6 +12,9 @@ complete immutable captured input directly instead of seeding a mutable pool.
 Keep fresh fault, dependency and lifetime checks; the capture grants no pool
 authority. For conversion, write directly to the final owner only when exact
 coverage and store granularity preserve untouched bytes; otherwise use scratch.
+For a complete overwrite, ask whether the old contents are actually consumed.
+Transfer ownership only for the proven overwritten footprint after recording;
+preserve earlier readers, pending publications, aliases and untouched bytes.
 
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
 

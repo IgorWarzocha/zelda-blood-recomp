@@ -20,6 +20,9 @@ Separate reusable immutable layout or source selection from live authority.
 For a mixed CPU/GPU input, retain only the proven copied intervals and their
 original invalidation witness; re-establish current coverage of the GPU-owned
 complement. A match must not renew its own proof or bypass fresh dependencies.
+Instrument reuse and rejection before keeping an added cache. Remove an
+unexercised path when real workload evidence shows it adds only checks and
+owner churn; source-level eligibility alone is not evidence of reuse.
 
 Retaining an immutable owner permits work outside a broad lock. Recheck mutable publication facts afterwards. Version checks cannot repair an unsafe read or a lost snapshot. A pointer or weak upgrade supplies allocation identity, not current authority.
 
