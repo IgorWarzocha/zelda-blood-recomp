@@ -5,7 +5,7 @@ use super::*;
 pub struct DriverAdmissionRequest {
     estimate: u64,
     bounded: bool,
-    live: Option<driver::Work>,
+    driver: Option<driver::Work>,
     priority_registered: bool,
     file_reclaimed: bool,
     finished: bool,
@@ -13,10 +13,21 @@ pub struct DriverAdmissionRequest {
 
 impl DriverAdmissionRequest {
     pub fn new(words: usize) -> Self {
+        Self::for_pipeline(words, DriverKind::Unspecified, 1, true)
+    }
+
+    /// Scheduling phase does not change the heap expansion of native creation.
+    /// `ceiling` is the real executor capacity, never admission by itself.
+    pub fn for_pipeline(words: usize, kind: DriverKind, ceiling: usize, required: bool) -> Self {
         Self {
             estimate: CompilationPermit::driver_estimate(words),
             bounded: false,
-            live: None,
+            driver: Some(driver::Work {
+                words,
+                kind,
+                ceiling,
+                required,
+            }),
             priority_registered: false,
             file_reclaimed: false,
             finished: false,
@@ -24,23 +35,17 @@ impl DriverAdmissionRequest {
     }
 
     pub fn live(words: usize, ceiling: usize, required: bool) -> Self {
-        let mut request = Self::new(words);
-        request.live = Some(driver::Work {
-            words,
-            ceiling,
-            required,
-        });
-        request
+        Self::for_pipeline(words, DriverKind::Unspecified, ceiling, required)
     }
 
     pub fn set_required(&mut self, required: bool) {
-        if let Some(work) = &mut self.live {
+        if let Some(work) = &mut self.driver {
             work.required = required;
         }
     }
 
     fn update_priority(&mut self) {
-        let register = !self.finished && self.live.is_some_and(|work| work.required);
+        let register = !self.finished && self.driver.is_some_and(|work| work.required);
         if register != self.priority_registered {
             let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
             state.drivers.waiting(register);
@@ -50,7 +55,7 @@ impl DriverAdmissionRequest {
     }
 
     pub fn poll(&mut self, cancel: &AtomicBool) -> io::Result<DriverAdmission> {
-        if self.finished || self.live.is_some_and(|work| work.ceiling == 0) {
+        if self.finished || self.driver.is_some_and(|work| work.ceiling == 0) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid or finished compilation admission request",
@@ -64,7 +69,7 @@ impl DriverAdmissionRequest {
             false,
             cancel,
             &mut self.file_reclaimed,
-            self.live,
+            self.driver,
         );
         self.finished = !matches!(&result, Ok(DriverAdmission::Waiting(_)));
         self.update_priority();
@@ -84,10 +89,14 @@ pub struct IsolatedAdmissionRequest(DriverAdmissionRequest);
 
 impl IsolatedAdmissionRequest {
     pub fn new(estimate: u64) -> Self {
-        let mut request = DriverAdmissionRequest::new(0);
-        request.estimate = estimate;
-        request.bounded = true;
-        Self(request)
+        Self(DriverAdmissionRequest {
+            estimate,
+            bounded: true,
+            driver: None,
+            priority_registered: false,
+            file_reclaimed: false,
+            finished: false,
+        })
     }
 
     pub fn poll(&mut self, cancel: &AtomicBool) -> io::Result<DriverAdmission> {

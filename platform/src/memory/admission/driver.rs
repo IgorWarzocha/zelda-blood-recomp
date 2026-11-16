@@ -1,20 +1,44 @@
-//! Adaptive live cohorts. Charge growth is a conservative cohort envelope,
+//! Whole-call driver cohorts. Charge growth is a conservative cohort envelope,
 //! never attributed to one driver job or refunded from a sampled small RSS.
+
+/// Compute and graphics compiler heaps need independent measurements. A fast
+/// cached compute completion cannot qualify a new graphics expansion class.
+#[derive(Clone, Copy, Debug)]
+pub enum DriverKind {
+    Unspecified,
+    Compute,
+    Graphics,
+}
+
+const CLASSES: usize = 12;
+
+pub(super) fn initial_estimate(words: usize) -> u64 {
+    // The old 64 MiB + 256 bytes/word admitted opaque RADV heaps together
+    // before their allocations grew. This floor survives every small sample.
+    round(
+        (256u64 << 20)
+            .saturating_add((words as u64).saturating_mul(8192))
+            .max(512u64 << 20),
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Work {
     pub words: usize,
+    pub kind: DriverKind,
     pub ceiling: usize,
     pub required: bool,
 }
 
 impl Work {
     fn class(self) -> usize {
-        match self.words {
-            0..=16384 => 0,
-            16385..=65536 => 1,
-            65537..=262144 => 2,
-            _ => 3,
-        }
+        self.kind as usize * 4
+            + match self.words {
+                0..=16384 => 0,
+                16385..=65536 => 1,
+                65537..=262144 => 2,
+                _ => 3,
+            }
     }
 }
 
@@ -31,15 +55,15 @@ struct Class {
 }
 
 pub(super) struct Budget {
-    classes: [Class; 4],
+    classes: [Class; CLASSES],
     active: usize,
     window: usize,
     ceiling: usize,
     required_waiters: usize,
     cohort_start: Option<u64>,
     cohort_peak: u64,
-    cohort_classes: u8,
-    cohort_success: u8,
+    cohort_classes: u16,
+    cohort_success: u16,
     pressure: bool,
     untrained_active: bool,
 }
@@ -50,7 +74,7 @@ impl Budget {
             classes: [Class {
                 trained: false,
                 envelope: 0,
-            }; 4],
+            }; CLASSES],
             active: 0,
             window: 1,
             ceiling: 1,
@@ -77,13 +101,7 @@ impl Budget {
     }
 
     pub fn estimate(&self, work: Work) -> u64 {
-        // The old 64 MiB + 256 bytes/word admitted 13 opaque RADV calls
-        // with just 1.59 GB of credits before a 23.40 GB charge/throttle peak.
-        // Reserve a whole-call IR expansion class, not SPIR-V input storage.
-        let initial = (256u64 << 20)
-            .saturating_add((work.words as u64).saturating_mul(8192))
-            .max(512u64 << 20);
-        round(initial).max(self.classes[work.class()].envelope)
+        initial_estimate(work.words).max(self.classes[work.class()].envelope)
     }
 
     pub fn eligible(&self, work: Work) -> bool {
@@ -121,7 +139,7 @@ impl Budget {
             self.pressure = true;
             self.window = (self.window / 2).max(1);
             eprintln!(
-                "compiler.live pressure window={} active={} reserved={reserved}; new speculation paused, admitted whole-call credits retained",
+                "compiler.driver pressure window={} active={} reserved={reserved}; new speculation paused, admitted whole-call credits retained",
                 self.window, self.active
             );
         }
@@ -142,11 +160,17 @@ impl Budget {
             self.untrained_active = false;
         }
         self.ceiling = work.ceiling.max(1);
+        if !self.classes[work.class()].trained {
+            // A concurrency window earned by another compiler/size class is
+            // not evidence for this first whole-call expansion.
+            self.window = 1;
+        }
         self.active += 1;
         self.untrained_active |= !self.classes[work.class()].trained;
         self.cohort_classes |= 1 << work.class();
         eprintln!(
-            "compiler.live admitted class={} required={} active={} window={} ceiling={} whole_call_credits={bytes} trained={}",
+            "compiler.driver admitted kind={:?} class={} required={} active={} window={} ceiling={} whole_call_credits={bytes} trained={}",
+            work.kind,
             work.class(),
             work.required,
             self.active,
@@ -184,7 +208,9 @@ impl Budget {
                 // Includes other allocations during this cohort. Apply the
                 // WHOLE observed envelope to each class, never divide by jobs.
                 class.envelope = class.envelope.max(round(growth));
-                class.trained |= self.cohort_success & (1 << index) != 0;
+                class.trained |= self.cohort_start.is_some()
+                    && pressure.is_some_and(|p| p.cgroup_charge.is_some())
+                    && self.cohort_success & (1 << index) != 0;
             }
         }
         let envelope = self
@@ -196,12 +222,20 @@ impl Budget {
             .max()
             .unwrap_or(0)
             .max(512 << 20);
-        if !self.pressure && self.cohort_success != 0 && headroom >= envelope.saturating_mul(2) {
+        if !self.pressure
+            && self.cohort_start.is_some()
+            && pressure.is_some_and(|p| p.cgroup_charge.is_some())
+            && self.cohort_success != 0
+            && headroom >= envelope.saturating_mul(2)
+        {
             self.window = (self.window + 1).min(self.ceiling);
         }
         eprintln!(
-            "compiler.live cohort complete observed_charge_growth={growth} window={} ceiling={} pressure={} next_headroom={headroom}; conservative cohort envelope, not per-job heap attribution",
-            self.window, self.ceiling, self.pressure
+            "compiler.driver cohort complete observed_charge_growth={growth} measured={} window={} ceiling={} pressure={} next_headroom={headroom}; conservative cohort envelope, not per-job heap attribution",
+            self.cohort_start.is_some() && pressure.is_some_and(|p| p.cgroup_charge.is_some()),
+            self.window,
+            self.ceiling,
+            self.pressure
         );
     }
 }
