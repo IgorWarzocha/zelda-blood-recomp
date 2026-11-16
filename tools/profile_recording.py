@@ -24,12 +24,15 @@ class Recording:
                         "-k", "mono", "-N", "-B", "-m", pages, "-D", "-1",
                         "--control", f"fifo:{self.ctl},{self.ack}", "-o", str(self.data)]
 
-    def start(self):
+    def prepare(self):
         self.evidence["command"] = self.command
         for path in (self.ctl, self.ack):
             os.mkfifo(path, 0o600)
             self.fds.append(os.open(path, os.O_RDWR | os.O_NONBLOCK))
         self.log = (self.output / (self.name + "-record.err")).open("x")
+
+    def start(self):
+        self.prepare()
         self.process = subprocess.Popen(self.command, stdout=self.log, stderr=self.log)
         self.control("ping")
 
