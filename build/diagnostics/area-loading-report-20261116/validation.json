@@ -1,0 +1,193 @@
+{
+  "tool_sha256": "7f37cc63fdcaaa6d6c3f6b5cd60a484522d187a136a4e545cef3197d6365743d",
+  "method": "Read existing actual game captures and their recorded profile only; no new game, driver or compiler work.",
+  "cases": [
+    {
+      "case": "loading",
+      "run": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261116T194818.152965Z-performance",
+      "profile": "/home/igorw/Documents/zelda-rust/build/profile-rust",
+      "exit": 0,
+      "stderr": "",
+      "summary": {
+        "cpu_request_statuses": {
+          "exact_artifact_checked": 45,
+          "unresolved_in_log": 7
+        },
+        "driver_statuses": {
+          "owner_installed": 86,
+          "worker_returned_success_without_install_receipt": 1,
+          "worker_returned_error": 10
+        },
+        "cpu_compile_begins": 45,
+        "cpu_compile_successes": 45,
+        "exact_candidate_request_matches": 0
+      },
+      "event_counts": {
+        "hud": 288,
+        "event_wait": 19312,
+        "complete_recipe_publications": 87,
+        "pending_interface_publications": 0,
+        "lookahead": 284,
+        "compilation_suspend": 31,
+        "cancellation": 10
+      },
+      "pipeline_inventory": {
+        "magic_counts": {
+          "NVNGPS01": 733,
+          "NVNGPS02": 2
+        },
+        "mtime_relative_to_run": {
+          "before_run_manifest": 641,
+          "within_captured_log_times": 87,
+          "after_captured_log": 7
+        },
+        "invalid_records": [],
+        "validation": "envelope and stage keys only"
+      },
+      "last_lookahead": {
+        "line": 30482,
+        "text": "nvn: native compile lookahead cursor=35454 through=37545 commands_total=57886 operations=1 deferred=1 unavailable=0 waiting=64 synchronization_crossed=0 engine_switches=0 stopped=None first_missing=None elapsed_us=6415; binding shadow only, no event acquire, guest operation or resource readiness",
+        "values": {
+          "cursor": 35454,
+          "through": 37545,
+          "commands_total": 57886,
+          "operations": 1,
+          "deferred": 1,
+          "unavailable": 0,
+          "waiting": 64,
+          "synchronization_crossed": 0,
+          "engine_switches": 0,
+          "stopped": "None",
+          "first_missing": "None",
+          "elapsed_us": 6415
+        }
+      },
+      "log": {
+        "path": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261116T194818.152965Z-performance/game.err",
+        "lines": 30527,
+        "bytes": 4826915,
+        "mtime_ns": 1794858790855524000,
+        "sha256": "7bb389a12fb601cbbe050cdb53144ebcf037805969f0b8f91b5d7d1017d68b95",
+        "changed_during_read": false
+      },
+      "cpu_request_records": {
+        "header_and_digest_checked": 52
+      },
+      "graphics_request_matches": 52,
+      "output_bytes": 323825
+    },
+    {
+      "case": "menu",
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T203635.286467Z-performance",
+      "profile": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/profile-rust",
+      "exit": 0,
+      "stderr": "",
+      "summary": {
+        "cpu_request_statuses": {},
+        "driver_statuses": {},
+        "cpu_compile_begins": 0,
+        "cpu_compile_successes": 0,
+        "exact_candidate_request_matches": 0
+      },
+      "event_counts": {
+        "hud": 241,
+        "event_wait": 55299
+      },
+      "pipeline_inventory": {
+        "magic_counts": {
+          "NVNGPS01": 733,
+          "NVNGPS02": 2
+        },
+        "mtime_relative_to_run": {
+          "before_run_manifest": 728,
+          "after_captured_log": 7
+        },
+        "invalid_records": [],
+        "validation": "envelope and stage keys only"
+      },
+      "last_lookahead": null,
+      "log": {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T203635.286467Z-performance/game.err",
+        "lines": 65096,
+        "bytes": 9948304,
+        "mtime_ns": 1794861638488421400,
+        "sha256": "8c05fc61bc0a8deb5210837f1b4a2c3466d14ba5d8439f2e4f924aafc7fcdc23",
+        "changed_during_read": false
+      },
+      "cpu_request_records": {},
+      "graphics_request_matches": 0,
+      "output_bytes": 4807
+    },
+    {
+      "case": "current-loading",
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T204821.871026Z-performance",
+      "profile": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/profile-rust",
+      "exit": 0,
+      "stderr": "",
+      "summary": {
+        "cpu_request_statuses": {
+          "exact_artifact_checked": 24,
+          "worker_returned_success_without_check_receipt": 2
+        },
+        "driver_statuses": {
+          "owner_installed": 4,
+          "unresolved_in_log": 11
+        },
+        "cpu_compile_begins": 371,
+        "cpu_compile_successes": 369,
+        "exact_candidate_request_matches": 0
+      },
+      "event_counts": {
+        "hud": 511,
+        "event_wait": 50725,
+        "complete_recipe_publications": 7,
+        "pending_interface_publications": 2,
+        "lookahead": 70,
+        "compilation_suspend": 4
+      },
+      "pipeline_inventory": {
+        "magic_counts": {
+          "NVNGPS01": 733,
+          "NVNGPS02": 2
+        },
+        "mtime_relative_to_run": {
+          "before_run_manifest": 728,
+          "within_captured_log_times": 7
+        },
+        "invalid_records": [],
+        "validation": "envelope and stage keys only"
+      },
+      "last_lookahead": {
+        "line": 64729,
+        "text": "nvn: native compile lookahead cursor=697 through=2445 commands_total=57914 operations=9 deferred=9 unavailable=0 waiting=64 synchronization_crossed=0 engine_switches=0 stopped=None first_missing=None elapsed_us=1050; binding shadow only, no event acquire, guest operation or resource readiness",
+        "values": {
+          "cursor": 697,
+          "through": 2445,
+          "commands_total": 57914,
+          "operations": 9,
+          "deferred": 9,
+          "unavailable": 0,
+          "waiting": 64,
+          "synchronization_crossed": 0,
+          "engine_switches": 0,
+          "stopped": "None",
+          "first_missing": "None",
+          "elapsed_us": 1050
+        }
+      },
+      "log": {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T204821.871026Z-performance/game.err",
+        "lines": 65779,
+        "bytes": 10223347,
+        "mtime_ns": 1794862620496653000,
+        "sha256": "69f27691edf3aab44f37cfeb68e335b46c4c1f56f99ec8f4328e57e9ae49045a",
+        "changed_during_read": false
+      },
+      "cpu_request_records": {
+        "header_and_digest_checked": 26
+      },
+      "graphics_request_matches": 2,
+      "output_bytes": 451039
+    }
+  ]
+}
