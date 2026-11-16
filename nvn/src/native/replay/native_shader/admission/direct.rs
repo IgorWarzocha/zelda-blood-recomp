@@ -135,10 +135,6 @@ impl Selection {
         kind: InputKind,
         transients: &mut Vec<u64>,
     ) -> Result<ResultKind, Error> {
-        let mut timing = crate::native::replay::phase_profile::Span::begin(
-            "immutable-input-reuse",
-            "source-revision",
-        );
         if self.mapping != runtime.pool_catalog()?.mapping_generation() {
             return Ok(ResultKind::Mapping);
         }
@@ -153,18 +149,14 @@ impl Selection {
         };
         // Fresh counter/image/alias and health gates still precede selection.
         // Only the actual physical consumer needs pool protection/residency.
-        timing.advance("live-source-gates");
         let source = executor.range_source_span(runtime, self.span)?;
         let original = source.binding();
-        timing.resource(original.0, original.2);
-        timing.advance("source-revalidation");
         let Some(after) = runtime.queued_input_range_revision(self.span)? else {
             return Ok(ResultKind::Source);
         };
         if !inputs::Inputs::Cpu.same_source(self.revision, after) {
             return Ok(ResultKind::Source);
         }
-        timing.advance("immutable-binding");
         let part = CapturedInputPart {
             bytes,
             offset: self.offset,

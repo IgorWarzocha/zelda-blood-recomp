@@ -75,7 +75,7 @@ impl Executor {
     ) -> Result<(Option<u64>, bool), Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "texture-owner-admission",
-            "existing-owner",
+            "owner-mapping-gates",
         );
         let existing = self.operation_textures.owner(serial);
         if existing != serial {
@@ -84,12 +84,10 @@ impl Executor {
         if self.texture_alias_blocked(runtime, serial) {
             return Ok((None, false));
         }
-        timing.advance("mapping");
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let size = layout::layout(&target.desc).map_err(texture_error)?.size;
         timing.resource(serial, size);
         let spans = runtime.gpu_spans(target.storage, size)?;
-        timing.advance("counter-health");
         runtime.counter_span_dependency(&spans)?;
         self.pools.ensure_healthy(runtime)?;
         timing.advance("source-proof");
