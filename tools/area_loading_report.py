@@ -26,6 +26,8 @@ BOUNDARIES = [
     "Worker elapsed_ms includes admission and scheduling; it is not isolated driver compile time.",
     "Same-source CPU jobs can have different specializations; no join is made from source alone.",
     "Absent unmodified-request artifact keys do not exclude normalized code-equivalent products.",
+    "Graphics envelopes join exact payload bytes across recorded schemas; no migration or normalization is inferred.",
+    "Compute requests need not have retained graphics envelopes; isolated startup workers are not runtime misses.",
     "No scene is inferred; area/gameplay readiness remains unverified.",
 ]
 
@@ -88,7 +90,11 @@ def scan_log(path):
                                  ("lookahead", "native compile lookahead cursor="),
                                  ("event_wait", "(asynchronous CPU submission)"),
                                  ("hud", "hud.live:"),
-                                 ("cancellation", "compiler admission cancelled")):
+                                 ("cancellation", "compiler admission cancelled"),
+                                 ("physical_image_pressure", "physical image retirement yields="),
+                                 ("protected_image_working_set", "prepared command working sets exceed"),
+                                 ("cpu_visibility_failure", "native CPU fault broker failed:"),
+                                 ("image_owner_failure", "image consumer native owner missing:")):
                 if marker in text:
                     counts[name] += 1
                     progress[name] = dict(**excerpt(number, text), values=fields(text))
@@ -148,6 +154,12 @@ def scan_log(path):
         row["status"] = ("exact_artifact_checked" if "checked" in row else
                          "worker_returned_success_without_check_receipt" if row.get("end", {}).get("status") == "exit status: 0" else
                          "worker_returned_error" if "end" in row else "unresolved_in_log")
+    finished = startup.get("finished", {}).get("line")
+    for row in cpu.values():
+        row["scope"] = ("required_runtime_request" if "pending" in row else
+                        "startup_preparation_worker" if finished and
+                        row.get("begin", {}).get("line", finished + 1) <= finished else
+                        "unclassified_worker")
     after = path.stat()
     return dict(startup=startup, last_progress=progress, event_counts=dict(counts),
                 cpu_requests=list(cpu.values()), cpu_artifact_jobs=list(artifacts.values()),
@@ -191,8 +203,31 @@ def cache_times(value, report):
             cache_times(child, report)
 
 
+def graphics_inventory(root):
+    """Index recorded envelopes by exact payload, without interpreting any codec."""
+    records, counts, errors = defaultdict(list), Counter(), []
+    magics = (b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04")
+    for path in sorted((root / "native-graphics-requests").glob("*.request")):
+        try:
+            data = read(path)
+            if len(data) < 44 or data[:8] not in magics or digest(data).hex() != path.stem:
+                raise ValueError("graphics request envelope/identity mismatch")
+            magic = data[:8].decode()
+            counts[magic] += 1
+            record = dict(status="envelope_checked_at_snapshot", path=str(path),
+                          key=path.stem, magic=magic, bytes=len(data),
+                          mtime_ns=path.stat().st_mtime_ns)
+            payload = data[8:]
+            records[digest(payload)].append((payload, record))
+        except (OSError, ValueError) as error:
+            errors.append(dict(path=str(path), error=str(error)))
+    return records, dict(magic_counts=dict(counts), invalid_records=errors,
+                         validation="envelope and exact serialized payload only")
+
+
 def join_cache(report, root, compiler):
     request_keys, sources = {}, set()
+    graphics, report["retained_graphics_inventory"] = graphics_inventory(root)
     for row in report["cpu_requests"]:
         path = root / "native-cold-requests" / (row["token"] + ".request")
         try:
@@ -209,12 +244,15 @@ def join_cache(report, root, compiler):
                                          optimized=bool(data[76]), source=source,
                                          mtime_ns=path.stat().st_mtime_ns)
             sources.add(source)
-            graphics = b"TKNGFX03" + data[72:76] + data[77:]
-            key = digest(graphics).hex()
-            request_keys[key] = row
-            row["graphics_request"] = cache_record(
-                root / "native-graphics-requests" / (key + ".request"), "request", graphics)[0]
-            row["graphics_request"]["key"] = key
+            payload = data[72:76] + data[77:]
+            matched = [record for recorded, record in graphics.get(digest(payload), [])
+                       if recorded == payload]
+            row["graphics_request"] = dict(
+                status="envelope_checked_at_snapshot" if matched else "absent_at_snapshot",
+                records=matched)
+            row["complete_pipeline_records_referencing_stage"] = []
+            for record in matched:
+                request_keys[record["key"]] = row
             row["exact_candidate_request"] = cache_record(
                 root / "native-candidate-requests" / (row["token"] + ".request"), "request", data)[0]
             # This is exact only when the compiler's normalization leaves the
@@ -247,7 +285,8 @@ def join_cache(report, root, compiler):
         except (OSError, ValueError) as error:
             errors.append(dict(path=str(path), error=str(error)))
     for key, row in request_keys.items():
-        row["complete_pipeline_records_referencing_stage"] = matches[key]
+        row["complete_pipeline_records_referencing_stage"].extend(
+            dict(stage_request_key=key, **match) for match in matches[key])
     report["complete_pipeline_inventory"] = dict(magic_counts=dict(pipeline_counts),
                                                  mtime_relative_to_run=dict(pipeline_times),
                                                  invalid_records=errors,
@@ -291,6 +330,7 @@ def profile_root(manifest, requested):
 
 def summary(report):
     return dict(cpu_request_statuses=dict(Counter(r["status"] for r in report["cpu_requests"])),
+                cpu_request_scopes=dict(Counter(r["scope"] for r in report["cpu_requests"])),
                 driver_statuses=dict(Counter(r["status"] for r in report["driver_jobs"])),
                 cpu_compile_begins=sum("begin" in r for r in report["cpu_artifact_jobs"]),
                 cpu_compile_successes=sum(r.get("end", {}).get("values", {}).get("success") is True
@@ -340,7 +380,7 @@ def main():
         if compiler is not None and not HEX.fullmatch(compiler):
             raise ValueError("invalid recorded compiler identity")
         report = scan_log(run / "game.err")
-        report.update(version=1, run=str(run), profile=str(args.profile.resolve()), source_root=str(root),
+        report.update(version=2, run=str(run), profile=str(args.profile.resolve()), source_root=str(root),
                       manifest_mtime_ns=(run / "run.json").stat().st_mtime_ns,
                       revision=manifest.get("revision"), compiler=compiler,
                       compiler_verified=manifest.get("executable", {}).get("compiler_id_verified"),
