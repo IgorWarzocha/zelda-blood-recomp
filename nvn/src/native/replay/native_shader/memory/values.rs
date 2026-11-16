@@ -10,7 +10,7 @@ pub(super) enum Proof {
     MissingInputs,
     PointerChanged,
     UnboundedOffset,
-    OutsideAllocation,
+    OutsideAllocation { reachable: Option<(u64, u64)> },
 }
 
 pub(super) struct Words<'a> {
@@ -344,6 +344,9 @@ impl<'a> Words<'a> {
             self.groups,
             self.executor.command_cursor,
         );
-        Ok(Proof::OutsideAllocation)
+        Ok(Proof::OutsideAllocation {
+            reachable: window::possible(proof.pointer, extent.bytes, offsets)
+                .map(|range| (range.address, range.size)),
+        })
     }
 }
