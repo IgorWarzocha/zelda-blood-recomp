@@ -180,6 +180,15 @@ impl Runtime {
     }
 
     pub(in crate::native) fn pending_gpu_spans(&self, spans: &[Span]) -> Result<(), Error> {
+        if spans.iter().all(|span| span.cpu_address.is_none()) {
+            // No CPU coordinate can intersect a page guard, access reservation
+            // or canonical CPU read. Preserve poison and coordinator failures;
+            // GPU recording, writer epochs and completion remain with callers.
+            assert!(!self.memory.is_poisoned(), "guest memory poisoned");
+            self.ensure_replay_healthy()?;
+            observe_device_only_admission(spans.len());
+            return Ok(());
+        }
         let guarded = self.native_gpu_guard_active();
         let destinations = spans
             .iter()
@@ -270,5 +279,19 @@ impl Runtime {
         // weaken reservations published before attachment/view resolution.
         let spans = self.gpu_spans(texture.storage, size)?;
         self.pending_gpu_spans(&spans)
+    }
+}
+
+fn observe_device_only_admission(spans: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static SPANS: AtomicU64 = AtomicU64::new(0);
+    SPANS.fetch_add(spans as u64, Relaxed);
+    let calls = CALLS.fetch_add(1, Relaxed) + 1;
+    if calls.is_power_of_two() {
+        eprintln!(
+            "nvn: device-only CPU destination admissions calls={calls} spans={}; current mappings have no CPU address, memory poison and coordinator health checked; GPU writes and publication unchanged, not completion",
+            SPANS.load(Relaxed),
+        );
     }
 }
