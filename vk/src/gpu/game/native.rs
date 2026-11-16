@@ -62,6 +62,7 @@ pub struct NativeCapabilities {
     pub sampler_mirror_clamp_to_edge: bool,
     pub buffer_device_address: bool,
     pub descriptor_heap: bool,
+    pub runtime_descriptor_array: bool,
     pub shader_stages: vk::ShaderStageFlags,
     pub subgroup32_stages: vk::ShaderStageFlags,
     pub subgroup_size: u32,
@@ -239,6 +240,7 @@ impl GameRenderer {
                 .native_graphics
                 .as_ref()
                 .is_some_and(|n| n.heap.properties.max_push_data >= NATIVE_HEAP_END),
+            runtime_descriptor_array: self.logical.native_bindless,
             shader_stages: self.logical.native_shader_stages,
             subgroup32_stages: self.logical.native_subgroup32_stages,
             subgroup_size: self.logical.native_subgroup_size,

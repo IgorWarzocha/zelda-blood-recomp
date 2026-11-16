@@ -9,6 +9,8 @@ pub struct ShaderStage<'a> {
 pub struct DescriptorBinding {
     pub binding: u32,
     pub kind: vk::DescriptorType,
+    /// Zero selects a sampled runtime array only on the enabled native heap
+    /// route. Live supplied elements must form a complete checked array.
     pub count: u32,
     pub stages: vk::ShaderStageFlags,
 }
