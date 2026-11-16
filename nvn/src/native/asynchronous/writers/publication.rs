@@ -108,8 +108,9 @@ impl Runtime {
     }
 
     /// An internal canonical alias never accesses the guest PTE. Only real
-    /// semantic destinations can change these bytes; neighbouring writes on
-    /// their guarded page remain CPU-admission dependencies, not byte producers.
+    /// GPU destinations can hide their current bytes. Future host result stores
+    /// are CPU reservations, not producers of the current atomic event value;
+    /// its snapshot still checks the actual completed release provenance.
     pub(in crate::native) fn canonical_byte_consumer_boundary(
         &self,
         spans: &[Span],
@@ -134,8 +135,9 @@ impl Runtime {
                 platform::frame_trace::event(
                     "canonical_byte_dependency",
                     format_args!(
-                        "spans={spans:?} semantic_epoch={semantic:?} page_epoch={:?}",
-                        writers.intervals.latest(ranges(), excluded)
+                        "spans={spans:?} semantic_epoch={semantic:?} page_epoch={:?} reserved_result_epoch={:?}",
+                        writers.intervals.latest(ranges(), excluded),
+                        writers.reserved_results.latest(ranges(), excluded)
                     ),
                 );
             }
