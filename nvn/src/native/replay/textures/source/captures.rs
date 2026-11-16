@@ -1,6 +1,7 @@
 //! One immutable canonical capture per physical source, shared by TIC views.
 //! Weak metadata never pins payloads after canonical-shadow reclamation.
 use super::*;
+use crate::native::replay::comparison::Comparison;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
@@ -127,7 +128,7 @@ impl Executor {
         runtime: &Runtime,
         address: u64,
         size: u64,
-        baseline: Arc<Vec<u8>>,
+        baseline: Comparison,
     ) -> Result<Snapshot, Error> {
         self.capture_texture_bytes(runtime, address, size, baseline, false)
     }
@@ -137,7 +138,7 @@ impl Executor {
         runtime: &Runtime,
         address: u64,
         size: u64,
-        baseline: Arc<Vec<u8>>,
+        baseline: Comparison,
     ) -> Result<Snapshot, Error> {
         self.capture_texture_bytes(runtime, address, size, baseline, true)
     }
@@ -147,7 +148,7 @@ impl Executor {
         runtime: &Runtime,
         address: u64,
         size: u64,
-        baseline: Arc<Vec<u8>>,
+        baseline: Comparison,
         canonical_only: bool,
     ) -> Result<Snapshot, Error> {
         self.sync_source_observation(runtime);
@@ -259,8 +260,8 @@ impl Executor {
         let (bytes, equal) = if let Some(old) = old.filter(|old| old.as_slice() == bytes.as_slice())
         {
             (old, true)
-        } else if baseline.as_slice() == bytes.as_slice() {
-            (baseline, true)
+        } else if baseline.len() == bytes.len() && baseline.as_slice() == bytes.as_slice() {
+            (baseline.flat(), true)
         } else {
             (Arc::new(bytes), false)
         };

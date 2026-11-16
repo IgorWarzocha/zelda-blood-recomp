@@ -157,12 +157,7 @@ impl Executor {
         let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
         let generation = native.next_image_generation()?;
         self.texture_cache.canonical_bytes -= native.canonical_bytes;
-        native.canonical_bytes = baseline.len() as u64
-            * if std::sync::Arc::ptr_eq(&baseline, &gpu_baseline) {
-                1
-            } else {
-                2
-            };
+        native.canonical_bytes = baseline.retained_pair(&gpu_baseline);
         self.texture_cache.canonical_bytes += native.canonical_bytes;
         native
             .shadow

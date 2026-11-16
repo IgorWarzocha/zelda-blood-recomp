@@ -59,14 +59,14 @@ impl ImageWriteback {
                 // outstanding consumers force ordinary Arc copy-on-write.
                 let inherited = match state.inherited.take() {
                     None => None,
-                    Some(inherited) if Arc::ptr_eq(&inherited.bytes, &state.bytes) => {
+                    Some(inherited) if inherited.bytes.same(&state.bytes) => {
                         // Release this duplicate handle before updating G, then
                         // reconstruct the shared E/G identity from that result.
                         drop(inherited.bytes);
                         Some(None)
                     }
                     Some(mut inherited) => {
-                        let canonical = Arc::make_mut(&mut inherited.bytes);
+                        let canonical = inherited.bytes.make_mut();
                         for range in self.written_ranges.iter() {
                             crate::native::virtual_pool::merge_gpu_bytes(
                                 &mut canonical[range.clone()],
@@ -77,7 +77,7 @@ impl ImageWriteback {
                         Some(Some(inherited.bytes))
                     }
                 };
-                let gpu = Arc::make_mut(&mut state.bytes);
+                let gpu = state.bytes.make_mut();
                 for range in self.written_ranges.iter() {
                     gpu[range.clone()].copy_from_slice(&bytes[range.clone()]);
                 }

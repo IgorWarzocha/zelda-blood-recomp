@@ -237,12 +237,12 @@ impl ImageWriteback {
     fn publish(
         &self,
         runtime: &Runtime,
-        expected: &std::sync::Arc<Vec<u8>>,
+        expected: &Comparison,
         storage: Vec<u8>,
     ) -> Result<(), Error> {
         let mut state = self.shadow.lock().map_err(|_| Error::Argument)?;
         self.progress.validate(self.generation)?;
-        if !std::sync::Arc::ptr_eq(&state.bytes, expected) {
+        if !state.bytes.same(expected) {
             return Err(Error::Argument);
         }
         self.validate_publication_backing(runtime, storage.len())?;
@@ -256,7 +256,7 @@ impl ImageWriteback {
                 inherited.proof.as_deref(),
             )?;
             let gpu = std::sync::Arc::new(storage);
-            let canonical = if std::sync::Arc::ptr_eq(&inherited.bytes, expected) {
+            let canonical = if inherited.bytes.same(expected) {
                 gpu.clone()
             } else {
                 let mut canonical = inherited.bytes.as_ref().clone();
@@ -273,7 +273,7 @@ impl ImageWriteback {
                     std::sync::Arc::new(canonical)
                 }
             };
-            state.replace_transferred(canonical, gpu, self.image_generation, proof);
+            state.replace_transferred(canonical.into(), gpu.into(), self.image_generation, proof);
         } else {
             runtime.gpu_write_ranges_if_unchanged(
                 self.storage,

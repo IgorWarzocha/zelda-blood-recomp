@@ -71,7 +71,7 @@ impl Shadow {
         for (range, part) in prepared {
             state.seeded_inputs.insert(Seed {
                 range,
-                bytes: part.bytes.clone(),
+                bytes: part.bytes.clone().into(),
                 offset: part.offset,
                 input_generation,
                 write_generation,

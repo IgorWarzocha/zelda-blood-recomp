@@ -1,4 +1,5 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
+mod admission;
 mod checkpoint;
 mod closure;
 mod content;

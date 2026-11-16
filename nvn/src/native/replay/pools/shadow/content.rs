@@ -56,6 +56,28 @@ impl Shadow {
         state.copies.versions.version(offset, size)
     }
 
+    // The caller retains the original complete CPU-input proof and checks its
+    // exact queued invalidation separately. Recheck physical copies and protect
+    // this consumer's bytes together, without reconstructing or reseeding them.
+    pub(in crate::native::replay) fn reuse_input_copy(
+        &self,
+        original: (u64, u64, u64),
+        offset: u64,
+        size: u64,
+        scope: &InputScope,
+    ) -> Result<bool, Error> {
+        let range = self.range(offset, size)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        if state.copies.versions.version(original.0, original.1)? != original.2 {
+            return Ok(false);
+        }
+        state.queued_inputs.protect(scope, &[range])?;
+        Ok(true)
+    }
+
     pub(in crate::native::replay) fn protect_gpu_read(
         &self,
         offset: u64,

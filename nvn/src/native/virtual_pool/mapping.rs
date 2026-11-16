@@ -12,21 +12,42 @@ impl Pools {
     pub(in crate::native) fn contiguous(&self, address: u64) -> Result<Span, Error> {
         let (object, info) = self.find(address)?;
         let offset = address - info.base;
-        let remaining = info.size - offset;
-        let Storage::Virtual(extents) = &self.entries[&object].storage else {
-            return self
-                .spans(address, remaining)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| missing(address, 1));
-        };
-        let (start, mapping) = extents.at(offset).ok_or_else(|| missing(address, 1))?;
-        // Each extent is already the maximal contiguous physical run. Resolve
-        // through spans so a retired/replaced source still fails its serial check.
-        self.spans(address, remaining.min(mapping.size - (offset - start)))?
-            .into_iter()
-            .next()
+        // Extents are already maximal linear runs. Keep the original catalogue
+        // resolution through the physical serial check, without a second lookup
+        // and a temporary one-element span vector.
+        self.span_at(object, &self.entries[&object], offset, info.size - offset)
             .ok_or_else(|| missing(address, 1))
+    }
+
+    fn span_at(&self, object: u64, pool: &Pool, offset: u64, size: u64) -> Option<Span> {
+        let (source_object, source, storage_offset, count) = match &pool.storage {
+            Storage::Virtual(extents) => {
+                let (start, mapping) = extents.at(offset)?;
+                let source = self
+                    .entries
+                    .get(&mapping.pool)
+                    .filter(|p| p.info.serial == mapping.serial)?;
+                let within = offset - start;
+                (
+                    mapping.pool,
+                    source,
+                    mapping.offset + within,
+                    size.min(mapping.size - within),
+                )
+            }
+            _ => (object, pool, offset, size),
+        };
+        Some(Span {
+            serial: source.info.serial,
+            pool: source_object,
+            offset: storage_offset,
+            size: count,
+            storage_size: source.info.size,
+            cpu_address: match source.storage {
+                Storage::Guest(base) => Some(base + storage_offset),
+                _ => None,
+            },
+        })
     }
 
     pub(super) fn map(&mut self, object: u64, requests: &[Request]) -> Result<(), Error> {
@@ -112,45 +133,19 @@ impl Pools {
         let pool = &self.entries[&object];
         let mut spans: Vec<Span> = Vec::new();
         while left != 0 {
-            let (source_object, source, storage_offset, count) = match &pool.storage {
-                Storage::Virtual(extents) => {
-                    let (start, mapping) =
-                        extents.at(offset).ok_or_else(|| missing(address, size))?;
-                    let source = self
-                        .entries
-                        .get(&mapping.pool)
-                        .filter(|p| p.info.serial == mapping.serial)
-                        .ok_or_else(|| missing(address, size))?;
-                    let within = offset - start;
-                    (
-                        mapping.pool,
-                        source,
-                        mapping.offset + within,
-                        left.min(mapping.size - within),
-                    )
-                }
-                _ => (object, pool, offset, left),
-            };
-            let cpu_address = match source.storage {
-                Storage::Guest(base) => Some(base + storage_offset),
-                _ => None,
-            };
-            if let Some(last) = spans.last_mut().filter(|last| {
-                last.serial == source.info.serial && last.offset + last.size == storage_offset
-            }) {
-                last.size += count;
+            let span = self
+                .span_at(object, pool, offset, left)
+                .ok_or_else(|| missing(address, size))?;
+            if let Some(last) = spans
+                .last_mut()
+                .filter(|last| last.serial == span.serial && last.offset + last.size == span.offset)
+            {
+                last.size += span.size;
             } else {
-                spans.push(Span {
-                    serial: source.info.serial,
-                    pool: source_object,
-                    offset: storage_offset,
-                    size: count,
-                    storage_size: source.info.size,
-                    cpu_address,
-                });
+                spans.push(span);
             }
-            offset += count;
-            left -= count;
+            offset += span.size;
+            left -= span.size;
         }
         Ok((info, spans))
     }

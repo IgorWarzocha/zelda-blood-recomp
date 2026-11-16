@@ -1,5 +1,5 @@
 //! Mutable comparison bytes retain weak immutable value identity, never authority.
-use super::Error;
+use super::{Comparison, Error};
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Weak};
 
@@ -10,14 +10,14 @@ struct Identity {
 }
 
 pub(super) struct Bytes {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     identity: Option<Identity>,
 }
 
 impl From<Vec<u8>> for Bytes {
     fn from(bytes: Vec<u8>) -> Self {
         Self {
-            bytes,
+            bytes: Arc::new(bytes),
             identity: None,
         }
     }
@@ -38,12 +38,12 @@ impl Bytes {
     }
 
     pub(super) fn write(&mut self, range: Range<usize>, bytes: &[u8]) -> Result<(), Error> {
-        let destination = self.bytes.get_mut(range).ok_or(Error::Argument)?;
+        let destination = self.bytes.get(range.clone()).ok_or(Error::Argument)?;
         if destination.len() != bytes.len() {
             return Err(Error::Argument);
         }
         self.identity = None;
-        destination.copy_from_slice(bytes);
+        Arc::make_mut(&mut self.bytes)[range].copy_from_slice(bytes);
         Ok(())
     }
 
@@ -53,9 +53,13 @@ impl Bytes {
         previous: &[u8],
         next: &[u8],
     ) -> Result<(), Error> {
-        let destination = self.bytes.get_mut(range).ok_or(Error::Argument)?;
+        self.bytes.get(range.clone()).ok_or(Error::Argument)?;
         self.identity = None;
-        crate::native::virtual_pool::merge_gpu_bytes(destination, previous, next)
+        crate::native::virtual_pool::merge_gpu_bytes(
+            &mut Arc::make_mut(&mut self.bytes)[range],
+            previous,
+            next,
+        )
     }
 
     // This is literal value identity, not a current-source or ownership proof.
@@ -69,6 +73,11 @@ impl Bytes {
             seed.source.upgrade()?,
             seed.source_offset + range.start - seed.destination.start,
         ))
+    }
+
+    pub(super) fn snapshot(&self, range: &Range<usize>) -> (Arc<Vec<u8>>, usize) {
+        self.shared(range)
+            .unwrap_or_else(|| (self.bytes.clone(), range.start))
     }
 
     fn remember(&mut self, range: Range<usize>, source: &Arc<Vec<u8>>, source_offset: usize) {
@@ -90,6 +99,22 @@ impl Bytes {
     pub(super) fn copy_seed(
         &mut self,
         at: usize,
+        source: &Comparison,
+        source_offset: usize,
+        size: usize,
+    ) -> Result<bool, Error> {
+        let end = source_offset.checked_add(size).ok_or(Error::Argument)?;
+        let mut reused = true;
+        source.visit(source_offset..end, |relative, bytes, offset, len| {
+            reused &= self.copy_shared(at + relative, bytes, offset, len)?;
+            Ok(())
+        })?;
+        Ok(reused)
+    }
+
+    fn copy_shared(
+        &mut self,
+        at: usize,
         source: &Arc<Vec<u8>>,
         source_offset: usize,
         size: usize,
@@ -100,9 +125,10 @@ impl Bytes {
             .get(source_offset..source_end)
             .ok_or(Error::Argument)?;
         let range = at..end;
-        if self
-            .shared(&range)
-            .is_some_and(|(old, offset)| Arc::ptr_eq(&old, source) && offset == source_offset)
+        if Arc::ptr_eq(&self.bytes, source) && at == source_offset
+            || self
+                .shared(&range)
+                .is_some_and(|(old, offset)| Arc::ptr_eq(&old, source) && offset == source_offset)
         {
             return Ok(true);
         }
