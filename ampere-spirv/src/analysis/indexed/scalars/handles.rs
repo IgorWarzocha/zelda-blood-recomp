@@ -1,0 +1,181 @@
+//! Exact loaded-word copies share the scalar CFG's clobbers and joins.
+use super::super::{Bank, Origins, arithmetic, consumer};
+use super::*;
+use crate::interface::{GlobalRoot, ImageHandle, ImageHandleSource, ImageHandleValue, PointerPath};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Sources(BTreeMap<u16, GlobalRoot>);
+
+fn key(dest: Dest) -> Option<u16> {
+    match dest {
+        Dest::Reg(index) if index < 255 => Some(u16::from(index)),
+        Dest::Ur(index) if index < 63 => Some(256 + u16::from(index)),
+        _ => None,
+    }
+}
+
+impl Sources {
+    pub(super) fn write(&mut self, dest: Dest, value: Option<GlobalRoot>) {
+        if let Some(key) = key(dest) {
+            if let Some(value) = value {
+                self.0.insert(key, value);
+            } else {
+                self.0.remove(&key);
+            }
+        }
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) -> bool {
+        let old = self.0.len();
+        self.0.retain(|key, value| other.0.get(key) == Some(value));
+        old != self.0.len()
+    }
+
+    fn get(&self, dest: Dest) -> Option<GlobalRoot> {
+        self.0.get(&key(dest)?).cloned()
+    }
+
+    pub(super) fn copied(&self, word: Word, instruction: &Inst) -> Option<(Dest, GlobalRoot)> {
+        let (dest, source) = match *instruction {
+            Inst::Alu {
+                dest,
+                op: Alu::IAdd,
+                a,
+                b,
+                c,
+                sat: false,
+                ..
+            } if !a.abs
+                && !a.neg
+                && matches!(b.val, Val::Imm(0))
+                && !b.neg
+                && !b.abs
+                && matches!(c.val, Val::Imm(0))
+                && !c.neg
+                && !c.abs =>
+            {
+                let source = match a.val {
+                    Val::Reg(register) => Dest::Reg(register),
+                    Val::Ur(register) => Dest::Ur(register),
+                    _ => return None,
+                };
+                (dest, source)
+            }
+            // Every retained load address is invocation-invariant. Selecting
+            // an active lane preserves its value only under runtime readonly
+            // input proof; that proof is required before using this metadata.
+            Inst::Native { .. } if word.opcode() == 0x3c2 => (
+                Dest::Ur(word.bits(16, 8) as u8),
+                Dest::Reg(word.bits(24, 8) as u8),
+            ),
+            _ => return None,
+        };
+        self.get(source).map(|value| (dest, value))
+    }
+}
+
+impl State {
+    pub(in super::super) fn track_image_handles(&mut self) {
+        self.image_sources = Some(Sources::default());
+    }
+
+    pub(in super::super) fn image_load(
+        &self,
+        index: usize,
+        word: Word,
+        registers: &Bank<Origins>,
+        uniforms: &Bank<Origins>,
+    ) -> Vec<(Dest, GlobalRoot)> {
+        if self.image_sources.is_none()
+            || !matches!(word.opcode(), 0x381 | 0x981)
+            || !matches!(word.bits(73, 3), 4..=6)
+        {
+            return Vec::new();
+        }
+        let input = arithmetic::address(word, registers, uniforms, self);
+        let [origin] = input.0.as_slice() else {
+            return Vec::new();
+        };
+        // No partial/ambiguous CB pair, indexed pointer bucket or nested
+        // memory-derived pointer may become an exact loaded-word producer.
+        if input.1 || origin.stride != 1 << 31 || origin.path != PointerPath::default() {
+            return Vec::new();
+        }
+        let extent = consumer::extent(word, origin.delta.clone());
+        let Some(displacement) = extent.displacement else {
+            return Vec::new();
+        };
+        if !displacement
+            .terms
+            .iter()
+            .all(ScalarExpr::invocation_invariant)
+        {
+            return Vec::new();
+        }
+        // This DAG describes the value at this load. Do not rebind it when a
+        // later register acquires another value: only invariant CB/group
+        // expressions enter here, and writes/joins own the loaded-word witness.
+        (0..extent.bytes / 4)
+            .filter_map(|part| {
+                let register = word.bits(16, 8).checked_add(part)?;
+                if register >= 255 {
+                    return None;
+                }
+                let displacement = displacement.clone().shifted(i64::from(part * 4))?;
+                Some((
+                    Dest::Reg(register as u8),
+                    GlobalRoot {
+                        instruction: index as u32 * 16,
+                        bank: origin.bank,
+                        byte: origin.byte,
+                        access: crate::interface::ACCESS_READ,
+                        path: origin.path,
+                        extent: crate::interface::GlobalExtent {
+                            displacement: Some(displacement),
+                            bytes: 4,
+                        },
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    pub(in super::super) fn publish_image_load(&mut self, values: Vec<(Dest, GlobalRoot)>) {
+        if let Some(sources) = &mut self.image_sources {
+            for (dest, value) in values {
+                sources.write(dest, Some(value));
+            }
+        }
+    }
+
+    pub(in super::super) fn image_handle(
+        &self,
+        index: usize,
+        word: Word,
+    ) -> Option<ImageHandleSource> {
+        let usage = crate::analysis::image_use(word, index as u32 * 16)?;
+        let ImageHandle::Register { index, uniform } = usage.handle else {
+            return None;
+        };
+        let scalar = if uniform {
+            self.uniform(index.into())
+        } else {
+            self.register(index.into())
+        };
+        let value = if let Some(value) = scalar.filter(ScalarExpr::invocation_invariant) {
+            ImageHandleValue::Scalar(value)
+        } else {
+            let dest = if uniform {
+                Dest::Ur(index)
+            } else {
+                Dest::Reg(index)
+            };
+            ImageHandleValue::Loaded(self.image_sources.as_ref()?.get(dest)?)
+        };
+        Some(ImageHandleSource {
+            instruction: usage.instruction,
+            value,
+        })
+    }
+}

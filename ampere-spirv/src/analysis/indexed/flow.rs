@@ -103,11 +103,22 @@ fn propagate(
     let mut incoming: Vec<Option<Box<State>>> = vec![None; count];
     let mut pending = VecDeque::new();
     let mut queued = vec![false; count];
+    let track_images = words.iter().any(|word| {
+        super::super::image_use(*word, 0)
+            .is_some_and(|use_| matches!(use_.handle, ImageHandle::Register { .. }))
+    });
+    let initial = || {
+        let mut state = Box::<State>::default();
+        if track_images {
+            state.scalars.track_image_handles();
+        }
+        state
+    };
     // An unmodelled indirect target may enter any instruction with unknown
     // producers, including a block also reached by an ordinary known edge.
     if graph.unknown_indirect {
         for block in 0..count {
-            incoming[block] = Some(Box::default());
+            incoming[block] = Some(initial());
             pending.push_back(block);
             queued[block] = true;
         }
@@ -119,7 +130,7 @@ fn propagate(
             let Some(seed) = incoming.iter().position(Option::is_none) else {
                 break;
             };
-            incoming[seed] = Some(Box::default());
+            incoming[seed] = Some(initial());
             pending.push_back(seed);
             queued[seed] = true;
         }
@@ -194,10 +205,20 @@ fn run(
             state.rebind_origins(&state.scalars.value_rebindings(&values));
         }
         loop {
+            if let Some(facts) = facts.as_deref_mut()
+                && let Some(value) = state.scalars.image_handle(index, words[index])
+            {
+                facts.image_handles.push(value);
+            }
+            let loaded =
+                state
+                    .scalars
+                    .image_load(index, words[index], &state.origins, &state.uniform);
             transfer::step(index, words, instructions, state, facts.as_deref_mut());
             let written = state
                 .scalars
                 .execute(index, words[index], &instructions[index]);
+            state.scalars.publish_image_load(loaded);
             state.origins.reset(255);
             state.indices.set_index(
                 255,

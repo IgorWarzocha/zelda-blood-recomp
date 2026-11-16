@@ -354,6 +354,9 @@ impl State {
             _ => {
                 self.registers.clear();
                 self.uniforms.clear();
+                if let Some(sources) = &mut self.image_sources {
+                    *sources = Default::default();
+                }
             }
         }
     }
