@@ -28,6 +28,7 @@ impl Executor {
     ) -> Result<(), Error> {
         let mut timing = super::super::phase_profile::Span::begin("native-draw", "bound-sources");
         let mut transients = Vec::new();
+        self.begin_immutable_input_operation()?;
         let result = (|| {
             let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
             timing.advance("image-plans");
@@ -474,6 +475,7 @@ impl Executor {
             Ok(())
         })();
         timing.advance("transient-retirement");
+        self.finish_immutable_input_operation(&mut transients)?;
         if !result
             .as_ref()
             .is_err_and(|error: &Error| error.renderer_failure())
