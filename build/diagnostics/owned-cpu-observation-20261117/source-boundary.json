@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "created_utc": "2026-11-17T05:14:04.462730+00:00",
+  "purpose": "Source-only checkpoint for the reusable independent owned CPU observer.",
+  "source": {
+    "commit": "96c1c1059a98e009c79e8d308e5fdce7d5951f57",
+    "path": "tools/profile_owned_cpu.py",
+    "sha256": "99a28c29c2be4ec41ba214589aaeed9c61ff2b715bd3d289b9649f95ed33fa6d",
+    "lines": 270
+  },
+  "reference": {
+    "root_helper_path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-19/observe_forest_cpu.py",
+    "sha256": "a0473e6b69424186637ababfae046edc781a146c8739c176c970afc976d73dd3",
+    "actual_observation_pr": "https://github.com/IgorWarzocha/zelda-rust-recomp/pull/179",
+    "evidence_commit": "5000a6f06bf4009ff20405730888232b95841322",
+    "need": "The Options causal trigger was already consumed. A later forest CPU window needed an independent process-scoped observer. Run19 perf failed, while task counters still identified on-CPU replay."
+  },
+  "contract": {
+    "arguments": "RUN PID LABEL, with --seconds in 1-30 (default 20) and optional explicit --privileged.",
+    "target": "Require the manifest's run-local trigger path and preserve its literal spelling for live environment validation. Check current UID, actual executable inode/device/hash and process starttime. Recheck identity before enable and before/after every task snapshot. Refuse a finished run or reused PID.",
+    "scope": "Only the provided host PID and its owned tasks. No input, capture, causal-marker write, setting change, system-wide scheduler capture or gameplay acceptance.",
+    "sampling": "Existing Recording/export_recordings provide cpu-clock:u at 199 Hz with 16 KiB DWARF snapshots. Proc task observations run every 200 ms for the declared window and retain each read's monotonic bounds, task starttime, user/kernel ticks, schedstat and wchan.",
+    "failure": "Perf startup failure does not discard the independent task observation. Missing ACKs, early exit, empty data, ownership failure and export failure remain recorded failures. Cleanup stops only the created recorder; no broader process termination or security-setting fallback.",
+    "artifacts": "Fresh run-local LABEL-cpu-private directory, mode 0700; observation.json is atomically replaced, task rows are private JSONL, existing completed-image hashes bracket the observation. End is published after cleanup/export with actual task-end and completion timestamps separately.",
+    "interpretation": "Task states and wchan are point samples. CPU counters can separate on-CPU runtime from runnable-queue delay; actual stacks still require successful recording and export. Neither counters nor the profiler establish FPS or scene correctness."
+  },
+  "validation": {
+    "source_ast_parsed_without_import": true,
+    "git_diff_check": true,
+    "tool_executed": false,
+    "tests_run": false,
+    "profiler_run": false,
+    "build_or_game_run": false,
+    "runtime_acceptance": "Pending integrating-owner use on an actual owned run."
+  }
+}
