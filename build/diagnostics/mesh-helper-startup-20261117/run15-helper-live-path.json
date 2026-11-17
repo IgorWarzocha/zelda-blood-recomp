@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "title": "Run15 live mesh indirect path passed the prepared helper invariant",
+  "run_directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T025003.308534Z-performance",
+  "source_commit": "102c1c48659d36020372078158c0383650d3b4e4",
+  "startup_receipt_commit": "d579830e27d456f764ab317fa81ecd8851280ac2",
+  "prepared_helper_program": 1,
+  "observation": {
+    "log_line": 70366,
+    "exact_reporter": "nvn: native mesh indirect count, coordinates and workgroup bases stay on GPU; per-record conversion preserves intervening producer dependencies, not completion proof"
+  },
+  "source_boundary": {
+    "path": "nvn/src/native/replay/graphics/native/indirect.rs",
+    "condition": "The one-time reporter runs only after graphics_mesh_native_indirect returns Ok from its live recording body. The prepared-helper lookup occurs before transients and scratch allocation; the only native_mesh_arguments publication is startup after actual installation and join.",
+    "proves": [
+      "The live indirect path passed the prepared-helper invariant and reached its successful return.",
+      "Run14's fatal lazy compute-creation path was not needed for this encounter."
+    ],
+    "does_not_prove": [
+      "Every conditional indirect record executed a conversion or a nonzero draw.",
+      "Physical GPU completion, forest rendering, playability or an FPS improvement."
+    ]
+  },
+  "load_confirmation": {
+    "basis": "Root-owned observed Load confirmation, not a new input action by this agent",
+    "utc": "2026-11-17 02:53:41 UTC",
+    "snapshot": "window-186.png",
+    "snapshot_sha256": "de241a465b717b6653e62991c7d281d7045e363a8bd421bec922eafecc7883dd"
+  },
+  "verification": {
+    "read_only_run_observation": true,
+    "no_build_compiler_game_or_input_actions_by_this_agent": true,
+    "forest_verified": false,
+    "fps_verified": false
+  },
+  "captured_prefix": {
+    "path": "game.err",
+    "through_line": 70366,
+    "bytes": 10931508,
+    "sha256": "a4421eaa38d2e685323a2b87ea4316238d4317a65654fec55387015026c07adb"
+  },
+  "source_file_sha256": "4a7c3df186a3bdf94f09250dda15c0fb3a10fe9b28db7be84e29eea59282b5e9"
+}
