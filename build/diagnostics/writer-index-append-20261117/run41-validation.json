@@ -1,0 +1,257 @@
+{
+  "schema": 1,
+  "status": "BUILD40_PASSED_ACTUAL_RUN41_CLOSED_WITH_GOALS_STILL_FAILED",
+  "source_commit": "7004ba7bc202a38734c273102882233bfb343b44",
+  "source_review": "Root read all three changed Rust files, every writer geometry mutation, and all three matching consumers. Backward merge invariant and untouched prefix maxima were checked. No synthetic tests.",
+  "build": {
+    "revision": "394eb842d4e5482d8f145a3c421131a14be39658",
+    "started_utc": "2026-11-17T14:28:26.511813+00:00",
+    "command": [
+      "systemd-run",
+      "--user",
+      "--scope",
+      "--quiet",
+      "--collect",
+      "--slice=zelda_cpu-forestbuild20261117.slice",
+      "--property=CPUQuota=1200%",
+      "--property=MemoryMax=16G",
+      "--property=MemorySwapMax=0",
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "-p",
+      "host",
+      "--bin",
+      "host",
+      "--bin",
+      "prepare-shaders",
+      "--jobs",
+      "6"
+    ],
+    "returncode": 0,
+    "seconds": 163.01247648400022,
+    "host_sha256": "099105b21ba02514b0b1ef5c60bc971d4fd8c0a716bb568e13465b7638773cc3",
+    "prepare-shaders_sha256": "e832114765ea2c5e7dcd0f12c2d2b6c9406e28fb9289635e40b07778df275c57",
+    "compiler_id": "039024c449d97d3c8ead4df967ed9c1c8e61c60ac6b36ffba2226e5fd729093c"
+  },
+  "build_result_sha256": "291087ae9b8b4d8059d7c51c81985dcf18741ad97bdc01c5fe98de9ffcda6e5e",
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance",
+  "menu_summary": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/menu-periods-15697621-feb74326.json",
+    "bytes": 78153,
+    "sha256": "d3aa5dd8d0ee5b7ea6148dd059e8360446653b06305c315c849d7666846fa5de"
+  },
+  "measurement_method": {
+    "measurement": "Existing completed-guest-present meter: rolling two-second wall window, rounded to one decimal, logged about once per second.",
+    "clock": "HUD wall milliseconds are joined through bracketing capture wall/monotonic stamps. Offset envelopes and millisecond quantization are retained; this is not an atomic clock observation.",
+    "clock_limits": "Missing brackets, gaps over15s or offset spreads over10ms remain unjoined. The envelope assumes no hidden wall-clock jump between the bracketing stamps.",
+    "window": "Only records wholly inside the explicit bounds whose full nominal two-second lookback is also inside are summarized.",
+    "not_available": "No raw per-present timestamp series or interval frame-count delta is exported in this ordinary path.",
+    "acceptance": "Meter distributions are not exact interval FPS, every-frame stability, scanout, scene acceptance or A/V synchronization. Root scene evidence is carried separately."
+  },
+  "normal_menu_periods": [
+    {
+      "name": "options",
+      "start_monotonic_ns": 188522323717955,
+      "end_monotonic_ns": 188605607180385,
+      "boundary_evidence": [
+        {
+          "image": "window-148.png",
+          "sha256": "d75e9fc786cfb3b39138529e4f2aca931c0ab96d867e0c53908e019d43973a3d",
+          "root_observed": true
+        },
+        {
+          "image": "window-232.png",
+          "sha256": "97f6dc206dd60136aa86001010a4366254925c78b5e786b8b5bd7796c3909ea4",
+          "root_observed": true
+        }
+      ],
+      "scene_interior": "Root issued no intervening input; continuous captures retained. No CPU sampling active within this interval.",
+      "duration_seconds": 83.28346243,
+      "timestamp_contained_records": 83,
+      "rolling_boundary_records_excluded": 2,
+      "interior_status_counts": {
+        "rate": 81
+      },
+      "rate_sample_count": 81,
+      "median_meter_fps": 41.8,
+      "minimum_meter_fps": 34.5,
+      "maximum_meter_fps": 44.7,
+      "meter_samples_below_60": 81,
+      "max_inter_sample_gap_seconds": 1.009000105,
+      "stable_60_verified": false,
+      "visual_acceptance_inferred": false,
+      "audio_video_sync_verified": false
+    },
+    {
+      "name": "title",
+      "start_monotonic_ns": 188674421649209,
+      "end_monotonic_ns": 188721604365456,
+      "boundary_evidence": [
+        {
+          "image": "window-300.png",
+          "sha256": "d3d231e738353473b618d3693cc99f43463b212272066d2bcebcec9e30b3eb9b",
+          "root_observed": true
+        },
+        {
+          "image": "window-348.png",
+          "sha256": "3f52804fff5933eaec0701d65aabfac87a3915d7050266d0400aa2874cc926a4",
+          "root_observed": true
+        }
+      ],
+      "scene_interior": "Root issued no intervening input; continuous captures retained. CPU sampling attempt had already failed without opening any events.",
+      "duration_seconds": 47.182716247,
+      "timestamp_contained_records": 47,
+      "rolling_boundary_records_excluded": 2,
+      "interior_status_counts": {
+        "rate": 45
+      },
+      "rate_sample_count": 45,
+      "median_meter_fps": 74.7,
+      "minimum_meter_fps": 73.7,
+      "maximum_meter_fps": 75.6,
+      "meter_samples_below_60": 0,
+      "max_inter_sample_gap_seconds": 1.00900022,
+      "stable_60_verified": false,
+      "visual_acceptance_inferred": false,
+      "audio_video_sync_verified": false
+    }
+  ],
+  "normal_environment": {
+    "identity": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/root-normal-environment.json",
+      "bytes": 1070,
+      "sha256": "8f915b124538c462c44d90358402972a7b1356b56e3867974ba4ad0cb8585112"
+    },
+    "value": {
+      "host_pid": 2972922,
+      "startticks": 18837351,
+      "host_sha256": "099105b21ba02514b0b1ef5c60bc971d4fd8c0a716bb568e13465b7638773cc3",
+      "environment": {
+        "ZELDA_GPU_MEMORY_AUDIT": "0",
+        "ZELDA_GPU_OPERATION_PROFILE": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "30000",
+        "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+        "ZELDA_REPLAY_PHASE_PROFILE": "0",
+        "ZELDA_REPLAY_PHASE_AFTER_PRESENT": "1",
+        "ZELDA_REPLAY_PHASE_AFTER_MS": "30000",
+        "ZELDA_REPLAY_PHASE_DURATION_MS": "60000",
+        "ZELDA_FRAME_CAUSAL_TRACE": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/frame-causal.tsv",
+        "ZELDA_FRAME_CAUSAL_TRIGGER": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/frame-causal-now"
+      },
+      "causal_marker_exists": false,
+      "checked_monotonic_ns": 188425042679452
+    }
+  },
+  "cpu_sampling": {
+    "identity": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/options-cpu-profile-private/result.json",
+      "bytes": 2743,
+      "sha256": "720b19df7ac0a34d148a8e737f424cc5a6db149a6ec9ce92dcc4a2a37e6ecaa6"
+    },
+    "returncode": 255,
+    "data_bytes": 0,
+    "before_monotonic_ns": 188643521541256,
+    "after_monotonic_ns": 188643554349003,
+    "outcome": "OS refused to open cpu-clock:u; no events opened, no samples. Attempt lies outside both normal measurement intervals. No privilege or kernel-setting change."
+  },
+  "closed_log": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/game.err",
+    "bytes": 20673473,
+    "sha256": "345c42da5c4b7097aed48677c4d57ba49ac219500f2e2887b108b766b1dd37fe",
+    "lines": 128555,
+    "startup_finished_line": 7823,
+    "poststartup_case_insensitive_substring_counts": {
+      "required cold": 0,
+      "native compilation suspended": 0,
+      "driver credit wait": 0,
+      "coherence fault": 0,
+      "native_access_missing": 0,
+      "panicked": 0
+    },
+    "boundary": "Literal log-presence scan, not a complete wait/CPU cost attribution or exact specialization readiness report."
+  },
+  "result": {
+    "identity": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/result.json",
+      "bytes": 253,
+      "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc"
+    },
+    "value": {
+      "status": "ended",
+      "runner_exit": 0,
+      "signal": null,
+      "outcome": "ended",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    }
+  },
+  "root_stop": {
+    "identity": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/root-stop.json",
+      "bytes": 698,
+      "sha256": "ec314310d3b1f9a64a097f84af0120b3d4d421f8b52d010f1601ee5ad57c5344"
+    },
+    "value": {
+      "host_pid": 2972922,
+      "host_sha256": "099105b21ba02514b0b1ef5c60bc971d4fd8c0a716bb568e13465b7638773cc3",
+      "startticks": 18837351,
+      "signal": "SIGTERM",
+      "reason": "Normal Options/title measurement complete; actual forest world/player remain predominantly white and unusably slow. No further input or capture pending.",
+      "before_monotonic_ns": 188978178151173,
+      "before_unix_ns": 1794927031105803815,
+      "causal_marker_exists": false,
+      "causal_trace_exists": false,
+      "after_signal_monotonic_ns": 188978178273544,
+      "after_signal_unix_ns": 1794927031105925816,
+      "process_path_absent_observed_monotonic_ns": 188982178656836,
+      "process_path_absent_observed_unix_ns": 1794927035106310038
+    },
+    "process_disappearance_observation_bound_seconds": 4.000505663,
+    "limit": "Poll observation bound, not exact process exit time or GPU wait duration."
+  },
+  "root_visual_judgment": {
+    "identity": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance/root-final-scene.json",
+      "bytes": 1208,
+      "sha256": "1ed599c2934e0e8ccc1ffd91d554bd11f3cfb1f58d35471dd6437f1b32a5a57d"
+    },
+    "value": {
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T144026.218822Z-performance",
+      "root_observed_image": "window-564.png",
+      "image_sha256": "4c0da611dce43373c2a9a57a811a2e9e28edc231c7f737c705bcc2d516d3890f",
+      "scene": "Forest world and player are predominantly white. Ground and silhouettes are visible, but rendering is incorrect and live guest-present meter is about0.2FPS.",
+      "forest_verified": false,
+      "normal_performance_eligible": true,
+      "audio_video_sync_verified": false,
+      "menu_summary": "menu-periods-15697621-feb74326.json",
+      "menu_summary_sha256": "d3aa5dd8d0ee5b7ea6148dd059e8360446653b06305c315c849d7666846fa5de",
+      "cpu_sample_attempt": "Outside bounded menu intervals; OS refused opening cpu-clock:u event; zero samples and zero-byte data.",
+      "root_stop_receipt": "root-stop.json",
+      "recorded_monotonic_ns": 188982178864308,
+      "run_result": {
+        "status": "ended",
+        "runner_exit": 0,
+        "signal": null,
+        "outcome": "ended",
+        "intentional_interrupt": false,
+        "gameplay_verified": false,
+        "forest_verified": false,
+        "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+      }
+    }
+  },
+  "limits": [
+    "No branch activation/rebuild/live-writer cardinality counter exists; runtime validates the combined build, not a measured count of incremental merges.",
+    "Run39 and Run41 movie phases and other source changes differ; no isolated causal FPS saving is inferred. Options remains below60; forest remains incorrect and very slow.",
+    "Normal rendering used no frame dump, phase profile, journal or causal marker. The operation-causal gate stayed dormant; ordinary HUD work may remain.",
+    "Root observed endpoint scenes and retained continuous captures/input edges. Rolling two-second guest-present meter is not raw frame-time stability, scanout or audio/video synchronization.",
+    "No runtime source or integration revision changed during Run41."
+  ]
+}
