@@ -1,5 +1,6 @@
 //! Cache immutable typed binding structure, never native resources or contents.
 use super::*;
+use crate::native::replay::phase_profile::Span;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -201,9 +202,12 @@ impl Executor {
         runtime: &Runtime,
         sources: impl IntoIterator<Item = &'a n::Source>,
         attachments: &[crate::record::AttachedTexture],
+        timing: &mut Span,
     ) -> Result<Vec<StageImages>, Error> {
         let sources: Vec<_> = sources.into_iter().collect();
+        timing.advance("image-handle-inputs");
         let inputs = HandleInputs::new(self, runtime, &sources, attachments)?;
+        timing.advance("image-stage-plans");
         let mut plans = Vec::new();
         for source in sources {
             let analysis = source.analysis().map_err(|error| {
@@ -220,6 +224,7 @@ impl Executor {
                 image_validation: validation.filter(|_| immutable_inputs(&analysis)),
             });
         }
+        timing.advance("image-source-visibility");
         let candidates = plans
             .iter()
             .flat_map(|plan| plan.image_plan.schedule.images.iter().copied());
