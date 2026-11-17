@@ -1,0 +1,117 @@
+{
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T002527.442313Z-performance",
+  "source_commit": "dd77700682951cb9e33fd2f5eebede18c0bbec6c",
+  "host_sha256": "994808dfc33c748e922a8aa65c253f531814da729fbdab0ec8385b99d0ea3c3d",
+  "compiler_identity": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+  "compiler_verified": true,
+  "candidate_source_commit": "980e76def9a3068b303d3bf37b9d4776acdbd2be",
+  "window": {
+    "after_first_displayed_present_seconds": [
+      35,
+      45
+    ],
+    "scene": "Options, verified by integrating owner",
+    "phase_summaries": [
+      2,
+      3
+    ]
+  },
+  "observed": {
+    "global_span_admission_us": 1184956,
+    "binding_input_admission_us": 650138,
+    "logical_plan_us": 355877,
+    "native_input_admission_calls": 492653,
+    "native_global_calls": 96333,
+    "source_rejections_between_selection_records": 0,
+    "selection_records_exact_window": false
+  },
+  "evidence_sha256": "0b9afad46e5965d379d54fcf26663cafce593d573f820ec05b60ad46a1f1328b",
+  "phase_records": [
+    {
+      "line": 18252,
+      "record": "nvn.replay_cpu summary=2 kind=native-input-admission calls=239124 total_wall_us=319733 first_elapsed_ms=35001 last_elapsed_ms=39999 emit_wall_ns=1794875188259812725 phases_wall_us=fresh-range:7460,lookup-reuse-gates:71400,queued-plan:127483,retain-proof:85,seeding:18478 contended_samples=5548 nested_not_additive=true"
+    },
+    {
+      "line": 18254,
+      "record": "nvn.replay_cpu summary=2 kind=native-global calls=46716 total_wall_us=556153 first_elapsed_ms=35002 last_elapsed_ms=39999 emit_wall_ns=1794875188259923216 phases_wall_us=binding-input-admission:312490,diagnostics-hints:323,logical-plan:183974,original-roots:181 contended_samples=5548 nested_not_additive=true"
+    },
+    {
+      "line": 18256,
+      "record": "nvn.replay_cpu summary=2 kind=native-stage calls=70170 total_wall_us=1825197 first_elapsed_ms=35001 last_elapsed_ms=39999 emit_wall_ns=1794875188260043357 phases_wall_us=analysis-capabilities:3317,constant-banks:203616,fault-context:126200,global-span-admission:583317,image-map:3982,image-resources:612322,root-arena-allocation:51113,root-map-serialization:401,root-use-fault-metadata:20364,span-map-normalization:256 contended_samples=5548 nested_not_additive=true"
+    },
+    {
+      "line": 18303,
+      "record": "nvn.replay_cpu summary=2 kind=native-input-reuse calls=11892 total_wall_us=19975 first_elapsed_ms=35002 last_elapsed_ms=39999 emit_wall_ns=1794875188262778819 phases_wall_us=alias:0,copy-protection:48,dependencies:57,image-bridge:0,input-revision:34,mixed-owner-admission:8857,residency:8 contended_samples=5548 nested_not_additive=true"
+    },
+    {
+      "line": 19201,
+      "record": "nvn.replay_cpu summary=3 kind=native-global calls=49617 total_wall_us=574593 first_elapsed_ms=40000 last_elapsed_ms=44999 emit_wall_ns=1794875193259745723 phases_wall_us=binding-input-admission:337648,diagnostics-hints:2836,logical-plan:171903,original-roots:137 contended_samples=8894 nested_not_additive=true"
+    },
+    {
+      "line": 19209,
+      "record": "nvn.replay_cpu summary=3 kind=native-stage calls=74281 total_wall_us=1853120 first_elapsed_ms=40000 last_elapsed_ms=44999 emit_wall_ns=1794875193260160518 phases_wall_us=analysis-capabilities:2796,constant-banks:202359,fault-context:122084,global-span-admission:601639,image-map:3996,image-resources:618485,root-arena-allocation:50143,root-map-serialization:259,root-use-fault-metadata:16898,span-map-normalization:307 contended_samples=8894 nested_not_additive=true"
+    },
+    {
+      "line": 19226,
+      "record": "nvn.replay_cpu summary=3 kind=native-input-admission calls=253529 total_wall_us=344907 first_elapsed_ms=40000 last_elapsed_ms=44999 emit_wall_ns=1794875193261383732 phases_wall_us=fresh-range:5437,lookup-reuse-gates:71321,queued-plan:122714,retain-proof:104,seeding:38354 contended_samples=8894 nested_not_additive=true"
+    },
+    {
+      "line": 19241,
+      "record": "nvn.replay_cpu summary=3 kind=native-input-reuse calls=13870 total_wall_us=21862 first_elapsed_ms=40003 last_elapsed_ms=44999 emit_wall_ns=1794875193263836380 phases_wall_us=alias:1,copy-protection:47,dependencies:66,image-bridge:12,input-revision:16,mixed-owner-admission:9266,residency:12 contended_samples=8899 nested_not_additive=true"
+    }
+  ],
+  "selection_records": [
+    {
+      "line": 17393,
+      "record": "nvn: immutable CPU input selections requests=262144 reused=78117 absent=184027 mapping_changed=0 source_changed=0 expired=0 operation_fallbacks=0 retained=483 requested_bytes_reused=13426520; original weak CPU source and exact revision, fresh range/readonly/chunk admission; queued plans avoided, no pool or packet-source grant"
+    },
+    {
+      "line": 18123,
+      "record": "nvn: direct immutable inputs kind=global attempts=262144 selected=259306 selected_bytes=38104368 seed_calls_bypassed=259306 authority_fallbacks=2838 mapping_fallbacks=0 attachment_fallbacks=0 scalar_fallbacks=0 chunk_fallbacks=0 alignment_fallbacks=0; selected bindings, not measured copy commands or completion; no pool or packet-source grant"
+    },
+    {
+      "line": 18410,
+      "record": "nvn: immutable CPU input selections requests=524288 reused=172116 absent=352172 mapping_changed=0 source_changed=0 expired=0 operation_fallbacks=0 retained=583 requested_bytes_reused=32857464; original weak CPU source and exact revision, fresh range/readonly/chunk admission; queued plans avoided, no pool or packet-source grant"
+    }
+  ],
+  "mechanism": "Reuse a complete immutable CPU selector already selected by the current command for a contained request, instead of rebuilding its queued input plan.",
+  "proof": {
+    "subject": "Original complete CPU capture, mapping incarnation, full admitted source range and weak queued CPU-acquire cut",
+    "retained": "Weak capture and range metadata only; no extra payload or GPU resource lifetime",
+    "invalidators": [
+      "new command clears containment membership",
+      "CPU-acquire or packet cut clears weak selectors",
+      "mapping generation mismatch",
+      "original full-range native/canonical mutation revision mismatch",
+      "expired immutable capture"
+    ],
+    "fresh_checks": [
+      "counter and canonical-image dependencies",
+      "image-buffer handoff and alias dependency",
+      "runtime and pool health",
+      "current operation source-proven readonly permission",
+      "attachment aliases",
+      "ordered scalar readback exclusion",
+      "chunk cache membership and actual physical buffer lifetime",
+      "alignment and executed native fault guards"
+    ],
+    "projection": "Only original immutable byte offset/output and exact current physical subspan; full original revision is compared before and after source dependencies, never renewed"
+  },
+  "validation": {
+    "rustfmt": "passed, touched sources only, skip_children=true",
+    "git_diff_check": "passed",
+    "handwritten_source_lines": [
+      367,
+      242
+    ],
+    "build": "deferred to integrating owner",
+    "game_acceptance": "pending",
+    "tests": "not run, repository instruction",
+    "predicted_metric": "contained counter increases, queued-plan time falls in matched Options window",
+    "limits": [
+      "Captured baseline does not count containment opportunities. Frequency and FPS benefit remain unmeasured.",
+      "Timing summaries contain nested wall durations and are not additive CPU busy time.",
+      "Source-defined containment is not permission to skip fresh mutable admission."
+    ]
+  }
+}
