@@ -9,6 +9,8 @@ GLYPH_FRAGMENT = "647bbb74b5ac33ea8444ae17d34c25bf2608be57c91069db1523a684d3c6d5
 
 
 def arguments(parser):
+    parser.add_argument("--gpu-audit-manual", action="store_true",
+                        help="arm a private manually triggered metadata audit of up to 8192 records; no extra image reads, not timing acceptance")
     causal = parser.add_mutually_exclusive_group()
     causal.add_argument("--frame-causal-movie", action="store_true",
                         help="capture eight causal frames 10s after first guest present, without menu input; private diagnostic, bounded to 2s")
@@ -58,6 +60,30 @@ def causal_environment(args, env, out):
         print(f"Manual causal trigger: {trigger}; do not create before profiler attachment acknowledgement", flush=True)
         return None
     return trigger
+
+
+def audit_environment(args, env, out):
+    if not args.gpu_audit_manual:
+        return None
+    path, trigger = out / "gpu-audit.txt", out / "gpu-audit-now"
+    if any(p.exists() or p.is_symlink() for p in (path, trigger)):
+        raise ValueError("manual GPU audit requires fresh run-local output and trigger paths")
+    settings = dict(ZELDA_GPU_AUDIT_PATH=str(path),
+                    ZELDA_GPU_AUDIT_TRIGGER=str(trigger),
+                    ZELDA_GPU_AUDIT_MAX_RECORDS="8192",
+                    ZELDA_GPU_AUDIT_AFTER_MS="0",
+                    ZELDA_GPU_AUDIT_READ_IMAGES="0")
+    # environment() removed inherited audits. Only this fixed metadata policy
+    # is restored; WORLD_KEYS and sampled-image readbacks remain unconfigured.
+    env.update(settings)
+    print(f"Manual GPU metadata audit trigger: {trigger}", flush=True)
+    print("At the intended scene: touch -- " + shlex.quote(str(trigger)), flush=True)
+    print(f"GPU audit output: {path}; first-seen pipeline/view facts, not a complete pass history or timing acceptance",
+          flush=True)
+    return dict(mode="manual_metadata", path=str(path), trigger=str(trigger),
+                settings=settings, max_records=8192, read_images=False,
+                world_boundary=False, timing_acceptance=False,
+                trigger_created=False, visibility_verified=False)
 
 
 @dataclass(frozen=True)
