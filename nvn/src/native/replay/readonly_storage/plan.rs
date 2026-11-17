@@ -117,6 +117,20 @@ impl Executor {
         // but a retired owner can never pair with its stale valid CPU capture.
         // No other thread records new GPU writers during this renderer loan.
         let captured = runtime.captured_input_parts_mapped(&geometry)?;
+        if owners.is_empty()
+            && range.size != 0
+            && let [part] = captured.as_slice()
+            && !part.completed_gpu
+            && part.output == (0..range.size)
+        {
+            // No live owner or uncovered byte remains for the fallback algebra.
+            // Keep the freshly selected vector and immutable byte owner intact.
+            return Ok(Plan {
+                copies: captured,
+                gpu: Vec::new(),
+                owners,
+            });
+        }
         let mut cpu = Vec::new();
         for part in captured {
             if part.cpu_changed {
