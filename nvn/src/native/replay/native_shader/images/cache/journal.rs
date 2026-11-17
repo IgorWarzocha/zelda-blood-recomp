@@ -3,6 +3,7 @@ use super::super::dependencies;
 use super::{Key, Miss};
 use std::collections::VecDeque;
 use std::mem::size_of;
+mod words;
 
 const MAX_ENTRIES: usize = 1024;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -20,6 +21,8 @@ struct Counts {
     returning: u64,
     same_proof: u64,
     changed_proof: u64,
+    stable_source_union_builds: u64,
+    stable_other_abi_builds: u64,
     unstable_builds: u64,
     returning_unstable: u64,
     incomplete: u64,
@@ -32,6 +35,7 @@ struct Source {
     pools: [Option<Pools>; MAX_POOLS],
     pool_count: usize,
     pool_overflow: u64,
+    words: words::Words,
 }
 
 struct Ghost {
@@ -151,7 +155,8 @@ impl Journal {
                 return false;
             }
             eprintln!(
-                "nvn.image_plan_journal opened entries_limit={MAX_ENTRIES} bytes_limit={MAX_BYTES} lookups_limit={MAX_LOOKUPS} scope=active-early-graphics metadata_only=true extra_guest_reads=false"
+                "nvn.image_plan_journal opened entries_limit={MAX_ENTRIES} bytes_limit={MAX_BYTES} lookups_limit={MAX_LOOKUPS} words_limit_per_source={} scope=active-early-graphics metadata_only=true extra_guest_reads=false",
+                words::LIMIT
             );
             self.state = Some(state);
         }
@@ -201,6 +206,7 @@ impl Journal {
         observed: bool,
         proof: &dependencies::Dependencies,
         stable: bool,
+        abi: &'static str,
     ) {
         let Some(state) = self.observed(observed) else {
             return;
@@ -210,6 +216,12 @@ impl Journal {
         };
         if !stable {
             state.count(pending.source, |c| c.unstable_builds += 1);
+        } else {
+            let source_union = abi == "source-union-d2";
+            state.count(pending.source, |c| {
+                c.stable_source_union_builds += u64::from(source_union);
+                c.stable_other_abi_builds += u64::from(!source_union);
+            });
         }
         if let Some(previous) = pending.previous {
             state.payload_bytes -= previous.bytes;
@@ -321,6 +333,7 @@ impl State {
                 pools: [None; MAX_POOLS],
                 pool_count: 0,
                 pool_overflow: 0,
+                words: Default::default(),
             });
             index
         } else {
@@ -328,6 +341,7 @@ impl State {
             return None;
         };
         let row = &mut self.sources[index];
+        row.words.observe(&key.words);
         let pools = (key.texture_pool, key.sampler_pool);
         if !row.pools[..row.pool_count].contains(&Some(pools)) {
             if row.pool_count < MAX_POOLS {
@@ -353,13 +367,15 @@ impl State {
     fn report(&self, reason: &str) {
         let c = &self.counts;
         eprintln!(
-            "nvn.image_plan_journal closed reason={reason} lookups={} hits={} misses_cold_definitions_mappings_null_race={:?} returning={} same_proof={} changed_proof={} unstable_builds={} returning_unstable={} incomplete={} returning_incomplete={} journal_absent={} retained_evictions={} resident_entries={} bytes={} peak_bytes={} overflow={} oversized={} other_scope_evictions={} source_omitted={} exact_key=true exact_dependency_content=true postbuild_observation_not_admission=true",
+            "nvn.image_plan_journal closed reason={reason} lookups={} hits={} misses_cold_definitions_mappings_null_race={:?} returning={} same_proof={} changed_proof={} stable_source_union_builds={} stable_other_abi_builds={} unstable_builds={} returning_unstable={} incomplete={} returning_incomplete={} journal_absent={} retained_evictions={} resident_entries={} bytes={} peak_bytes={} overflow={} oversized={} other_scope_evictions={} source_omitted={} exact_key=true exact_dependency_content=true postbuild_observation_not_admission=true",
             c.lookups,
             c.hits,
             c.misses,
             c.returning,
             c.same_proof,
             c.changed_proof,
+            c.stable_source_union_builds,
+            c.stable_other_abi_builds,
             c.unstable_builds,
             c.returning_unstable,
             c.incomplete,
@@ -382,13 +398,15 @@ impl State {
             }
             let c = &row.counts;
             eprintln!(
-                "nvn.image_plan_journal source={source} lookups={} hits={} misses_cold_definitions_mappings_null_race={:?} returning={} same_proof={} changed_proof={} unstable_builds={} returning_unstable={} incomplete={} returning_incomplete={} pool_pairs={} pool_pair_overflow_observations={}",
+                "nvn.image_plan_journal source={source} lookups={} hits={} misses_cold_definitions_mappings_null_race={:?} returning={} same_proof={} changed_proof={} stable_source_union_builds={} stable_other_abi_builds={} unstable_builds={} returning_unstable={} incomplete={} returning_incomplete={} pool_pairs={} pool_pair_overflow_observations={}",
                 c.lookups,
                 c.hits,
                 c.misses,
                 c.returning,
                 c.same_proof,
                 c.changed_proof,
+                c.stable_source_union_builds,
+                c.stable_other_abi_builds,
                 c.unstable_builds,
                 c.returning_unstable,
                 c.incomplete,
@@ -396,6 +414,7 @@ impl State {
                 row.pool_count,
                 row.pool_overflow,
             );
+            row.words.report(&source);
         }
     }
 }
