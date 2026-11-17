@@ -1,0 +1,453 @@
+{
+  "schema": 1,
+  "recorded_utc": "2026-11-17T01:34:37.567336+00:00",
+  "scope": "Observed root-owned Run12 startup and clean stopped admission boundary. This agent performed only metadata analysis and wrote this receipt.",
+  "source": {
+    "revision": "731f8dc208fa1407098132602cad4ef07592b0ec",
+    "executable": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "sha256": "982db60a238f0be19f0c401aa1a7c920c11b011d1b2f8473ede41ee5483af0c7",
+      "expected_compiler_id": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+      "compiler_id_verified": true
+    },
+    "native_code": {
+      "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+      "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+    },
+    "family_source_commits": [
+      "be8421b61858ede1745e5f5ceecaedca9bba0f4b",
+      "d24dd034aa47eed0cfc6b28a2c6cf957dc6b1699"
+    ],
+    "pr": "https://github.com/IgorWarzocha/zelda-rust-recomp/pull/158",
+    "capture_path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T012255.522331Z-performance",
+    "worktree_source_head": "d24dd034aa47eed0cfc6b28a2c6cf957dc6b1699"
+  },
+  "inputs": {
+    "game_err": {
+      "bytes": 10249306,
+      "lines": 62454,
+      "sha256": "c6f3b51e2707f69ac53a772de8363ecea5ebf1928e3c6eace68151e405ee4e01"
+    },
+    "startup_prefix": {
+      "through_line_inclusive": 4824,
+      "bytes": 1108318,
+      "sha256": "6c2da5273314186b075fc3a5ccbf618f91a417214d739a209fe84474243cf6ee"
+    },
+    "metadata": [
+      {
+        "name": "run.json",
+        "sha256": "a2fa9ef361b404850f0c66c72eecc6a1e789c4efcecbcf7f30fd3e33c170bf03"
+      },
+      {
+        "name": "root-stop.json",
+        "sha256": "1a5c82ea0e2ff60cf3e1c5662066d6ded779e47eb975df40e8013a80028cec39"
+      },
+      {
+        "name": "result.json",
+        "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc"
+      },
+      {
+        "name": "exit.txt",
+        "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+      },
+      {
+        "name": "cgroup-memory-exit.json",
+        "sha256": "b982f472f6103bfc84599d68cd52b552049fb3162300a77613bf69e34a2b5057"
+      }
+    ]
+  },
+  "startup": {
+    "exact_recipe_summary": {
+      "line": 4134,
+      "text": "nvn: retained graphics recipes=1235 owner_installed=568 unavailable_current_products=0; unforeseen variants remain live dependencies, not gameplay acceptance"
+    },
+    "family_inventory_summary": {
+      "line": 4135,
+      "text": "nvn: observed vertex families records=1083 families=81 layouts=114 targets=503 selected=128 per_target_limit=2 family_layout_limit=8 candidate_limit=128 capped=true; checked numeric classes and exact binding/stride/location/offset shape, hypotheses not readiness"
+    },
+    "family_summary": {
+      "line": 4824,
+      "text": "nvn: vertex family preparation selected=128 submitted=104 owner_installed=104 unavailable=0 budget_ms=30000 budget_ended=true elapsed_ms=31086 outstanding_limit=1; deadline limits new admissions, admitted native calls keep credits through return"
+    },
+    "pipeline_preparation_finished": {
+      "line": 4825,
+      "text": "nvn: pipeline preparation finished original_ampere=766 elapsed_ms=49355; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness"
+    },
+    "checks": {
+      "selected_count": 128,
+      "queued_count": 104,
+      "installed_count": 104,
+      "unique_queued_count": 104,
+      "unique_installed_count": 104,
+      "queued_and_installed_ids_equal": true,
+      "worker_results_count": 104,
+      "worker_results_successful": 104,
+      "pending_only_candidates": 0,
+      "admission_count": 104,
+      "admission_max_active": 1,
+      "cohort_count": 104,
+      "cohort_max_members": 1
+    },
+    "installed_job_ids": [
+      1330,
+      1331,
+      1332,
+      1333,
+      1334,
+      1335,
+      1336,
+      1337,
+      1338,
+      1339,
+      1340,
+      1341,
+      1342,
+      1343,
+      1344,
+      1345,
+      1346,
+      1347,
+      1348,
+      1349,
+      1350,
+      1351,
+      1352,
+      1353,
+      1354,
+      1355,
+      1356,
+      1357,
+      1358,
+      1359,
+      1360,
+      1361,
+      1362,
+      1363,
+      1364,
+      1365,
+      1366,
+      1367,
+      1368,
+      1369,
+      1370,
+      1371,
+      1372,
+      1373,
+      1374,
+      1375,
+      1376,
+      1377,
+      1378,
+      1379,
+      1380,
+      1381,
+      1382,
+      1383,
+      1384,
+      1385,
+      1386,
+      1387,
+      1388,
+      1389,
+      1390,
+      1391,
+      1392,
+      1393,
+      1394,
+      1395,
+      1396,
+      1397,
+      1398,
+      1399,
+      1400,
+      1401,
+      1402,
+      1403,
+      1404,
+      1405,
+      1406,
+      1407,
+      1408,
+      1409,
+      1410,
+      1411,
+      1412,
+      1413,
+      1414,
+      1415,
+      1416,
+      1417,
+      1418,
+      1419,
+      1420,
+      1421,
+      1422,
+      1423,
+      1424,
+      1425,
+      1426,
+      1427,
+      1428,
+      1429,
+      1430,
+      1431,
+      1432,
+      1433
+    ],
+    "selected_evidence_sha256": "346f3be4a56b77fced13302ecc76f709a1b8759c29fdfff04712755c0df25699",
+    "queued_evidence_sha256": "8082a09d6cf26427920ef1431e436228ba8d93c36cf5781aca3a72925b324259",
+    "installed_evidence_sha256": "27cf42c2a88e457d16b03bb1e8aa4f552e749d15cc49f8ed86ee6665b0ae0a6a",
+    "first_selected": [
+      {
+        "line": 4136,
+        "text": "nvn: vertex family candidate index=0 target=0001f9e2d22df51e1b78f0c3d7ea0b1f4e0000abde594361473dc3c4b0d3ab7a donor=4ccd653153d73c0c33ac0c4b26757af75d1db4571b1a43a222e76f99068d81e6 distinct_stage_pairs=5 pending_only=false attributes=[[0, 0, 97, 0], [1, 0, 65, 8], [2, 0, 65, 12], [8, 0, 78, 20], [12, 0, 37, 16], [14, 0, 77, 24]]; target stages/fixed/attachment/shading state retained, not installed"
+      },
+      {
+        "line": 4137,
+        "text": "nvn: vertex family candidate index=1 target=014c39f6610cc91d25187d91cd518c73beb6305406e617faee0df065ba7fc835 donor=4ccd653153d73c0c33ac0c4b26757af75d1db4571b1a43a222e76f99068d81e6 distinct_stage_pairs=5 pending_only=false attributes=[[0, 0, 97, 0], [1, 0, 65, 8], [2, 0, 65, 12], [8, 0, 78, 20], [12, 0, 37, 16], [14, 0, 77, 24]]; target stages/fixed/attachment/shading state retained, not installed"
+      }
+    ],
+    "first_queued": [
+      {
+        "line": 4265,
+        "text": "nvn: vertex family QUEUED id=1330 target=0001f9e2d22df51e1b78f0c3d7ea0b1f4e0000abde594361473dc3c4b0d3ab7a donor=4ccd653153d73c0c33ac0c4b26757af75d1db4571b1a43a222e76f99068d81e6 words=61771; ordinary exact key awaits owner installation"
+      }
+    ],
+    "last_queued": [
+      {
+        "line": 4812,
+        "text": "nvn: vertex family QUEUED id=1433 target=59e1f6dae9101d807c5cfb23912c77291ccd42b690fa45dc609c445bad56d319 donor=029cc6f90b18340ce30e4bf6850d314e0ebab7f0428986226fc794332c57cefd words=216225; ordinary exact key awaits owner installation"
+      }
+    ],
+    "first_installed": [
+      {
+        "line": 4269,
+        "text": "nvn: vertex family owner installed id=1330 target=0001f9e2d22df51e1b78f0c3d7ea0b1f4e0000abde594361473dc3c4b0d3ab7a donor=4ccd653153d73c0c33ac0c4b26757af75d1db4571b1a43a222e76f99068d81e6; exact native key now available, no guest resource or execution readiness"
+      }
+    ],
+    "last_installed": [
+      {
+        "line": 4821,
+        "text": "nvn: vertex family owner installed id=1433 target=59e1f6dae9101d807c5cfb23912c77291ccd42b690fa45dc609c445bad56d319 donor=029cc6f90b18340ce30e4bf6850d314e0ebab7f0428986226fc794332c57cefd; exact native key now available, no guest resource or execution readiness"
+      }
+    ],
+    "optional_failure_or_budget_cancellation": [],
+    "interpretation": "128 bounded hypotheses were selected;104 were submitted, completed successfully and installed by the normal owner;24 were not submitted after the30-second admission budget. Actual elapsed31.086s includes the final admitted native call returning with its credits retained. No prediction or selection alone was counted as ready."
+  },
+  "run11_mesh_completed_at_run12_startup": {
+    "recipe": "fcbfb4a051886c8ea695c94c0c6e5e6f0f4e52df2dea6aabfe47f37dda25c84c",
+    "recipe_bytes": 412,
+    "recipe_file_sha256": "5df5c3a13a90602d5b902ce941e023b3d8525022f425e7e2ad23ea0a78f5087f",
+    "job_id": 1318,
+    "words": 297659,
+    "stage_artifacts": [
+      {
+        "stage": "Task",
+        "canonical": "16b04b318cef9f704daf69cba6b1fe386b09393dd495d485308f5d936d2a0f69",
+        "words": 37267
+      },
+      {
+        "stage": "Mesh",
+        "canonical": "33537d787f364b6c2f7e21514cacf3e6de9499e7643b367e35d6d7f331922760",
+        "words": 49463
+      },
+      {
+        "stage": "Fragment",
+        "canonical": "02292d1191b6e7d7c384cfd70d95a51791d5ab0a57d38db0efb1443ae77bab7f",
+        "words": 210929
+      }
+    ],
+    "evidence": [
+      {
+        "line": 4103,
+        "text": "nvn: retained graphics preparation QUEUED id=1318 recipe=fcbfb4a051886c8ea695c94c0c6e5e6f0f4e52df2dea6aabfe47f37dda25c84c words=297659 interface_pending=false; ordinary exact key awaits owner installation"
+      },
+      {
+        "line": 4104,
+        "text": "compiler.driver admitted kind=Graphics class=11 words=297659 required=true active=1 members=1 limit=2 ceiling=12 whole_call_credits=2952790016 cohort_credits=2952790016 trained=true"
+      },
+      {
+        "line": 4119,
+        "text": "vk.native_compile returned id=658 kind=graphics pipelines=1 thread=vk-stream-7 elapsed_ms=5870 success=Some(true); native object creation only, not execution or presentation"
+      },
+      {
+        "line": 4120,
+        "text": "compiler.driver cohort complete class=11 members=1 limit=2 credits=2952790016 observed_charge_growth=2171580416 measured=true successful=true window=12 ceiling=12 pressure=false underestimated=false single_call_envelope=2415919104 parallel_envelope=0 next_headroom=6462089728; aggregate growth controls concurrency, credits live until actual return"
+      },
+      {
+        "line": 4121,
+        "text": "vk: native-compute streaming compiler worker=7 job=566 id=1318 typed=true spirv_words=297659 start_ms=3972 elapsed_ms=5881 success=true compile_required=false"
+      },
+      {
+        "line": 4134,
+        "text": "nvn: retained graphics recipes=1235 owner_installed=568 unavailable_current_products=0; unforeseen variants remain live dependencies, not gameplay acceptance"
+      }
+    ],
+    "native_call_elapsed_ms": 5870,
+    "worker_elapsed_ms": 5881,
+    "solo_cohort": true,
+    "whole_call_credits_bytes": 2952790016,
+    "observed_process_charge_growth_bytes": 2171580416,
+    "rounded_single_call_envelope_bytes": 2415919104,
+    "reserve_bytes": 2097726976,
+    "previous_run_best_available_bytes": 3273007104,
+    "observed_growth_plus_reserve_bytes": 4269307392,
+    "growth_plus_reserve_exceeds_previous_best_by_bytes": 996300288,
+    "memory_interpretation": "The previous exact mesh object actually completed in startup. This solo process-charge observation is not a perfect attribution of the driver's peak heap. Even the unrounded observed growth plus unchanged reserve exceeds Run11's best waiting headroom, so this evidence does not establish that lowering the word-based floor would have made the prior run safe.",
+    "warm_same_words_sample": [
+      {
+        "line": 2766,
+        "text": "nvn: retained graphics preparation QUEUED id=405 recipe=42af54d7a87bc4aabd400653e2bccef3db376369f7a3e688100cd38d4256b604 words=297659 interface_pending=false; ordinary exact key awaits owner installation"
+      },
+      {
+        "line": 2767,
+        "text": "compiler.driver admitted kind=Graphics class=11 words=297659 required=true active=1 members=1 limit=2 ceiling=12 whole_call_credits=2952790016 cohort_credits=2952790016 trained=true"
+      },
+      {
+        "line": 2770,
+        "text": "compiler.driver cohort complete class=11 members=1 limit=2 credits=2952790016 observed_charge_growth=2097152 measured=true successful=true window=7 ceiling=12 pressure=false underestimated=false single_call_envelope=268435456 parallel_envelope=0 next_headroom=8276298240; aggregate growth controls concurrency, credits live until actual return"
+      },
+      {
+        "line": 2771,
+        "text": "vk: native-compute streaming compiler worker=6 job=249 id=405 typed=true spirv_words=297659 start_ms=1011 elapsed_ms=5 success=true compile_required=false"
+      }
+    ],
+    "warm_sample_interpretation": "The different recipe's5ms cache-hit call with2MiB observed growth is not a cold-footprint measurement.",
+    "previous_capture": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T005410.997860Z-performance",
+      "game_err_sha256": "464fb0e7200ec48383d9748c56cc6f0c56570ae156f8dc1702a77df71a5cf1e1"
+    }
+  },
+  "stopped_live_boundary": {
+    "driver_id": 1575656,
+    "words": 312980,
+    "required_credits_bytes": 2952790016,
+    "reserve_bytes": 2097726976,
+    "required_headroom_bytes": 5050516992,
+    "queue": "0x134133020",
+    "submit": 77557,
+    "cursor": 34237,
+    "operation": "DRAW_MESH",
+    "exact_recipe_identity": "pending separate authenticated inventory join;412-byte complete recipe publication observed atline62205",
+    "evidence": [
+      {
+        "line": 62205,
+        "text": "nvn: complete native graphics recipe retained stages=3 bytes=412 interface_pending=false; next startup prepares real PSO, no guest resources"
+      },
+      {
+        "line": 62206,
+        "text": "vk.native_compile returned id=863 kind=graphics pipelines=1 thread=nvn-replay elapsed_ms=3 success=Some(false); native object creation only, not execution or presentation"
+      },
+      {
+        "line": 62211,
+        "text": "nvn: required cold host headroom required_bytes=5050516992 available_before=0 available_after=Some(73469952) canonical_released_bytes=5051526016 buffer_baseline_released_bytes=0 canonical_retained_bytes=10087898368 reclaim_pass=1 outcome=continue; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+      },
+      {
+        "line": 62213,
+        "text": "nvn: required cold host headroom required_bytes=5050516992 available_before=73469952 available_after=Some(94035968) canonical_released_bytes=4977539328 buffer_baseline_released_bytes=0 canonical_retained_bytes=5110359040 reclaim_pass=2 outcome=continue; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+      },
+      {
+        "line": 62215,
+        "text": "nvn: required cold host headroom required_bytes=5050516992 available_before=94035968 available_after=Some(157736960) canonical_released_bytes=4956513792 buffer_baseline_released_bytes=0 canonical_retained_bytes=153845248 reclaim_pass=3 outcome=continue; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+      },
+      {
+        "line": 62217,
+        "text": "nvn: required cold host headroom required_bytes=5050516992 available_before=157736960 available_after=Some(122339328) canonical_released_bytes=27467776 buffer_baseline_released_bytes=0 canonical_retained_bytes=126377472 reclaim_pass=4 outcome=continue; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+      },
+      {
+        "line": 62218,
+        "text": "nvn: required cold host headroom required_bytes=5050516992 available_before=122339328 available_after=Some(120102912) canonical_released_bytes=0 buffer_baseline_released_bytes=0 canonical_retained_bytes=126377472 reclaim_pass=5 outcome=eligible-exhausted; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+      },
+      {
+        "line": 62219,
+        "text": "nvn: required native graphics QUEUED id=1575656 pending=1; consuming command not issued"
+      },
+      {
+        "line": 62221,
+        "text": "vk: native driver credit wait id=1575656 words=312980 elapsed_ms=21 CompilationWait { available_bytes: 74211328, requested_bytes: 2952790016, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; owner reclamation requested, driver not entered"
+      },
+      {
+        "line": 62224,
+        "text": "nvn: native compilation suspended queue=0x134133020 submit=77557 command=34237 operation=Some(\"DRAW_MESH\"); consuming operation not issued, seal real prefix and return renderer for CPU visibility"
+      },
+      {
+        "line": 62226,
+        "text": "nvn: required cold host headroom required_bytes=5050516992 available_before=0 available_after=Some(0) canonical_released_bytes=0 buffer_baseline_released_bytes=0 canonical_retained_bytes=126377472 reclaim_pass=1 outcome=eligible-exhausted; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+      },
+      {
+        "line": 62444,
+        "text": "vk: native driver credit wait id=1575656 words=312980 elapsed_ms=125454 CompilationWait { available_bytes: 0, requested_bytes: 2952790016, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; owner reclamation requested, driver not entered"
+      },
+      {
+        "line": 62451,
+        "text": "vk: native compilation memory admission failed: compiler admission cancelled: available=435318784 capacity=22655447040 reserve=2097726976 reserved=0 requested=2952790016 active=0"
+      },
+      {
+        "line": 62452,
+        "text": "vk: native-compute streaming compiler worker=0 job=1 id=1575656 typed=true spirv_words=312980 start_ms=37751 elapsed_ms=126557 success=false compile_required=false"
+      }
+    ],
+    "canonical_release_pass_bytes": [
+      5051526016,
+      4977539328,
+      4956513792,
+      27467776
+    ],
+    "canonical_retained_bytes": 126377472,
+    "sweep_outcome": "eligible-exhausted",
+    "driver_entered": false,
+    "interpretation": "The required call stayed outside driver admission with active=0 and reserved=0. Memory admission was cancelled during the root-owned stop; the final worker success=false is not evidence of a driver compilation failure. Cursors refer to different submission bodies and are not a cross-run progress metric.",
+    "root_stop": {
+      "monotonic_ns": 140938371979338,
+      "signal": "SIGINT",
+      "host_pid": 2968999,
+      "source": "731f8dc208fa1407098132602cad4ef07592b0ec",
+      "reason": "Required native graphics id1575656 at submit77557 DRAW_MESH cursor34237 remained outside driver after eligible CPU reclamation exhausted; no guest progress.",
+      "last_driver_wait": "vk: native driver credit wait id=1575656 words=312980 elapsed_ms=120438 CompilationWait { available_bytes: 0, requested_bytes: 2952790016, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; owner reclamation requested, driver not entered",
+      "available_memory": [
+        "MemAvailable:          0 kB",
+        "SwapFree:        6455732 kB"
+      ]
+    },
+    "runner_result": {
+      "status": "ended",
+      "runner_exit": 0,
+      "signal": null,
+      "outcome": "ended",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    },
+    "exit_file": "0",
+    "stop_metadata_note": "root-stop.json records the ownedSIGINT. The generic runner result retains intentional_interrupt=false because the external root controller requested the stop.",
+    "run_slice_exit_events": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0,
+      "sock_throttled": 0
+    },
+    "run_slice_exit_events_local": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0,
+      "sock_throttled": 0
+    },
+    "run_slice_exit_note": "These per-run counters are separate from historical ancestor counters; no OOM event or kill is recorded in the run slice."
+  },
+  "acceptance": {
+    "actual_owner_installs": true,
+    "previous_exact_mesh_obligation_ready": true,
+    "guest_resource_readiness_inferred": false,
+    "new_final_mesh_ready": false,
+    "forest_verified": false,
+    "fps_improvement_claimed": false,
+    "next_case": "Join the new312980-word exact recipe and stage products to pre-Run12 inventory; no further prediction/source changes are part of this receipt."
+  }
+}
