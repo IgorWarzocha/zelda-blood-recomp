@@ -1,12 +1,13 @@
 //! Process-owned progress, independent of guest TLS and virtual-core permits.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct Wake {
     generation: AtomicU64,
+    waiters: AtomicUsize,
     state: Mutex<State>,
     ready: Condvar,
 }
@@ -72,7 +73,11 @@ impl Wake {
             // predicate and entering the condvar wait cannot lose a wake.
             let generation = self.generation.load(Ordering::Relaxed).wrapping_add(1);
             self.generation.store(generation, Ordering::Release);
-            self.ready.notify_all();
+            // Registrations are created under this same predicate mutex.
+            // A later waiter must observe this generation before sleeping.
+            if self.waiters.load(Ordering::Acquire) != 0 {
+                self.ready.notify_all();
+            }
             let active = state.subscribers.iter().map(|(_, wake)| wake);
             let stopped = state.stop_subscribers.iter().filter(|_| stopping);
             let subscribers = active.chain(stopped).filter_map(Weak::upgrade).collect();
@@ -128,26 +133,47 @@ impl Wake {
         // Measure only a sampled callback's eligible condvar wait, not wake
         // mutex contention or a generation that already changed. This span
         // still includes condvar reacquisition and OS scheduling delay.
-        let park = if self.generation.load(Ordering::Acquire) == observed
-            && timeout.is_none_or(|timeout| !timeout.is_zero())
-        {
+        let eligible = self.generation.load(Ordering::Acquire) == observed
+            && timeout.is_none_or(|timeout| !timeout.is_zero());
+        let park = if eligible {
             crate::native::statistics::park_enter()
         } else {
             None
         };
-        if let Some(timeout) = timeout {
-            drop(
-                self.ready
-                    .wait_timeout_while(state, timeout, |_| self.snapshot() == observed)
-                    .unwrap_or_else(|e| e.into_inner()),
-            );
+        let registered = eligible.then(|| Registered::new(&self.waiters));
+        let state = if let Some(timeout) = timeout {
+            self.ready
+                .wait_timeout_while(state, timeout, |_| self.snapshot() == observed)
+                .unwrap_or_else(|e| e.into_inner())
+                .0
         } else {
-            drop(
-                self.ready
-                    .wait_while(state, |_| self.snapshot() == observed)
-                    .unwrap_or_else(|e| e.into_inner()),
-            );
-        }
+            self.ready
+                .wait_while(state, |_| self.snapshot() == observed)
+                .unwrap_or_else(|e| e.into_inner())
+        };
+        // Both successful and poisoned waits have reacquired State. Keep the
+        // registration until that point; unwinding also removes it lock-free.
+        drop(registered);
+        drop(state);
         crate::native::statistics::park_exit(park);
+    }
+}
+
+struct Registered<'a>(&'a AtomicUsize);
+
+impl<'a> Registered<'a> {
+    fn new(waiters: &'a AtomicUsize) -> Self {
+        waiters
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_add(1)
+            })
+            .expect("native wake wait registration exhausted");
+        Self(waiters)
+    }
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
