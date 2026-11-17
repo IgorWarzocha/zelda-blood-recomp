@@ -78,10 +78,62 @@ checked-but-unsubmitted work, cancellation and unattempted deadline/quota work.
 Selection and generation never mean preparation succeeded.
 
 Formatting and `git diff --check` passed. All seven touched handwritten files
-are below 500 lines; the largest has 270 lines. No compiler, build, game, GPU or
-synthetic fixture was run for this checkpoint. There is no new runtime coverage,
-forest loading, performance or first-visit acceptance claim yet.
+are below 500 lines; the largest has 270 lines. The initial source checkpoint
+was published before integration or runtime validation. Actual Run19 startup
+evidence now follows; there is still no forest-loading or performance acceptance
+claim from these preparation receipts.
 
 This change is NVN preparation ownership only. The existing compiler identity
 owner hashes Ampere emission and shader serialization, not NVN startup policy;
 this patch introduces no identity exclusion and does not alter emitted code.
+
+## Run19 observed startup preparation
+
+The integrating owner built and ran source
+`7f414ce0d39e9f7890719fd392ea6f7b856f5388`, with the same runtime binaries as
+Build18 (`d0987a8812c88a89714494b12b15332a5413168e`). Run directory:
+`20261117T044052.798783Z-performance`. Host SHA-256:
+`c9b4a278c6176daca8c9b294485d3b6f8a7eacb1986815e043fc79646078bf61`.
+Compiler identity remained
+`83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c`.
+
+`run19-preparation.json` retains the authenticated run metadata, exact source
+and product join, and startup log prefix through its completion marker. That
+prefix is 1,952,017 bytes / 7,170 logical lines, SHA-256
+`f0f00d40573edc5b777664797e33eaa5b19420e4dc72f37ce01e8c86fec9dd38`.
+It deliberately ends before later gameplay and is not a final-run log hash.
+
+| Phase | Observed result |
+| --- | --- |
+| Exact graphics CPU work | 3,244 checked warm artifacts, 3,246 ms |
+| Projection CPU inventory | 3,244 examined, 1,169 eligible requests, 89 sources/interfaces |
+| Projection CPU products | 89 selected/attempted; 57 checked warm, 32 compiled, zero unavailable or unattempted; 2,034 ms |
+| Projection native inventory | 1,926 records, 1,254 distinct stage requests, 78 eligible sources/interfaces, 466 hypotheses |
+| Native metadata resolution | 7,268 ms, separately from the admission budget |
+| Projection native work | 323 checked products, including 226 exact keys already installed and 97 newly submitted/admitted/owner-installed pipelines |
+| Native deadline | 143 unattempted, zero unavailable or cancelled; 30,193 ms, 256-submission quota not reached |
+
+The historical `ac71e…` target now has ordinary canonical key
+`c47442dd59a81c90557e0a2cc3e29e1bb1c94665d3c362d641157ea662f65666` and fingerprint
+`092a2667a279f7c9f8103297f98cc30d4574e6208678dfcff7155cf37479db14`.
+The source-checked CPU projection was rank 62 and checked warm. The receipt
+independently replays the actual schema-3 migration/device normalization of its
+earliest constructor, retains `[0, 3, 5, 6]`, and reproduces the exact canonical
+bytes of the later actual schema-4 request. It authenticates the cached artifact
+and recomputes the original/native source identities without compilation.
+
+The whole-draw candidate from prior record `6908f362…` was native rank 123,
+source rank 54, state rank 2. Line 6009 explicitly reports its ordinary key
+already owner-installed. The receipt authenticates that prior record and the
+later `d8f93de8…` actual record: their other two stages and complete remaining
+state payload agree. All five native states for this source reached checks.
+
+This is actual checked readiness in the accumulated warm inventory. It is not
+evidence of a new first-visit install for this historical target. The 97 new
+owner installs establish that the consumer performed native work, but do not
+establish later gameplay consumption or saved frame time. The 143 candidates
+beyond the deadline remain explicitly unprepared by this phase.
+
+`capture_preparation.py` can regenerate this bounded receipt from the completed
+startup prefix and existing authenticated source store. It performs no compiler
+or GPU invocation and emits no raw original code or SPIR-V.
