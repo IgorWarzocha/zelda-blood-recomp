@@ -6,14 +6,84 @@ use std::fmt::Write as _;
 const BOUNDS: usize = 4;
 const ROWS: usize = 8;
 
+pub(in crate::native::replay) struct CapturedBindings {
+    bounds: Vec<CapturedBound>,
+    omitted: usize,
+}
+
+struct CapturedBound {
+    bound: super::Bound,
+    provenance: Option<CapturedFacts>,
+    error: Option<String>,
+}
+
+struct CapturedFacts {
+    facts: RangeFacts,
+    omitted_invalidations: usize,
+}
+
 impl Observed {
+    pub(in crate::native::replay) fn capture(&self) -> CapturedBindings {
+        CapturedBindings {
+            bounds: self
+                .geometry
+                .bounds
+                .iter()
+                .take(BOUNDS)
+                .enumerate()
+                .map(|(index, bound)| {
+                    let facts = self.facts.as_ref();
+                    CapturedBound {
+                        bound: bound.clone(),
+                        provenance: facts
+                            .and_then(|facts| facts.provenance.get(index))
+                            .and_then(Option::as_ref)
+                            .map(CapturedFacts::new),
+                        error: bound
+                            .first_span
+                            .is_some()
+                            .then(|| facts.and_then(|facts| facts.error.clone()))
+                            .flatten(),
+                    }
+                })
+                .collect(),
+            omitted: self.geometry.bounds.len().saturating_sub(BOUNDS),
+        }
+    }
+}
+
+impl CapturedFacts {
+    fn new(facts: &RangeFacts) -> Self {
+        let inputs = &facts.queued_inputs;
+        Self {
+            facts: RangeFacts {
+                queued_inputs: Inputs {
+                    packet_ticket_epoch_cpu_epoch: inputs.packet_ticket_epoch_cpu_epoch,
+                    captures: inputs.captures.iter().take(ROWS).cloned().collect(),
+                    omitted_captures: inputs
+                        .omitted_captures
+                        .saturating_add(inputs.captures.len().saturating_sub(ROWS)),
+                },
+                invalidations: facts.invalidations.iter().take(ROWS).cloned().collect(),
+                writers: facts.writers.iter().take(ROWS).cloned().collect(),
+                omitted_writers: facts
+                    .omitted_writers
+                    .saturating_add(facts.writers.len().saturating_sub(ROWS) as u64),
+            },
+            omitted_invalidations: facts.invalidations.len().saturating_sub(ROWS),
+        }
+    }
+}
+
+impl CapturedBindings {
     pub(in crate::native::replay) fn append_capture(&self, output: &mut String) {
         let _ = writeln!(
             output,
             "bound_limits bounds={BOUNDS} captures={ROWS} invalidations={ROWS} writers={ROWS} native_sources={ROWS} omitted_bounds={}",
-            self.geometry.bounds.len().saturating_sub(BOUNDS)
+            self.omitted
         );
-        for (index, bound) in self.geometry.bounds.iter().take(BOUNDS).enumerate() {
+        for (index, capture) in self.bounds.iter().enumerate() {
+            let bound = &capture.bound;
             let _ = writeln!(
                 output,
                 "bound index={index} kind={} slot={} driver_byte={:#x} guest_start={:#x} guest_end_exclusive={:#x?} bytes={} pool={:#x?} first_span={:#x?}",
@@ -26,20 +96,14 @@ impl Observed {
                 bound.pool,
                 bound.first_span
             );
-            let facts = self.facts.as_ref();
-            let provenance = facts
-                .and_then(|facts| facts.provenance.get(index))
-                .and_then(Option::as_ref);
-            let error = (bound.first_span.is_some())
-                .then(|| facts.and_then(|facts| facts.error.as_deref()))
-                .flatten();
             let _ = writeln!(
                 output,
-                "bound_provenance index={index} available={} error={error:?}",
-                provenance.is_some()
+                "bound_provenance index={index} available={} error={:?}",
+                capture.provenance.is_some(),
+                capture.error
             );
-            if let Some(facts) = provenance {
-                append_facts(output, facts);
+            if let Some(facts) = &capture.provenance {
+                append_facts(output, &facts.facts, facts.omitted_invalidations);
             }
         }
     }
@@ -101,13 +165,13 @@ fn append_invalidation(output: &mut String, name: &str, value: Option<&Invalidat
     append_producer(output, value.producer.as_deref());
 }
 
-fn append_facts(output: &mut String, facts: &RangeFacts) {
+fn append_facts(output: &mut String, facts: &RangeFacts, omitted_invalidations: usize) {
     append_inputs(output, &facts.queued_inputs);
     let _ = writeln!(
         output,
         "range_facts invalidations={} omitted_invalidations={} writers={} omitted_writers={}",
         facts.invalidations.len().min(ROWS),
-        facts.invalidations.len().saturating_sub(ROWS),
+        omitted_invalidations.saturating_add(facts.invalidations.len().saturating_sub(ROWS)),
         facts.writers.len().min(ROWS),
         facts
             .omitted_writers

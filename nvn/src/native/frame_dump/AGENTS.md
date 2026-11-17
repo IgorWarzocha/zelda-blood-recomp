@@ -49,8 +49,11 @@
   depth binding. Present ancestry and selected color0 targets remain color-only;
   shared image/plane/byte limits and physical/fault completion rules still apply.
 
-- Selected physical-input metadata may retain the same immutable NativeContext
-  Arc as its Prepared fault owner, only under the existing input-capture gate.
+- Selected physical-input metadata may project the same Prepared fault owner's
+  immutable bound facts, only under the existing input-capture gate. Never clone
+  its outer NativeContext Arc here: native_launch still requires unique ownership
+  to attach launch facts. Capture only bounded geometry/observations, sharing
+  immutable published producer identities rather than the mutable context owner.
   Match source, native stage and fresh root-state buffer before formatting; a
   retry or fork without that owner is explicitly unavailable. Preserve the
   original four-bound provenance limit and flat bounded capture/invalidation/

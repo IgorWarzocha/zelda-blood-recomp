@@ -1,19 +1,30 @@
-//! Capture borrows the successful preparation's immutable diagnostic owner.
-use super::{Check, NativeContext, n};
-use std::{fmt::Write as _, sync::Arc};
+//! Capture projects immutable facts without sharing the mutable launch owner.
+use super::{Check, bindings::CapturedBindings, n};
+use std::fmt::Write as _;
 
 pub(in crate::native) struct BindingCapture {
     stage: shader::Stage,
     source: shader::CacheKey,
-    context: Arc<NativeContext>,
+    program: u64,
+    command: Option<crate::native::provenance::Command>,
+    replay_epoch: Option<crate::native::ReplayEpoch>,
+    recorded: Option<vk::Recorded>,
+    state: Option<u64>,
+    bound: CapturedBindings,
 }
 
 impl Check {
     pub(in crate::native::replay) fn binding_capture(&self) -> Option<BindingCapture> {
+        let context = self.native_context.as_ref()?;
         Some(BindingCapture {
             stage: self.stage,
             source: self.key,
-            context: self.native_context.clone()?,
+            program: context.program_serial,
+            command: context.command,
+            replay_epoch: context.replay_epoch,
+            recorded: context.recorded,
+            state: context.state.as_ref().map(|root| root.buffer),
+            bound: context.bound.capture(),
         })
     }
 }
@@ -33,11 +44,7 @@ impl BindingCapture {
         );
         if self.stage != crate::native::replay::native_shader::portable_stage(stage)
             || self.source != source.into()
-            || !self
-                .context
-                .state
-                .as_ref()
-                .is_some_and(|root| root.buffer == state)
+            || self.state != Some(state)
         {
             let _ = writeln!(
                 output,
@@ -45,12 +52,11 @@ impl BindingCapture {
             );
             return;
         }
-        let context = &self.context;
         let _ = writeln!(
             output,
             "bound_context=IMMUTABLE_PREPARATION_OBSERVATION program={} command={:#x?} replay_epoch={:?} observed_recorded_prefix={:?} provenance_complete=false admission_or_completion_proof=false",
-            context.program_serial, context.command, context.replay_epoch, context.recorded
+            self.program, self.command, self.replay_epoch, self.recorded
         );
-        context.bound.append_capture(output);
+        self.bound.append_capture(output);
     }
 }

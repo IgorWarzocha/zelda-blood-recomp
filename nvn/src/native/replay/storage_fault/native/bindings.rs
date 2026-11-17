@@ -7,6 +7,7 @@ use crate::native::{
 };
 use std::{fmt, sync::Arc};
 mod capture;
+pub(super) use capture::CapturedBindings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
@@ -37,6 +38,7 @@ impl Geometry {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Bound {
     pub(super) kind: &'static str,
     pub(super) slot: usize,
