@@ -15,6 +15,8 @@ Derive reaching dirty state and callee effects at compile time, including predec
 
 Use a cheap exact certificate before exhaustive evaluation only when it covers the complete domain. Bounds witnessed at actual endpoints can establish extrema. Sampled endpoints cannot establish totality or hide unsupported interiors. Failed certificates keep the original exact route.
 
+When repeated specializations differ only in live resource occupancy, check whether the native API and compiled representation can express runtime bounds. Share executable shape only where capabilities and compiler semantics prove it; validate current occupancy, bindings and faults on every use, and retain the exact-count fallback.
+
 Separate immutable compilation identity from live execution authority. Trace omitted key fields through emission, reflection, faults and runtime use before declaring equivalence. Keep original requests where runtime interpretation needs them.
 
 Inspect work before a warm cache hit. Retain decoded sources and compiler products through live consumers instead of repeatedly encoding or copying them. Defer expensive preparation until a real consumer needs it. Keep final validation when collapsing process or transport boundaries.

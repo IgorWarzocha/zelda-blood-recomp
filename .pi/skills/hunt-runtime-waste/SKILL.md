@@ -28,7 +28,9 @@ Follow the implicated boundary into an applicable skill for proof reuse, GPU dat
 
 A source-visible redundant copy or scan is enough to try a substantial reversible fix. Use targeted measurement to resolve uncertainty about frequency or the critical path, not as a prerequisite for every edit. Change the owning policy and every interface that would otherwise discard its benefit. Prefer a semantic class predicate over a scene, address or shader hash.
 
-Predict the work removed and name the invariant and invalidation event that preserve correctness. Verify that the changed route actually executes.
+Before expanding prediction or a cache, join actual cold requests to the exact missing identity. A seen program can miss because a live resource count changed executable shape. Find the changing key field first; prediction hits and compiled candidates are not installed or executed work.
 
-Separate removed work, measured subsystem cost and normal workload improvement. Match scene, cache state and loaded product identity. Keep diagnostics bounded and separate from acceptance. A useful overhead cut can remain worthwhile when another bottleneck masks its FPS gain. Follow the remaining delay rather than repeatedly measuring the same win.
+Predict the work removed and name the invariant and invalidation event that preserve correctness. Verify that the changed route actually executes. A path can activate often without reducing its owning phase; compare completed work, not just hit counts.
+
+Separate removed work, measured subsystem cost and normal workload improvement. Match scene, cache state and loaded product identity. Keep diagnostics bounded and separate from acceptance. Check whether a capture changes ownership, sharing or execution paths; diagnose those effects separately from normal gameplay. A useful overhead cut can remain worthwhile when another bottleneck masks its FPS gain. Follow the remaining delay rather than repeatedly measuring the same win.
 

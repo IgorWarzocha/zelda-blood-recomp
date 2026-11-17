@@ -9,11 +9,13 @@ Split admission, execution and publication. Under the authoritative owner, retur
 
 Accepted work finishes or cancels exactly once. Keep a completed service result while reacquiring execution rights. Never repeat its side effect merely to resume the guest.
 
+For repeated admission, retain a required request's place across retries so newly arriving work cannot starve it. Notify on permit return or priority changes, close the lost-wake race under the owner lock, and grant admission only after a fresh authoritative poll. Bound cancellation and external-pressure rechecks.
+
 Pending needs a live progress route. Subscribe before the final readiness check or otherwise close the lost-wake race. An arbitrary try-lock miss is not pending work unless unlock can trigger retry. A notification grants attention, not completion or visibility. Avoid callbacks under wake locks that they can re-enter.
 
 Check immutable executable readiness before expensive live staging. If jobs are discovered one at a time, preview bounded immutable records to expose independent compile keys. Keep a separate prediction cursor. Do not execute future guest operations, read speculative mutable state or pin live resources. Stop where effects cannot be modelled. An unused prediction's failure stays inert until an actual matching consumer needs it.
 
-Batch fixed costs without joining unrelated lifetimes. Preserve per-item completion, cancellation and errors. Release ready consumers at valid command boundaries rather than extending an unrelated batch.
+Batch fixed costs without joining unrelated lifetimes. Preserve per-item completion, cancellation and errors. For ordered batches, preserve the successful prefix and first failure: a short transfer may end inside an item, and later qualification must not overtake an earlier failure. Never retry partial side effects without a valid retry contract. Release ready consumers at valid command boundaries rather than extending an unrelated batch.
 
 Admit parallel jobs against their whole resource lifetime. Low current RSS does not establish a safe future peak. Keep transport framing owned, drain bounded child pipes concurrently with exit supervision, and reap cancelled owned processes before releasing their resources.
 
