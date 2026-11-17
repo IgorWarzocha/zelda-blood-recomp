@@ -48,6 +48,8 @@ struct Access {
     ranges: Vec<(u64, u64)>,
     after: Option<ReplayEpoch>,
     visibility_requested: bool,
+    consumer_alive: bool,
+    publication_retentions: u32,
 }
 
 impl Coordinator {

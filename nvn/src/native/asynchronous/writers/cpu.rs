@@ -79,7 +79,21 @@ impl Drop for CpuAccess {
         // Poison stays visible to every waiter; do not turn failed ownership
         // into admission. Drop must still wake a writer to report that failure.
         if let Ok(mut state) = self.coordinator.state.lock() {
-            state.accesses.remove(&self.id);
+            // Accepted publications still need this exact entry if the consumer
+            // is cancelled before their physical and canonical completion.
+            let retire = match state.accesses.get_mut(&self.id) {
+                Some(access) if access.consumer_alive => {
+                    access.consumer_alive = false;
+                    access.publication_retentions == 0
+                }
+                _ => {
+                    let _ = state.failure.set(Error::Argument);
+                    false
+                }
+            };
+            if retire {
+                state.accesses.remove(&self.id);
+            }
         }
         self.coordinator.released.notify_all();
     }
@@ -251,6 +265,8 @@ impl CpuAccessReservations {
                 ranges,
                 after: epoch,
                 visibility_requested: false,
+                consumer_alive: true,
+                publication_retentions: 0,
             },
         );
         Ok(CpuAccess {
