@@ -7,12 +7,14 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+mod image_family;
 
 pub(super) struct Session {
     cancel: Arc<AtomicBool>,
     ready: Arc<AtomicUsize>,
     total: usize,
     jobs: Arc<preparation::jobs::Jobs>,
+    candidates: Arc<image_family::Progress>,
     handle: Option<JoinHandle<Result<Vec<n::Compiler>, String>>>,
 }
 
@@ -41,6 +43,8 @@ impl Session {
         let ready = Arc::new(AtomicUsize::new(0));
         let worker_cancel = cancel.clone();
         let worker_ready = ready.clone();
+        let candidates = Arc::new(image_family::Progress::default());
+        let worker_candidates = candidates.clone();
         let handle = std::thread::spawn(move || {
             let workers = std::thread::available_parallelism()
                 .map_or(1, usize::from)
@@ -48,6 +52,7 @@ impl Session {
                 .min(total);
             let next = AtomicUsize::new(0);
             let claimed = Mutex::new(HashSet::new());
+            let families = image_family::Catalog::default();
             let (tx, rx) = mpsc::sync_channel(workers.max(1) * 2);
             let started = Instant::now();
             let cancel = worker_cancel.as_ref();
@@ -59,12 +64,13 @@ impl Session {
             eprintln!(
                 "nvn: graphics artifact preparation start known_requests={total} workers={workers} CPU={locality} sampled_capacity_limit={sampled_capacity} concurrent_compute=true driver_jobs=0 current_device_facts=true"
             );
-            std::thread::scope(|scope| {
+            let mut compilers = std::thread::scope(|scope| {
                 let mut handles = Vec::new();
                 for _ in 0..workers {
                     let next = &next;
                     let requests = &requests;
                     let claimed = &claimed;
+                    let families = &families;
                     let root = &root;
                     let tx = tx.clone();
                     let mut compiler = compiler.fork_worker();
@@ -103,6 +109,7 @@ impl Session {
                                     &mut spec,
                                     sampled_capacity,
                                 );
+                                families.consider(key, &source, &spec);
                                 let generic = if sampled_capacity >= 4 {
                                     let analysis = source.analysis().map_err(|e| e.to_string())?;
                                     let mut generic = spec.clone();
@@ -193,24 +200,45 @@ impl Session {
                     started.elapsed().as_millis()
                 );
                 Ok(compilers)
-            })
+            })?;
+            // Required requests have all joined. Optional hypotheses cannot
+            // take a graphics worker ahead of an observed graphics CPU product.
+            compilers.extend(families.prepare(
+                &root,
+                target,
+                &compiler,
+                cancel,
+                &worker_candidates,
+                workers,
+            ));
+            Ok(compilers)
         });
         Ok(Self {
             cancel,
             ready,
             total,
             jobs,
+            candidates,
             handle: Some(handle),
         })
     }
 
     pub(super) fn finish(mut self, owner: &mut Executor) -> Result<(), Error> {
         while !self.handle.as_ref().unwrap().is_finished() {
-            owner.preparation_progress(
-                "GRAPHICS ARTIFACTS",
-                self.ready.load(Ordering::Acquire),
-                self.total,
-            )?;
+            let candidates = self.candidates.total.load(Ordering::Acquire);
+            if candidates == 0 {
+                owner.preparation_progress(
+                    "GRAPHICS ARTIFACTS",
+                    self.ready.load(Ordering::Acquire),
+                    self.total,
+                )?;
+            } else {
+                owner.preparation_progress(
+                    "SHADER CANDIDATES",
+                    self.candidates.completed.load(Ordering::Acquire),
+                    candidates,
+                )?;
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
         let compilers = self
