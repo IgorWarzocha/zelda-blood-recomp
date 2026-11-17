@@ -1,5 +1,14 @@
 //! Individual call envelopes and finite, homogeneous driver cohorts.
 //! Process charge growth includes other allocations. It never refunds credits.
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ticket(u64);
+
+struct RequiredWaiter {
+    ticket: Ticket,
+    class: usize,
+}
 
 /// Compute and graphics compiler heaps need independent measurements. A fast
 /// cached compute completion cannot qualify a new graphics expansion class.
@@ -73,7 +82,8 @@ struct Cohort {
 pub(super) struct Budget {
     classes: [Class; CLASSES],
     active: usize,
-    required_waiters: usize,
+    required_waiters: VecDeque<RequiredWaiter>,
+    next_ticket: u64,
     cohort: Option<Cohort>,
 }
 
@@ -87,21 +97,37 @@ impl Budget {
                 window: 1,
             }; CLASSES],
             active: 0,
-            required_waiters: 0,
+            required_waiters: VecDeque::new(),
+            next_ticket: 0,
             cohort: None,
         }
     }
 
-    pub fn waiting(&mut self, add: bool) {
-        if add {
-            self.required_waiters += 1;
-        } else {
-            self.required_waiters -= 1;
+    pub fn register(&mut self, work: Work) -> std::io::Result<Ticket> {
+        let ticket = Ticket(self.next_ticket);
+        self.next_ticket = self
+            .next_ticket
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("driver request identity exhausted"))?;
+        self.required_waiters.push_back(RequiredWaiter {
+            ticket,
+            class: work.class(),
+        });
+        Ok(ticket)
+    }
+
+    pub fn unregister(&mut self, ticket: Ticket) {
+        if let Some(index) = self
+            .required_waiters
+            .iter()
+            .position(|row| row.ticket == ticket)
+        {
+            self.required_waiters.remove(index);
         }
     }
 
     pub fn priority(&self) -> bool {
-        self.required_waiters != 0
+        !self.required_waiters.is_empty()
     }
 
     pub fn estimate(&self, work: Work) -> u64 {
@@ -127,7 +153,7 @@ impl Budget {
             .min(usize::try_from((headroom / estimate).max(1)).unwrap_or(usize::MAX))
     }
 
-    pub fn eligible(&self, work: Work, headroom: u64) -> bool {
+    pub fn eligible(&self, work: Work, headroom: u64, ticket: Option<Ticket>) -> bool {
         let limit = if let Some(cohort) = &self.cohort {
             let limit = cohort.limit.min(work.ceiling.max(1));
             if cohort.class != work.class() || cohort.closed || cohort.issued >= limit {
@@ -141,7 +167,17 @@ impl Budget {
             self.next_limit(work, headroom)
         };
         if work.required {
-            self.active < limit
+            // A live cohort can admit only its oldest matching waiter. Once it
+            // drains, the oldest required request owns the next cohort.
+            let next = if self.cohort.is_some() {
+                self.required_waiters
+                    .iter()
+                    .find(|row| row.class == work.class())
+            } else {
+                self.required_waiters.front()
+            };
+            next.is_some_and(|row| Some(row.ticket) == ticket && row.class == work.class())
+                && self.active < limit
         } else {
             !self.priority() && self.active < limit.saturating_sub(1)
         }

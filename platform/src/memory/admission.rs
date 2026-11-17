@@ -22,6 +22,7 @@ struct State {
     last_heap_probe: Option<Instant>,
     heap_probe_active: bool,
     drivers: driver::Budget,
+    generation: u64,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -33,8 +34,14 @@ static STATE: Mutex<State> = Mutex::new(State {
     last_heap_probe: None,
     heap_probe_active: false,
     drivers: driver::Budget::new(),
+    generation: 0,
 });
 static CHANGED: Condvar = Condvar::new();
+
+fn changed(state: &mut State) {
+    state.generation = state.generation.wrapping_add(1);
+    CHANGED.notify_all();
+}
 
 /// Credits describe a compiler's transient heap, not cached artifacts or GPU
 /// resource lifetimes. Release only after its real create/process returns.
@@ -95,8 +102,10 @@ impl DriverAdmission {
 
 impl CompilationPermit {
     pub fn acquire(estimate: u64, exclusive: bool, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, false, true, cancel, &mut false, None)
-            .and_then(DriverAdmission::into_permit)
+        Self::admit(
+            estimate, exclusive, false, true, cancel, &mut false, None, None, &mut None,
+        )
+        .and_then(DriverAdmission::into_permit)
     }
 
     /// Whole-call floor shared by preparation, live creation and owner-side
@@ -148,8 +157,8 @@ impl CompilationPermit {
     pub fn wake_waiters() {
         // Publish cancellation/headroom before calling. Serialize with the
         // predicate-to-condvar transition so that notification cannot be lost.
-        let _state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        CHANGED.notify_all();
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        changed(&mut state);
     }
 
     pub fn acquire_isolated(
@@ -157,15 +166,19 @@ impl CompilationPermit {
         exclusive: bool,
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, true, true, cancel, &mut false, None)
-            .and_then(DriverAdmission::into_permit)
+        Self::admit(
+            estimate, exclusive, true, true, cancel, &mut false, None, None, &mut None,
+        )
+        .and_then(DriverAdmission::into_permit)
     }
 
     /// A live dependency may use a bounded isolated probe but cannot wait for
     /// memory held by its own unsubmitted replay prefix.
     pub fn try_acquire_isolated(estimate: u64, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, false, true, false, cancel, &mut false, None)
-            .and_then(DriverAdmission::into_permit)
+        Self::admit(
+            estimate, false, true, false, cancel, &mut false, None, None, &mut None,
+        )
+        .and_then(DriverAdmission::into_permit)
     }
 
     fn admit(
@@ -176,12 +189,16 @@ impl CompilationPermit {
         cancel: &AtomicBool,
         file_reclaimed: &mut bool,
         driver_work: Option<driver::Work>,
+        ticket: Option<driver::Ticket>,
+        observed_generation: &mut Option<u64>,
     ) -> io::Result<DriverAdmission> {
+        *observed_generation = None;
         let mut state = STATE
             .lock()
             .map_err(|_| io::Error::other("compiler admission poisoned"))?;
         if exclusive {
             state.exclusive_waiters += 1;
+            changed(&mut state);
         }
         let started = Instant::now();
         let mut reported: Option<Instant> = None;
@@ -200,7 +217,7 @@ impl CompilationPermit {
                 .saturating_sub(state.reserved);
             let allocation_limited = driver_work.map_or_else(
                 || state.drivers.priority(),
-                |work| !state.drivers.eligible(work, headroom),
+                |work| !state.drivers.eligible(work, headroom, ticket),
             );
             let ordered = !allocation_limited
                 && !state.exclusive
@@ -233,7 +250,7 @@ impl CompilationPermit {
             if let Some((kind, reason)) = terminal {
                 if exclusive {
                     state.exclusive_waiters -= 1;
-                    CHANGED.notify_all();
+                    changed(&mut state);
                 }
                 return Err(io::Error::new(
                     kind,
@@ -321,6 +338,7 @@ impl CompilationPermit {
                 state.reserved += bytes;
                 let driver =
                     driver_work.map(|work| state.drivers.admit(work, pressure, bytes, headroom));
+                changed(&mut state);
                 return Ok(DriverAdmission::Granted(Self {
                     bytes,
                     exclusive: isolated,
@@ -330,8 +348,11 @@ impl CompilationPermit {
             if !wait {
                 if exclusive {
                     state.exclusive_waiters -= 1;
-                    CHANGED.notify_all();
+                    changed(&mut state);
                 }
+                // The failed authoritative predicate and its wake revision
+                // are observed under the same mutex.
+                *observed_generation = Some(state.generation);
                 return Ok(DriverAdmission::Waiting(CompilationWait {
                     available_bytes: available,
                     requested_bytes: estimate,
@@ -391,7 +412,7 @@ impl Drop for CompilationPermit {
                 .saturating_sub(state.reserved);
             state.drivers.complete(driver, pressure, headroom);
         }
-        CHANGED.notify_all();
+        changed(&mut state);
     }
 }
 
