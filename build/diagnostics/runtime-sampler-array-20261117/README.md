@@ -3,8 +3,8 @@
 Ampere source checkpoint: `9bdbde09fb0e3ca510c52f0c5259816091794c2a`.
 Shader source checkpoint: `5de3f93361fe14d5045f5398c8411ee917b780bc`.
 Publication PRs are 161 and 162. Ancestry merges contain the same reviewed
-source. The Vulkan and NVN parts of the series complete actual live occupancy
-validation before the integrating owner builds or runs the combined route.
+source. Build14 compiled the combined Ampere, shader, Vulkan and NVN series.
+All five captured requests passed typed compiler and SPIR-V validation.
 
 ## Captured inputs
 
@@ -48,10 +48,10 @@ Its canonical artifact supplies executable declarations only. Runtime resource
 validation still owns counts, holes, duplicates, resource kinds and lifetime.
 Unqualified sampler forms retain exact counts and their prior behavior.
 
-## Prepared validation
+## Validation method
 
-After the integrating owner builds the complete series, run validate.py with
-absolute --producer, --validator, --source-root, --compiler and a fresh --out.
+Run validate.py with absolute --producer, --validator, --source-root, --compiler
+and a fresh --out after building the complete series.
 The helper verifies the new compiler identity and uses five independent empty
 cache roots. Each ordinary exact-record job receives the original source, ABI,
 optimizer policy and specialization bytes with only the compiler ID updated.
@@ -71,6 +71,32 @@ one-element sampler array for the singleton. The first pair must return the
 same canonical key, fingerprint and complete interface bytes. The real image
 group change must return a different canonical key.
 
-Source bytes and SPIR-V stay private beneath --out. Only result.json is suitable
-for a subsequent evidence commit. This checkpoint prepares the comparison.
-No compiler, SPIR-V validator or GPU has been invoked for this sampler series.
+Source bytes and SPIR-V stay private beneath --out. The published
+typed-comparison.json is the exact result.json produced by Build14 validation.
+comparison-provenance.json retains the build, source tree, tool hashes, exact
+command and resource limits. This receipt covers compiler artifacts.
+
+## Build14 result
+
+The combined release build passed in 169.526 seconds from source
+`b2abd771de32d14c7ddd6c619e6cf27d46ce8806`, tree
+`e4b09b17ce1d518a8f9b9c7ed01f520b8e59906b`. Its compiler identity changed to
+`7eb1a50c17dfcf2fd3fb98fa516dce5ef413e7e449db5ada79f709d13c4b5089`.
+The five-case comparison completed in 3114.413 milliseconds under the owner's
+2 GiB aggregate limit with zero swap, a 1 GiB worker address-space limit and
+one 60-second combined window. Each case used its own initially empty cache.
+
+| Actual case | Sampler declaration | Canonical key prefix | SPIR-V words | Result |
+| --- | --- | --- | ---: | --- |
+| native171 | RuntimeArray | 11e6d1b9 | 73,874 | Typed validation and spirv-val passed |
+| native170 | RuntimeArray | 11e6d1b9 | 73,874 | Same canonical key, fingerprint and full interface |
+| broad170 | RuntimeArray | 1820f143 | 77,725 | Typed validation and spirv-val passed |
+| narrow6 | RuntimeArray | 6241f2b2 | 72,650 | Image-interface distinction retained |
+| singleton1 | Array of 1 | 761cda62 | 29,078 | Fixed-count fallback retained |
+
+The shared 171/170 product fingerprint is
+`fd499713d01bccdd94a4ee6b4d5146f4efc3c73b28ea80c331e168dd61b42850`.
+Both independently generated artifact files also have the same SHA-256.
+The actual counts and hardware policies remain in the authenticated input
+records. No live descriptor membership follows from this compiler equivalence.
+The normal game run is a separate acceptance step.

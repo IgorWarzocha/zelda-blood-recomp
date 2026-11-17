@@ -1,0 +1,130 @@
+{
+  "build": {
+    "command": [
+      "systemd-run",
+      "--user",
+      "--scope",
+      "--quiet",
+      "--collect",
+      "--slice=zelda_cpu-forestbuild20261117.slice",
+      "--property=CPUQuota=1200%",
+      "--property=MemoryMax=16G",
+      "--property=MemorySwapMax=0",
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "-p",
+      "host",
+      "--bin",
+      "host",
+      "--bin",
+      "prepare-shaders",
+      "--jobs",
+      "6"
+    ],
+    "compiler_id": "7eb1a50c17dfcf2fd3fb98fa516dce5ef413e7e449db5ada79f709d13c4b5089",
+    "host_sha256": "ea5d6e7c8ed9dc7eab9f9abcfd3c9b42b561ffeca7fad653c86c66885f4ac5bf",
+    "prepare-shaders_sha256": "3fb3e39d48c2488b9071637c95248fbfc601fa874f390b0f17644d3ac627ebcd",
+    "returncode": 0,
+    "revision": "b2abd771de32d14c7ddd6c619e6cf27d46ce8806",
+    "seconds": 169.52589089499088,
+    "started_utc": "2026-11-17T02:16:44.209292+00:00"
+  },
+  "input_handling": "Five authenticated existing graphics requests, separate new native-source roots, ordinary exact-record worker, unchanged source/ABI/specialization bytes, new compiler identity. Private source bytes and SPIR-V are not published.",
+  "observed_validation": {
+    "aggregate_memory_max": "2G",
+    "aggregate_swap_max": 0,
+    "cases": 5,
+    "cpu_quota": "400%",
+    "elapsed_ms": 3114.413,
+    "independent_empty_cache_roots": true,
+    "ok": true,
+    "total_seconds_limit": 60,
+    "worker_address_space_limit_bytes": 1073741824,
+    "worker_seconds_limit": 30
+  },
+  "original_files": [
+    {
+      "bytes": 10764,
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-14/typed-sampler-comparison/result.json",
+      "sha256": "aa4042b3dfebea76b36e163b93ecb07a21850532bc0c62a97693fdcda7380e4c"
+    },
+    {
+      "bytes": 863,
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-14/result.json",
+      "sha256": "b3e1d9189395475f8aac624f397dbbf48e8fb7adf1edb8f24217eacca318e29e"
+    },
+    {
+      "bytes": 268,
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-14/source-freeze.json",
+      "sha256": "5b3a4a586214de0cd1318b68a62b77451c0aa7a1b327c522862a63b2f012227f"
+    },
+    {
+      "bytes": 1121,
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-14/typed-sampler-launch.json",
+      "sha256": "73972f65fe01a0d76db471cca91b3406510e89f4fe7d073f13aecc77c00006ff"
+    },
+    {
+      "bytes": 8650,
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-14/typed-sampler-validation.log",
+      "sha256": "2e1d92d6cad21efbfd2ba8d020cc67a84973ce4f21e304332efc08d9cd3a753f"
+    }
+  ],
+  "published_result": {
+    "bytes": 10764,
+    "path": "typed-comparison.json",
+    "sha256": "aa4042b3dfebea76b36e163b93ecb07a21850532bc0c62a97693fdcda7380e4c"
+  },
+  "runtime_commits": {
+    "ampere": "9bdbde09fb0e3ca510c52f0c5259816091794c2a",
+    "shader": "5de3f93361fe14d5045f5398c8411ee917b780bc"
+  },
+  "schema": 1,
+  "scope": "Captured CPU compiler and SPIR-V validation. GPU/gameplay acceptance is separate.",
+  "source_freeze": {
+    "previous_build_source": "a00a3700f32512c358dca7fc0d767904cbf3833d",
+    "published_remotes": [
+      "origin",
+      "github"
+    ],
+    "revision": "b2abd771de32d14c7ddd6c619e6cf27d46ce8806",
+    "tracked_clean": true,
+    "tree": "e4b09b17ce1d518a8f9b9c7ed01f520b8e59906b"
+  },
+  "tool_hashes": {
+    "helper_sha256": "11990f85ccbca8b9d8dbe77d2357a12864de6d9cc3f2276db04052cba03b6954",
+    "producer_sha256": "3fb3e39d48c2488b9071637c95248fbfc601fa874f390b0f17644d3ac627ebcd",
+    "script_sha256": "43c371b126fc28aa5b4595993db4668216bd93fbd3e662f388a979f19b831c49",
+    "validator_sha256": "9c8e391258f0eb48ebc9863ef1d8e7e0af0de471fe2ed75db15fb1d82965c8ee"
+  },
+  "validation_launch": {
+    "command": [
+      "systemd-run",
+      "--user",
+      "--scope",
+      "--quiet",
+      "--collect",
+      "--slice=zelda_cpu-samplerproof20261117.slice",
+      "--property=CPUQuota=400%",
+      "--property=MemoryMax=2G",
+      "--property=MemorySwapMax=0",
+      "python3",
+      "/home/igorw/Documents/zelda-worktrees/forest-sampler-interface-20261117/build/diagnostics/runtime-sampler-array-20261117/validate.py",
+      "--producer",
+      "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/prepare-shaders",
+      "--compiler",
+      "7eb1a50c17dfcf2fd3fb98fa516dce5ef413e7e449db5ada79f709d13c4b5089",
+      "--source-root",
+      "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source",
+      "--out",
+      "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-14/typed-sampler-comparison",
+      "--validator",
+      "/usr/bin/spirv-val"
+    ],
+    "producer_sha256": "3fb3e39d48c2488b9071637c95248fbfc601fa874f390b0f17644d3ac627ebcd",
+    "revision": "b2abd771de32d14c7ddd6c619e6cf27d46ce8806",
+    "started_monotonic_ns": 143959620619421
+  }
+}
