@@ -1,0 +1,154 @@
+{
+  "schema": "single-sampled-source-recipe-v1",
+  "source_commit": "3d1f0236f1a445ac6b128d7f91db8f47cc9b6e8d",
+  "base": "46a2f83ade109ee50bde4b4c14196db3c9897920",
+  "pr": "https://github.com/IgorWarzocha/zelda-rust-recomp/pull/204",
+  "actual_motivation": {
+    "run": "20261117T101241.760258Z-performance",
+    "receipt": "build/diagnostics/20261117T101241.760258Z-performance/image-plan-word-classes-runtime.json",
+    "receipt_sha256": "e64032f45b3d9a3921d25a063c047b19edae1e3602d89cba204a1e96f0c4b620",
+    "prefix_bytes": 5099962,
+    "prefix_sha256": "994e3375f6005c63a6943e1de6bbd7165ca275a92148b6ce4f7a984e81b90a0c",
+    "lookups": 65536,
+    "cold": 4295,
+    "stable_source_union_builds": 3948,
+    "stable_other_abi_builds": 347,
+    "gaussian_sources": [
+      {
+        "source": "8544eefc62d9d9d2972469bb33008586c5c1617b641cf1af0abe8c9ffc778d96",
+        "lookups": 1734,
+        "cold": 1734,
+        "stable_union": 1734,
+        "word_count": 5,
+        "all_one_known": 1734,
+        "consecutive_texture_only_changes": 1733
+      },
+      {
+        "source": "17d2976b3debc230f0492a3634ecec84d88fb99018a68597dc48ce5440cb9aca",
+        "lookups": 1734,
+        "cold": 1734,
+        "stable_union": 1734,
+        "word_count": 5,
+        "all_one_known": 1734,
+        "consecutive_texture_only_changes": 1733
+      }
+    ],
+    "other_case": {
+      "source": "a6a175f4f8a41f386680a51505a9adf40a30457ef894defe24a10207e75effa7",
+      "cold": 347,
+      "stable_other_abi": 347,
+      "known_words": 2,
+      "all_one_known": 0,
+      "decision": "ordinary route retained"
+    },
+    "boundary": "Root visually verified Options. Frame capture was configured from startup and changes image sharing; phase profiling was enabled. These counts establish repeated construction shape, not normal timing or predicted savings."
+  },
+  "retained_owner": {
+    "owner": "SourcePlan shared by existing immutable Product variants",
+    "identity": "Exact original source identity including control, code and paired task source",
+    "lifetime": "Existing Product retention and eviction; optional Arc<Recipe> is borrowed only through current miss construction.",
+    "facts": [
+      "source stage and image-use count",
+      "four compiler-produced sampled binding lists",
+      "two first-use-ordered unique instruction unions derived from the same compiler eligibility predicate"
+    ],
+    "admission": "SingleSampledImage::from_uses plus vertex/fragment stage and exact ACCESS_READ on every source use",
+    "excluded": [
+      "current Word values",
+      "TIC/TSC IDs or pool identities",
+      "Texture Arc or AttachedTexture",
+      "mapping loans or physical views",
+      "guest bytes or GPU allocations",
+      "permission/content/coherency/writer verdicts"
+    ],
+    "memory": "One optional recipe per existing SourcePlan, shared across typed variants. Four binding lists and two instruction unions are linear in the immutable source's image-use count; existing Products remain bounded to 4096 retained products. No new global catalogue, unbounded cache or resource pin."
+  },
+  "runtime_contract": [
+    "Resolve queued handle Words with the unchanged current source/permission path before exact cache lookup.",
+    "On a miss, use the shortcut only if the retained source recipe matches stage/count and every current Word equals one nonzero Known value.",
+    "Resolve current texture-pool bounds and the current TIC through Dependencies::descriptor, retaining its exact descriptor span and logical mapping footprint.",
+    "Read the current immutable texture definition once and run the existing types::candidate target/format/view classification.",
+    "Reject current non-D2, arrayed or multisampled candidates. For admitted D2/non-array sampled candidates, the retained depth-indexed instruction union comes from ImageUse::accepts_binding; an empty union omits the candidate before mapping.",
+    "Run the unchanged backing::Mapped complete mapping proof; unavailable backing remains omitted with its mapping footprint.",
+    "Install one current handle/attachment with the exact read access and ordered instruction union, then use the ordinary current sampler planner.",
+    "Keep generic_sampled_d2's capability, current handle membership, sampler count/parameters/mode and exact type checks. Retain only its source-derived binding lists.",
+    "Run unchanged Plan::finish dependency-version capture, declaration derivation, current handle-map/sampler policy, schedule and closing-generation admission.",
+    "Protect and admit current physical resources through all existing downstream consumers. Recipe reuse grants no contents or execution authority."
+  ],
+  "owner_evidence": [
+    {
+      "file": "nvn/src/native/texture.rs",
+      "finding": "TextureInitialize increments the checked next_program serial and inserts a new immutable Texture definition; TextureFinalize drops the object's lease."
+    },
+    {
+      "file": "nvn/src/native/replay_catalog.rs",
+      "finding": "Catalogue definitions are immutable Arc values. A read retains exactly one current definition without holding the producer lock."
+    },
+    {
+      "file": "nvn/src/native/lifetime.rs",
+      "finding": "retire_texture_candidates returns while replay_in_flight, retaining the catalogue for the owned replay token."
+    },
+    {
+      "file": "ampere-spirv/src/interface/images/generic.rs",
+      "finding": "SingleSampledImage admits only one constant sampled D2 operand and derives each static binding's instruction set using the shared eligibility method."
+    },
+    {
+      "file": "ampere-spirv/src/interface/images.rs",
+      "finding": "For the admitted sampled opcodes and current D2/non-array candidate, accepts_binding varies with multisampling and depth; component/format/binding count do not alter this source membership."
+    }
+  ],
+  "fallback_and_errors": [
+    "Missing source recipe, other stages, non-read access, multiple operands, register/unknown Words, unequal current Words, and zero/null texture handles keep the ordinary builder before any shortcut descriptor read.",
+    "Out-of-pool handles and absent/non-texture TIC registrations produce the same empty candidate result; actual descriptor dependencies remain when a slot was examined.",
+    "Missing current texture definitions propagate Object; unsupported target/format/layout and other fallible existing helpers propagate their existing errors.",
+    "Dimension mismatch, multisampling, a comparison-only source against non-depth data, and unavailable backing omit the candidate without inventing a resource.",
+    "The current sampler planner and final generic ABI checks handle missing or unsuitable samplers and capability fallback as before.",
+    "Raw null-TIC observation remains entirely on the ordinary path. No source-only recipe replaces CPU bytes, mapping versions or the closing publication check."
+  ],
+  "removed_work": {
+    "measured_shape": "For the observed five-use single-handle Gaussian sources, one construction performs one current texture catalogue read/type classification and one direct group installation instead of five repeated per-use reconstructions.",
+    "source_only": "Retain the compiler-produced generic binding lists and source eligibility instead of rebuilding them for each changing texture handle.",
+    "already_deduplicated_before_change": [
+      "one TIC slot lookup per handle",
+      "one backing mapping check per texture serial",
+      "one sampler descriptor selection"
+    ],
+    "remains": [
+      "fresh queued Words",
+      "new live Plan and dynamic handle/entry/map metadata",
+      "copies of retained binding/instruction lists into the new live plan",
+      "all resource/content/mapping/publication checks"
+    ],
+    "timing_claim": "No exclusive milliseconds or FPS gain inferred from lookup counts or prior nested phase spans."
+  },
+  "activation": {
+    "field": "single_sampled_constructions",
+    "owner": "existing replay Plans owner",
+    "report": "existing power-of-two image ABI log",
+    "semantics": "Counts successful returns from the shortcut constructor, including valid empty candidate results; later finish/closing checks may still reject caching. It is not a GPU-completion, cache-hit or saved-allocation count.",
+    "new_timers": false,
+    "new_atomics": false,
+    "new_capture_mode": false
+  },
+  "source_lines": {
+    "nvn/src/native/replay/native_shader/images.rs": 234,
+    "nvn/src/native/replay/native_shader/metadata.rs": 198,
+    "nvn/src/native/replay/native_shader/images/plan.rs": 186,
+    "nvn/src/native/replay/native_shader/images/cache.rs": 443,
+    "nvn/src/native/replay/native_shader/images/generic.rs": 86,
+    "nvn/src/native/replay/native_shader/images/sampled.rs": 157
+  },
+  "validation": {
+    "source_review": "performed by implementation owner; root review pending",
+    "rustfmt": "passed",
+    "git_diff_check": "passed",
+    "build": "pending root-owned combined build",
+    "tests": "not run",
+    "game_or_profile": "not run by this agent"
+  },
+  "acceptance": {
+    "normal_fps_gain": false,
+    "audio_video_sync": false,
+    "usable_forest": false
+  }
+}
