@@ -1,0 +1,31 @@
+{
+  "source": "ab343f95687f12cf370aef27bf20a28490ae733b54d2297d7ac05eea393cc412",
+  "origin": "9f3880741712b7dba2909f81566906be4415083ea7182fc7351ede955408efe7",
+  "original": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/originals/9f3880741712b7dba2909f81566906be4415083ea7182fc7351ede955408efe7.source",
+  "original_sha256": "b17a34208435bb6804227ea1d8936964f37939b3248b33708962b624c9a86d4d",
+  "control": "/home/igorw/Documents/zelda-worktrees/forest-bounded-lea-20261117/build/private/bounded-unsigned-lea-20261117/fragment.control",
+  "code": "/home/igorw/Documents/zelda-worktrees/forest-bounded-lea-20261117/build/private/bounded-unsigned-lea-20261117/fragment.code",
+  "control_sha256": "1cd8da9332ba5b9c644c08541e7802baddf7a1b5d06d68a44152c023754656e5",
+  "code_sha256": "8ecaf709bc0c9a4e122fa4ea029db096f658c74605abca21f145f73bcbc8bc7c",
+  "control_bytes": 216,
+  "code_bytes": 1280,
+  "existing_current_requests": [
+    {
+      "request": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-cold-requests/a2eecf44aef692939c86ff3faf4786af76bd8862c694028af4dd9248d2cf1081.request",
+      "sha256": "a2eecf44aef692939c86ff3faf4786af76bd8862c694028af4dd9248d2cf1081",
+      "bytes": 191,
+      "mtime_ns": 1794887589078574871,
+      "optimization": 1,
+      "abi": 1
+    },
+    {
+      "request": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-cold-requests/3a4510dc14a0215acfccaf6943ad5659f8e739440a86d51a43d0a46eb41cc453.request",
+      "sha256": "3a4510dc14a0215acfccaf6943ad5659f8e739440a86d51a43d0a46eb41cc453",
+      "bytes": 290,
+      "mtime_ns": 1794887589368577829,
+      "optimization": 1,
+      "abi": 1
+    }
+  ],
+  "inventory_headers_checked": 7709
+}
