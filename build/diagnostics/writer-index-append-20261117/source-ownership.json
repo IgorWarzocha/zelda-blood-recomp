@@ -55,7 +55,7 @@
       "effect": "Cuts/splits/removes unpublished writers while preserving published records; still invalidates after replacement."
     },
     {
-      "path": "pools/shadow/batch.rs::publish_batch",
+      "path": "pools/shadow/batch.rs::publish_group (called by apply_batch)",
       "effect": "Publication retirement removes writers; still invalidates immediately after retain. Existing completion/canonical/source/page effects remain unchanged."
     },
     {
