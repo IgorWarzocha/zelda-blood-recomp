@@ -18,3 +18,12 @@
 - Frame-dump configuration disables persistent exact-owner image sharing from
   startup. Keep that policy visible in capture metadata. Do not remove the guard
   or treat capture runs as normal alias behaviour or performance acceptance.
+
+- Captured ImageInput guest texture handles come only from the exact admitted
+  Plan retained by that Prepared attempt, using its stage-local binding and
+  element. Preserve known handle zero; report padding, sampler-only bindings,
+  absent capture ownership and private fork gaps as None. A handle is a bound
+  alternative, not proof of shader selection or pixel contribution. Frame
+  capture alone may extend that existing Arc through the operation; ordinary
+  preparation retains no extra Plan owner. Never reconstruct this join from
+  a later global cache, descriptor registration or guest-memory observation.

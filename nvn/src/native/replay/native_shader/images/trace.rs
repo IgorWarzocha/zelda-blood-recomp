@@ -55,3 +55,22 @@ impl Plans {
         receipt
     }
 }
+
+// Capture consumes the same immutable entries used by native_image_resources;
+// later cache contents or descriptor registrations cannot replace this owner.
+impl Prepared {
+    pub(in crate::native::replay) fn diagnostic_image_handle(
+        &self,
+        binding: u32,
+        element: u32,
+    ) -> Option<u32> {
+        let plan = self.diagnostic_image_plan.as_ref()?;
+        let group = plan
+            .specializations
+            .iter()
+            .position(|spec| spec.binding == binding)?;
+        let entry = plan.entries.get(group)?.get(element as usize)?;
+        // Zero can be a real admitted null handle. MAX is capacity padding.
+        (entry.handle != u32::MAX).then_some(entry.handle)
+    }
+}

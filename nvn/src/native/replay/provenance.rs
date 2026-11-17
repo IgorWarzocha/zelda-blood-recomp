@@ -82,6 +82,9 @@ impl Executor {
             let mut input = p::ImageInput {
                 binding: binding.binding,
                 element: binding.element,
+                guest_texture_handle: stages.iter().find_map(|stage| {
+                    stage.diagnostic_image_handle(binding.binding, binding.element)
+                }),
                 descriptor_kind: stages
                     .iter()
                     .flat_map(|stage| stage.declarations.iter())

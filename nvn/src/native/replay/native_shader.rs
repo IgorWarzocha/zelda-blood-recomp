@@ -42,6 +42,7 @@ pub(super) struct Prepared {
     pub driver: Option<(u64, u64, u64)>,
     pub diagnostic_constants: crate::native::frame_dump::physical::Constants,
     pub scene_graph: Option<String>,
+    diagnostic_image_plan: Option<Arc<images::Plan>>,
     snapshot: Option<Arc<fork::Snapshot>>,
 }
 
@@ -385,6 +386,9 @@ impl Executor {
             driver,
             diagnostic_constants,
             scene_graph,
+            // Move the exact admitted plan only for configured capture. Normal
+            // preparation drops this owner at the same return boundary.
+            diagnostic_image_plan: runtime.frame_dump.is_some().then_some(image_plan),
             snapshot,
         })
     }
