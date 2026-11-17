@@ -7,6 +7,9 @@ pub(in crate::native::replay) fn declarations(
     samplers: &[n::SamplerBinding],
     runtime_sampled_images: bool,
 ) -> Vec<g::DescriptorBinding> {
+    let directory = images
+        .iter()
+        .any(|image| image.runtime_array(runtime_sampled_images));
     images
         .iter()
         .map(|spec| g::DescriptorBinding {
@@ -30,7 +33,11 @@ pub(in crate::native::replay) fn declarations(
         .chain(samplers.iter().take(1).map(|spec| g::DescriptorBinding {
             binding: spec.binding,
             kind: v::DescriptorType::SAMPLER,
-            count: spec.count,
+            count: if spec.runtime_array(directory) {
+                0
+            } else {
+                spec.count
+            },
             stages: flags(stage),
         }))
         .collect()
