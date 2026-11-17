@@ -2,7 +2,9 @@
 #![allow(dead_code)]
 use super::*;
 use shader::native as n;
+mod binding_capture;
 mod bindings;
+pub(in crate::native) use binding_capture::BindingCapture;
 pub(in crate::native::replay) use bindings::{Cache as BoundCache, Geometry as BoundGeometry};
 mod driver;
 use driver::DriverWords;

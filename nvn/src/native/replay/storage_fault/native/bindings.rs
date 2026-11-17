@@ -6,6 +6,8 @@ use crate::native::{
     virtual_pool::{PoolInfo, Span},
 };
 use std::{fmt, sync::Arc};
+mod capture;
+pub(super) use capture::CapturedBindings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
@@ -36,6 +38,7 @@ impl Geometry {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Bound {
     pub(super) kind: &'static str,
     pub(super) slot: usize,

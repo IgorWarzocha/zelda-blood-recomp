@@ -366,6 +366,15 @@ impl Executor {
                 &product.source_plan.analysis,
             )
         });
+        let fault = storage_fault::native_check(
+            state_id,
+            fault_offset,
+            portable_stage(info.stage),
+            source.identity(),
+            fault_context,
+            capture_scalars,
+        );
+        diagnostic_constants.retain_bindings(|| fault.binding_capture());
         Ok(Prepared {
             product,
             root,
@@ -375,14 +384,7 @@ impl Executor {
             images,
             written,
             image_writes,
-            fault: storage_fault::native_check(
-                state_id,
-                fault_offset,
-                portable_stage(info.stage),
-                source.identity(),
-                fault_context,
-                capture_scalars,
-            ),
+            fault,
             driver,
             diagnostic_constants,
             scene_graph,
