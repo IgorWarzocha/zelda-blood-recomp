@@ -4,21 +4,21 @@ use crate::record::BindBuffer;
 
 impl Executor {
     pub(super) fn bind(&mut self, binding: &BindBuffer, storage: bool) -> Result<(), Error> {
-        let (stage, index) =
-            crate::recording::buffer_slot(binding, storage).ok_or(Error::Argument)?;
+        let binding = crate::recording::buffer_binding(binding, storage).ok_or(Error::Argument)?;
         let array: &mut [Range] = if storage {
-            &mut self.ssbos[stage]
+            &mut self.ssbos[binding.stage]
         } else {
-            &mut self.ubos[stage]
+            &mut self.ubos[binding.stage]
         };
-        let target = array.get_mut(index).ok_or(Error::Argument)?;
+        let target = array.get_mut(binding.slot).ok_or(Error::Argument)?;
         let next = Range {
-            address: binding.address.value(),
-            size: binding.size,
+            address: binding.range.address.value(),
+            size: binding.range.size,
         };
         let changed = (target.address, target.size) != (next.address, next.size);
         *target = next;
-        self.native_bank_bytes.buffers_changed(stage, changed);
+        self.native_bank_bytes
+            .buffers_changed(binding.stage, changed);
         Ok(())
     }
 }

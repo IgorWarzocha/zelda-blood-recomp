@@ -7,7 +7,9 @@
 
 mod actions;
 mod blocks;
+mod buffers;
 pub(crate) use actions::{PreparationAction, RootTarget};
+pub(crate) use buffers::{BufferBinding, buffer_binding};
 mod io;
 pub(crate) use blocks::Commands;
 mod lifetime;
@@ -16,7 +18,7 @@ mod prepare;
 mod registers;
 mod resolve;
 mod resources;
-pub(crate) use registers::{Graphics as GraphicsRegisters, Registers, buffer_slot, handle_slots};
+pub(crate) use registers::{Graphics as GraphicsRegisters, Registers, handle_slots};
 pub use resources::texture_references;
 mod table;
 

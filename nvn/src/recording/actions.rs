@@ -15,11 +15,7 @@ pub(crate) enum PreparationAction {
         serial: u64,
         stages: Option<u8>,
     },
-    Buffer {
-        storage: bool,
-        slot: Option<(usize, usize)>,
-        range: BufferRange,
-    },
+    Buffer(Option<super::BufferBinding>),
     Root {
         cursor: usize,
         target: Option<RootTarget>,
@@ -101,15 +97,7 @@ impl PreparationAction {
             }),
             Body::BindUbo(b) | Body::BindSsbo(b) => {
                 let storage = matches!(body, Body::BindSsbo(_));
-                let slot = super::buffer_slot(b, storage);
-                out.push(Buffer {
-                    storage,
-                    slot,
-                    range: BufferRange {
-                        address: b.address,
-                        size: b.size,
-                    },
-                });
+                out.push(Buffer(super::buffer_binding(b, storage)));
             }
             Body::PushConst(p) => {
                 let target = root_target(p);
