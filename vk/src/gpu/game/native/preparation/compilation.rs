@@ -125,9 +125,13 @@ fn admit<J: NativeComputeJob>(
                     last_report = Some(std::time::Instant::now());
                 }
                 job.driver_memory_pressure(wait.pressure_bytes());
-                // Admission polling is cancellation-bounded, not a deadline for
-                // external pressure or permission to enter the driver early.
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                // A permit return or priority handoff wakes the same request.
+                // Timeout still observes cancellation/external headroom; only
+                // the next authoritative poll may admit native creation.
+                request.wait_for_change(cancel).map_err(|error| {
+                    eprintln!("vk: native compilation admission wait failed: {error}");
+                    Error::Memory
+                })?;
             }
         }
     }
