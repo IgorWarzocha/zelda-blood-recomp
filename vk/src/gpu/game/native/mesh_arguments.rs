@@ -1,16 +1,81 @@
 //! Consume real NVN indirect records in queue order without a CPU count read.
-use super::{GameRenderer, NativeBufferUse, NativePipelineOptions, NativeRoots, graphics};
+use super::{
+    GameRenderer, NativeBufferUse, NativeComputeJob, NativePipelineOptions, NativeRoots, graphics,
+};
 use crate::Error;
 use ash::vk;
 
+struct Preparation {
+    id: u64,
+    words: Vec<u32>,
+}
+
+impl NativeComputeJob for Preparation {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn spirv(&self) -> &[u32] {
+        &self.words
+    }
+
+    fn bindings(&self) -> &[graphics::DescriptorBinding] {
+        &[]
+    }
+
+    fn options(&self) -> NativePipelineOptions {
+        NativePipelineOptions::default()
+    }
+}
+
 impl GameRenderer {
-    pub fn install_native_mesh_arguments(&mut self, id: u64) -> Result<(), Error> {
+    /// Prepare the immutable converter before replay can own guest resources.
+    /// The streaming worker retains whole-call credits; only this owner installs.
+    pub fn prepare_native_mesh_arguments(
+        &mut self,
+        id: u64,
+        mut progress: impl FnMut(&mut Self, usize, usize) -> bool,
+    ) -> Result<(), Error> {
         let data = include_bytes!(concat!(env!("OUT_DIR"), "/native-mesh-arguments.comp.spv"));
         let words: Vec<_> = data
             .chunks_exact(4)
             .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
             .collect();
-        self.install_native_compute(id, &words, &[], NativePipelineOptions::default())
+        eprintln!(
+            "vk: native mesh argument helper preparation id={id} spirv_words={} workers=1; immutable renderer helper, ordinary driver admission",
+            words.len()
+        );
+        if !progress(self, 0, 1) {
+            return Err(Error::ShutDown);
+        }
+        let mut session = self.begin_native_pipeline_workers(1)?;
+        if session.try_submit(Preparation { id, words })?.is_some() {
+            return Err(Error::Phase);
+        }
+        let mut installed = 0;
+        while installed == 0 {
+            session.wait_ready(
+                self,
+                std::time::Duration::from_millis(50),
+                |_, ready_id, ready, total| {
+                    if ready_id != id || total != 1 {
+                        return false;
+                    }
+                    installed = ready;
+                    true
+                },
+            )?;
+            if !progress(self, installed, 1) {
+                return Err(Error::ShutDown);
+            }
+        }
+        if session.finish(self, |_, _, _, _| true)? != 1 {
+            return Err(Error::Phase);
+        }
+        eprintln!(
+            "vk: native mesh argument helper installed id={id}; driver worker joined, no guest conversion or execution"
+        );
+        Ok(())
     }
 
     /// Convert exactly one record immediately before its consumer. An earlier

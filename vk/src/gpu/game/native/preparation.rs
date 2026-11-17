@@ -122,7 +122,7 @@ impl GameRenderer {
         self.begin_native_pipeline_workers(1)
     }
 
-    fn begin_native_pipeline_workers<J: NativeComputeJob>(
+    pub(super) fn begin_native_pipeline_workers<J: NativeComputeJob>(
         &mut self,
         worker_limit: usize,
     ) -> Result<NativeComputePreparationSession<J>, Error> {
