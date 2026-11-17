@@ -1,0 +1,440 @@
+{
+  "schema": "zelda.options-contained-input-normal-receipt.v1",
+  "run_directory": "build/diagnostics/20261117T005410.997860Z-performance",
+  "desktop_run_directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T005410.997860Z-performance",
+  "conclusion": "Contained immutable CPU selection reuse activated during actual Options. The normal +35..45 second HUD median was 40.85 FPS. This does not demonstrate an isolated FPS improvement or meet the 60 FPS target; forest gameplay was not verified.",
+  "experiment": {
+    "source": "9ad1b6361d8bbeb9053b462a090496b7df72986a",
+    "host_sha256": "cba1dc77718b7cd9b017cd47e271e0817a214b3bbd6c4b907b0f5cd8baea41f5",
+    "compiler_id": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+    "compiler_id_verified": true,
+    "native_code_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "functional_delta_from_run10": "PR154 contained immutable CPU input selections",
+    "diagnostic_delta_from_run10": "Existing replay phase capture disabled; no causal trigger. PR155 attachment candidate probe was not integrated.",
+    "instrumentation": {
+      "gpu_memory_audit": false,
+      "replay_phase_profile": false,
+      "gpu_operation_profile": true,
+      "gpu_operation_causal_profile": true,
+      "cpu_stats": true,
+      "frame_causal_armed": true
+    },
+    "flags": {
+      "ZELDA_NATIVE_SPIRV_OPTIMIZE": "1",
+      "ZELDA_GPU_MEMORY_AUDIT": "0",
+      "ZELDA_CPU_STATS": "1",
+      "ZELDA_GPU_OPERATION_PROFILE": "1",
+      "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "1",
+      "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+      "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "30000",
+      "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+      "ZELDA_REPLAY_PHASE_PROFILE": "0",
+      "ZELDA_REPLAY_PHASE_AFTER_PRESENT": "1",
+      "ZELDA_REPLAY_PHASE_AFTER_MS": "30000",
+      "ZELDA_REPLAY_PHASE_DURATION_MS": "60000",
+      "ZELDA_FRAME_CAUSAL_TRACE": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T005410.997860Z-performance/frame-causal.tsv",
+      "ZELDA_FRAME_CAUSAL_TRIGGER": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T005410.997860Z-performance/frame-causal-now",
+      "ZELDA_NATIVE_PREP_CPU_LIMIT": "75",
+      "ZELDA_EXPERIMENT_RESIDENT_TEXTURE_TRANSFER": "1",
+      "ZELDA_EXPERIMENT_BATCH_CHECKPOINTS": "1",
+      "ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY": "1"
+    },
+    "cpu_budget": {
+      "percent": 75,
+      "available_cpus": 16,
+      "cpu_equivalents": 12,
+      "slice": "zelda_cpu-run4d12317544c1499580d012b938ec2cde.slice",
+      "memory_max_bytes": 25172721664,
+      "memory_high_bytes": 22655447040,
+      "memory_swap_max_bytes": 0,
+      "ram_backed_swap": true,
+      "scope": "aggregate build, preparation, transport and game"
+    },
+    "boundaries": [
+      "Run10 has diagnostic phase timings and is not an FPS comparator.",
+      "Run8 and Run9 are earlier normal combined builds, not a controlled per-change A/B.",
+      "HUD FPS samples are approximately one second cadence; their median is not frame-time percentiles.",
+      "No audio capture or audio/video synchronization claim is made.",
+      "No new build, game launch, profile trigger or live source mutation was performed by this observer."
+    ]
+  },
+  "timing": {
+    "runner_started_utc": "2026-11-17T00:54:10.997860Z",
+    "first_guest_present_elapsed_seconds": 19.567121542990208,
+    "hud_elapsed_formula": "unix_ms / 1000 - UTC run-directory timestamp - first-guest-present elapsed",
+    "interval_boundary": "start inclusive, end exclusive; elapsed measured from first guest present",
+    "windows": [
+      {
+        "name": "title",
+        "window": [
+          25,
+          30
+        ],
+        "n": 5,
+        "median": 73.5,
+        "min": 67.4,
+        "max": 73.8,
+        "samples": [
+          {
+            "elapsed_after_first_present_seconds": 25.224019,
+            "fps": 73.8,
+            "raw": "hud.live: unix_ms=1794876895789 Guest presents: 73.8 fps, age 0.0s | Movie delivery: 123.5% / 74.1 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 26.231019,
+            "fps": 73.5,
+            "raw": "hud.live: unix_ms=1794876896796 Guest presents: 73.5 fps, age 0.0s | Movie delivery: 126.1% / 75.7 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 27.239018,
+            "fps": 73.7,
+            "raw": "hud.live: unix_ms=1794876897804 Guest presents: 73.7 fps, age 0.0s | Movie delivery: 125.7% / 75.4 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 28.249018,
+            "fps": 67.7,
+            "raw": "hud.live: unix_ms=1794876898814 Guest presents: 67.7 fps, age 0.0s | Movie delivery: 114.0% / 68.4 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 29.259018,
+            "fps": 67.4,
+            "raw": "hud.live: unix_ms=1794876899824 Guest presents: 67.4 fps, age 0.0s | Movie delivery: 113.7% / 68.2 fps, PTS age 0.0s"
+          }
+        ]
+      },
+      {
+        "name": "options",
+        "window": [
+          35,
+          45
+        ],
+        "n": 10,
+        "median": 40.85,
+        "min": 37.9,
+        "max": 42.6,
+        "samples": [
+          {
+            "elapsed_after_first_present_seconds": 35.307018,
+            "fps": 37.9,
+            "raw": "hud.live: unix_ms=1794876905872 Guest presents: 37.9 fps, age 0.0s | Movie delivery: 63.7% / 38.2 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 36.315019,
+            "fps": 40.7,
+            "raw": "hud.live: unix_ms=1794876906880 Guest presents: 40.7 fps, age 0.0s | Movie delivery: 67.4% / 40.4 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 37.323019,
+            "fps": 40.9,
+            "raw": "hud.live: unix_ms=1794876907888 Guest presents: 40.9 fps, age 0.0s | Movie delivery: 67.7% / 40.6 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 38.330018,
+            "fps": 42.6,
+            "raw": "hud.live: unix_ms=1794876908895 Guest presents: 42.6 fps, age 0.0s | Movie delivery: 70.6% / 42.4 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 39.339019,
+            "fps": 42.5,
+            "raw": "hud.live: unix_ms=1794876909904 Guest presents: 42.5 fps, age 0.0s | Movie delivery: 71.3% / 42.8 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 40.347018,
+            "fps": 41.1,
+            "raw": "hud.live: unix_ms=1794876910912 Guest presents: 41.1 fps, age 0.0s | Movie delivery: 68.1% / 40.9 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 41.354018,
+            "fps": 39.3,
+            "raw": "hud.live: unix_ms=1794876911919 Guest presents: 39.3 fps, age 0.0s | Movie delivery: 65.9% / 39.5 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 42.362019,
+            "fps": 39.6,
+            "raw": "hud.live: unix_ms=1794876912927 Guest presents: 39.6 fps, age 0.0s | Movie delivery: 66.3% / 39.8 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 43.370018,
+            "fps": 40.8,
+            "raw": "hud.live: unix_ms=1794876913935 Guest presents: 40.8 fps, age 0.0s | Movie delivery: 68.5% / 41.1 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 44.378019,
+            "fps": 40.9,
+            "raw": "hud.live: unix_ms=1794876914943 Guest presents: 40.9 fps, age 0.0s | Movie delivery: 68.4% / 41.1 fps, PTS age 0.0s"
+          }
+        ]
+      },
+      {
+        "name": "options_extended",
+        "window": [
+          35,
+          50
+        ],
+        "n": 15,
+        "median": 40.7,
+        "min": 29.9,
+        "max": 42.6,
+        "samples": [
+          {
+            "elapsed_after_first_present_seconds": 35.307018,
+            "fps": 37.9,
+            "raw": "hud.live: unix_ms=1794876905872 Guest presents: 37.9 fps, age 0.0s | Movie delivery: 63.7% / 38.2 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 36.315019,
+            "fps": 40.7,
+            "raw": "hud.live: unix_ms=1794876906880 Guest presents: 40.7 fps, age 0.0s | Movie delivery: 67.4% / 40.4 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 37.323019,
+            "fps": 40.9,
+            "raw": "hud.live: unix_ms=1794876907888 Guest presents: 40.9 fps, age 0.0s | Movie delivery: 67.7% / 40.6 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 38.330018,
+            "fps": 42.6,
+            "raw": "hud.live: unix_ms=1794876908895 Guest presents: 42.6 fps, age 0.0s | Movie delivery: 70.6% / 42.4 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 39.339019,
+            "fps": 42.5,
+            "raw": "hud.live: unix_ms=1794876909904 Guest presents: 42.5 fps, age 0.0s | Movie delivery: 71.3% / 42.8 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 40.347018,
+            "fps": 41.1,
+            "raw": "hud.live: unix_ms=1794876910912 Guest presents: 41.1 fps, age 0.0s | Movie delivery: 68.1% / 40.9 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 41.354018,
+            "fps": 39.3,
+            "raw": "hud.live: unix_ms=1794876911919 Guest presents: 39.3 fps, age 0.0s | Movie delivery: 65.9% / 39.5 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 42.362019,
+            "fps": 39.6,
+            "raw": "hud.live: unix_ms=1794876912927 Guest presents: 39.6 fps, age 0.0s | Movie delivery: 66.3% / 39.8 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 43.370018,
+            "fps": 40.8,
+            "raw": "hud.live: unix_ms=1794876913935 Guest presents: 40.8 fps, age 0.0s | Movie delivery: 68.5% / 41.1 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 44.378019,
+            "fps": 40.9,
+            "raw": "hud.live: unix_ms=1794876914943 Guest presents: 40.9 fps, age 0.0s | Movie delivery: 68.4% / 41.1 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 45.386018,
+            "fps": 37.8,
+            "raw": "hud.live: unix_ms=1794876915951 Guest presents: 37.8 fps, age 0.0s | Movie delivery: 62.6% / 37.6 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 46.396018,
+            "fps": 29.9,
+            "raw": "hud.live: unix_ms=1794876916961 Guest presents: 29.9 fps, age 0.0s | Movie delivery: 49.5% / 29.7 fps, PTS age 0.1s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 47.404019,
+            "fps": 33,
+            "raw": "hud.live: unix_ms=1794876917969 Guest presents: 33.0 fps, age 0.0s | Movie delivery: 54.7% / 32.8 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 48.413018,
+            "fps": 41,
+            "raw": "hud.live: unix_ms=1794876918978 Guest presents: 41.0 fps, age 0.0s | Movie delivery: 67.9% / 40.7 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 49.420018,
+            "fps": 40.4,
+            "raw": "hud.live: unix_ms=1794876919985 Guest presents: 40.4 fps, age 0.0s | Movie delivery: 67.8% / 40.7 fps, PTS age 0.0s"
+          }
+        ]
+      },
+      {
+        "name": "return",
+        "window": [
+          52,
+          55
+        ],
+        "n": 3,
+        "median": 74.3,
+        "min": 72.5,
+        "max": 74.9,
+        "samples": [
+          {
+            "elapsed_after_first_present_seconds": 52.444019,
+            "fps": 72.5,
+            "raw": "hud.live: unix_ms=1794876923009 Guest presents: 72.5 fps, age 0.0s | Movie delivery: 125.6% / 75.4 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 53.452018,
+            "fps": 74.9,
+            "raw": "hud.live: unix_ms=1794876924017 Guest presents: 74.9 fps, age 0.0s | Movie delivery: 132.7% / 79.6 fps, PTS age 0.0s"
+          },
+          {
+            "elapsed_after_first_present_seconds": 54.460019,
+            "fps": 74.3,
+            "raw": "hud.live: unix_ms=1794876925025 Guest presents: 74.3 fps, age 0.0s | Movie delivery: 132.5% / 79.5 fps, PTS age 0.0s"
+          }
+        ]
+      }
+    ]
+  },
+  "scene": {
+    "observer": "root",
+    "verified": "Actual title Options menu",
+    "image": "window-56.png",
+    "sha256": "f40554bc6f90c9d3e0e6450e46c0f1da3d628b1eb71204add96e9cecc013555a",
+    "approximate_elapsed_after_first_present_seconds": 36.43287845700979,
+    "visible_hud": {
+      "fps": 40.2,
+      "replay_ms": 19.9
+    },
+    "boundary": "Visual Options evidence only; screenshot/frame counter does not verify forest gameplay."
+  },
+  "contained_selection_activation": {
+    "source": "game.err sparse immutable CPU input selections summaries, joined by adjacent HUD lines in log order",
+    "checkpoints": [
+      {
+        "requests": 262144,
+        "reused": 87490,
+        "absent": 174654,
+        "mapping_changed": 0,
+        "source_changed": 0,
+        "expired": 0,
+        "operation_fallbacks": 0,
+        "retained": 37,
+        "requested_bytes_reused": 13864184,
+        "contained": 8947,
+        "raw": "nvn: immutable CPU input selections requests=262144 reused=87490 absent=174654 mapping_changed=0 source_changed=0 expired=0 operation_fallbacks=0 retained=37 requested_bytes_reused=13864184 contained=8947; original weak CPU source and exact revision, fresh range/readonly/chunk admission; queued plans avoided, no pool or packet-source grant",
+        "log_order_bracket": {
+          "before": "hud.live: unix_ms=1794876904864 Guest presents: 38.1 fps, age 0.1s | Movie delivery: 63.9% / 38.3 fps, PTS age 0.0s",
+          "after": "hud.live: unix_ms=1794876905872 Guest presents: 37.9 fps, age 0.0s | Movie delivery: 63.7% / 38.2 fps, PTS age 0.0s"
+        }
+      },
+      {
+        "requests": 524288,
+        "reused": 195198,
+        "absent": 329090,
+        "mapping_changed": 0,
+        "source_changed": 0,
+        "expired": 0,
+        "operation_fallbacks": 0,
+        "retained": 177,
+        "requested_bytes_reused": 33196488,
+        "contained": 23233,
+        "raw": "nvn: immutable CPU input selections requests=524288 reused=195198 absent=329090 mapping_changed=0 source_changed=0 expired=0 operation_fallbacks=0 retained=177 requested_bytes_reused=33196488 contained=23233; original weak CPU source and exact revision, fresh range/readonly/chunk admission; queued plans avoided, no pool or packet-source grant",
+        "log_order_bracket": {
+          "before": "hud.live: unix_ms=1794876909904 Guest presents: 42.5 fps, age 0.0s | Movie delivery: 71.3% / 42.8 fps, PTS age 0.0s",
+          "after": "hud.live: unix_ms=1794876910912 Guest presents: 41.1 fps, age 0.0s | Movie delivery: 68.1% / 40.9 fps, PTS age 0.0s"
+        }
+      }
+    ],
+    "delta": {
+      "requests": 262144,
+      "reused": 107708,
+      "absent": 154436,
+      "mapping_changed": 0,
+      "source_changed": 0,
+      "expired": 0,
+      "operation_fallbacks": 0,
+      "requested_bytes_reused": 19332304,
+      "contained": 14286
+    },
+    "contained_fraction_of_requests": 0.05449676513671875,
+    "all_reused_fraction_of_requests": 0.4108734130859375,
+    "bracket_elapsed_seconds": [
+      [
+        34.299018,
+        35.307018
+      ],
+      [
+        39.339018,
+        40.347018
+      ]
+    ],
+    "boundary": "These are process-wide cumulative counters bounded by two Options-adjacent log brackets, not per-frame or pure +35..45 interval counters. Retained is an instantaneous gauge, not a monotonic count. Activation proves the selected queued-plan work was avoided; counters alone do not assign CPU time or prove an FPS gain."
+  },
+  "comparators": [
+    {
+      "run": "20261116T231957.921979Z-performance",
+      "name": "Run8",
+      "options_window_after_first_present_seconds": [
+        35,
+        45
+      ],
+      "options_median_fps": 40.8
+    },
+    {
+      "run": "20261116T235908.653834Z-performance",
+      "name": "Run9",
+      "options_window_after_first_present_seconds": [
+        35,
+        45
+      ],
+      "options_median_fps": 39.6
+    }
+  ],
+  "capture_state": {
+    "frame_causal_file_exists": false,
+    "frame_causal_trigger_exists": false,
+    "replay_phase_profile_enabled": false,
+    "attachment_candidate_probe_integrated": false
+  },
+  "root_stop": {
+    "monotonic_ns": 139164431072810,
+    "signal": "SIGINT",
+    "host_pid": 2816579,
+    "source": "9ad1b6361d8bbeb9053b462a090496b7df72986a",
+    "reason": "Required native graphics id1119683 at DRAW_MESH cursor54169 remained outside driver after eligible CPU reclamation exhausted; no guest progress.",
+    "last_driver_wait": "vk: native driver credit wait id=1119683 words=297659 elapsed_ms=185401 CompilationWait { available_bytes: 2615496704, requested_bytes: 2952790016, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; owner reclamation requested, driver not entered",
+    "available_memory": [
+      "MemAvailable:    2534400 kB",
+      "SwapFree:       13527568 kB"
+    ]
+  },
+  "runner_result": {
+    "status": "ended",
+    "runner_exit": 0,
+    "signal": null,
+    "outcome": "ended",
+    "intentional_interrupt": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "stop_boundary": "Root explicitly sent SIGINT for a later required native graphics memory-admission stall. The runner's intentional_interrupt field remains false and is preserved verbatim. Process exit0 and later black/headless imagery do not verify forest success.",
+  "source_file_receipts": {
+    "run.json": {
+      "bytes": 3312,
+      "sha256": "518383de7fcda861c7bb2dde493c97b47e2ba8e6df5623a8a1347b454f1e45f3"
+    },
+    "checkpoints.jsonl": {
+      "bytes": 983,
+      "sha256": "6bf18d532f0408c8830116ae9e2a6290be3a8fa0d70c30341ddcca0a30278794"
+    },
+    "menu-route.json": {
+      "bytes": 325,
+      "sha256": "4c80fa78258679cc521d282ad8d93805ab8e432e81e5b73a7b02f3e6f2b93c32"
+    },
+    "root-stop.json": {
+      "bytes": 719,
+      "sha256": "dd50b775ad8da0c6ce67101400aa4bee0df6d73a7aee6b66fc9cc7a6248e6b8b"
+    },
+    "result.json": {
+      "bytes": 253,
+      "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc"
+    },
+    "game.err": {
+      "bytes": 7816100,
+      "sha256": "464fb0e7200ec48383d9748c56cc6f0c56570ae156f8dc1702a77df71a5cf1e1"
+    },
+    "window-56.png": {
+      "bytes": 1879177,
+      "sha256": "f40554bc6f90c9d3e0e6450e46c0f1da3d628b1eb71204add96e9cecc013555a"
+    }
+  }
+}
