@@ -3,8 +3,8 @@
 Runtime checkpoint: `5add6c4f4358fb2cf677a6b1501e8d41e3b6f080`, PR 159.
 This receipt records read-only inspection of actual Run11 and Run12 sources,
 retained requests, and stored optimized artifacts. No compiler or GPU was
-invoked to produce these static findings. The new producer still needs the
-captured-input comparison and normal-game acceptance.
+invoked to produce these static findings. The typed captured-input comparison below is complete. Normal-game
+acceptance remains owned by the integrating agent.
 
 ## Actual delayed products
 
@@ -101,3 +101,35 @@ The Python inspection authenticates envelopes and content fingerprints. It
 does not replace ordinary Rust artifact ingestion or SPIR-V validation.
 No original guest bytes, emitted SPIR-V, gameplay claim or forest-success claim
 is included in this checkpoint.
+
+## Typed comparison completed
+
+The integrating owner built source `a00a3700f32512c358dca7fc0d767904cbf3833d`
+and ran the reviewed helper with the genuine new compiler identity
+`b9a48736df767781e1aae94a44317f3e125b7161dcbc8658d3029ff78432fcb7`.
+`typed-comparison.json` is an exact copy of its 5623-byte result, SHA256
+`6f3fe1a3e3113332af75b2736fe155a038d8278a836c70911aa375d608067dd9`.
+The comparison finished in 2169.373 ms.
+
+| Captured fragment | Old words | New words | Old Phi nodes | New Phi nodes | New flow |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Run11, source973d | 210929 | 70214 | 10604 | 1095 | BlockDispatch |
+| Run12, source523d | 221211 | 73663 | 11719 | 1169 | BlockDispatch |
+
+Both old and new SPIR-V modules passed spirv-val. The ordinary Rust worker
+validated each new exact request and artifact. The complete serialized
+interface and ProgramInfo remained equal apart from the expected control-flow
+classification byte. Source, ABI, optimizer policy, target facts and every
+specialization byte remained fixed for each pair.
+
+The owner used a 2 GiB systemd aggregate envelope. The reviewed helper imposes
+a 1 GiB address-space limit and compiler-tool budget per sequential worker,
+a 30-second child limit, and one 60-second combined comparison budget.
+`comparison-provenance.json` records the helper, build, binary, validator and
+result provenance. Private source copies and SPIR-V remain outside this commit.
+
+The new compilation elapsed times were 717.075 ms and 817.186 ms. The old
+baseline came from authenticated stored artifacts, so these are not a
+before/after compiler timing ratio. This comparison establishes the intended
+control-flow activation and smaller optimized representation. GPU driver cost,
+visible rendering, forest progression and FPS remain game acceptance work.
