@@ -1,0 +1,8 @@
+{
+  "host_pid": 1820711,
+  "executable_sha256": "362129afb116d78a8548c4ddec659d32a1cb4d2866b4e28958a6d714b5a74cd2",
+  "reason": "Completed root-triggered60-second forest overview with11frames and zero dropped records/missingGPUresults; actual world remains incorrect",
+  "signal": "SIGTERM",
+  "before_monotonic_ns": 174021711157569,
+  "host_gone_monotonic_ns": 174025915528900
+}

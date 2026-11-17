@@ -1,0 +1,39 @@
+{
+  "trace_bytes": 18656078,
+  "trace_lines": 158336,
+  "trace_sha256": "ae5fcf84bca82f66b9847a6563fe3ab9555a7921a549a071ffab24561dff5e31",
+  "header": "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=0 whole_run=true whole_on_trigger=true collection_cap_ns=60000000000 records_limit=2000000 tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+  "capture_start": "173888198475863\t1824631\tcapture_start\twindow=5215842912 boundary_frame=15171 host_frame=14185 source=3 displayed=true scope=guest completed_ns=173888198436692 requested_frames=0 whole_on_trigger=true missing_edges=preexisting_jobs_before_capture",
+  "footer": "# capture_end frames=11 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+  "log_prefix_bytes": 14540390,
+  "log_prefix_sha256": "1c6146765aef9090bfff4dfaaf9f5496d630de4b2fdeeaa6ea2d26808481cd99",
+  "markers": [
+    {
+      "line": 37,
+      "text": "frame.causal armed path=\"/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T103119.238444Z-performance/frame-causal.tsv\" trigger=Some(\"/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T103119.238444Z-performance/frame-causal-now\") whole_seconds=Some(60s) whole_on_trigger=true default_after_first_present_s=10 frames=8 bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits"
+    },
+    {
+      "line": 83622,
+      "text": "vk.operation_profile capture_closed samples=4096 reason=causal_limit record_wall_ns=1794911948194849882"
+    },
+    {
+      "line": 84201,
+      "text": "frame.causal saved path=\"/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T103119.238444Z-performance/frame-causal.tsv\" dropped=0 missing_gpu_results=0"
+    }
+  ],
+  "trigger": {
+    "host_pid": 1820711,
+    "reason": "root-observed-washed-out-forest-world-player-and-grass",
+    "observed_image": "window-412.png",
+    "observed_image_sha256": "502017fccc02f8674db843bc137dbecc2f8360bdd38c7068087923cfe40de2d2",
+    "before_monotonic_ns": 173884660437513,
+    "duration_seconds": 60,
+    "executable_sha256": "362129afb116d78a8548c4ddec659d32a1cb4d2866b4e28958a6d714b5a74cd2",
+    "normal_performance_eligible": false,
+    "boundary": "Marker requests activation at the next fault-checked guest present. CPU spans are wait-inclusive; GPU envelopes include dependencies; missing pre-capture jobs stay missing; original run deadline and operation sample cap are unchanged.",
+    "after_monotonic_ns": 173884660477013
+  },
+  "revision": "3b4c6e53688bd95c07dbf882cdefd773c8fd84b7",
+  "executable_sha256": "362129afb116d78a8548c4ddec659d32a1cb4d2866b4e28958a6d714b5a74cd2",
+  "boundary": "Complete bounded trace with declared missing pre-capture edges. CPU spans and GPU envelopes do not separately establish CPU service or GPU busy time. Operation sample cap remains4096."
+}
