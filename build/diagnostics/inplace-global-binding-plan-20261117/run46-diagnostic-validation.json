@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "scope": "Additional actual Options-only diagnostic on frozen Build42; no normal FPS or forest acceptance",
+  "source_revision": "39090080b86fa59951a4216eb47e2e6333974523",
+  "host_sha256": "7bedcc43f49bdf2dbf124c705e87b3fa0cc293497b92a14cb80975140a8a19ad",
+  "profile": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-42/options-gperftools-46/private/8af68275-b6e1-4384-9ac5-181799cf87ad/cpu_3107816.0",
+    "bytes": 1794031,
+    "sha256": "a963bc934d91344ff43bab9cc4538b3d3d23f2b24c1a4e843fdb55231aea3bc7",
+    "period_us": 10101,
+    "records": 4003,
+    "sample_count": 4534,
+    "maximum_record_depth": 75,
+    "map_lines": 9455,
+    "complete_format": true,
+    "has_thread_ids": false,
+    "has_per_sample_timestamps": false,
+    "interpretation": "Process CPU stack samples; replay membership needs resolved call chains. Counts do not establish normal FPS, GPU work or exclusive phase milliseconds."
+  },
+  "profile_control_sha256": "3464d1af1934807d14a1b067f14f4348b82a50cb1c20e99aee43c7ece7f0f43c",
+  "signal_events": [
+    {
+      "event": "start_requested",
+      "monotonic_ns": 194001821461437,
+      "unix_ns": 1794932054749113689
+    },
+    {
+      "event": "start_signal_sent",
+      "monotonic_ns": 194001821645599,
+      "unix_ns": 1794932054749297791,
+      "requested_monotonic_ns": 194001821461437
+    },
+    {
+      "event": "active_output_ack",
+      "monotonic_ns": 194001822321737,
+      "unix_ns": 1794932054749973869,
+      "expected_output": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-42/options-gperftools-46/private/8af68275-b6e1-4384-9ac5-181799cf87ad/cpu_3107816.0"
+    },
+    {
+      "event": "stop_requested",
+      "monotonic_ns": 194021952855497,
+      "unix_ns": 1794932074880507819,
+      "reason": "fixed 20-second target reached; exact signal times include final identity checks"
+    },
+    {
+      "event": "stop_signal_sent",
+      "monotonic_ns": 194021953145391,
+      "unix_ns": 1794932074880797623,
+      "requested_monotonic_ns": 194021952855497
+    },
+    {
+      "event": "stopped_output_ack",
+      "monotonic_ns": 194022013145687,
+      "unix_ns": 1794932074940798199
+    }
+  ],
+  "root_initial_options": {
+    "image": "window-166.png",
+    "sha256": "dcce89305cd3f71abde58acbff142dffb358d682e690feb054b5e0c86040aeeb",
+    "source": "explicit root invocation; helper does not inspect pixels"
+  },
+  "root_final_scene": {
+    "root_observed": true,
+    "image": "window-228.png",
+    "sha256": "4f9ac35a9b5a1eb88477d1c0dcabbbe2f9045c8c5554b0b9fd939d083fb7c250",
+    "scene": "Options remains visible after completed one-profile interval",
+    "normal_performance_eligible": false,
+    "profile_complete": true,
+    "no_intervening_menu_input": true,
+    "capture_source": {
+      "started": {
+        "wall_ns": "1794932096214675961",
+        "monotonic_ns_bounds": [
+          "194043287023809",
+          "194043287024019"
+        ]
+      },
+      "finished": {
+        "wall_ns": "1794932096979299471",
+        "monotonic_ns_bounds": [
+          "194044051646949",
+          "194044051647569"
+        ]
+      },
+      "exit_code": 0
+    }
+  },
+  "stop": {
+    "pid": 3107816,
+    "start_ticks": 19381492,
+    "host_sha256": "7bedcc43f49bdf2dbf124c705e87b3fa0cc293497b92a14cb80975140a8a19ad",
+    "signal": "SIGTERM",
+    "reason": "Root completed Options20s CPU profile and inspected post-profile Options scene",
+    "before_monotonic_ns": 194080691156873,
+    "before_unix_ns": 1794932133618809595,
+    "after_signal_monotonic_ns": 194080691168274,
+    "after_signal_unix_ns": 1794932133618820476,
+    "process_path_gone_observed_monotonic_ns": 194082291840174,
+    "process_path_gone_observed_unix_ns": 1794932135219493116,
+    "process_path_exists_after_wait": false
+  },
+  "result": {
+    "status": "ended",
+    "runner_exit": 0,
+    "signal": null,
+    "outcome": "ended",
+    "intentional_interrupt": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "normal_performance_eligible": false,
+  "forest_attempted": false
+}

@@ -469,7 +469,16 @@
     "after_stop_signal_record_ms": 84.163892,
     "reported_error": "graphics: Argument",
     "cause_established": false,
-    "boundary": "The error was recorded after the owned stop signal. Ordering alone does not identify its cause or exclude a source regression. Do not label the runner exit clean."
+    "boundary": "The error was recorded after the owned stop signal. Ordering alone does not identify its cause or exclude a source regression. Do not label the runner exit clean.",
+    "source_audit": {
+      "commit": "ff82a2f1c3f85f3ede550b85f2b43b0b10eb3991",
+      "receipt_sha256": "b57bc4c4e9b18379815a2d9affcd5b68527b131741fe4f2f29515c408a41c834",
+      "audited_owner_blobs_unchanged": 13,
+      "candidate": "Preparation cancellation drops CpuAccess while already submitted deferred CpuPublication retains only its reservation ID; later completion can return Argument.",
+      "actual_throw_identified": false,
+      "incident_timestamp_limit": "Incident filename time is assigned after all joins; it is not the error occurrence or latch time.",
+      "root_scope_decision": "No direct failure path from this patch is demonstrated. The allocation change is accepted on its ordered source/ownership proof and actual build/run evidence; exit1 and the unresolved failure remain explicit."
+    }
   },
   "post_preparation_log_literals": {
     "startup_finished_line": 7857,
