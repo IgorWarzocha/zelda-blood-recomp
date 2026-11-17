@@ -770,5 +770,93 @@
     "reported_visible_UI": ["hearts", "KOKIRI FOREST region title", "minimap", "NPC speech: I wonder...", "A Talk prompt"],
     "reported_world": "white",
     "acceptance": "Scene-logic progress; usable rendering and gameplay remain unverified. This is not attributed to a particular draw or inferred from the CPU counters."
+  },
+  "next_measurement_update": {
+    "status": "Superseded; the historical next_measurement above is not a request to retry perf.",
+    "reason": "The root exercised both existing supported process-scoped paths. Neither produced a CPU stack recording. Subsequent diagnosis used the existing replay phase summaries.",
+    "run20_privileged_attempt": {
+      "source_revision": "98ea7ef45606d0854fbb61e57a3f8e871aa384cf",
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T050735.649912Z-performance",
+      "pid": 12230,
+      "mode": "Existing Recording(privileged=True), configured sudo -n only",
+      "returncode": 1,
+      "profiler_status": "failed before ping ACK",
+      "exact_error": "sudo: a password is required",
+      "start_monotonic_ns": 154172931595348,
+      "end_monotonic_ns": 154193035923670,
+      "cpu_stack_recording": false
+    },
+    "run20b_profiler_owned_attempt": {
+      "directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf",
+      "mode": "Unprivileged profiler-owned workload",
+      "returncode": 255,
+      "profiler_status": "failed before ping ACK",
+      "event": "cpu-clock:u",
+      "exact_error": "Failure to open any events for recording.",
+      "perf_data_bytes": 0,
+      "created_monotonic_ns": 154656056930764,
+      "finished_monotonic_ns": 154656158683908,
+      "root_observed_outcome": "Event-open failed before the game launched.",
+      "cpu_stack_recording": false,
+      "no_run_manifest_at_receipt": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/current-run.json"
+    },
+    "subsequent_measurement": {
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T052025.278493Z-performance",
+      "source_revision": "98ea7ef45606d0854fbb61e57a3f8e871aa384cf",
+      "path": "Existing replay phase profiling",
+      "manifest_replay_phase_profile": true,
+      "example_lines": [
+        "22166:nvn.replay_cpu summary=1 kind=replay-loan calls=4931 total_wall_us=3790029 first_elapsed_ms=30000 last_elapsed_ms=34997 emit_wall_ns=1794892903729950055 phases_wall_us=bind-receipts:5945,completion-metadata:15,continuation-bookkeeping:1576,counter-scope:5694,execute-job:3518527,finish-write-ownership:4,flush-staged:105571,job-admission:138,packet-adoption:2618,packet-release:16,prefix-staging:133252 contended_samples=2443 nested_not_additive=true",
+        "22167:nvn.replay_cpu sample=1 kind=replay-loan total_us=4968 elapsed_ms=31664 wall_ns=1794892900393960964 resource=None phases_us=job-admission:0,job-admission:0,packet-adoption:0,counter-scope:0,execute-job:2390,prefix-staging:2530,finish-write-ownership:0,packet-release:0,continuation-bookkeeping:0,flush-staged:43,bind-receipts:2,completion-metadata:0",
+        "22168:nvn.replay_cpu summary=1 kind=replay-commit calls=4931 total_wall_us=11093 first_elapsed_ms=30000 last_elapsed_ms=34997 emit_wall_ns=1794892903730065316 phases_wall_us=register-prefix:3165,retain-submitted:2954,return-renderer:10,return-unused-jobs:124,validate-finished:7 contended_samples=2443 nested_not_additive=true",
+        "22169:nvn.replay_cpu summary=1 kind=runtime-facade calls=11592 total_wall_us=11159 first_elapsed_ms=30000 last_elapsed_ms=34997 emit_wall_ns=1794892903730125247 phases_wall_us=default-owners:1278,share-existing-owners:4621 contended_samples=2443 nested_not_additive=true"
+      ],
+      "interpretation": "These actual summary records establish that phase observation ran. They are wall-time phase intervals and do not manufacture CPU call stacks.",
+      "terminal_outcome": "This Options run later ended in the independently investigated glyph texture-source ConcurrentWrite; see PR182."
+    },
+    "policy": {
+      "further_perf_retries": "Not justified by the current evidence or task scope.",
+      "permission_changes": "None requested or performed; do not change perf settings, capabilities, sysctls or security policy to obtain a sample.",
+      "tool_pr180": "Remains a reviewed draft, frozen without further implementation or execution.",
+      "historical_evidence": "The original Run17b/Run19 task, DRM, HUD and failure findings remain unchanged. No FPS or forest acceptance is added."
+    },
+    "files": [
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T050735.649912Z-performance/options-replay-cpu-private/observation.json",
+        "bytes": 1933,
+        "sha256": "d03fce9fb7f89ed391744fa5d0c14978cc4a3d2e6fcbfa8804d8f43d4169b017"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T050735.649912Z-performance/options-replay-cpu-private/perf-record.err",
+        "bytes": 29,
+        "sha256": "9b3a3b7a78f239c4473bb193476b1a860c91f1c2b4fab9c7639eceea414a60fb"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/parent-cpu-private/observation.json",
+        "bytes": 1357,
+        "sha256": "8d9f8a50949cf0227f30d3428b1d3b2042e0c536bbde0cdeb94175661eeca9dd"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/parent-cpu-private/perf-record.err",
+        "bytes": 987,
+        "sha256": "b3d9cebdb40a6102cdb69a73e6a358ee5c84e8f44ec8572e6b6821ffc2eb367a"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/parent-cpu-private/perf.data",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/attempt.json",
+        "bytes": 300,
+        "sha256": "28f416844155c3f3917d912f48edda6e5a0745302933024c0a03be689b5350b6"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T052025.278493Z-performance/run.json",
+        "bytes": 3531,
+        "sha256": "31e64540067a314e13fc05547bde18c5c0866a1254058a60105b15611ff2724d"
+      }
+    ],
+    "recorded_utc": "2026-11-17T05:41:03.899844+00:00"
   }
 }
