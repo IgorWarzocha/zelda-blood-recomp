@@ -222,10 +222,21 @@ impl HostMap {
             entry.topology = mapping.observation_topology;
         }
         let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
+        let first = entry.covered.partition_point(|&(_, hi)| hi < addr);
+        // This period/topology already scanned the whole interval. Coverage
+        // skips only redundant harvest planning and its unchanged merge;
+        // callers still check their original stamps against current epochs.
+        if entry
+            .covered
+            .get(first)
+            .is_some_and(|&(lo, hi)| lo <= addr && end <= hi)
+        {
+            return Ok(());
+        }
         let mut at = addr;
         // Scan only requested gaps, never a whole heap or alias reservation.
         // Tracked host writes still advance the page epochs checked below.
-        for &(lo, hi) in &entry.covered {
+        for &(lo, hi) in &entry.covered[first..] {
             if hi <= at {
                 continue;
             }
@@ -243,7 +254,6 @@ impl HostMap {
         if at < end {
             self.harvest(index, at, end - at)?;
         }
-        let first = entry.covered.partition_point(|&(_, hi)| hi < addr);
         let mut last = first;
         let (mut lo, mut hi) = (addr, end);
         while let Some(&(start, stop)) = entry.covered.get(last) {
