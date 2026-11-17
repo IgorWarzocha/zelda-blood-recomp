@@ -7,6 +7,20 @@ pub(in crate::emit::native) struct Range {
     pub(super) first: u32,
     pub(super) end: u32,
     pub(super) total: u32,
+    pub(super) header: Option<Header>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Header {
+    pub(super) index: u32,
+    pub(super) groups: u32,
+    pub(super) count: Option<u32>,
+}
+
+impl Range {
+    pub(super) fn singleton(self) -> bool {
+        self.header.is_none() && self.end - self.first == 1
+    }
 }
 
 pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Error> {
@@ -26,6 +40,29 @@ pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Erro
         }
     }
     let mut ranges = BTreeMap::new();
+    if spec.runtime_image_directory() {
+        let groups = u32::try_from(counts.len()).map_err(|_| Error::ImageBinding { binding: 0 })?;
+        for (index, (binding, count)) in counts.into_iter().enumerate() {
+            let runtime = spec.images.iter().any(|image| {
+                image.binding == binding && image.runtime_array(spec.runtime_sampled_images)
+            });
+            ranges.insert(
+                binding,
+                Range {
+                    binding,
+                    first: 0,
+                    end: 0,
+                    total: 0,
+                    header: Some(Header {
+                        index: index as u32,
+                        groups,
+                        count: (!runtime).then_some(count),
+                    }),
+                },
+            );
+        }
+        return Ok(ranges);
+    }
     let mut total: u32 = 0;
     for (binding, count) in counts {
         let first = total;
@@ -39,6 +76,7 @@ pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Erro
                 first,
                 end: total,
                 total: 0,
+                header: None,
             },
         );
     }
@@ -62,6 +100,9 @@ impl Gen {
         handle: u32,
         word: u32,
     ) -> u32 {
+        if let Some(header) = range.header {
+            return self.native_runtime_image_word(range.binding, header, handle, word);
+        }
         let result = self.native.as_ref().unwrap().cb_result;
         let absent = self.uconst(u32::MAX);
         self.module.store(result, absent);
@@ -71,7 +112,7 @@ impl Gen {
         self.module.selection_merge(done);
         self.module.branch_cond(valid, body, done);
         self.module.label_id(body);
-        if range.end - range.first == 1 {
+        if range.singleton() {
             let offset = self.native_u64(u64::from(range.first) * 16);
             let address = self.native_add(directory, offset);
             let key = self.native_metadata32(address);
@@ -86,7 +127,9 @@ impl Gen {
             self.module.branch(checked);
             self.module.label_id(checked);
         } else {
-            self.native_search_image_group(directory, range, handle, word);
+            let first = self.uconst(range.first);
+            let end = self.uconst(range.end);
+            self.native_search_image_group(directory, range.binding, first, end, handle, word);
         }
         self.module.branch(done);
         self.module.label_id(done);
@@ -122,11 +165,17 @@ impl Gen {
             .with_id(169, self.uint_ty, &[same, element, absent])
     }
 
-    fn native_search_image_group(&mut self, directory: u32, range: Range, handle: u32, word: u32) {
+    pub(super) fn native_search_image_group(
+        &mut self,
+        directory: u32,
+        binding: u32,
+        first: u32,
+        end: u32,
+        handle: u32,
+        word: u32,
+    ) {
         let n = self.native.as_ref().unwrap();
         let (lo, hi, result, ty) = (n.lo, n.hi, n.cb_result, n.uint64);
-        let first = self.uconst(range.first);
-        let end = self.uconst(range.end);
         self.module.store(lo, first);
         self.module.store(hi, end);
         let head = self.module.id();
@@ -158,7 +207,7 @@ impl Gen {
         self.module.selection_merge(checked);
         self.module.branch_cond(equal, found, search);
         self.module.label_id(found);
-        let element = self.native_selected_image_word(address, range.binding, word);
+        let element = self.native_selected_image_word(address, binding, word);
         self.module.store(result, element);
         self.module.store(lo, high);
         self.module.branch(checked);

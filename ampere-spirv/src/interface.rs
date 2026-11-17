@@ -322,6 +322,7 @@ pub struct RequiredFeatures {
     pub shared_int64_atomics: bool,
     pub storage_image_read_without_format: bool,
     pub storage_image_write_without_format: bool,
+    pub runtime_descriptor_array: bool,
 }
 
 mod global;
@@ -430,6 +431,9 @@ pub struct Specialization {
     pub denorm_flush_32: bool,
     /// Vulkan maintenance8 enabled on the consuming device, not just advertised.
     pub dynamic_texture_offsets: bool,
+    /// Enabled runtime descriptor arrays on the consuming native heap route.
+    /// Sampled arrays keep exact live counts; their executable uses map headers.
+    pub runtime_sampled_images: bool,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
     pub inputs: Vec<Io>,
