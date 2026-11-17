@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "status": "ROOT_SOURCE_REVIEW_ACCEPTED_BUILD_AND_CAPTURE_PENDING",
+  "status": "ROOT_REVIEW_BUILD39_AND_RUN40_SELECTED_CAPTURE_VALIDATED",
   "base": "040bb2a2263bedf3ae4e5fecfe9d86fc53494150",
   "initial_source_commit": "1d3555bbefd2c2c88cc333d642af745372be6682",
   "corrected_source_commit": "f03dcfdafb0f29f7cfdcee8fed60f5c44e785d20",
@@ -120,13 +120,14 @@
     "diff_check": "Passed.",
     "line_limit": "Every touched handwritten Rust file is below500 lines.",
     "tests": "Not run; no synthetic input or test scaffolding.",
-    "build": "Not run; root owns combined build.",
-    "game_capture": "Not run; root owns actual selected capture."
+    "build": "Root Build39 passed; exact revision and binary identities in run40-validation.json.",
+    "game_capture": "Root Run40 completed selected HDR physical/fault-validated capture; strict offline binding join passed. Forest remained visually failed."
   },
   "next_actual_acceptance": [
     "Build the frozen source and retain the measured compiler/host identities.",
     "Capture the selected HDR operation with its ordinary completed physical/fault tickets.",
     "Require Fragment source and root buffer matching status, uniform slot0 guest range and pool/span identity, and report availability/omission flags before joining C3+0x38.",
     "Do not infer an exposure producer, expected scalar, stale writeback or visual repair from this metadata alone."
-  ]
+  ],
+  "actual_validation": "run40-validation.json"
 }

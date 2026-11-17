@@ -1,0 +1,265 @@
+{
+  "schema": 1,
+  "status": "BUILD39_AND_ACTUAL_RUN40_SELECTED_BINDING_JOIN_PASSED",
+  "source": {
+    "executed_initial": "1d3555bbefd2c2c88cc333d642af745372be6682",
+    "executed_followup": "f03dcfdafb0f29f7cfdcee8fed60f5c44e785d20",
+    "unfixed_initial_never_built_or_run": true,
+    "later_label_only_correction": "ce73879892c4fe6d77db0a11325cb43beea8637a",
+    "later_label_correction_build_status": "Not exercised in Run40; only the historical serializer labels differ."
+  },
+  "recorded_build": {
+    "revision": "6b01d41367adc7a1f04dc5712f755e7948e74653",
+    "tree": "8fb02349377ab8bd5fd713a3cf56c4437d3d9702",
+    "host_sha256": "794d14b26ab76473c554a9209bc3780991c8eba552f24139338deab41abf86ea",
+    "prepare_sha256": "8e4a66e8f46c0b845c2d3478d6058568a9856ad3da253ab3b129b9b5745ffbbf",
+    "compiler_id": "039024c449d97d3c8ead4df967ed9c1c8e61c60ac6b36ffba2226e5fd729093c"
+  },
+  "actual_capture": {
+    "capture_prefix": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-39/late-hdr-constant-provenance/capture/hdr",
+    "metadata_sha256": "94a8aa447634dda62c176357bf1cdb5f2d8fef2af5d5edb79f09d6124e8f55c9",
+    "producer_sha256": "d90181f8bb2a6a98f4a3d200bbb5404ace1ae8e9b41f5a4b8c73d9bfde039799",
+    "capture_metadata": {
+      "schema_version": 2,
+      "selection_basis": "actual_operation",
+      "target_selection": "exact_extent_format",
+      "producer_selection": "exact_source_identity_not_proven_glyph_or_frame_contribution",
+      "min_direct_instances": null,
+      "capture_index": 1,
+      "capture_elapsed_ms": 309761,
+      "target_image": 861216,
+      "target_view": 861217,
+      "native_format": 122,
+      "view_format": 122,
+      "mip_level": 0,
+      "array_layer": 0,
+      "native_plane_extent": [
+        1920,
+        1080
+      ],
+      "render_area": {
+        "x": 0,
+        "y": 0,
+        "width": 1920,
+        "height": 1080
+      },
+      "persistent_exact_owner_image_sharing_disabled_from_startup": true,
+      "normal_alias_or_performance_reproduction_proven": false,
+      "physical_and_fault_validation": true,
+      "present_observation": false,
+      "pixel_contribution_proven": false
+    },
+    "reported_completed_output": {
+      "image": 861216,
+      "generation": 504170
+    },
+    "selected_stage": {
+      "source": "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9",
+      "stage": "Fragment",
+      "abi": 1,
+      "pipeline": 289,
+      "nvn_stage": 1,
+      "native_stage": 4,
+      "fingerprint": "60bfb46d76fe1978bb96a66d697eb5876e930487275a89f506353df15051ef04",
+      "spv_sha256": "9d6ebee10da2ae3ab7eb6674c2419afca448b2ab12c900e74ebfa123a6d30f03",
+      "bytes": 20092,
+      "words": 5023,
+      "file": "hdr.pipeline-289-1-395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9.spv"
+    },
+    "command": {
+      "queue": 5168640032,
+      "submission": 59708,
+      "cursor": 38886,
+      "operation": "DRAW_IDX"
+    }
+  },
+  "checked_result": {
+    "root_buffer": 861221,
+    "physical_cbuf": {
+      "bank": 3,
+      "slot": 0,
+      "byte": 56,
+      "request": {
+        "buffer": 861218,
+        "offset": 0,
+        "size": 256,
+        "private_buffer": 861222,
+        "private_offset": 960,
+        "prefix_bytes": 256
+      },
+      "sha256": "737ca25be8e7d7cdaaee9b29778e404c8d801e15b73f360c83af3a55df631ec2",
+      "root_bank_bytes": 256,
+      "root_bank_physical_address": "0xffff8001c9e35800",
+      "root_bank_flags": 1,
+      "word_bits": "0x3f800000",
+      "float32": 1.0
+    },
+    "bound": {
+      "guest_start": "0x151862000",
+      "guest_end_exclusive": "0x151862100",
+      "bytes": 256,
+      "selected_guest_start": "0x151862038",
+      "selected_guest_end_exclusive": "0x15186203c",
+      "first_span_effective_bytes": 256,
+      "pool": {
+        "serial": 16,
+        "generation": 17,
+        "base": 5661544448,
+        "size": 16777216,
+        "flags": 34,
+        "cpu_base": 5661544448
+      },
+      "first_span": {
+        "serial": 16,
+        "pool": 5678321760,
+        "offset": 1167360,
+        "size": 15609856,
+        "storage_size": 16777216,
+        "cpu_address": 5662711808
+      },
+      "selected_backing_serial": 16,
+      "selected_backing_offset": "0x11d038",
+      "selected_backing_end_exclusive": "0x11d03c",
+      "selected_cpu_alias": "0x151862038",
+      "bound_block_sha256": "12d48f4588077d87c03bcef73edfd367085dd16a9ff8dc5f03ab656ff5d3a719"
+    },
+    "queued_observation": {
+      "packet": 68236,
+      "ticket_epoch": 287040,
+      "cpu_epoch": 17058,
+      "captures": 1,
+      "omitted_captures": 0,
+      "capture": {
+        "serial": 16,
+        "offset": 1167360,
+        "canonical_version_observed": 0,
+        "source_identity": 140449624703760,
+        "requested_bytes": 256,
+        "valid_bytes": 256,
+        "cpu_delta_claim_bytes": 0
+      },
+      "first_span_selected_bytes_covered": true
+    },
+    "invalidation_observation": {
+      "snapshot_serial": 16,
+      "snapshot_offset": 1167360,
+      "last_invalidation": null,
+      "first_full_invalidation": null,
+      "rows": 1,
+      "omitted_rows": 0,
+      "original_wire_labels_correct": false,
+      "interpretation_source": "nvn/src/native/asynchronous/snapshots/provenance.rs:resource_facts",
+      "label_correction_commit": "ce73879892c4fe6d77db0a11325cb43beea8637a"
+    },
+    "history": {
+      "retained_overlapping_writers": 0,
+      "upstream_omitted_writers": 31,
+      "omitted_bound_entries": 21
+    }
+  },
+  "complete_evidence": {
+    "branch": "investigation/run40-hdr-binding-20261117",
+    "commit": "ef85803b24302838d85b3ec30013dc5bdf87a8f3",
+    "files": [
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-hdr-binding-analysis-20261117/build/diagnostics/run40-hdr-binding-20261117/binding-join.json",
+        "bytes": 7245,
+        "sha256": "e8fe8c387d0f974b61963afed1253d1cfb6805493d3cd879c16db47db56cb213"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-hdr-binding-analysis-20261117/build/diagnostics/run40-hdr-binding-20261117/source-anchors.json",
+        "bytes": 4392,
+        "sha256": "36cef7119aa6918a715a5e36f9aebdc1321956b164eee0599b6d8f18ec33c2be"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-hdr-binding-analysis-20261117/build/diagnostics/run40-hdr-binding-20261117/validation.json",
+        "bytes": 10409,
+        "sha256": "d440876506fbd2cfa5f458b9df2c4e40a73d3f84d635255ffdf5e4cbd36cc85b"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-hdr-binding-analysis-20261117/build/diagnostics/run40-hdr-binding-20261117/inspect_completed_binding.py",
+        "bytes": 14178,
+        "sha256": "8169beb7dadac57c91cdc64a4bc135a96581787f824ab9791d9d36969bb4e0bf"
+      }
+    ],
+    "github_path": "https://github.com/IgorWarzocha/zelda-rust-recomp/tree/ef85803b24302838d85b3ec30013dc5bdf87a8f3/build/diagnostics/run40-hdr-binding-20261117"
+  },
+  "closed_run": {
+    "result.json": {
+      "identity": {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T141322.188533Z-performance/result.json",
+        "bytes": 253,
+        "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc"
+      },
+      "value": {
+        "status": "ended",
+        "runner_exit": 0,
+        "signal": null,
+        "outcome": "ended",
+        "intentional_interrupt": false,
+        "gameplay_verified": false,
+        "forest_verified": false,
+        "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+      }
+    },
+    "root-stop.json": {
+      "identity": {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T141322.188533Z-performance/root-stop.json",
+        "bytes": 642,
+        "sha256": "618ee2acf36db48727be97525013bd2a4bb0d3d91c208ad48b1be0992ed567a5"
+      },
+      "value": {
+        "host_pid": 2891495,
+        "host_sha256": "794d14b26ab76473c554a9209bc3780991c8eba552f24139338deab41abf86ea",
+        "startticks": 18674950,
+        "signal": "SIGTERM",
+        "reason": "Selected HDR operation capture physically completed and fault validated; forest visually failed.",
+        "before_monotonic_ns": 187195572272490,
+        "before_unix_ns": 1794925248499925202,
+        "causal_marker_exists": false,
+        "causal_trace_exists": false,
+        "after_signal_monotonic_ns": 187195572406742,
+        "after_signal_unix_ns": 1794925248500059094,
+        "process_path_absent_observed_monotonic_ns": 187199572719660,
+        "process_path_absent_observed_unix_ns": 1794925252500372482
+      }
+    },
+    "root-final-scene.json": {
+      "identity": {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T141322.188533Z-performance/root-final-scene.json",
+        "bytes": 882,
+        "sha256": "1711deaccbb6253433709947997392354dea324339c5f21850195541d10e61ca"
+      },
+      "value": {
+        "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T141322.188533Z-performance",
+        "root_observed_image": "window-446.png",
+        "image_sha256": "f8391c167723329cf6ac1a93cd00a7729e6b2d706a7a1dbff3a7fd46c6a7efe7",
+        "scene": "Kokiri Forest label, hearts, minimap and NPC/player are visible, but world/player remain predominantly white.",
+        "forest_verified": false,
+        "normal_performance_eligible": false,
+        "audio_video_sync_verified": false,
+        "root_stop_receipt": "root-stop.json",
+        "run_result": {
+          "status": "ended",
+          "runner_exit": 0,
+          "signal": null,
+          "outcome": "ended",
+          "intentional_interrupt": false,
+          "gameplay_verified": false,
+          "forest_verified": false,
+          "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+        },
+        "recorded_monotonic_ns": 187595550203430
+      }
+    }
+  },
+  "limits": [
+    "Completed/fault-validated physical copies are reported by the authenticated runtime receipt, not remeasured by this offline inspector.",
+    "The exact same-attempt source/stage/root match links physical C3 and current binding geometry; queued facts remain preparation observations, not accepted source composition.",
+    "Only the original first physical span has provenance. Selected four bytes are inside it; other bound slots/history are omitted.",
+    "Source identity is an immutable capture allocation identity, not a guest instruction or CPU writer address.",
+    "No retained overlapping writer and None invalidation records do not establish absence of prior writes; omitted writer history is pool scoped.",
+    "Exposure value has no inferred expected value. Meter source, CPU read/reset and UBO arithmetic remain unidentified.",
+    "Frame-dump configuration changes image-sharing paths from startup; no ordinary performance or forest correctness claim."
+  ]
+}
