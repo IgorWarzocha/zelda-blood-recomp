@@ -79,24 +79,12 @@ impl Gen {
             let site = self.module.with_id(55, self.uint_ty, &[]);
             self.module.label();
             let width = self.uconst(bytes);
-            let size_ok = self.module.with_id(174, self.bool_ty, &[size, width]);
-            let limit = self.module.with_id(130, self.uint_ty, &[size, width]);
-            let offset_ok = self.module.with_id(178, self.bool_ty, &[byte, limit]);
-            let valid = self
-                .module
-                .with_id(167, self.bool_ty, &[size_ok, offset_ok]);
-            let zero64 = self.native_u64(0);
-            let present = self.module.with_id(171, self.bool_ty, &[physical, zero64]);
-            let valid = self.module.with_id(167, self.bool_ty, &[valid, present]);
-            let mask = self.uconst(bytes - 1);
-            let low = self.module.with_id(199, self.uint_ty, &[byte, mask]);
-            let aligned = self.module.with_id(170, self.bool_ty, &[low, self.zero]);
-            let valid = self.module.with_id(167, self.bool_ty, &[valid, aligned]);
+            let bounds = self.native_cbuf_bounds(physical, size, byte, bytes);
             let read = self.module.id();
             let failed = self.module.id();
             let done = self.module.id();
             self.module.selection_merge(done);
-            self.module.branch_cond(valid, read, failed);
+            self.module.branch_cond(bounds.valid, read, failed);
             self.module.label_id(read);
             let offset = self.native_widen(byte);
             let at = self.native_add(physical, offset);
@@ -115,14 +103,22 @@ impl Gen {
             };
             self.module.branch(done);
             self.module.label_id(failed);
+            let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
+            let report = self.module.id();
+            let failed_done = self.module.id();
+            self.module.selection_merge(failed_done);
+            self.module.branch_cond(zero_bound, failed_done, report);
+            self.module.label_id(report);
             let guest = self.native_pair(byte, bank);
             let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
             self.native_fault_report(fault, guest, width, access, site);
+            self.module.branch(failed_done);
+            self.module.label_id(failed_done);
             self.module.branch(done);
             self.module.label_id(done);
-            let result = self
-                .module
-                .with_id(245, self.uint_ty, &[word, read, self.zero, failed]);
+            let result =
+                self.module
+                    .with_id(245, self.uint_ty, &[word, read, self.zero, failed_done]);
             self.module.code(254, &[result]);
             self.module.function_end();
         }
