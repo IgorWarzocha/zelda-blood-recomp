@@ -34,6 +34,7 @@ struct Trace {
     path: PathBuf,
     trigger: Option<PathBuf>,
     whole: Option<Duration>,
+    whole_on_trigger: bool,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -52,9 +53,13 @@ fn trace() -> Option<&'static Trace> {
             Ok(whole) => whole,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
-        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present and filters per-SVC events; private opt-in timing capture, no added waits");
+        let whole_on_trigger = match whole::on_trigger(whole, trigger.as_deref()) {
+            Ok(enabled) => enabled,
+            Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
+        };
+        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits");
         Some(Trace {
-            path: path.into(), trigger, whole, state: AtomicU8::new(ARMED),
+            path: path.into(), trigger, whole, whole_on_trigger, state: AtomicU8::new(ARMED),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -265,7 +270,7 @@ pub fn guest_presented(
     let first = *control.first.get_or_insert_with(Instant::now);
     match trace.state.load(Ordering::Acquire) {
         ARMED
-            if trace.whole.is_some()
+            if (trace.whole.is_some() && !trace.whole_on_trigger)
                 || trace.trigger.as_ref().map_or_else(
                     || first.elapsed() >= Duration::from_secs(10),
                     |trigger| trigger.is_file(),
@@ -295,7 +300,8 @@ pub fn guest_presented(
             event(
                 "capture_start",
                 format_args!(
-                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} missing_edges=preexisting_jobs_before_capture"
+                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} whole_on_trigger={} missing_edges=preexisting_jobs_before_capture",
+                    trace.whole_on_trigger
                 ),
             );
         }
@@ -354,8 +360,9 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
+            trace.whole_on_trigger,
             cap.as_nanos()
         )?;
         loop {
