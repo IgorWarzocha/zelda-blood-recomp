@@ -2,7 +2,13 @@
 use super::*;
 
 pub(super) fn offset(value: Option<ScalarExpr>, shift: u32) -> Option<GlobalDisplacement> {
-    let value = ScalarExpr::binary(ScalarOp::Shl, value?, ScalarExpr::constant(shift))?;
+    let value = match value {
+        Some(value) => ScalarExpr::binary(ScalarOp::Shl, value, ScalarExpr::constant(shift))?,
+        // LEA.low shifts before adding the low CB word. An opaque U32
+        // index still has a complete unsigned result domain. Keep a nonempty,
+        // invocation-varying term, never an exact pointer or handle value.
+        None => ScalarExpr::bounded(0, u32::MAX.checked_shl(shift)?),
+    };
     GlobalDisplacement::constant(0).with_term(value)
 }
 

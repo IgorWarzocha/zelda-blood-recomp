@@ -104,7 +104,12 @@ pub(super) fn transfer(
                 g[dst] = value;
             }
         }
-        0xa11 if w.bits(80, 1) == 0 && w.bits(63, 1) == 0 => {
+        0xa11
+            if w.bits(80, 1) == 0
+                && w.bits(74, 1) == 0
+                && w.bits(72, 1) == 0
+                && w.bits(63, 1) == 0 =>
+        {
             // LEA index*scale + CB64.low, paired by its carry with a subsequent
             // CB64.high add. The fixed CB address is not the dynamic index.
             let value = Origins::one(Origin {
