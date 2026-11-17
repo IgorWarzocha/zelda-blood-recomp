@@ -3,6 +3,7 @@ use super::*;
 use crate::native::asynchronous::NativeRootProof;
 use std::collections::{HashMap, HashSet};
 mod discovery;
+mod images;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Proof {
@@ -26,6 +27,7 @@ pub(super) struct Words<'a> {
     bounds: bounds::Bounds,
     evaluator: n::ScalarEvaluator,
     missing: Vec<Range>,
+    image_inputs: Option<&'a super::super::images::HandleInputs>,
 }
 
 impl<'a> Words<'a> {
@@ -55,6 +57,7 @@ impl<'a> Words<'a> {
             bounds,
             evaluator: n::ScalarEvaluator::new(groups.unwrap_or([0; 3]), info.local_size),
             missing: Vec::new(),
+            image_inputs: None,
         }
     }
 
@@ -67,6 +70,11 @@ impl<'a> Words<'a> {
     }
 
     fn scalar_bytes<const N: usize>(&mut self, range: Range) -> Result<Option<[u8; N]>, Error> {
+        if let Some(inputs) = self.image_inputs
+            && !inputs.permits(self.executor, self.runtime, range)?
+        {
+            return Ok(None);
+        }
         let cpu = match self.executor.queued_cpu_bytes::<N>(self.runtime, range) {
             Ok(bytes) => bytes,
             Err(error) if unavailable_memory(&error) => None,
@@ -151,6 +159,18 @@ impl<'a> Words<'a> {
     }
 
     fn read(&mut self, bank: u8, byte: u32) -> Result<Option<u32>, Error> {
+        // These C0 words are patched from indirect GPU parameters after stage
+        // preparation. Their current CPU bank image is not a handle value.
+        if self.image_inputs.is_some()
+            && bank == 0
+            && if self.info.stage == n::Stage::Compute {
+                (4..16).contains(&byte)
+            } else {
+                byte == 0x644 || (0x8e0..0x8ec).contains(&byte) || byte == 0x8f0
+            }
+        {
+            return Ok(None);
+        }
         let at = byte as usize;
         let stage = self.info.stage.nvn_index();
         match bank {
@@ -190,7 +210,7 @@ impl<'a> Words<'a> {
     }
 
     pub(super) fn pointer_origin(&mut self, origin: &n::GlobalRoot) -> Result<Option<u64>, Error> {
-        let mut pointer = if local::owned(self.info, origin.bank) {
+        let mut pointer = if self.image_inputs.is_none() && local::owned(self.info, origin.bank) {
             let Some(pointer) = local::pointer(
                 self.executor,
                 self.source,

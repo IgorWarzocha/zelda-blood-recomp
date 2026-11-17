@@ -34,13 +34,15 @@ impl Executor {
             .targets
             .as_ref()
             .ok_or_else(|| Error::Unsupported("NVN draw without render target state".into()))?;
-        for attached in targets
+        let attachments: Vec<_> = targets
             .color
             .iter()
             .take(targets.count as usize)
             .chain(std::iter::once(&targets.depth))
             .flatten()
-        {
+            .copied()
+            .collect();
+        for attached in &attachments {
             self.protect_texture(attached.serial.value());
         }
         // All stages plan/protect before source admission or allocation. A
@@ -49,6 +51,7 @@ impl Executor {
         self.prepare_native_graphics_images(
             runtime,
             sources.iter().map(|bound| bound.source.as_ref()),
+            &attachments,
         )
     }
 }
