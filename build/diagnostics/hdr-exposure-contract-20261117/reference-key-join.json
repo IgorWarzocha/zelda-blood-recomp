@@ -1,0 +1,86 @@
+{
+  "schema": "hdr-reference-code-key-join-v1",
+  "fragment": "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9",
+  "vertex": "b2e9bd4ddbe5c72f25f104b11ef35c34fdf84b51adc4a9be6cfe31dd11663d9f",
+  "originals": {
+    "b2e9bd4ddbe5c72f25f104b11ef35c34fdf84b51adc4a9be6cfe31dd11663d9f": {
+      "original": "c5ba1571fd0dcf1eaf48a2d4a4252ddb5bbd9189f6a8d827e3c2303e44561612",
+      "original_file_sha256": "230c4bb52f2fe69a84b7afb10821e76d9768af1aa8dd9e5cc8e0f30bb54301cf",
+      "direct_link_sha256": "058f5be709e040d1b13f4f9acbdfc7e19c88dc5e002d548b121ae506ae5a0f5b",
+      "code_bytes": 512,
+      "code_sha256": "526b2e37d9dadbb5149c442da3b73c5fea4afd603c98b608271db2a0675f0561",
+      "control_bytes": 216,
+      "control_sha256": "7b777dfd7fa8666b34abd28e9134a3c1fcba73063173dc0260540c355375839c",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    },
+    "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9": {
+      "original": "4bac12c66e958fc76d001f6f030749c84f9e303b6bddcb9399fe77755d4f11a9",
+      "original_file_sha256": "761eac393ca20d0d1ff852ed7e2d68f8b0718bdffc1fc00ab3f278d2d938f90a",
+      "direct_link_sha256": "b8caba70fc5d1f0f6d4932d654400b7534e923201d593340e10c522ce0b5901a",
+      "code_bytes": 1280,
+      "code_sha256": "05ef0fadb661ce29ae789b85da1d7cacc0f0849703083581f0664980a0d389e3",
+      "control_bytes": 216,
+      "control_sha256": "71400874b94aae6fea2bb2be8c9736ecc1f28d75a1fee2971dc7143ddef88394",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    }
+  },
+  "reference": {
+    "checkout": "Hookshot",
+    "head": "6fb89a33fe6f1f576eb9f8072eb031366cbcc4b5",
+    "path": "gpu/vk/vk_shader.cpp",
+    "symbol": "code_key / hash_bytes",
+    "sha256": "ed42d0f887e1d4f4506a3a0b04a2a98677ad895c9be31fa40b4be0cc078d160c",
+    "algorithm": "FNV-1a 64 over first 0xd8 control bytes, then code[0..u32(control + 0x44)]",
+    "control_bytes_hashed": 216,
+    "code_bytes_hashed": 1280,
+    "computed_key": "73320e720a317817",
+    "exposure_note_key": "73320e720a317817",
+    "matches": true
+  },
+  "pipeline_asset": {
+    "pipeline": 282,
+    "sources": [
+      [
+        "Vertex",
+        "b2e9bd4ddbe5c72f25f104b11ef35c34fdf84b51adc4a9be6cfe31dd11663d9f"
+      ],
+      [
+        "Fragment",
+        "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9"
+      ]
+    ],
+    "asset_matches": [
+      "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1920 records=[0x10e870,0x10e928]",
+      "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1952 records=[0x112ed0,0x112f88]"
+    ],
+    "asset_match_count": 2,
+    "stage_asset_matches": [
+      "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1920 records=[0x10e870,0x10e928]",
+      "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1922 records=[0x10eb98,0x10ec50]",
+      "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1952 records=[0x112ed0,0x112f88]",
+      "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1954 records=[0x1131f8,0x1132b0]"
+    ],
+    "stage_asset_match_count": 4
+  },
+  "inventory": {
+    "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-programs.inventory",
+    "sha256": "e3326f52b34336c5135b07ddf82894eefaf4cfa7f599896f8b08739a6be1bf5e",
+    "bytes": 18593909,
+    "programs": 110608,
+    "name_limit_per_pipeline": 16,
+    "full_groups_separate_from_single_stage_matches": true
+  },
+  "fit_constant_presence": {
+    "2.51": true,
+    "0.03": true,
+    "2.43": true,
+    "0.59": true,
+    "0.14": true
+  },
+  "limits": [
+    "Existing source and actual immutable shader bytes only; no compiler, analyzer or runtime execution.",
+    "Reference exposure label and code equality do not identify current guest CPU writer or prove expected exposure value."
+  ]
+}
