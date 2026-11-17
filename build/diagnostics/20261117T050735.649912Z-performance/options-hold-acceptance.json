@@ -84,16 +84,17 @@
       ""
     ],
     "release_precedes_receipt_ns": 71571,
-    "after_last_A_release_to_hold_release_seconds": 8.680833094,
+    "after_last_A_release_to_hold_release_seconds": 8.500472247,
     "controller_nonempty_edges_after_hold": 0,
-    "boundary": "These are controller-owned input edges. They do not claim guest receipt or describe separately owned manual input. No automatic post-settle navigation or return edge was emitted by the observed controller."
+    "boundary": "These are controller-owned input edges. They do not claim guest receipt or describe separately owned manual input. No automatic post-settle navigation or return edge was emitted by the observed controller.",
+    "after_last_A_press_to_hold_release_seconds": 8.680833094
   },
   "scene_verification": {
     "observer": "root",
     "image": "window-124.png",
     "sha256": "b4cfe501df16c5956ab223a7692740293704825cbb2908fef8ecbf81ce78cddf",
     "scene": "Options menu, amiibo focus",
-    "hud_observation": "approximately42.9 FPS; scene evidence, not a performance acceptance",
+    "hud_observation": "approximately 42.9 FPS; scene evidence, not a performance acceptance",
     "runner_elapsed": 124.23839037297876,
     "after_first_present_seconds": 70.36159097298514,
     "after_hold_receipt_seconds": 30.276533686,
