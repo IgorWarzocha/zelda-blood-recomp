@@ -21,6 +21,7 @@ import run_capture
 import run_resources
 import run_window
 from run_visual import VisualGate
+from run_visual_observation import Observation
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
 from run_retention import prune
@@ -118,6 +119,8 @@ def main():
     parser.add_argument("--seconds", type=int, help="runtime budget from first guest present (default: performance 60, load 180)")
     parser.add_argument("--preparation-seconds", type=int, default=3600,
                         help="separate startup preparation ceiling (default 3600)")
+    parser.add_argument("--observe-after-visual-failure-seconds", type=int, default=0,
+                        help="diagnostic observation after the first visual failure, capped by the run budget (0-300 seconds; default: 0)")
     parser.add_argument("--input-delay", type=float, default=30,
                         help="load mode: seconds after pipeline readiness before pressing A (default 30)")
     parser.add_argument("--input-pulses", type=int,
@@ -140,6 +143,8 @@ def main():
         parser.error("--seconds must be positive")
     if args.preparation_seconds < 1:
         parser.error("--preparation-seconds must be positive")
+    if not 0 <= args.observe_after_visual_failure_seconds <= 300:
+        parser.error("--observe-after-visual-failure-seconds must be between 0 and 300")
     if args.input_delay < 0:
         parser.error("--input-delay must be nonnegative")
     if args.input_pulses is not None and (args.mode != "load" or args.input_pulses < 1):
@@ -190,6 +195,7 @@ def main():
         capture.announce()
     gate = VisualGate(out, frame_trigger=frame_trigger,
                       capture_path=str(capture.path) if capture else None)
+    observation = Observation(args.observe_after_visual_failure_seconds)
     gate.checkpoint("runner-started", 0)
     try:
         env = environment(capture.inherited(os.environ) if capture else os.environ,
@@ -209,6 +215,7 @@ def main():
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
     env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
+                    visual_failure_observation=observation.metadata(),
                     instrumentation=dict(
                         gpu_memory_audit=env.get("ZELDA_GPU_MEMORY_AUDIT") == "1",
                         replay_phase_profile=env.get("ZELDA_REPLAY_PHASE_PROFILE") == "1",
@@ -337,25 +344,26 @@ def main():
                 if previous_ready is None and ready_at is not None:
                     inputs.write(f"{elapsed:.3f}s: ready; automatic input starts after {args.input_delay:g}s of readiness\n")
                     inputs.flush()
-                deadline = (args.preparation_seconds if gate.present_at is None
-                            else gate.present_at + seconds)
-                if gate.failure:
-                    deadline = min(deadline, gate.failure["elapsed"])
+                budget = (args.preparation_seconds if gate.present_at is None
+                          else gate.present_at + seconds)
+                deadline = observation.deadline(gate, elapsed, budget)
+                observing_failure = bool(gate.failure and observation.seconds and elapsed < deadline)
                 if elapsed > deadline + 30:
                     timed_out = True
                     break
-                if args.mode == "performance" and elapsed >= deadline:
+                if (args.mode == "performance" or (gate.failure and observation.seconds)) and elapsed >= deadline:
                     budget_stopped = gate.present_at is not None and not gate.failure
                     timed_out = not budget_stopped and not gate.failure
                     break
-                input_active = not gate.failure and ready_at is not None and elapsed >= ready_at + args.input_delay
+                input_active = (not gate.failure or observing_failure) and ready_at is not None and elapsed >= ready_at + args.input_delay
                 input_active = input_active and (args.input_pulses is None or
                                                  presses < args.input_pulses or held)
                 # The host's runtime deadline can itself be stuck behind the
                 # replay lock. Stop the inferior, not the debugger/process group,
                 # so the existing GDB post-run commands capture the real stall.
                 interrupt_at = args.interrupt_at if args.interrupt_at is not None else deadline + 5
-                if not interrupted and pid and (gate.failure or (args.mode == "load" and elapsed >= interrupt_at)):
+                if not interrupted and pid and ((gate.failure and not observing_failure) or
+                                                (args.mode == "load" and elapsed >= interrupt_at)):
                     try:
                         os.kill(pid, signal.SIGINT)
                     except ProcessLookupError:
@@ -426,6 +434,7 @@ def main():
                                           "(allocation change, not GPU utilisation)", flush=True)
                             previous_memory = (elapsed, resident) if resident is not None else None
                 gate.deadline(elapsed)
+                observation.deadline(gate, elapsed, budget)
                 if len(gate.events) > reported_events:
                     reported_events = len(gate.events)
                     if args.checkpoint_to and (gate.failure or
