@@ -276,7 +276,10 @@ impl Admission {
             ..pool.shadow.span
         };
         let revision = runtime.queued_input_range_revision(span)?;
-        let plan = executor.queued_input_plan(runtime, range)?;
+        // The global plan already checked this original logical start and
+        // complete physical run. Reuse only its still-current mapping; queued
+        // source selection below remains fresh after the ordinary source gates.
+        let plan = executor.queued_input_plan_prepared(runtime, range, mapped)?;
         if let Some(readonly) = readonly
             && let Some(direct) =
                 readonly.binding(executor, runtime, kind, binding, &plan, transients)?

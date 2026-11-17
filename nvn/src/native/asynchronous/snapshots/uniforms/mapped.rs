@@ -16,21 +16,35 @@ impl InputGeometry {
 }
 
 impl Runtime {
+    /// The optional caller's checked logical start and complete physical span
+    /// belong to this exact range. Only unchanged mapping reuses that structure.
     pub(in crate::native) fn input_geometry(
         &self,
         address: u64,
         size: u64,
+        prepared: Option<(u64, Span)>,
     ) -> Result<InputGeometry, Error> {
         let catalog = self.pool_catalog()?;
-        let spans = catalog
-            .spans(address, size)
-            .map_err(|error| error.context(format!("resolve GPU range {address:#x}+{size:#x}")))?;
-        Ok(InputGeometry {
+        let current = prepared.filter(|(generation, span)| {
+            *generation == catalog.mapping_generation() && span.size == size
+        });
+        let spans = match current {
+            Some((_, span)) => vec![span],
+            None => catalog.spans(address, size).map_err(|error| {
+                error.context(format!("resolve GPU range {address:#x}+{size:#x}"))
+            })?,
+        };
+        let geometry = InputGeometry {
             address,
             size,
             generation: catalog.mapping_generation(),
             spans,
-        })
+        };
+        drop(catalog);
+        if current.is_some() {
+            observe_prepared();
+        }
+        Ok(geometry)
     }
 
     pub(in crate::native) fn captured_input_parts_mapped(
@@ -45,4 +59,13 @@ impl Runtime {
         self.captured_input_parts_in_spans(&geometry.spans)
             .map(|value| value.0)
     }
+}
+
+fn observe_prepared() {
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| {
+        eprintln!(
+            "nvn: prepared input geometry reused; same-generation checked logical start and complete physical span; fresh source, ownership and CPU input selection retained"
+        );
+    });
 }
