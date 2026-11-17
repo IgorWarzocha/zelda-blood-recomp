@@ -1,0 +1,613 @@
+{
+  "schema": "options-storage-selection-real-run-v1",
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T035238.145985Z-performance",
+  "observed_wall_ns": "1794888118843589555",
+  "source": {
+    "candidate_commit": "e50040c3a26fef6530cfa2b3685345b7a702158b",
+    "integration_revision": "8afde239355d24d53bc152f6d5229c5cf83e7bb9",
+    "host_sha256": "4922e00b58f1f4426cf5511963144682926a79add6eca6253e3c1e4481fdd893",
+    "compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+    "native_code_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+  },
+  "instrumentation": {
+    "gpu_memory_audit": false,
+    "replay_phase_profile": false,
+    "gpu_operation_profile": true,
+    "gpu_operation_causal_profile": true,
+    "cpu_stats": true,
+    "frame_causal_armed": true,
+    "causal_trace_exists": false,
+    "gpu_operation_samples": 0,
+    "nvn_callback_report_rows": 0
+  },
+  "first_present": {
+    "stage": "first-guest-present",
+    "elapsed": 489.5966452260036,
+    "source": "game.err",
+    "marker": "first guest image successfully presented"
+  },
+  "scenes": [
+    {
+      "file": "window-528.png",
+      "sha256": "e678a99c894c70c27ef2db65c3c4038d8c82d0c819c529309b7a7f5936da98ab",
+      "verification": "Root visually inspected actual Options, amiibo focus, visible background; screenshot HUD41.2 FPS.",
+      "metadata": {
+        "file": "window-528.json",
+        "sha256": "0b00bd26e33cb30c44d7230c2bdfa8eddef0f5b7a86eafbc0f5baefd8ae7da25",
+        "elapsed": 528.1080206889892,
+        "after_first_present": 38.5113754629856,
+        "owned_pid": 3788468,
+        "owned_workspace": 5,
+        "owned_monitor": 1,
+        "mapped": true,
+        "hidden": false,
+        "visible": true,
+        "xwayland": false,
+        "owning_monitor": {
+          "id": 1,
+          "active_workspace_id": 5,
+          "special_workspace_id": 0,
+          "dpms_enabled": true,
+          "disabled": false
+        },
+        "owned_workspace_active": true,
+        "active_owned_match": true,
+        "query_status": {
+          "window_query": "ok",
+          "owning_monitor_query": "ok",
+          "active_window_query": "ok"
+        },
+        "capture_exit_code": 0
+      }
+    },
+    {
+      "file": "window-542.png",
+      "sha256": "4a391fa56f304063b91a0311ca1952b35b9fee9d9162b15ecf4aafd0500237fd",
+      "verification": "Root visually inspected returned title with Options highlighted after B; screenshot HUD74.7 FPS.",
+      "metadata": {
+        "file": "window-542.json",
+        "sha256": "e83dbfd9f381e8e71e7d832c078c661b63949c47ca1f54ae6e1265bdd6703ecd",
+        "elapsed": 542.0844667270139,
+        "after_first_present": 52.48782150101033,
+        "owned_pid": 3788468,
+        "owned_workspace": 5,
+        "owned_monitor": 1,
+        "mapped": true,
+        "hidden": false,
+        "visible": true,
+        "xwayland": false,
+        "owning_monitor": {
+          "id": 1,
+          "active_workspace_id": 5,
+          "special_workspace_id": 0,
+          "dpms_enabled": true,
+          "disabled": false
+        },
+        "owned_workspace_active": true,
+        "active_owned_match": true,
+        "query_status": {
+          "window_query": "ok",
+          "owning_monitor_query": "ok",
+          "active_window_query": "ok"
+        },
+        "capture_exit_code": 0
+      }
+    }
+  ],
+  "clock_alignment": {
+    "primary": "HUD wall time joined to nearest snapshot's bracketed wall/monotonic reading, then to the route's first Down edge. Nominal first-present time is first Down minus 30 seconds; this includes controller checkpoint-detection/scheduling delay. No exact frame boundary claim.",
+    "historical": "Directory timestamp is earlier than post-Popen runner start; retained only for comparison with prior receipts.",
+    "calibration_count": 84,
+    "clock_bracket_max_ns": 1200,
+    "first_down_event": {
+      "monotonic_ns": 150025070826925,
+      "buttons": "Down"
+    },
+    "historical_origin_minus_controller_seconds": 0.25584896384612676,
+    "selection_same_for_both_bases": true
+  },
+  "windows": {
+    "title": {
+      "nominal_after_first_present": [
+        25,
+        30
+      ],
+      "hud_samples": 5,
+      "numeric_fps_samples": 5,
+      "stalled_samples": 0,
+      "median": 74.6,
+      "min": 73.7,
+      "max": 75.3,
+      "samples": [
+        {
+          "line_number": 27017,
+          "unix_ms": 1794888073315,
+          "nominal_after_first_present": 25.316520628,
+          "legacy_directory_origin_after_first_present": 25.572369943140075,
+          "fps": 73.7,
+          "guest_status": "Guest presents: 73.7 fps, age 0.0s",
+          "movie_fps": 76.4,
+          "clock_snapshot": "window-514.json",
+          "clock_snapshot_distance_seconds": 0.56381809
+        },
+        {
+          "line_number": 27370,
+          "unix_ms": 1794888074323,
+          "nominal_after_first_present": 26.324520928,
+          "legacy_directory_origin_after_first_present": 26.58036984014325,
+          "fps": 74.8,
+          "guest_status": "Guest presents: 74.8 fps, age 0.0s",
+          "movie_fps": 77.5,
+          "clock_snapshot": "window-516.json",
+          "clock_snapshot_distance_seconds": 0.369676282
+        },
+        {
+          "line_number": 27708,
+          "unix_ms": 1794888075331,
+          "nominal_after_first_present": 27.332520928,
+          "legacy_directory_origin_after_first_present": 27.588369975565,
+          "fps": 75.3,
+          "guest_status": "Guest presents: 75.3 fps, age 0.0s",
+          "movie_fps": 79,
+          "clock_snapshot": "window-516.json",
+          "clock_snapshot_distance_seconds": 0.638323718
+        },
+        {
+          "line_number": 28055,
+          "unix_ms": 1794888076339,
+          "nominal_after_first_present": 28.340520888,
+          "legacy_directory_origin_after_first_present": 28.596369872568175,
+          "fps": 74.6,
+          "guest_status": "Guest presents: 74.6 fps, age 0.0s",
+          "movie_fps": 79.8,
+          "clock_snapshot": "window-518.json",
+          "clock_snapshot_distance_seconds": 0.24086168
+        },
+        {
+          "line_number": 28393,
+          "unix_ms": 1794888077347,
+          "nominal_after_first_present": 29.348520888,
+          "legacy_directory_origin_after_first_present": 29.60436976957135,
+          "fps": 74.3,
+          "guest_status": "Guest presents: 74.3 fps, age 0.0s",
+          "movie_fps": 81.4,
+          "clock_snapshot": "window-518.json",
+          "clock_snapshot_distance_seconds": 0.76713832
+        }
+      ]
+    },
+    "options": {
+      "nominal_after_first_present": [
+        35,
+        45
+      ],
+      "hud_samples": 10,
+      "numeric_fps_samples": 10,
+      "stalled_samples": 0,
+      "median": 39.8,
+      "min": 36.3,
+      "max": 42.8,
+      "samples": [
+        {
+          "line_number": 30108,
+          "unix_ms": 1794888083395,
+          "nominal_after_first_present": 35.396520903,
+          "legacy_directory_origin_after_first_present": 35.65236986684613,
+          "fps": 42.8,
+          "guest_status": "Guest presents: 42.8 fps, age 0.0s",
+          "movie_fps": 43,
+          "clock_snapshot": "window-524.json",
+          "clock_snapshot_distance_seconds": 0.940730315
+        },
+        {
+          "line_number": 30302,
+          "unix_ms": 1794888084404,
+          "nominal_after_first_present": 36.405520833,
+          "legacy_directory_origin_after_first_present": 36.661369929788634,
+          "fps": 40.6,
+          "guest_status": "Guest presents: 40.6 fps, age 0.0s",
+          "movie_fps": 40.9,
+          "clock_snapshot": "window-526.json",
+          "clock_snapshot_distance_seconds": 0.036935539
+        },
+        {
+          "line_number": 30480,
+          "unix_ms": 1794888085412,
+          "nominal_after_first_present": 37.413520833,
+          "legacy_directory_origin_after_first_present": 37.66936982679181,
+          "fps": 39.9,
+          "guest_status": "Guest presents: 39.9 fps, age 0.0s",
+          "movie_fps": 40.1,
+          "clock_snapshot": "window-526.json",
+          "clock_snapshot_distance_seconds": 0.971064461
+        },
+        {
+          "line_number": 30676,
+          "unix_ms": 1794888086420,
+          "nominal_after_first_present": 38.421520898,
+          "legacy_directory_origin_after_first_present": 38.67736996221356,
+          "fps": 41.2,
+          "guest_status": "Guest presents: 41.2 fps, age 0.0s",
+          "movie_fps": 41.4,
+          "clock_snapshot": "window-528.json",
+          "clock_snapshot_distance_seconds": 0.058367565
+        },
+        {
+          "line_number": 30855,
+          "unix_ms": 1794888087428,
+          "nominal_after_first_present": 39.429520898,
+          "legacy_directory_origin_after_first_present": 39.685369859216735,
+          "fps": 40.8,
+          "guest_status": "Guest presents: 40.8 fps, age 0.0s",
+          "movie_fps": 40.6,
+          "clock_snapshot": "window-528.json",
+          "clock_snapshot_distance_seconds": 0.949632435
+        },
+        {
+          "line_number": 31047,
+          "unix_ms": 1794888088436,
+          "nominal_after_first_present": 40.437520933,
+          "legacy_directory_origin_after_first_present": 40.69336999463849,
+          "fps": 39.7,
+          "guest_status": "Guest presents: 39.7 fps, age 0.0s",
+          "movie_fps": 39.9,
+          "clock_snapshot": "window-530.json",
+          "clock_snapshot_distance_seconds": 0.081257581
+        },
+        {
+          "line_number": 31208,
+          "unix_ms": 1794888089445,
+          "nominal_after_first_present": 41.446520933,
+          "legacy_directory_origin_after_first_present": 41.70236981916241,
+          "fps": 37.9,
+          "guest_status": "Guest presents: 37.9 fps, age 0.0s",
+          "movie_fps": 37.7,
+          "clock_snapshot": "window-530.json",
+          "clock_snapshot_distance_seconds": 0.927742419
+        },
+        {
+          "line_number": 31393,
+          "unix_ms": 1794888090453,
+          "nominal_after_first_present": 42.454520923000004,
+          "legacy_directory_origin_after_first_present": 42.710369954584166,
+          "fps": 36.3,
+          "guest_status": "Guest presents: 36.3 fps, age 0.0s",
+          "movie_fps": 36.5,
+          "clock_snapshot": "window-532.json",
+          "clock_snapshot_distance_seconds": 0.051809756
+        },
+        {
+          "line_number": 31556,
+          "unix_ms": 1794888091461,
+          "nominal_after_first_present": 43.462520923,
+          "legacy_directory_origin_after_first_present": 43.71836985158734,
+          "fps": 37.7,
+          "guest_status": "Guest presents: 37.7 fps, age 0.0s",
+          "movie_fps": 37.9,
+          "clock_snapshot": "window-532.json",
+          "clock_snapshot_distance_seconds": 0.956190244
+        },
+        {
+          "line_number": 31739,
+          "unix_ms": 1794888092469,
+          "nominal_after_first_present": 44.470520938,
+          "legacy_directory_origin_after_first_present": 44.72636998700909,
+          "fps": 38.4,
+          "guest_status": "Guest presents: 38.4 fps, age 0.0s",
+          "movie_fps": 38.6,
+          "clock_snapshot": "window-534.json",
+          "clock_snapshot_distance_seconds": 0.078207408
+        }
+      ]
+    },
+    "return": {
+      "nominal_after_first_present": [
+        52,
+        55
+      ],
+      "hud_samples": 3,
+      "numeric_fps_samples": 3,
+      "stalled_samples": 0,
+      "median": 74.8,
+      "min": 74.4,
+      "max": 75.3,
+      "samples": [
+        {
+          "line_number": 33568,
+          "unix_ms": 1794888100535,
+          "nominal_after_first_present": 52.536520888,
+          "legacy_directory_origin_after_first_present": 52.792369971750304,
+          "fps": 75.3,
+          "guest_status": "Guest presents: 75.3 fps, age 0.0s",
+          "movie_fps": 79,
+          "clock_snapshot": "window-542.json",
+          "clock_snapshot_distance_seconds": 0.080006914
+        },
+        {
+          "line_number": 33905,
+          "unix_ms": 1794888101543,
+          "nominal_after_first_present": 53.544520888,
+          "legacy_directory_origin_after_first_present": 53.80036986875348,
+          "fps": 74.4,
+          "guest_status": "Guest presents: 74.4 fps, age 0.0s",
+          "movie_fps": 79.7,
+          "clock_snapshot": "window-542.json",
+          "clock_snapshot_distance_seconds": 1.088006914
+        },
+        {
+          "line_number": 34257,
+          "unix_ms": 1794888102552,
+          "nominal_after_first_present": 54.553520928,
+          "legacy_directory_origin_after_first_present": 54.80936993169598,
+          "fps": 74.8,
+          "guest_status": "Guest presents: 74.8 fps, age 0.0s",
+          "movie_fps": 82,
+          "clock_snapshot": "window-544.json",
+          "clock_snapshot_distance_seconds": 0.196368069
+        }
+      ]
+    }
+  },
+  "options_compositor": {
+    "snapshots": [
+      {
+        "file": "window-526.json",
+        "sha256": "7ce7be404811181743c419cb617971768aa9c59f20deac72e0598873e5075076",
+        "elapsed": 526.070560763008,
+        "after_first_present": 36.47391553700436,
+        "owned_pid": 3788468,
+        "owned_workspace": 5,
+        "owned_monitor": 1,
+        "mapped": true,
+        "hidden": false,
+        "visible": true,
+        "xwayland": false,
+        "owning_monitor": {
+          "id": 1,
+          "active_workspace_id": 5,
+          "special_workspace_id": 0,
+          "dpms_enabled": true,
+          "disabled": false
+        },
+        "owned_workspace_active": true,
+        "active_owned_match": true,
+        "query_status": {
+          "window_query": "ok",
+          "owning_monitor_query": "ok",
+          "active_window_query": "ok"
+        },
+        "capture_exit_code": 0
+      },
+      {
+        "file": "window-528.json",
+        "sha256": "0b00bd26e33cb30c44d7230c2bdfa8eddef0f5b7a86eafbc0f5baefd8ae7da25",
+        "elapsed": 528.1080206889892,
+        "after_first_present": 38.5113754629856,
+        "owned_pid": 3788468,
+        "owned_workspace": 5,
+        "owned_monitor": 1,
+        "mapped": true,
+        "hidden": false,
+        "visible": true,
+        "xwayland": false,
+        "owning_monitor": {
+          "id": 1,
+          "active_workspace_id": 5,
+          "special_workspace_id": 0,
+          "dpms_enabled": true,
+          "disabled": false
+        },
+        "owned_workspace_active": true,
+        "active_owned_match": true,
+        "query_status": {
+          "window_query": "ok",
+          "owning_monitor_query": "ok",
+          "active_window_query": "ok"
+        },
+        "capture_exit_code": 0
+      },
+      {
+        "file": "window-530.json",
+        "sha256": "dedaee01aff6d4b0edea17be825aff2c284b023d9a7026d0378ccdcf2a01080a",
+        "elapsed": 530.1468046540103,
+        "after_first_present": 40.55015942800674,
+        "owned_pid": 3788468,
+        "owned_workspace": 5,
+        "owned_monitor": 1,
+        "mapped": true,
+        "hidden": false,
+        "visible": true,
+        "xwayland": false,
+        "owning_monitor": {
+          "id": 1,
+          "active_workspace_id": 5,
+          "special_workspace_id": 0,
+          "dpms_enabled": true,
+          "disabled": false
+        },
+        "owned_workspace_active": true,
+        "active_owned_match": true,
+        "query_status": {
+          "window_query": "ok",
+          "owning_monitor_query": "ok",
+          "active_window_query": "ok"
+        },
+        "capture_exit_code": 0
+      },
+      {
+        "file": "window-532.json",
+        "sha256": "f3b8fb37cca60c22bda749b426906850a1d3bf50a92e0312d4aadb3735ffe83c",
+        "elapsed": 532.1344273090072,
+        "after_first_present": 42.53778208300355,
+        "owned_pid": 3788468,
+        "owned_workspace": 5,
+        "owned_monitor": 1,
+        "mapped": true,
+        "hidden": false,
+        "visible": true,
+        "xwayland": false,
+        "owning_monitor": {
+          "id": 1,
+          "active_workspace_id": 5,
+          "special_workspace_id": 0,
+          "dpms_enabled": true,
+          "disabled": false
+        },
+        "owned_workspace_active": true,
+        "active_owned_match": true,
+        "query_status": {
+          "window_query": "ok",
+          "owning_monitor_query": "ok",
+          "active_window_query": "ok"
+        },
+        "capture_exit_code": 0
+      },
+      {
+        "file": "window-534.json",
+        "sha256": "2ed80f5136e5fed527e206c6c609942e12ede7e602a566d27a3a2636d78c1e70",
+        "elapsed": 534.1768191110168,
+        "after_first_present": 44.58017388501321,
+        "owned_pid": 3788468,
+        "owned_workspace": 5,
+        "owned_monitor": 1,
+        "mapped": true,
+        "hidden": false,
+        "visible": true,
+        "xwayland": false,
+        "owning_monitor": {
+          "id": 1,
+          "active_workspace_id": 5,
+          "special_workspace_id": 0,
+          "dpms_enabled": true,
+          "disabled": false
+        },
+        "owned_workspace_active": true,
+        "active_owned_match": true,
+        "query_status": {
+          "window_query": "ok",
+          "owning_monitor_query": "ok",
+          "active_window_query": "ok"
+        },
+        "capture_exit_code": 0
+      }
+    ],
+    "outcome": "All five Options snapshots have the same exact owned PID on workspace5/monitor1; active workspace5, DPMS=true, disabled=false, active owned-window match=true, all query status ok and capture exit0."
+  },
+  "activation": {
+    "records": [
+      {
+        "line_number": 17841,
+        "fields": {
+          "packets": 256,
+          "candidate_entries": 1344,
+          "appended_entries": 1344,
+          "duplicate_entries_avoided": 0
+        },
+        "line": "nvn.storage_capture packets=256 candidate_entries=1344 appended_entries=1344 duplicate_entries_avoided=0; invocation-local binding versions, fresh consumer validation and final exact-range union retained"
+      },
+      {
+        "line_number": 18101,
+        "fields": {
+          "packets": 512,
+          "candidate_entries": 2720,
+          "appended_entries": 2720,
+          "duplicate_entries_avoided": 0
+        },
+        "line": "nvn.storage_capture packets=512 candidate_entries=2720 appended_entries=2720 duplicate_entries_avoided=0; invocation-local binding versions, fresh consumer validation and final exact-range union retained"
+      },
+      {
+        "line_number": 18437,
+        "fields": {
+          "packets": 1024,
+          "candidate_entries": 5440,
+          "appended_entries": 5440,
+          "duplicate_entries_avoided": 0
+        },
+        "line": "nvn.storage_capture packets=1024 candidate_entries=5440 appended_entries=5440 duplicate_entries_avoided=0; invocation-local binding versions, fresh consumer validation and final exact-range union retained"
+      },
+      {
+        "line_number": 19257,
+        "fields": {
+          "packets": 2048,
+          "candidate_entries": 13024,
+          "appended_entries": 10912,
+          "duplicate_entries_avoided": 2112
+        },
+        "line": "nvn.storage_capture packets=2048 candidate_entries=13024 appended_entries=10912 duplicate_entries_avoided=2112; invocation-local binding versions, fresh consumer validation and final exact-range union retained"
+      },
+      {
+        "line_number": 21246,
+        "fields": {
+          "packets": 4096,
+          "candidate_entries": 51267,
+          "appended_entries": 37374,
+          "duplicate_entries_avoided": 13893
+        },
+        "line": "nvn.storage_capture packets=4096 candidate_entries=51267 appended_entries=37374 duplicate_entries_avoided=13893; invocation-local binding versions, fresh consumer validation and final exact-range union retained"
+      },
+      {
+        "line_number": 24515,
+        "fields": {
+          "packets": 8192,
+          "candidate_entries": 131178,
+          "appended_entries": 93380,
+          "duplicate_entries_avoided": 37798
+        },
+        "line": "nvn.storage_capture packets=8192 candidate_entries=131178 appended_entries=93380 duplicate_entries_avoided=37798; invocation-local binding versions, fresh consumer validation and final exact-range union retained"
+      },
+      {
+        "line_number": 30767,
+        "fields": {
+          "packets": 16384,
+          "candidate_entries": 2540035,
+          "appended_entries": 334560,
+          "duplicate_entries_avoided": 2205475
+        },
+        "line": "nvn.storage_capture packets=16384 candidate_entries=2540035 appended_entries=334560 duplicate_entries_avoided=2205475; invocation-local binding versions, fresh consumer validation and final exact-range union retained"
+      }
+    ],
+    "options_row_bracket": {
+      "candidate_row_line": 30767,
+      "preceding_hud": {
+        "line": 30676,
+        "nominal_after_first_present": 38.421520898
+      },
+      "following_hud": {
+        "line": 30855,
+        "nominal_after_first_present": 39.429520898
+      }
+    },
+    "boundary": "Sparse cumulative progress snapshots. Candidate/appended/packet counters are separate relaxed atomics; a printed row is not an atomic packet-boundary total or a pure Options interval delta. The packet16384 row appears between Options HUD samples. It proves the selected path removed repeated membership appends in this real run."
+  },
+  "conclusions": {
+    "source_activation": true,
+    "actual_options_and_return_verified": true,
+    "normal_present_cadence_available": true,
+    "stable_60_fps_achieved": false,
+    "isolated_fps_gain_claim": false,
+    "audio_video_synchronization_verified": false,
+    "forest_gameplay_verified": false
+  },
+  "comparison": {
+    "previous_normal_run15": {
+      "run": "20261117T025003.308534Z-performance",
+      "options_median_fps": 41.1,
+      "title_median_fps": 74.1,
+      "return_median_fps": 74.2,
+      "options_scene_focus": "Zelda NOTES"
+    },
+    "interpretation": "Run17 is a combined build containing storage-selection, constant-buffer extents and shader-bound changes, a new compiler/cold preparation, and an explicitly foregrounded owned Wayland surface. Options median39.8 does not demonstrate an FPS improvement. Runs16/16b had unavailable presentation and are not CPU performance baselines. No isolated regression attribution is made either."
+  },
+  "private_log_observed_prefix": {
+    "bytes": 6889505,
+    "sha256": "efe7687f30b5b680def0d4e112ae0cf7b2db004bb69b3f3c222d12618cdc8be4",
+    "final": false
+  },
+  "outcome_at_receipt": "Menu windows completed; game continues under root ownership for separate forest acceptance. The log hash is the observed live prefix at the recorded observation time, not a final-run hash.",
+  "boundaries": [
+    "HUD FPS samples are approximately one-second overlapping live summaries, not raw frame-time quantiles.",
+    "Movie-delivery counts and still screenshots do not verify motion or A/V synchronization.",
+    "Current foreground observations do not reconstruct monitor state in Runs16/16b.",
+    "No profile trigger, runtime mutation, game/window control, build or game launch was performed by this observer."
+  ]
+}
