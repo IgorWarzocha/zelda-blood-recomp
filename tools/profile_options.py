@@ -29,8 +29,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title-after-present", type=float, default=30,
                         help="observed title readiness offset, not a readiness assertion")
-    parser.add_argument("--continue-after-return", action="store_true",
-                        help="after Options, select Continue and leave save selection to live input")
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument("--continue-after-return", action="store_true",
+                       help="after Options, select Continue and leave save selection to live input")
+    route.add_argument("--hold-options", action="store_true",
+                       help="release input after Options settles and wait for the runner; scene needs verification")
     parser.add_argument("--causal-after-options", type=float,
                         help="trigger built-in capture during Options settling; scene needs verification")
     parser.add_argument("command", nargs=argparse.REMAINDER,
@@ -56,7 +59,7 @@ def main():
         events = run / "menu-input-events.jsonl"
         (run / "menu-route.json").write_text(json.dumps(dict(
             live_input=str(live), host_pid=pid, controller_pid=controller.pid,
-            continue_after_return=args.continue_after_return,
+            continue_after_return=args.continue_after_return, hold_options=args.hold_options,
             boundary="Input delivery only; inspect actual scene before further input."), indent=2))
 
         def held(button):
@@ -127,6 +130,14 @@ def main():
                         break
                 else:
                     if settle_options():
+                        if args.hold_options:
+                            held("")
+                            (run / "options-hold.json").write_text(json.dumps(dict(
+                                host_pid=pid, controller_pid=controller.pid,
+                                monotonic_ns=time.monotonic_ns(), scene_intent="Options",
+                                scene_verified=False,
+                                boundary="Input released; owner must inspect the actual scene."), indent=2))
+                            return controller.wait()
                         for button in ("Down", "Down", "Up", "Up"):
                             if not press(button, hold=.75):
                                 break

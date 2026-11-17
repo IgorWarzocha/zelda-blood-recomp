@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "scope": "Actual --hold-options controller behavior; separate from profiling capability and game performance.",
+  "run": "20261117T050735.649912Z-performance",
+  "source": {
+    "controller_revision": "98ea7ef45606d0854fbb61e57a3f8e871aa384cf",
+    "binary_source_revision": "d0987a8812c88a89714494b12b15332a5413168e",
+    "source_commit": "95e2af67fc69f7a444b456e6cc0fe0db8c26aca5",
+    "guidance_commit": "90bc7b9a10534dc692371846b08be1bcc81e8420",
+    "profile_options_sha256": "5390a6a822b5cc8a627c5c8902c21091ad7d221cc5fbb1adf6f877f0775dd8af",
+    "executable": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "sha256": "c9b4a278c6176daca8c9b294485d3b6f8a7eacb1986815e043fc79646078bf61",
+      "expected_compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+      "compiler_id_verified": true
+    },
+    "native_code": {
+      "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+      "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+    }
+  },
+  "configuration": {
+    "bytes": 346,
+    "sha256": "a8a6901fcb8dd5cb7a4a88ebc15fdc57b64df25fb00df15ff50b6670b3069333",
+    "data": {
+      "live_input": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/input-routes/4770c8daea4c4612a5db55b4ca6bb7c7/input",
+      "host_pid": 12230,
+      "controller_pid": 12128,
+      "continue_after_return": false,
+      "hold_options": true,
+      "boundary": "Input delivery only; inspect actual scene before further input."
+    }
+  },
+  "hold": {
+    "bytes": 211,
+    "sha256": "54d23bf31baf7373e85276164009846dd492f1ec122716564f0722e5c633a56a",
+    "data": {
+      "host_pid": 12230,
+      "controller_pid": 12128,
+      "monotonic_ns": 154096898757840,
+      "scene_intent": "Options",
+      "scene_verified": false,
+      "boundary": "Input released; owner must inspect the actual scene."
+    }
+  },
+  "input_evidence": {
+    "events": [
+      {
+        "monotonic_ns": 154086856533728,
+        "buttons": "Down"
+      },
+      {
+        "monotonic_ns": 154087036884435,
+        "buttons": ""
+      },
+      {
+        "monotonic_ns": 154087537214562,
+        "buttons": "Down"
+      },
+      {
+        "monotonic_ns": 154087717527608,
+        "buttons": ""
+      },
+      {
+        "monotonic_ns": 154088217853175,
+        "buttons": "A"
+      },
+      {
+        "monotonic_ns": 154088398214022,
+        "buttons": ""
+      },
+      {
+        "monotonic_ns": 154096898686269,
+        "buttons": ""
+      }
+    ],
+    "sequence": [
+      "Down",
+      "",
+      "Down",
+      "",
+      "A",
+      "",
+      ""
+    ],
+    "release_precedes_receipt_ns": 71571,
+    "after_last_A_release_to_hold_release_seconds": 8.500472247,
+    "controller_nonempty_edges_after_hold": 0,
+    "boundary": "These are controller-owned input edges. They do not claim guest receipt or describe separately owned manual input. No automatic post-settle navigation or return edge was emitted by the observed controller.",
+    "after_last_A_press_to_hold_release_seconds": 8.680833094
+  },
+  "scene_verification": {
+    "observer": "root",
+    "image": "window-124.png",
+    "sha256": "b4cfe501df16c5956ab223a7692740293704825cbb2908fef8ecbf81ce78cddf",
+    "scene": "Options menu, amiibo focus",
+    "hud_observation": "approximately 42.9 FPS; scene evidence, not a performance acceptance",
+    "runner_elapsed": 124.23839037297876,
+    "after_first_present_seconds": 70.36159097298514,
+    "after_hold_receipt_seconds": 30.276533686,
+    "raw_hold_scene_verified": false,
+    "boundary": "The controller's original scene_verified=false remains unchanged. Root's later visual observation is separate evidence."
+  },
+  "owned_surface": {
+    "host_pid": 12230,
+    "owned_workspace": 5,
+    "monitor": 1,
+    "mapped": true,
+    "owning_monitor": {
+      "id": 1,
+      "active_workspace_id": 5,
+      "special_workspace_id": 0,
+      "dpms_enabled": true,
+      "disabled": false
+    },
+    "owned_workspace_active": true,
+    "active_window_matches_owned_address_pid": true,
+    "query_status": {
+      "window_query": "ok",
+      "owning_monitor_query": "ok",
+      "active_window_query": "ok"
+    },
+    "boundary": "Non-atomic compositor observations; they do not establish scanout or A/V synchronization."
+  },
+  "capture_boundary": {
+    "causal_marker_exists": false,
+    "causal_trace_exists": false,
+    "profiling_note": "Root's later CPU profiler failed before attachment acknowledgement because noninteractive sudo required a password. The independent task counters are analyzed separately; this does not invalidate the verified hold behavior."
+  },
+  "verification": {
+    "source_ast": "passed",
+    "diff_check": "passed",
+    "source_lines": 160,
+    "real_hold": "observed",
+    "simultaneous_flags": "Argparse mutually exclusive group source-reviewed; no synthetic CLI test.",
+    "default_path": "Source-reviewed unchanged; this actual run explicitly selected hold mode.",
+    "agent_build_game_or_profiler": "none",
+    "normal_fps_acceptance": false,
+    "audio_video_sync": "unverified",
+    "forest": "unverified"
+  }
+}
