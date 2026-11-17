@@ -1,0 +1,90 @@
+{
+  "schema": "zelda-image-handoff-metadata-source-v1",
+  "source": {
+    "base": "9dc1824ae0c99be8b9a29d237865ac87d44c2612",
+    "commit": "96124557f5d1275f532d6ca80e6ceb7fce67dcb2",
+    "branch": "perf/image-handoff-metadata-20261117",
+    "pr": "https://github.com/IgorWarzocha/zelda-rust-recomp/pull/216",
+    "files": {
+      "nvn/src/native/replay/textures/readback/record.rs": {
+        "sha256": "0f1272dc39b1fcf59bd0ce4c5dfe808679c5fdc0a7796f9b42f7b21c8d015869",
+        "lines": 384,
+        "blob": "cd2d89dd523aeda871ba34671847e07a2cb2e38c"
+      },
+      "nvn/src/native/replay/textures/resident/buffer_bridge.rs": {
+        "sha256": "7d06d96a40525cb40e0bf4fecf7d8f2b69f0c4525934f4a1f4076e2cf14d40eb",
+        "lines": 261,
+        "blob": "069e52548f579d832024ea4a636914f2c88cd8d0"
+      }
+    }
+  },
+  "change": {
+    "selection": "One invocation-owned pending_writes vector and the already retained immutable Texture description feed one checked write_specs map. That exact map supplies both coverage and the later sorted mip/layer set.",
+    "coverage": "The existing coverage_for_subresources implementation is exposed only within textures. The existing owned_texture_coverage subtraction still applies after the same checked selection.",
+    "direct": "Publication ranges are constructed before route selection with the same size calculation, checked backing.offset + relative_start, iteration order and ensure_buffer_resident calls. The direct route receives the original coverage and sorted subresources.",
+    "fallback": "Only after direct retile returns false, scatter pieces are formed by zipping the immutable coverage with those already checked publication ranges. The tuple is the same pool, absolute offset, relative start and size as before. This construction has no deferred checked arithmetic or resource admission.",
+    "removed": "One repeated write_specs map/traversal per eligible handoff; one scatter-piece vector construction on successful direct retile. No additional cache, retention owner, timer or counter."
+  },
+  "ownership": {
+    "definition": "Catalog::get retains an Arc to the immutable definition. TextureInitialize uses a fresh monotonic serial; TextureFinalize drops its semantic lease. retire_texture_candidates does not remove catalog entries while replay is in flight. The bridge also retains its existing replay_recording eligibility requirement.",
+    "fresh_checks": "Original CPU proof, refresh_mapped_owner, active native guarding, current backing, counter dependency, pending GPU spans and buffer aliases remain before selection. Supported layout, exact surviving texel and direct-route alignment/destination checks remain.",
+    "order": [
+      "fresh admission and first checked subresource selection",
+      "exact coverage and overwritten-texel subtraction",
+      "original canonical/GPU baseline ownership",
+      "pool storage and checked destination ranges",
+      "destination residency in original range order",
+      "direct retile or existing tiled scratch/scatter fallback",
+      "record_buffer_writes",
+      "inherit_image_producer with original CPU proof and E/G baselines",
+      "relinquish image dirtiness",
+      "retire native image through actual copy completion"
+    ],
+    "failure": "No newly deferred validation can be skipped by direct success. Size calculation precedes checked offset addition as before; all ranges are validated before the residency loop, and all residency checks precede either copy. If direct preparation partially records then declines, fallback retains the existing exact-repeat behavior. Missing/changed CPU, mapping, producer or completion proofs retain their existing paths."
+  },
+  "evidence": {
+    "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T124125.068698Z-performance",
+    "existing_receipt": {
+      "branch": "diagnostics/options-phase-run37-20261117",
+      "commit": "cf496ed9743762a4c575e5a45efe451326fdf81c",
+      "path": "build/diagnostics/run37-phase-20261117/options-cpu-phase-receipt.json",
+      "sha256": "f0362e6cd5e692b1d3808986fa892919f8348f06eb0c0757954040d2ea26b2f7"
+    },
+    "game_err": {
+      "bytes": 8806887,
+      "sha256": "9e1fb468c856a7b2128f4be9dc92f82ce5be6334dd850ed9e0fcd1a3c95edda6"
+    },
+    "scene": "Root retrospectively verified Options in retained images 94, 120 and 140. The existing receipt contains conservative source-clock bounds and the later unexplained forest transition; no new scene claim is made here.",
+    "phase": "Eight complete five-second buckets inside the witnessed Options interval contain 1,092,998 microseconds in image-alias-admission/image-to-buffer. This is a nested, wait-inclusive, instrumented owner total; it does not measure the removed metadata work.",
+    "sparse_routes": [
+      {
+        "line": 25471,
+        "attempts": 4096,
+        "direct": 4083,
+        "fallback": 13
+      },
+      {
+        "line": 29145,
+        "attempts": 8192,
+        "direct": 8179,
+        "fallback": 13
+      }
+    ],
+    "route_limits": "These are cumulative, sparse progress rows, not atomic per-command snapshots or exact scene-interval counts. They establish repeated direct-route execution, not the number or duration of saved allocations."
+  },
+  "validation": {
+    "source_review": "Owning guidance and exact admission, immutable definition, coverage, direct/fallback, publication and retirement call paths inspected.",
+    "checks": [
+      "rustfmt --edition 2024 on the two touched Rust files",
+      "git diff --check",
+      "touched Rust sources remain below 500 physical lines"
+    ],
+    "not_run": [
+      "synthetic tests",
+      "build",
+      "game",
+      "profiler"
+    ],
+    "pending": "Integrating owner reviews and runs the combined desktop build. No normal FPS improvement, 60 FPS, A/V synchronization or forest correctness is claimed."
+  }
+}

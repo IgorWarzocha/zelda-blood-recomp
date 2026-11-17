@@ -143,7 +143,11 @@ impl Executor {
         runtime.counter_span_dependency(&[backing])?;
         runtime.pending_gpu_spans(&[backing])?;
         self.buffer_alias_dependency(runtime, &[backing], Some(backing.serial))?;
-        let coverage = self.texture_write_coverage(runtime, serial, &writes)?;
+        // This invocation owns both the description and pending-write list.
+        // Carry its checked selection through coverage and transfer routing.
+        let selection = super::super::readback::write_specs(description, &writes)?;
+        let coverage = self.coverage_for_subresources(serial, description, &selection)?;
+        let coverage = self.owned_texture_coverage(serial, coverage);
         if coverage.is_empty() {
             return Ok(Bridge::Unsupported("no-surviving-dirty-texels"));
         }
@@ -156,9 +160,7 @@ impl Executor {
         };
         drop(source_baseline);
         let producer_generation = source.image_generation;
-        let subresources = super::super::readback::write_specs(description, &writes)?
-            .into_keys()
-            .collect();
+        let subresources = selection.into_keys().collect();
         self.ensure_pool_storage(runtime, backing)?;
         let pool = self.pools[&backing.serial].id;
         let observation = self.begin_image_buffer_observation(
@@ -169,7 +171,8 @@ impl Executor {
             allocation,
             &coverage,
         );
-        let pieces = coverage
+        // Validate every destination before either copy route can mutate it.
+        let ranges = coverage
             .iter()
             .map(|r| {
                 let size = (r.end - r.start) as u64;
@@ -179,21 +182,16 @@ impl Executor {
                         .offset
                         .checked_add(r.start as u64)
                         .ok_or(Error::Argument)?,
-                    r.start as u64,
                     size,
                 ))
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        for &(_, offset, _, size) in &pieces {
+        for &(_, offset, size) in &ranges {
             self.gpu
                 .ensure_buffer_resident(pool, offset, size)
                 .map_err(Error::Renderer)?;
         }
-        let ranges: Vec<_> = pieces
-            .iter()
-            .map(|&(id, offset, _, size)| (id, offset, size))
-            .collect();
-        let copied = pieces.iter().map(|p| p.3).sum::<u64>();
+        let copied = ranges.iter().map(|r| r.2).sum::<u64>();
         if !self.try_direct_image_to_buffer(
             serial,
             description,
@@ -203,6 +201,11 @@ impl Executor {
             pool,
             backing.offset,
         )? {
+            let pieces: Vec<_> = coverage
+                .iter()
+                .zip(&ranges)
+                .map(|(r, &(id, offset, size))| (id, offset, r.start as u64, size))
+                .collect();
             self.with_gpu_tiled_image(
                 serial,
                 description,

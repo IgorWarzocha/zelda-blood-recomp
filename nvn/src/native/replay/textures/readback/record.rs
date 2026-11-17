@@ -288,7 +288,7 @@ impl Executor {
         Ok(self.owned_texture_coverage(serial, coverage))
     }
 
-    fn coverage_for_subresources(
+    pub(in crate::native::replay::textures) fn coverage_for_subresources(
         &mut self,
         serial: u64,
         description: layout::TexDesc,

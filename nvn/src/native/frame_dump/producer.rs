@@ -134,7 +134,13 @@ impl Executor {
                 }
                 if inputs && !selected_inputs {
                     selected_inputs = true;
-                    result.select_inputs(draw, source.image, &mut HashSet::new(), &mut 0);
+                    result.select_inputs(
+                        draw,
+                        source.image,
+                        &mut HashSet::new(),
+                        &mut 0,
+                        super::input::InputPolicy::ColorOnly,
+                    );
                     if result.inputs.is_empty() {
                         result.text.push_str("input_readback=NOT_CAPTURED latest_matching_writer_has_no_eligible_nonalias_native_view_planes\n");
                     }

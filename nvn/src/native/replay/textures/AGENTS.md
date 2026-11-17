@@ -35,3 +35,12 @@
 - observations.rs records only successful image-to-buffer commits and successful view admissions while the bounded causal capture is active. Preserve requested and actual owners, native generations, exact backing and read/write intent. Copy-lineage observations are capped with explicit omitted/unknown fields; they grant neither content reuse nor writable ownership, and contain no guest-byte reads. A transfer record follows its real copy, inheritance, relinquishment and retirement, never an attempted route.
 - Cold compiler reclamation must remeasure kernel headroom after each batch and allocator release. Canonical byte accounting may share allocations or include nonresident storage; never subtract logical releases from a physical deficit or use them as admission credit. Continue through the existing eligible inactive shadows/unowned comparison pages until measured headroom suffices, no eligible owner was released, or observation becomes unavailable. Keep dirty/pending/current guards, continuation pins, native images, active permits and the admission reserve unchanged; a completed sweep may still leave the exact request pending.
 - attachment/probe.rs emits sparse candidate receipts only during the existing bounded replay-phase capture. Exact resident layout/backing metadata and before/after image IDs establish routing evidence, not source authority, actual Vulkan usage, attachment ordering or sampled feedback semantics. Keep normal-mode clocks, guest-byte reads and resource mutation out of this probe.
+
+- Alias admission can replace a destination Texture with a dirty native owner,
+  including that owner's original canonical shadow and completion state. A
+  pre-admission missing-baseline flag may start fresh source observation, but
+  the later dirty-owner guard must inspect the current owner after residency
+  and CPU-source admission. A genuinely dirty owner without its baseline still
+  fails; never capture current post-write bytes to invent the missing witness.
+
+- Image-to-buffer handoff owns one immutable description and pending-write selection per invocation. Reuse that checked subresource map for coverage and transfer routing. Validate all destination offsets and residency before either route can write; lazy scatter construction must use the same checked ranges and cannot defer required validation. This metadata reuse carries no content, mapping, permission or completion authority.

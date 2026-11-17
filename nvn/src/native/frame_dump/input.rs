@@ -7,6 +7,12 @@ pub(in crate::native) const RAW_BUDGET: u64 = 64 * 1024 * 1024;
 pub(super) const IMAGE_LIMIT: usize = 8;
 pub(super) const PLANE_LIMIT: usize = 256;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum InputPolicy {
+    ColorOnly,
+    OperationSampled,
+}
+
 pub(in crate::native) struct View {
     levels: Range<u32>,
     layers: Range<u32>,
@@ -27,24 +33,41 @@ pub(in crate::native) struct Plane {
 }
 
 pub(in crate::native) fn view(texture: &ImageIdentity) -> Result<View, Error> {
+    sampled_view(texture, InputPolicy::ColorOnly)
+}
+
+pub(super) fn sampled_view(texture: &ImageIdentity, policy: InputPolicy) -> Result<View, Error> {
     let desc = texture.description;
     let view = texture.native_view;
     let info = texture_layout::format_info(desc.format)
         .map_err(|e| Error::FrameDump(format!("selected input format: {e:?}")))?;
+    let color = view.aspect == v::ImageAspectFlags::COLOR && !info.depth && !info.stencil;
+    let depth = matches!(policy, InputPolicy::OperationSampled)
+        && matches!(desc.target, 1 | 4)
+        && info.format == v::Format::D32_SFLOAT
+        && texture.native_format == v::Format::D32_SFLOAT
+        && view.format == v::Format::D32_SFLOAT
+        && view.aspect == v::ImageAspectFlags::DEPTH
+        && info.depth
+        && !info.stencil;
     if !matches!(desc.target, 1 | 4 | 7)
         || desc.samples > 1
         || !matches!(
             view.kind,
             v::ImageViewType::TYPE_2D | v::ImageViewType::TYPE_2D_ARRAY
         )
-        || view.aspect != v::ImageAspectFlags::COLOR
-        || info.depth
-        || info.stencil
+        || !(color || depth)
         || info.conversion != texture_layout::Conversion::None
     {
-        return Err(Error::FrameDump(
-            "selected view requires single-sample 2D or 2D-array native color planes".into(),
-        ));
+        let reason = match policy {
+            InputPolicy::ColorOnly => {
+                "selected view requires single-sample 2D or 2D-array native color planes"
+            }
+            InputPolicy::OperationSampled => {
+                "operation input requires single-sample 2D or 2D-array native color or exact D32 depth planes"
+            }
+        };
+        return Err(Error::FrameDump(reason.into()));
     }
     let layers = if desc.target == 4 {
         desc.depth.max(1)
@@ -72,7 +95,9 @@ pub(in crate::native) fn view(texture: &ImageIdentity) -> Result<View, Error> {
     }
     // Readback copies native image storage. ASTC images have already been
     // decoded by the upload path, so they must never be labelled ASTC blocks.
-    let (block, encoding) = if (0x79..=0x94).contains(&desc.format) {
+    let (block, encoding) = if depth {
+        (info.block, "native_d32_sfloat_depth")
+    } else if (0x79..=0x94).contains(&desc.format) {
         if !matches!(
             texture.native_format,
             v::Format::R8G8B8A8_UNORM | v::Format::R8G8B8A8_SRGB

@@ -1,0 +1,390 @@
+{
+  "schema": "zelda.nvn.opaque-image-eligibility.source.v1",
+  "purpose": "Remove repeated immutable type rejection within one image-plan build. No retained mapping, content, permission or resource-admission verdict.",
+  "source": {
+    "base": "fa4e2b324e28530ec39ada1e1e5f56aaef5dcaed",
+    "commit": "54e1398796af9af91d04b6a565104e156bc68bf6",
+    "branch": "perf/opaque-image-eligibility-20261117",
+    "pull_request": "https://github.com/IgorWarzocha/zelda-rust-recomp/pull/207",
+    "worktree": "/home/igorw/Documents/zelda-worktrees/options-opaque-eligibility-20261117",
+    "patch": "build/agent-publication/opaque-eligibility-source.patch",
+    "patch_sha256": "07d7f74aef060e42fcb452ab7fe8362f2c923d3ee82d57228cdec6e090a98ed6"
+  },
+  "observation": {
+    "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T105447.013762Z-performance",
+    "trace_file": "frame-causal.tsv",
+    "trace_bytes": 38491645,
+    "trace_sha256": "16ef0373369561f14f6969d5456ce6d7580675ac5365775b53b28a4779afaaec",
+    "recorded_completed_frames": 0,
+    "dropped_records": 17118,
+    "scope": "Instrumented, capped roughly 1.62-second forest prefix. Complete exact intervals only; no whole-frame attribution.",
+    "interval": {
+      "line": 194928,
+      "thread": 1954733,
+      "begin_ns": 175412088390915,
+      "end_ns": 175412114298465,
+      "duration_ns": 25907550,
+      "scope": "native-stage",
+      "phase": "analysis-capabilities",
+      "program": 8043,
+      "code_bytes": 28672
+    },
+    "source_event": {
+      "line": 194926,
+      "monotonic_ns": 175412114296775,
+      "source": "f67c1d83470aeda5ae838b74e72420e9a218e435d9ea9070eaa2f9f0ec9d7fec",
+      "stage": "Fragment",
+      "artifact_fingerprint": "05b3e4d9e3259c01ff9ae3a8db7a1b20edbf8d4bf19aa04b9acd14e07aa47355",
+      "descriptor_declarations": 8,
+      "spirv_words": 71565
+    },
+    "command": {
+      "operation": "DRAW_IDX",
+      "queue": "0x134133020",
+      "submission": 176089,
+      "cursor": 19888,
+      "begin_ns": 175412088141842,
+      "end_ns": 175412116827515,
+      "result": "Blocked",
+      "blocked_epoch": 466763
+    },
+    "label_boundary": "The interval includes refresh_native_shader_product, identity/program metadata and the gated source trace event. It is not exclusively immutable analysis.",
+    "source_population": {
+      "recorded_source_events": 35,
+      "events_with_five_declarations": 34,
+      "events_with_eight_declarations": 1,
+      "only_recorded_analysis_interval_above_100us_for_source": true,
+      "limitation": "Dropped records prevent treating unrecorded events as timings below the threshold."
+    },
+    "current_refresh_unknowns": [
+      "Exact fresh Word vector and fallback cause",
+      "Cache hit versus rebuild inside the interval",
+      "Live directory cardinality",
+      "CPU execution versus uninstrumented lock/scheduler delay"
+    ],
+    "separate_handle_recovery": {
+      "game_err_line": 118835,
+      "proven_sites": 7,
+      "resolved_sites": 7,
+      "opaque_sites": 0,
+      "scope": "A different first observed successful recovery in the same run. It proves the source has recovered sites, not the measured command's final Words."
+    },
+    "negative_findings": [
+      "Source identity and decoded analysis are already retained by their immutable Source owner.",
+      "Recovered handle sources intentionally disable immutable-input plan refresh. Fresh queued words and their opening/closing authority remain necessary.",
+      "The outer conditional-render-read label encompasses the whole draw and is not evidence of a counter wait.",
+      "Other-thread completion during the interval does not prove this command's invalidation or causal wait."
+    ]
+  },
+  "artifact": {
+    "canonical_key": "12e5f6319ef21cd3ff89cca152af56829f1febc61211d0bfead465512fda6779",
+    "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-artifacts/12e5f6319ef21cd3ff89cca152af56829f1febc61211d0bfead465512fda6779.spv-cache",
+    "bytes": 86284,
+    "sha256": "ef37603872b04f77b70768084c097d3beb5a939a28de6b0d34d9fa2c2054f249",
+    "payload_bytes": 287336,
+    "fingerprint": "05b3e4d9e3259c01ff9ae3a8db7a1b20edbf8d4bf19aa04b9acd14e07aa47355",
+    "spirv_words": 71565,
+    "compiler": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24",
+    "abi": 1,
+    "stage": 4,
+    "optimized": true,
+    "authentication": [
+      "TKNSPV01 envelope and stored canonical key",
+      "Declared decompressed payload length and trailing SHA256",
+      "Complete existing metadata decoder consumed the payload",
+      "SPIR-V magic and SHA256(SPIR-V bytes + ABI u32 LE + stage u32 LE) matched trace fingerprint",
+      "Program stage, code extent and local-size metadata consistent"
+    ],
+    "decoder": "AST-loaded standalone R class from forest-late-image-analysis-20261117/build/diagnostics/hdr-compose-static-20261117/inspect_existing_artifact.py; its fixed-source top level was not executed.",
+    "operation": "Read-only decoding of already retained files. No compiler, analyzer, disassembly, shader execution or raw SPIR-V export.",
+    "retained_requests": [
+      {
+        "sha256": "015523c9a05b1bd920f8454bd368299628fa74912f95236f984cdbfde5fa1b18",
+        "bytes": 923,
+        "image_counts": [
+          32025,
+          46,
+          113,
+          171,
+          13,
+          1,
+          1
+        ],
+        "image_bindings": [
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030
+        ],
+        "sampler_count": 172,
+        "scope": "Retained request metadata; not live occupancy at the measured command."
+      },
+      {
+        "sha256": "9fc17c32263decc66b3c48905a744c75ffd00f133552fc746fc36adedc207ce5",
+        "bytes": 920,
+        "image_counts": [
+          16384,
+          64,
+          128,
+          256,
+          16,
+          1,
+          1
+        ],
+        "image_bindings": [
+          1024,
+          1025,
+          1026,
+          1027,
+          1028,
+          1029,
+          1030
+        ],
+        "sampler_count": 171,
+        "scope": "Retained request metadata; not live occupancy at the measured command."
+      }
+    ],
+    "image_use_count": 19,
+    "register_image_uses": [
+      {
+        "instruction": 2048,
+        "opcode": 3936,
+        "register": 10,
+        "uniform": true,
+        "kind": 0,
+        "dimension": 1,
+        "comparison": false,
+        "access": 1
+      },
+      {
+        "instruction": 2080,
+        "opcode": 3936,
+        "register": 12,
+        "uniform": true,
+        "kind": 0,
+        "dimension": 5,
+        "comparison": false,
+        "access": 1
+      },
+      {
+        "instruction": 2096,
+        "opcode": 3936,
+        "register": 14,
+        "uniform": true,
+        "kind": 0,
+        "dimension": 5,
+        "comparison": false,
+        "access": 1
+      },
+      {
+        "instruction": 2208,
+        "opcode": 3936,
+        "register": 14,
+        "uniform": true,
+        "kind": 0,
+        "dimension": 5,
+        "comparison": false,
+        "access": 1
+      },
+      {
+        "instruction": 2240,
+        "opcode": 3936,
+        "register": 12,
+        "uniform": true,
+        "kind": 0,
+        "dimension": 5,
+        "comparison": false,
+        "access": 1
+      },
+      {
+        "instruction": 2304,
+        "opcode": 3936,
+        "register": 14,
+        "uniform": true,
+        "kind": 0,
+        "dimension": 5,
+        "comparison": false,
+        "access": 1
+      },
+      {
+        "instruction": 2320,
+        "opcode": 3936,
+        "register": 12,
+        "uniform": true,
+        "kind": 0,
+        "dimension": 5,
+        "comparison": false,
+        "access": 1
+      }
+    ],
+    "repeated_static_class": {
+      "opcode": 3936,
+      "kind": "Sampled",
+      "dimension": 5,
+      "comparison": false,
+      "access": 1,
+      "instructions": [
+        2080,
+        2096,
+        2208,
+        2240,
+        2304,
+        2320
+      ],
+      "typed_binding_membership": [
+        1027,
+        1028
+      ],
+      "meaning": "Six identical D2-array usage classes in both color and depth groups. An Opaque build repeats static directory selection for this class."
+    },
+    "limits": "Retained request counts are historical and canonical runtime-array counts erase exact occupancy. Neither establishes the measured invocation's directory size or cache-miss count."
+  },
+  "change": {
+    "owner": "One build_native_image_plan invocation, one source analysis, one texture-pool selection and one immutable resolved directory Arc.",
+    "eligibility_key": [
+      "opcode",
+      "ImageKind (Sampled or Storage)",
+      "dimension",
+      "comparison",
+      "access"
+    ],
+    "omitted_key_inputs": [
+      {
+        "field": "instruction",
+        "reason": "Not an input to candidate/accepts_binding. The current instruction remains separately admitted by every Plan::add in original order."
+      },
+      {
+        "field": "handle operand",
+        "reason": "Only the current freshly resolved Opaque Word takes this route. Known and Unavailable paths do not use the index."
+      },
+      {
+        "field": "source/stage/pool/directory identity",
+        "reason": "Fixed by the containing single invocation and its one directory Arc; no index survives that owner."
+      }
+    ],
+    "first_walk": "Same candidate order and original fallible checks. Record the directory position only after candidate/accepts_binding succeed, before mapped_textures.available.",
+    "subsequent_walk": "Iterate ordered selected positions, still call ordinary texture lookup, candidate construction, accepts_binding, mapping availability, diagnostics, sampler handling and Plan::add.",
+    "direct_index_safety": "Positions originate only from 0..directory.len() and the one Arc-backed directory does not change before the function returns. An unrelated selected class is discarded before collecting a replacement.",
+    "incomplete_behavior": "The position vector becomes reusable only after the entire usage walk succeeds. Any error drops it with the attempt.",
+    "mutable_eligibility": "Unmapped but statically eligible textures stay in the vector. No mapping absence is retained by this feature.",
+    "resource_bounds": "Lazy Opaque-only class sets and at most one eligible-position Vec between uses. Metadata scales with current source classes and one directory, drops at function return, owns no resource or Plan Arc. This is not a numeric allocator/RSS bound.",
+    "all_known": "No construction of Eligibility, no class scan, no HashSet/Vec allocation and no activation line for this feature.",
+    "observability": "One process-wide Once message on the first actual matching reuse with selected_positions < directory_positions. Reports counts and class only; no per-candidate timer/counter or permission/FPS claim."
+  },
+  "ownership_audit": [
+    {
+      "owner": "types::candidate and ImageUse::accepts_binding",
+      "facts": "Every ImageUse eligibility input is in Class. Target, format, stencil/depth mode, swizzle and shape come from the owned AttachedTexture view and immutable serial definition. Opcode preserves TXQ dimension and TLD buffer rules."
+    },
+    {
+      "owner": "Texture catalogue",
+      "facts": "Texture initialization allocates a checked monotonically increasing serial and stores an immutable Arc<Texture>. The audited catalogue has no mutable Texture access or serial reuse/replacement path."
+    },
+    {
+      "owner": "Replay loan and retirement",
+      "facts": "retire_texture_candidates returns while replay_in_flight is true, preserving catalogue roots until the replay owner returns and commits bound/dirty state."
+    },
+    {
+      "owner": "Descriptor directory",
+      "facts": "Resolve occurs at the original first Opaque use, still validates full mapping/counter dependency and records descriptor range/version dependencies. The returned Arc<Vec<Value>> remains owned for the build."
+    },
+    {
+      "owner": "Current backing",
+      "facts": "The existing mapped_textures.available gate remains for every selected candidate, with original layout/spans/mapping dependency recording. Reuse changes only prior static rejection."
+    },
+    {
+      "owner": "Handle and plan publication",
+      "facts": "Current HandleInputs, fresh queued-word recovery, dependencies, protection, plan finalization, and opening/closing generation checks are unchanged. No earlier permission or content verdict is retained."
+    },
+    {
+      "owner": "Error and ordering",
+      "facts": "The first full walk observes errors in original order. Reused omissions were immutable rejections in a completed walk under the same exact class; selected candidates keep their fallible checks and relative order. Sampler and instruction unions remain current."
+    }
+  ],
+  "validation": {
+    "rustfmt": "Both changed Rust files formatted with edition 2024.",
+    "staged_diff_check": "Passed before source commit.",
+    "changed_rust_lines": {
+      "images.rs": 248,
+      "images/opaque.rs": 107
+    },
+    "source_review": "Agent ownership audit complete; root review and coordinated build/runtime remain pending at this checkpoint.",
+    "builds_run_by_agent": false,
+    "tests_run_by_agent": false,
+    "game_runs_by_agent": false,
+    "profiles_run_by_agent": false,
+    "runtime_activation": "Pending the root-owned combined build and actual game.",
+    "performance": "No predicted 25.9 ms saving, whole-frame share, Options FPS gain, A/V correctness or usable forest claim."
+  },
+  "source_files": [
+    {
+      "path": "nvn/src/native/replay/native_shader/images.rs",
+      "bytes": 9815,
+      "sha256": "3e79d655991b48a2d30f69f91c33ba7eeaa9bbc1b701092a7016d728723810c8",
+      "git_blob": "3bbe297e15e53936005c533e57027bf5789962ea"
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/images/opaque.rs",
+      "bytes": 3528,
+      "sha256": "88db9845944dddb93c47576de6fe8a9f89af714c77cf3c42325980c459a67ff5",
+      "git_blob": "31b4dcec8ff9e23d53f719349bcff33854e1865c"
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/images/types.rs",
+      "bytes": 5336,
+      "sha256": "55d814b11c3d26236698bdc437aa022719663a8fb90899373f75760dfdee44fa",
+      "git_blob": "506e0ac3b559c3dd2ae3abb8af1215463e0709e2"
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/images/directories.rs",
+      "bytes": 2608,
+      "sha256": "42fe937166220d5b53a0bc46f66a2073df40b2121f621c1ad9854cff4f4d4b19",
+      "git_blob": "51336d76d2ee9ec8d0561be3efe9eb9f9fbbc577"
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/images/backing.rs",
+      "bytes": 1047,
+      "sha256": "2cdb3e83bffead620a8a1c51f73897ef073e5ccb1a40c3a3341a72d5eb767d9e",
+      "git_blob": "a4e7a9685ec27fe7bfee1f6019c36bef4f167b27"
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/images/cache.rs",
+      "bytes": 17192,
+      "sha256": "712f576b65a961ebcb98c10be47239fc4dc506783f705ef053f284b34925d1d8",
+      "git_blob": "5ecf2ae31575b25d32b2d494423ff429947a8550"
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/product.rs",
+      "bytes": 13262,
+      "sha256": "355ca685645aaab376cb6a7eb9395364094004bf5ba008537acaaded3391b6a4",
+      "git_blob": "63411ce8fafdc8d1cb9284b7c99935baa5d7010e"
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader.rs",
+      "bytes": 15626,
+      "sha256": "57d3b20b8d5ad7f8c30a2e53d37d6b6f303922539dc8735f3ba4cb9875540007",
+      "git_blob": "73b5c6d41b3258be87f1df31af45f3c16c249ea4"
+    },
+    {
+      "path": "nvn/src/native/replay_catalog.rs",
+      "bytes": 4157,
+      "sha256": "1f98acd6f9c6f7cc79abc586d166e3fac86c9ad73c9995e6eaa420fc6a85bda0",
+      "git_blob": "4429bb2ad99a5e2fe7ca756f94f71e837b266a87"
+    },
+    {
+      "path": "nvn/src/native/texture.rs",
+      "bytes": 11074,
+      "sha256": "cf39f74b5d436611e186d6eda65297fa34643a18c71409e296b38f781bfd8976",
+      "git_blob": "2fb9da061652ed3dc35ed156fe3bd7ef30bdd308"
+    },
+    {
+      "path": "nvn/src/native/lifetime.rs",
+      "bytes": 2256,
+      "sha256": "f7f82120feb6dd538ee98f215e0d6f919244178f4f51f799dab68a6885e59bc1",
+      "git_blob": "443d08ddeeda6cbddc7c2904588476d3ed7058b6"
+    }
+  ]
+}

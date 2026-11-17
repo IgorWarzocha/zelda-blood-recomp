@@ -272,7 +272,16 @@ impl Executor {
                     .textures
                     .get(&serial)
                     .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
-            if baseline_needed && resident_dirty {
+            // Alias admission may replace the destination and transfer its
+            // retained shadow. Check the current owner, not the earlier one.
+            if !overwrite
+                && write
+                && resident_dirty
+                && self
+                    .textures
+                    .get(&serial)
+                    .is_some_and(|t| t.canonical_bytes == 0)
+            {
                 return Err(Error::Unsupported(
                     "dirty native image has no canonical conflict baseline".into(),
                 ));
@@ -331,43 +340,14 @@ impl Executor {
                     source.proof.as_ref().and_then(source::Proof::traffic_key),
                 )?;
             }
-            if !overwrite && write && self.textures[&serial].canonical_bytes == 0 {
-                let bytes = self
-                    .capture_texture_source(
-                        runtime,
-                        texture.storage,
-                        geometry.size,
-                        Default::default(),
-                    )?
-                    .bytes;
-                if let Some(stamp) = source.proof.as_ref().and_then(|proof| proof.stamp.as_ref()) {
-                    // Reusing a GPU image does not permit a fresh CPU baseline to
-                    // acknowledge stores that raced the snapshot read. A new
-                    // observation, not cached page coverage, validates the source.
-                    if !runtime
-                        .memory
-                        .lock()
-                        .map_err(|_| Error::Argument)?
-                        .cpu_write_unchanged(stamp)
-                        .map_err(|_| Error::Argument)?
-                    {
-                        return Err(Error::ConcurrentWrite {
-                            address: texture.storage,
-                            size: bytes.len(),
-                        }
-                        .context(format!(
-                            "texture writer baseline recapture changed serial={serial}"
-                        )));
-                    }
-                }
-                let native = self.textures.get_mut(&serial).unwrap();
-                native.canonical_bytes = bytes.len() as u64;
-                self.texture_cache.canonical_bytes += native.canonical_bytes;
-                native
-                    .shadow
-                    .lock()
-                    .map_err(|_| Error::Argument)?
-                    .replace(bytes, native.image_generation);
+            if !overwrite && write {
+                self.capture_missing_texture_writer_baseline(
+                    runtime,
+                    serial,
+                    texture.storage,
+                    geometry.size,
+                    source.proof.as_ref().and_then(|proof| proof.stamp.as_ref()),
+                )?;
             }
             // Retain only the proof captured before a successful source upload (or
             // the unchanged proof that justified reusing that exact image).

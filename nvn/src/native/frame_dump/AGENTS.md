@@ -40,3 +40,11 @@
   prefix only, without Producer/Artifact ownership or recursive history. That
   prefix may include diagnostic work and is neither the operation's exact
   ticket nor physical completion or per-texel contribution proof.
+
+- Only selected-operation sampled inputs may include exact native D32 depth
+  planes. Require matching guest/native/view D32_SFLOAT, DEPTH-only, no format
+  conversion or stencil, and the existing single-sample 2D/2D-array view bounds.
+  Use that admitted view's aspect and immutable generation for its private
+  pre-operation copy. A draw's depth attachment is not a substitute for a sampled
+  depth binding. Present ancestry and selected color0 targets remain color-only;
+  shared image/plane/byte limits and physical/fault completion rules still apply.

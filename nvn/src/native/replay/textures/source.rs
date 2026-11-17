@@ -5,6 +5,7 @@ use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod boundary;
 mod captures;
+mod writer;
 pub(in crate::native::replay::textures) use boundary::Cohort;
 pub(super) mod gpu;
 pub(in crate::native::replay::textures) use captures::Captures;

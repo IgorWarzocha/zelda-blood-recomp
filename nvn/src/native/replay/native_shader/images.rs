@@ -17,6 +17,7 @@ mod handles;
 mod inputs;
 pub(super) use inputs::Proof as HandleInputs;
 mod maps;
+mod opaque;
 mod plan;
 mod resources;
 mod schedule;
@@ -54,6 +55,7 @@ impl Executor {
         let mut sampler_ids = std::collections::BTreeSet::new();
         let mut dynamic_sampler = false;
         let mut texture_directory = None;
+        let mut eligibility = None;
         let mut direct_handles = std::collections::HashMap::new();
         let mut mapped_textures = backing::Mapped::default();
         let mut null_sampler = false;
@@ -87,6 +89,8 @@ impl Executor {
                 handles::Word::Unavailable => (None, &[]),
                 handles::Word::Opaque => {
                     dynamic = true;
+                    eligibility
+                        .get_or_insert_with(|| opaque::Eligibility::new(&analysis.images, words));
                     if texture_directory.is_none() {
                         texture_directory = Some(self.native_directories.resolve(
                             runtime,
@@ -97,15 +101,25 @@ impl Executor {
                     (None, texture_directory.as_ref().unwrap().as_slice())
                 }
             };
-            // This build already owns the immutable directory. Borrow its
-            // entries in the same order instead of copying it for every use.
+            let mut selected = dynamic
+                .then(|| eligibility.as_mut().unwrap().begin(usage))
+                .flatten();
+            let positions = if dynamic {
+                eligibility
+                    .as_ref()
+                    .unwrap()
+                    .positions(usage, directory.len())
+            } else {
+                opaque::Positions::All(0..directory.len())
+            };
             let handles = single
                 .into_iter()
-                .chain(directory.iter().filter_map(|&(id, value)| match value {
-                    Value::Texture(attached) => Some((id, Some(attached))),
+                .map(|(id, attached)| (id, attached, None))
+                .chain(positions.filter_map(|position| match directory[position] {
+                    (id, Value::Texture(attached)) => Some((id, Some(attached), Some(position))),
                     _ => None,
                 }));
-            for (handle, attached) in handles {
+            for (handle, attached, position) in handles {
                 if handle >= pool.count {
                     continue;
                 }
@@ -166,14 +180,20 @@ impl Executor {
                 let Some(candidate) = types::candidate(usage, &texture, attached)? else {
                     continue;
                 };
-                if !usage.accepts_binding(&candidate)
-                    || !mapped_textures.available(
-                        runtime,
-                        attached.serial.value(),
-                        &texture,
-                        &mut plan.dependencies,
-                    )?
+                if !usage.accepts_binding(&candidate) {
+                    continue;
+                }
+                if let Some(selected) = selected.as_mut()
+                    && let Some(position) = position
                 {
+                    selected.push(position);
+                }
+                if !mapped_textures.available(
+                    runtime,
+                    attached.serial.value(),
+                    &texture,
+                    &mut plan.dependencies,
+                )? {
                     continue;
                 }
                 if profiling {
@@ -198,6 +218,9 @@ impl Executor {
                     Some(attached),
                     usage.instruction,
                 )?;
+            }
+            if let Some(selected) = selected {
+                eligibility.as_mut().unwrap().remember(usage, selected);
             }
             if profiling && admissions.len() < 256 {
                 admissions.push(diagnostics::Admission {

@@ -352,7 +352,19 @@ pub(in crate::native::replay::native_shader) fn record_buffer_admission(
 impl Admissions {
     pub fn enabled(&mut self) -> bool {
         *self.enabled.get_or_insert_with(|| {
-            std::env::var("ZELDA_REPLAY_PHASE_PROFILE").as_deref() == Ok("1")
+            let default =
+                std::env::var("ZELDA_REPLAY_PHASE_PROFILE").as_deref() == Ok("1");
+            match std::env::var("ZELDA_NATIVE_ADMISSION_DIAGNOSTICS").as_deref() {
+                Ok("0") => false,
+                Ok("1") => true,
+                Err(std::env::VarError::NotPresent) => default,
+                _ => {
+                    eprintln!(
+                        "nvn: ZELDA_NATIVE_ADMISSION_DIAGNOSTICS must be 0 or 1; retaining phase-linked diagnostic default"
+                    );
+                    default
+                }
+            }
         })
     }
 

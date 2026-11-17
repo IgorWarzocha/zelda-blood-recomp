@@ -1,18 +1,17 @@
 //! Scalar metadata comes only from complete, CPU-authoritative queued coverage.
 use super::*;
 
-impl Executor {
-    pub(in crate::native::replay) fn queued_cpu_bytes<const N: usize>(
+impl plan::Plan {
+    pub(in crate::native::replay) fn cpu_bytes<const N: usize>(
         &self,
-        runtime: &Runtime,
-        range: Range,
+        size: u64,
     ) -> Result<Option<[u8; N]>, Error> {
-        if N == 0 || range.size != N as u64 {
+        if N == 0 || size != N as u64 {
             return Err(Error::Argument);
         }
         let mut bytes = [0; N];
         let mut copied = 0;
-        for part in self.queued_pool_inputs(runtime, range)? {
+        for part in &self.copies {
             // Completed native payloads can seed an ordered GPU read, but are
             // not queue-time CPU authority for handles or scalar evaluation.
             if part.completed_gpu {
@@ -37,5 +36,19 @@ impl Executor {
             copied = end;
         }
         Ok((copied == N).then_some(bytes))
+    }
+}
+
+impl Executor {
+    pub(in crate::native::replay) fn queued_cpu_bytes<const N: usize>(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<Option<[u8; N]>, Error> {
+        if N == 0 || range.size != N as u64 {
+            return Err(Error::Argument);
+        }
+        self.queued_input_plan(runtime, range)?
+            .cpu_bytes(range.size)
     }
 }
