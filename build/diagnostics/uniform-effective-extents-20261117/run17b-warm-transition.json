@@ -1,0 +1,385 @@
+{
+  "schema": 1,
+  "captured_at_utc": "2026-11-17T04:28:44.607998+00:00",
+  "purpose": "Actual warm Run17b transition, displayed-image cadence and queue progress; bounded read-only evidence, not a runtime or visual-gate change.",
+  "run": {
+    "directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T041313.415155Z-performance",
+    "revision": "8afde239355d24d53bc152f6d5229c5cf83e7bb9",
+    "executable": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "sha256": "4922e00b58f1f4426cf5511963144682926a79add6eca6253e3c1e4481fdd893",
+      "expected_compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+      "compiler_id_verified": true
+    },
+    "native_code": {
+      "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+      "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+    },
+    "instrumentation": {
+      "gpu_memory_audit": false,
+      "replay_phase_profile": false,
+      "gpu_operation_profile": true,
+      "gpu_operation_causal_profile": true,
+      "cpu_stats": true,
+      "frame_causal_armed": true
+    },
+    "nvncalls_flags": {
+      "ZELDA_CPU_STATS_NVNCALLS": "1"
+    },
+    "diagnostic_context": "Root enabled the standard first-60-second NVNCALLS report. This is the same runtime binary/compiler as Run17, with a warmer product inventory. No source or gate change.",
+    "result": {
+      "status": "visual-failure",
+      "runner_exit": 0,
+      "signal": null,
+      "outcome": "white transition exceeded 10s; current source visibility unverified",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    },
+    "visual_failure": {
+      "reason": "white transition exceeded 10s; current source visibility unverified",
+      "elapsed": 386.29680887199356,
+      "image": "window-386.png",
+      "blank_seconds": 11.981756432011025,
+      "nonblank_source_observed": true,
+      "delivered_movie_seconds": 66.783,
+      "statistics": {
+        "classification": "white",
+        "black_fraction": 0.0,
+        "white_fraction": 0.9982241068881039,
+        "maximum_rgb": 242,
+        "pixels": 1016390,
+        "loading_indicator": false,
+        "image": "window-386.png"
+      }
+    }
+  },
+  "files": [
+    {
+      "name": "game.err",
+      "bytes": 23615887,
+      "sha256": "ec79f0eb4424fe52eb399d1a36dfbc41fb3ca2f303ae1f5a02e0ea246c5d4c3a"
+    },
+    {
+      "name": "run.json",
+      "bytes": 3349,
+      "sha256": "03c865c250b7f474bd77a3898aa5f82ae49131221464e2f926370e7ff8cb997e"
+    },
+    {
+      "name": "result.json",
+      "bytes": 324,
+      "sha256": "354f2309ffdda53bb4e87612e879bd1cee4ba892b46f8f3b9097f7e691bd78f1"
+    },
+    {
+      "name": "visual-failure.json",
+      "bytes": 491,
+      "sha256": "3c4f57a9a4f5f397eb8f8f4586ab16f6f5892cc13a61d1c7ce7411080ca178c9"
+    },
+    {
+      "name": "checkpoints.jsonl",
+      "bytes": 1598,
+      "sha256": "519e25a8a9ca978d48b02e12e55f331aff4bbf3af1e349113794cd5196e4a7f3"
+    },
+    {
+      "name": "visual-samples.jsonl",
+      "bytes": 34578,
+      "sha256": "19726f94f2d51d27f453c188708096a4ba6a691becbab3c95e4283036796703d"
+    },
+    {
+      "name": "root-input-events.jsonl",
+      "bytes": 1068,
+      "sha256": "7337097f9833c9676cc07267a4e4983d744198647840ba56ff25e763ddb31974"
+    }
+  ],
+  "displayed_image_timing": {
+    "utc_origin_ms_from_directory": 1794888793415,
+    "white_interval_elapsed_seconds": [374.31505243998254, 386.29680887199356],
+    "method": "Infer the most recent displayed-image timestamp as HUD unix_ms minus its one-decimal age. Consecutive estimates within 250 ms form one observed display epoch. This uses existing one-second HUD observations, not an exact present counter.",
+    "clusters": [
+      {
+        "first": {
+          "line": 125891,
+          "elapsed_seconds_from_utc": 354.958,
+          "age_seconds": 6.4,
+          "text": "hud.live: unix_ms=1794889148373 Guest presents: Stalled, age 6.4s"
+        },
+        "last": {
+          "line": 125894,
+          "elapsed_seconds_from_utc": 355.965,
+          "age_seconds": 7.4,
+          "text": "hud.live: unix_ms=1794889149380 Guest presents: Stalled, age 7.4s"
+        },
+        "samples": 2,
+        "estimated_present_elapsed_range_seconds": [348.558, 348.565]
+      },
+      {
+        "first": {
+          "line": 125945,
+          "elapsed_seconds_from_utc": 356.973,
+          "age_seconds": 0.6,
+          "text": "hud.live: unix_ms=1794889150388 Guest presents: 0.1 fps, age 0.6s"
+        },
+        "last": {
+          "line": 129010,
+          "elapsed_seconds_from_utc": 365.031,
+          "age_seconds": 8.6,
+          "text": "hud.live: unix_ms=1794889158446 Guest presents: Stalled, age 8.6s"
+        },
+        "samples": 9,
+        "estimated_present_elapsed_range_seconds": [356.373, 356.431]
+      },
+      {
+        "first": {
+          "line": 129024,
+          "elapsed_seconds_from_utc": 366.039,
+          "age_seconds": 1.0,
+          "text": "hud.live: unix_ms=1794889159454 Guest presents: 0.1 fps, age 1.0s"
+        },
+        "last": {
+          "line": 132078,
+          "elapsed_seconds_from_utc": 372.081,
+          "age_seconds": 7.0,
+          "text": "hud.live: unix_ms=1794889165496 Guest presents: Stalled, age 7.0s"
+        },
+        "samples": 7,
+        "estimated_present_elapsed_range_seconds": [365.039, 365.081]
+      },
+      {
+        "first": {
+          "line": 132084,
+          "elapsed_seconds_from_utc": 373.089,
+          "age_seconds": 0.5,
+          "text": "hud.live: unix_ms=1794889166504 Guest presents: 0.1 fps, age 0.5s"
+        },
+        "last": {
+          "line": 135120,
+          "elapsed_seconds_from_utc": 379.134,
+          "age_seconds": 6.5,
+          "text": "hud.live: unix_ms=1794889172549 Guest presents: Stalled, age 6.5s"
+        },
+        "samples": 7,
+        "estimated_present_elapsed_range_seconds": [372.589, 372.634]
+      },
+      {
+        "first": {
+          "line": 135122,
+          "elapsed_seconds_from_utc": 380.141,
+          "age_seconds": 0.2,
+          "text": "hud.live: unix_ms=1794889173556 Guest presents: 0.1 fps, age 0.2s"
+        },
+        "last": {
+          "line": 138245,
+          "elapsed_seconds_from_utc": 390.303,
+          "age_seconds": 10.3,
+          "text": "hud.live: unix_ms=1794889183718 Guest presents: Stalled, age 10.3s"
+        },
+        "samples": 11,
+        "estimated_present_elapsed_range_seconds": [379.941, 380.003]
+      }
+    ],
+    "interpretation": "The white interval has one observed age reset, around elapsed 380.0 s. Its initial image belongs to the prior observed display epoch around 372.6 s. The sampled interval therefore spans two displayed guest-image epochs. At this cadence, the 11.98-second wall-time failure does not establish many rendered white frames or a permanent white scene.",
+    "limits": "Timestamps are inferred from rounded ages; source identity and guest transition state are unknown. Intermediate images between observations are not counted. This does not prove a fade or correct exposure."
+  },
+  "bounded_pixel_samples": {
+    "method": "SHA256 of private original PNG; original center RGB and min/max of a 64x64 center patch. No image edits or binaries committed.",
+    "samples": [
+      {
+        "image": "window-290.png",
+        "sha256": "2b8b6f2b5b31a8cce08e6e6d709ba3beb17f747f5c93c0fe263d997f4015717d",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [0, 0, 0],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[0, 0], [0, 0], [0, 0]]
+      },
+      {
+        "image": "window-300.png",
+        "sha256": "15d6710652958917cee63ef20f20ca40e17bc15acdce520f167d7c7dff84cc80",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [115, 115, 113],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[115, 115], [115, 115], [113, 113]]
+      },
+      {
+        "image": "window-310.png",
+        "sha256": "0e591f7e57fce068c096d423f698db0d09d7e9723bd53df2e418f4153b396ab2",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [115, 115, 113],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[115, 115], [115, 115], [113, 113]]
+      },
+      {
+        "image": "window-320.png",
+        "sha256": "1e77aa08eb096af6ba6a6c9f0697ad52e184ef8f73fb403e2079b5d682ab5601",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [158, 158, 155],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[158, 158], [158, 158], [155, 155]]
+      },
+      {
+        "image": "window-330.png",
+        "sha256": "9106927fd3dcb5a3712ff3e9136e49faa428a40205b5554c2c8f1ca892a4b501",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [175, 175, 172],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[175, 175], [175, 175], [172, 172]]
+      },
+      {
+        "image": "window-340.png",
+        "sha256": "823ea0efedf25585a839d292aa9f7527c763afc1e457c99ec6dc12fd8c1a69de",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [189, 189, 188],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[189, 189], [189, 189], [188, 188]]
+      },
+      {
+        "image": "window-350.png",
+        "sha256": "be5f17da545783a96d0bdc906a22ef3d6a3d9e6d491b28c77cd8e93828e5ed36",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [216, 216, 214],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[216, 216], [216, 216], [214, 214]]
+      },
+      {
+        "image": "window-360.png",
+        "sha256": "f45df34cf59939295b007b78f0e80a76cdcc85feb05ca1f10a725eb0598c4c96",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [228, 228, 225],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[228, 228], [228, 228], [225, 225]]
+      },
+      {
+        "image": "window-370.png",
+        "sha256": "f48e91f00a04aa179258a3b334b4a893461c40114c262c68cf396dfef987d2c5",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [239, 239, 237],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[239, 239], [239, 239], [237, 237]]
+      },
+      {
+        "image": "window-372.png",
+        "sha256": "6402b8bc7deb2f3b30f7275d4cf5bdc15ba96d70ea1edf64650eccb6109c479f",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [239, 239, 237],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[239, 239], [239, 239], [237, 237]]
+      },
+      {
+        "image": "window-374.png",
+        "sha256": "675c277cca43dd9969d4ce9c9711978d38ac12ffb1814aae9c6e35b1e08539db",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [242, 242, 241],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[242, 242], [242, 242], [241, 241]]
+      },
+      {
+        "image": "window-376.png",
+        "sha256": "644685d454a13212df7933230bc20b957a03133e1d927793424b4ded986c4318",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [242, 242, 241],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[242, 242], [242, 242], [241, 241]]
+      },
+      {
+        "image": "window-378.png",
+        "sha256": "4e2f3a75ad54721c3a14d855bc7842df99dfacba9321d01f45fa15ed9651e9bf",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [242, 242, 241],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[242, 242], [242, 242], [241, 241]]
+      },
+      {
+        "image": "window-380.png",
+        "sha256": "394d7861d0c7b314876c01380158d85c0624b6670572f473ee4119bfa2da6e0e",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [242, 242, 241],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[242, 242], [242, 242], [241, 241]]
+      },
+      {
+        "image": "window-382.png",
+        "sha256": "f871c560dc0eafabddbe72dc4abfd054caa8634a04ac4875bf6d812fbbdb8abc",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [242, 242, 241],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[242, 242], [242, 242], [241, 241]]
+      },
+      {
+        "image": "window-384.png",
+        "sha256": "635e85336b5ff2853318b2ddcf6582007a767cc138fe0039c28591775d9278a1",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [242, 242, 241],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[242, 242], [242, 242], [241, 241]]
+      },
+      {
+        "image": "window-386.png",
+        "sha256": "7c398fec441cd5c07fdaf512361cf3c17355a5c956721678da113069137e90e7",
+        "size": [1896, 1032],
+        "center_xy": [948, 516],
+        "center_rgb": [242, 242, 241],
+        "patch_box": [916, 484, 980, 548],
+        "patch_rgb_min_max": [[242, 242], [242, 242], [241, 241]]
+      }
+    ],
+    "crop_caveat": "Visual-gate white_fraction is 0.9982241068881039: about 0.1776% of its crop is outside the white classification. Root observed a HUD-edge contribution there. Do not interpret whole-crop standard deviation as scene detail; center-patch min/max is listed explicitly."
+  },
+  "actual_progress": {
+    "last_required_graphics": [
+      {
+        "line": 135380,
+        "text": "nvn: required native graphics QUEUED id=1083759 pending=1; consuming command not issued"
+      },
+      {
+        "line": 135412,
+        "text": "nvn: required native graphics READY id=1083759 pending=0; owner-installed executable, not gameplay acceptance"
+      },
+      {
+        "line": 135382,
+        "text": "nvn: native compilation suspended queue=0x134133020 submit=51097 command=18719 operation=Some(\"DRAW_IDX\"); consuming operation not issued, seal real prefix and return renderer for CPU visibility"
+      },
+      {
+        "line": 135405,
+        "text": "vk: native-compute streaming compiler worker=0 job=7 id=1083759 typed=true spirv_words=90067 start_ms=173076 elapsed_ms=685 success=true compile_required=false"
+      }
+    ],
+    "pool_finalize_published_owner": [
+      {
+        "line": 66644,
+        "text": "nvn: frontend renderer admission waits for published-epoch owner name=nvnMemoryPoolFinalize owner_epoch=129063 latest_epoch=129064 completed_epoch=129064; real loan must return before the API is invoked"
+      }
+    ],
+    "graphics_queue_wait_receipts": [],
+    "event_value_progress": [],
+    "interpretation": "The final required 90,067-word driver call returned success and published READY. Later submitted queue/event receipts and completed transfers advanced; future-event waits themselves do not prove query arithmetic or the displayed producer."
+  },
+  "bounds_acceptance": {
+    "executed_native_ampere_reports": 0,
+    "prior_constant_bank6_effective256_descriptor_observed": false,
+    "pool_finalize_notice_observed": true,
+    "limits": "The exact owner wait is exercised, but the notice is not a timestamped return of the same API. The absent old C6 fault does not directly prove the successful root's byte extent."
+  },
+  "conclusion": {
+    "forest_verified": false,
+    "gameplay_verified": false,
+    "original_visual_failure_preserved": true,
+    "root_cause": "Unresolved. Very slow transition remains plausible. No query-lifetime defect, deferred-clear reordering, exposure failure or required-memory deadlock is established."
+  },
+  "agent_actions": "Read frozen logs and private PNG scalar statistics, with no compiler, build, game action, debugger, added instrumentation, gate edit or runtime-source change."
+}
