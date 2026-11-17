@@ -1,0 +1,90 @@
+{
+  "schema": "run28-exposure-stage-catalogue-v1",
+  "audit": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T091147.969928Z-performance/gpu-audit.txt",
+    "bytes": 7645878,
+    "sha256": "f320f42d4bd73944b585ebb493245b93f24c2f2d02af9312f5efb488bfc1b763",
+    "lines": 31272,
+    "header": "gpu-audit-v2 max_records=32768 input_prefix_bytes=256 after_ms=0 trigger=Some(\"/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T091147.969928Z-performance/gpu-audit-now\") read_images=false world_boundary=false timing=cpu_wall_not_gpu_timestamp output=existing_readback_only_except_explicit_world_boundary input=opt_in_bound_sampled_views_not_dynamic_access_proof paired_compute_op=attempted_dispatch_ordinal",
+    "last": "t_us=948770946 op=708640 paired_compute_op=None texture-output pipeline=1298 serial=10013 gpu=193598 vk_format=R8G8B8A8_UNORM extent=[90, 34, 1] level=0 layer=0 aspect=color-or-depth bytes=12240 raw_nonzero=5540 raw_min=Some(0) raw_max=Some(255) readback_us=Some(2) stats_us=17 rgba8_rgb_nonzero=4148 rgb_min=0 rgb_max=255",
+    "truncated_rows": []
+  },
+  "inventory": {
+    "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-programs.inventory",
+    "bytes": 18593909,
+    "sha256": "e3326f52b34336c5135b07ddf82894eefaf4cfa7f599896f8b08739a6be1bf5e",
+    "programs": 110608
+  },
+  "first_seen_pipeline_count": 591,
+  "source_link_count": 644,
+  "selection": "All full-pair inventory records whose name matches exposure|luminance|luma|hdr|tone.?map|meter|adapt|histogram|brightness. Selection runs before any display cap. Complete source identity authentication for every observed match.",
+  "matching_named_inventory_records": 3869,
+  "matching_named_programs": {
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 7 hdr_compose": 1512,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 22 fxaa_luma": 2,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 34 auto_exposure": 7,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 35 auto_exposure_common": 2,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 36 auto_exposure_histogram": 8,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 37 auto_exposure_aggregation": 2,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 56 hdr_color_mapping_compute_color_lut": 1,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 57 hdr_color_mapping_apply_color_lut": 8,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 58 hdr_color_mapping_compose": 4,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 59 local_exposure_common": 2,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 60 local_exposure_create": 2,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 61 local_exposure_process": 4,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_common.sharcb BAHS program 25 luminance": 2,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_common.sharcb BAHS program 26 luminance_3d": 1,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_common.sharcb BAHS program 57 texture_inverse_tone_mapping": 4,
+    "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_common.sharcb BAHS program 72 cubemap_hdr_encode": 4,
+    "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose": 2304
+  },
+  "matches": [
+    {
+      "pipeline": "282",
+      "line": 20500,
+      "sources": [
+        {
+          "stage": "Vertex",
+          "source": "b2e9bd4ddbe5c72f25f104b11ef35c34fdf84b51adc4a9be6cfe31dd11663d9f"
+        },
+        {
+          "stage": "Fragment",
+          "source": "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9"
+        }
+      ],
+      "matching_asset_names": [
+        "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1920 records=[0x10e870,0x10e928]",
+        "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb BAHS program 7 hdr_compose variant 1952 records=[0x112ed0,0x112f88]"
+      ],
+      "source_authentication": {
+        "b2e9bd4ddbe5c72f25f104b11ef35c34fdf84b51adc4a9be6cfe31dd11663d9f": {
+          "original": "c5ba1571fd0dcf1eaf48a2d4a4252ddb5bbd9189f6a8d827e3c2303e44561612",
+          "original_file_sha256": "230c4bb52f2fe69a84b7afb10821e76d9768af1aa8dd9e5cc8e0f30bb54301cf",
+          "direct_link_sha256": "058f5be709e040d1b13f4f9acbdfc7e19c88dc5e002d548b121ae506ae5a0f5b",
+          "code_bytes": 512,
+          "code_sha256": "526b2e37d9dadbb5149c442da3b73c5fea4afd603c98b608271db2a0675f0561",
+          "control_bytes": 216,
+          "control_sha256": "7b777dfd7fa8666b34abd28e9134a3c1fcba73063173dc0260540c355375839c",
+          "source_identity_verified": true,
+          "original_identity_verified": true
+        },
+        "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9": {
+          "original": "4bac12c66e958fc76d001f6f030749c84f9e303b6bddcb9399fe77755d4f11a9",
+          "original_file_sha256": "761eac393ca20d0d1ff852ed7e2d68f8b0718bdffc1fc00ab3f278d2d938f90a",
+          "direct_link_sha256": "b8caba70fc5d1f0f6d4932d654400b7534e923201d593340e10c522ce0b5901a",
+          "code_bytes": 1280,
+          "code_sha256": "05ef0fadb661ce29ae789b85da1d7cacc0f0849703083581f0664980a0d389e3",
+          "control_bytes": 216,
+          "control_sha256": "71400874b94aae6fea2bb2be8c9736ecc1f28d75a1fee2971dc7143ddef88394",
+          "source_identity_verified": true,
+          "original_identity_verified": true
+        }
+      }
+    }
+  ],
+  "limits": [
+    "First-seen recorded operations only; not GPU completion or displayed-frame proof.",
+    "Asset labels do not identify the exact buffer range or CPU consumer; no cross-generation writer join inferred.",
+    "No match does not exclude earlier/later operations outside this audit or a meter under an unrelated asset name."
+  ]
+}

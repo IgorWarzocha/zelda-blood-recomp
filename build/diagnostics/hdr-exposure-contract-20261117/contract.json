@@ -1,0 +1,232 @@
+{
+  "schema": "authenticated-hdr-exposure-contract-v1",
+  "scope": "Source-only reference/current-owner comparison plus existing actual capture metadata. No runtime change.",
+  "analysis_base": "0ce56cce441ca81ce41a292ed0d0d931362ee772",
+  "reference_root": "/home/igorw/Server/Frameworks/zelda-references",
+  "reference_heads": {
+    "Hookshot": "6fb89a33fe6f1f576eb9f8072eb031366cbcc4b5",
+    "Longshot": "ac7787515f7c4ca9dc48d70cad74dc009f0172d1",
+    "Lichii": "56deaeec436525ebac13a29848246c3f61b895a8"
+  },
+  "actual_shader_join": {
+    "path": "reference-key-join.json",
+    "sha256": "4174a1a8f561322d36ed78df3f774cb67d381a3003d4dacf5b6bad3debabeb37",
+    "matches_reference_code_key": true
+  },
+  "existing_capture_receipt": {
+    "commit": "03e01283c0f2f8902386434b019f16254c915137",
+    "path": "build/diagnostics/run28-hdr-operation-20261117/README.md",
+    "sha256": "6cb2cba32ee471d50dc77edeeeb2afd79496f934a3ccaaa16280f2587d469773",
+    "run": "20261117T091147.969928Z-performance",
+    "source": "5f60bbe0b04f397db841af9d840785835aeb16e3",
+    "command": {
+      "queue": "0x134133020",
+      "submission": "0x127d4",
+      "cursor": "0x9814",
+      "operation": "DRAW_IDX",
+      "pipeline": 282
+    },
+    "physical_uniform": {
+      "bank": 3,
+      "user_slot": 0,
+      "bytes": 256,
+      "byte_0x34": 1.5,
+      "byte_0x38": 1.0
+    },
+    "full_hdr_input": {
+      "image": 1401915,
+      "write_generation": 789685,
+      "rgb_median": [
+        6.3125,
+        7.125,
+        9.0
+      ]
+    },
+    "formula": "P=exp2(log2(abs(A.rgb))*C3[0x34]); M=clamp(matrix*[B.rgb,1],0,10000); x=(M+P)*C3[0x38]; output=clamp(x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14),0,1).",
+    "limits": [
+      "Reuse of authenticated existing arithmetic; no new disassembly or CPU replay of sampled results.",
+      "Existing Run28 capture does not retain exact guest handle to descriptor element mapping, so A/B are not assigned to physical planes by order or size.",
+      "HDR values above one and final scale one do not establish incorrect lighting or exposure."
+    ]
+  },
+  "reference_contracts": [
+    {
+      "path": "Hookshot/gpu/vk/vk_draw.cpp",
+      "symbol": "exposure_note",
+      "lines": [
+        6785,
+        6815
+      ],
+      "sha256": "daacd7e06c105054addf53e71f015206aa96785c654837485f0fed042a2a1cfa",
+      "finding": "The exact matching fragment code key selects C3 byte 0x38, labelled exposure. The fragment stage reads it through stage_cbuf_word."
+    },
+    {
+      "path": "Hookshot/gpu/vk/vk_shader.cpp",
+      "symbol": "stage_cbuf_word",
+      "lines": [
+        832,
+        851
+      ],
+      "sha256": "ed42d0f887e1d4f4506a3a0b04a2a98677ad895c9be31fa40b4be0cc078d160c",
+      "finding": "C3 is user UBO slot 0. Default ub_read uses the recorded stream position; the separate live override reads current guest RAM. This log observes a field, not its guest producer."
+    },
+    {
+      "path": "Hookshot/gpu/vk/vk_replay.cpp",
+      "symbol": "texture/buffer readback path",
+      "lines": [
+        5954,
+        6020
+      ],
+      "sha256": "6aa8f9c3980e211a192e62624c8f8cfebba0b02712f5fb9a9e59bba92fbe3632",
+      "finding": "Reference comments and path describe an ordinary GPU-written exposure sum read and reset to zero by the CPU. Pending writeback must finish before that read/reset can be overwritten by old data. Waiting uses the writing part; unrelated later work and unmet event waits are not authority to force progress."
+    },
+    {
+      "path": "Hookshot/gpu/vk/vk_replay.cpp",
+      "symbol": "readback_strict_wanted",
+      "lines": [
+        440,
+        465
+      ],
+      "sha256": "6aa8f9c3980e211a192e62624c8f8cfebba0b02712f5fb9a9e59bba92fbe3632",
+      "finding": "Reference documents a distinction between recording timeline and actual writeback completion. It names meter read ranges 0x1040 and 0xc0 and guest ring helper f_80357060. The shown automatic RADV branch is disabled by && false; comments must not be mistaken for current unconditional policy. These addresses/sizes are not authenticated current-run producer identities."
+    },
+    {
+      "path": "Hookshot/gpu/vk/vk_memory.cpp",
+      "symbol": "capture and readback-page refresh",
+      "lines": [
+        2934,
+        2959,
+        5589,
+        5607
+      ],
+      "sha256": "9ec3cd589015e411f321697be40d8139c253c4cea6d6f03e74cdda3d2d883c6f",
+      "finding": "Reference preserves CPU reset writes when a queued mirror begins execution and prevents a later recording from refreshing over earlier GPU writes in the same submission. These are ownership/order fixes, not exposure scaling."
+    },
+    {
+      "path": "Hookshot/gpu/vk/vk_replay.cpp",
+      "symbol": "resume_queue",
+      "lines": [
+        4574,
+        4595
+      ],
+      "sha256": "6aa8f9c3980e211a192e62624c8f8cfebba0b02712f5fb9a9e59bba92fbe3632",
+      "finding": "A qualified CPU-signalled event permits a renewed capture after its wait, because the CPU can publish frame data after submission. This is not a general permission to use current bytes after any GPU event."
+    },
+    {
+      "path": "Longshot/docs/design.md",
+      "symbol": "findings",
+      "lines": [
+        246,
+        256
+      ],
+      "sha256": "2b9bbc571de3ece4605d51fc194ce29de30816a306abbfe5a642fa71637147c2",
+      "finding": "Reference says game fog/exposure factors are unmodified; earlier fixed factors were removed after underlying bugs were fixed. Its NaN-output guard is separately a workaround and does not establish the original NaN producer."
+    },
+    {
+      "path": "Lichii/src/video_core/fence_manager.h",
+      "symbol": "GenericFenceManager::SignalFence",
+      "lines": [
+        87,
+        109
+      ],
+      "sha256": "923dce6cf4107976b3ef16b929be12591ef102b35fe1cbfa587d62bfd7e4c8d6",
+      "finding": "A fence-flagged query report forces delayed fence behavior so an empty-fence shortcut cannot publish it before GPU work. The source associates the earlier shortcut with white flashes on leaves and walls."
+    },
+    {
+      "path": "Lichii/src/video_core/query_cache/query_cache.h",
+      "symbol": "QueryCacheBase::CounterReport",
+      "lines": [
+        236,
+        293
+      ],
+      "sha256": "66692f5ea2bd39c6f06eded21a853f3aeb5d32ad86dbe9b77d848a045e6d1727",
+      "finding": "Fence reports are marked IsFence, excluded from the immediate payload path, and noted as pending writes. This is query-report ownership; no identity connects it to the current exposure meter."
+    }
+  ],
+  "current_owner_source": {
+    "files": [
+      {
+        "path": "nvn/src/native/admin/mapped.rs",
+        "sha256": "c1672e5da06a45ba1b14fb0baacb09279d69c4cd5920874bbe4b877caed8edac",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/asynchronous/work.rs",
+        "sha256": "e770e9b21fec3f662a88e82d6ff3385c7c275ccf3dec54d11f9b53fab275ac26",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/asynchronous/writers/cpu.rs",
+        "sha256": "7ebbe2fc9e3919cbb4bebcc26b4a25055b59a20c430089688d28c8c6238dbd73",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/asynchronous/visibility/native_guard.rs",
+        "sha256": "32ed164dac6b6e38f64ec6ba73ba68383dd215e27022869fc72511e55d45ce00",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/asynchronous/snapshots/events.rs",
+        "sha256": "f284917cfdedc3696419d53f833b217d122089b2c5193165577669169cbb1f73",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/asynchronous/snapshots/packet.rs",
+        "sha256": "b3c1671b39fee33d90391662d04e100dc868873a015b2b8f6f97754e7db23a70",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/replay/events.rs",
+        "sha256": "c0214b7d8ae03ad9b6e9aa970781c94844fe801c5b528a4095865e7c9df3245e",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/events/word.rs",
+        "sha256": "650b0c5b4857c516b6c2c18e06cbb7bc97bb440df6cc4d25ccb2b9a7d3585ce4",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/replay/counter/mod.rs",
+        "sha256": "abf36a38aa82ea676566b2bef9b2e340a05dc2a96751d7e926c921b5dea7e1be",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/replay/counter/completion.rs",
+        "sha256": "170b4d51cabb5c8335ceab87e7babb56de6edad42f5f43c32870b50361efb3db",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "vk/src/gpu/game/counter/commands.rs",
+        "sha256": "5e561b9dd66c25d36c92fbcea17c280bea859ccb20c9478fccd70340577d08f1",
+        "matches_run28_frozen_source": true
+      },
+      {
+        "path": "nvn/src/native/asynchronous.rs",
+        "sha256": "092fb5a1fb72422d6c2132163cf0f96091f0a065967fc06fcb7446decc3196aa",
+        "matches_run28_frozen_source": true
+      }
+    ],
+    "all_compared_files_match_run28": true,
+    "mapped_invalidate": "admin/mapped.rs::mapped_api calls cpu_read_completed, which is an acquire/health boundary for already-published bytes. Guarded memory access has separate admission; unguarded hosts retain renderer admission in asynchronous/work.rs::frontend_replay_barrier.",
+    "native_access": "CpuAccess retains the named producer/reservation through checked access or publication. Native fault admission retains the original token across retries and the broker checks the original page generation before continuing. This source mechanism is not evidence that the current meter uses a particular range.",
+    "cpu_event": "signal_event_word publishes CPU sources and a CPU epoch only for a CPU signal. replay_event requires matching value plus actual GPU producer completion, then acquire_uniforms renews CPU sources only for a newer CPU epoch.",
+    "query_report": "ReportCounter retains the command-position marker/address. Submitted::apply resolves through vk::SubmittedCounters::resolve; Completed must cover the submitted work before folding ordered totals/reset/report and publishing bytes. This is distinct from an ordinary shader atomic sum."
+  },
+  "actual_producer_status": {
+    "meter_gpu_source": null,
+    "meter_buffer_range": null,
+    "cpu_read_reset_call": null,
+    "ubo0_writer": null,
+    "expected_exposure": null,
+    "audit_join": "run28-exposure-catalogue.json checks all complete inventory names before any display cap against all 591 first-seen pipeline begins. Only the HDR composer matches the exposure/luminance/histogram/HDR-related name selection.",
+    "negative_atomic_candidate": "The previously investigated ab343 fragment full pair maps uniquely to depth_buffer_ex_to_linear_half_quat variant 216. Its atomic operation alone is not evidence of the exposure meter.",
+    "conclusion": "No exact actual GPU meter -> CPU read/reset -> UBO0 publication chain is retained. No current missing query/readback guard or exposure defect is demonstrated."
+  },
+  "temporal_boundary": {
+    "source": "Root read ordinary stopped Run27 late HUD independently.",
+    "observation": "The final approximately 30 seconds had about 0.1\u20130.2 guest presents per second and 5\u20136 second gaps.",
+    "qualification": "Real minutes contain few guest frames. A single captured exposure value of one cannot distinguish early settling from a persistent default or stale value."
+  },
+  "next_identity_needed": "Exact meter range and its actual completed GPU writer, CPU read/reset and subsequent UBO0 publication; retain generation/event ordering. Do not substitute source names, wall time or aggregate traffic.",
+  "validation": "Only existing stopped metadata/originals and source were read with bounded offline parsers. No build, shader compiler, game, profiler, trigger, input, new runtime counter or synthetic test."
+}

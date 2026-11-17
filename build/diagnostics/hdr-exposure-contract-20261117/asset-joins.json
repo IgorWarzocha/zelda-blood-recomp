@@ -1,0 +1,154 @@
+{
+  "helper": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-late-image-analysis-20261117/build/diagnostics/run24-metadata-audit-20261117/inspect_audit.py",
+    "sha256": "f8e15115f2ecd8d31960cdbb23401a60e97e76e593b1163f54fd696ec3daabab"
+  },
+  "source_root": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source",
+  "inventory": {
+    "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-programs.inventory",
+    "sha256": "e3326f52b34336c5135b07ddf82894eefaf4cfa7f599896f8b08739a6be1bf5e",
+    "bytes": 18593909,
+    "programs": 110608,
+    "name_limit_per_pipeline": 16,
+    "full_groups_separate_from_single_stage_matches": true
+  },
+  "originals": {
+    "6b5764b30adb8b3cc2b322bf2d9fd2e35684ec0627c3f49bb8c00b9c44d14216": {
+      "original": "8422bdc7b5673f98b45dee301ad8a089fe8475d235ccc9f4b52b0cf7b2049462",
+      "original_file_sha256": "3e7c1337f4d0b14b7e9ffe2ecc315d1ad888fc9799e0ba524183f007dffddfb7",
+      "direct_link_sha256": "d6e089120a91ded409df0225a3e254067c50e609caa7e8760fbc52965c7e6fae",
+      "code_bytes": 768,
+      "code_sha256": "f3c36451cf127ddd7279a1fbdbef8a88a28525b62bcfd01079b78b5c38f6af62",
+      "control_bytes": 216,
+      "control_sha256": "c74679a4c197681f0a46fef2b51fdd1bba877b994680e2bac85c1aa893237e25",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    },
+    "8544eefc62d9d9d2972469bb33008586c5c1617b641cf1af0abe8c9ffc778d96": {
+      "original": "509061029b39cde264b2fb4c85614a3e415a2fce5293ed60c03c216ce3432725",
+      "original_file_sha256": "2baea78ec24106c0c5f8e01bd5f5c8e953c974f0af46cf8009e1927c9a22cefb",
+      "direct_link_sha256": "af83bfdf95e52b6a5c67e4373c7dcec6f14a6a52709a5a5686f6b075bffa6abb",
+      "code_bytes": 1024,
+      "code_sha256": "27bad6011ce15982af2c3085a19ae5c6762238e368801aa091e78bf32947119a",
+      "control_bytes": 216,
+      "control_sha256": "b63d9616a57f6837077557e2d6edbdba3cc694549b0345a97e54b1d922e0818c",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    },
+    "1e6cf2cf7ad0c14ef6e1af98f6c3bff62e7af92e6f0b147cc53b2e9bbb542a8f": {
+      "original": "8185d780b2731a48917742314906788a297632dbd0dbde9a5773f1361cafb425",
+      "original_file_sha256": "9a1aab4df8d73c51ed8a25e86a0e6fc16160f66e93f35a10a9eb689b3c9dd976",
+      "direct_link_sha256": "008fd189a1b5a3f0a795a90201be5bb7eb1a508e156983fc622a2f642f71b0e0",
+      "code_bytes": 768,
+      "code_sha256": "749258c7c59635183befe91c9e99b487ed73fcd9abeda289fb36b4fc22c69218",
+      "control_bytes": 216,
+      "control_sha256": "c74679a4c197681f0a46fef2b51fdd1bba877b994680e2bac85c1aa893237e25",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    },
+    "17d2976b3debc230f0492a3634ecec84d88fb99018a68597dc48ce5440cb9aca": {
+      "original": "2d7690b51d7c9abcc3e32ce7dde05b86652164b90321def168ceff5ddb254190",
+      "original_file_sha256": "d19ad14215f697f3335e6cd41eb799dcd6251b037f0067b7fc9cb19d02117333",
+      "direct_link_sha256": "0a59488122957bc194067ae355a2e0c3541246fa63190125199b9fe3cbbacf96",
+      "code_bytes": 1024,
+      "code_sha256": "3a6eb0b50520a490f847b7c4e239e20c6755c719c11178caaa10c9c791702bad",
+      "control_bytes": 216,
+      "control_sha256": "b63d9616a57f6837077557e2d6edbdba3cc694549b0345a97e54b1d922e0818c",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    },
+    "5b49ec98cfde5204f91b9f72969a1c1ef89d8c25662521756bf9716cc9bc3b26": {
+      "original": "18eee3dcbc53ced419eff15fa7ae5c8b9fd4893f086bd8461ac4444d339109d3",
+      "original_file_sha256": "60517c7173182947c11033ffed8f7d5cfbed65d1436dbc00f4e6479f8e0d5763",
+      "direct_link_sha256": "82d46fae52a6728ca11edfbb2f9fdb59a273452ab58fcd1f2c097ca032f53663",
+      "code_bytes": 768,
+      "code_sha256": "46806700fe2916692adb6e628cbfbbefc2afa89bda6d84220de44aa1dd3b7c16",
+      "control_bytes": 216,
+      "control_sha256": "66f4a2e78302791da86d9001c3d730c8c7eafb6bf7c0f5e62cfac6931546eabc",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    },
+    "a6a175f4f8a41f386680a51505a9adf40a30457ef894defe24a10207e75effa7": {
+      "original": "d0d18994122b21d28b691ec1ffa44dcbdd9ef9d5dc81f10f1b218eea2bd22034",
+      "original_file_sha256": "37f66f66d6b03fb2d70a51eea9486f8c2a2201df7cd45f95f717a6ebcb0eaeab",
+      "direct_link_sha256": "b795ada81757763f97f3d79372a8397651d6ccc316229503fd8df0a0820a80bf",
+      "code_bytes": 512,
+      "code_sha256": "e1a39003e7229c41649ff95206efbb7d778c23a02efd7aaef9b7deaf9ce98942",
+      "control_bytes": 216,
+      "control_sha256": "4c23b916265a2eb2256faffcaa08d424de045e1b245b68c3c1155dd274698d22",
+      "source_identity_verified": true,
+      "original_identity_verified": true
+    }
+  },
+  "pipelines": [
+    {
+      "pipeline": 685,
+      "sources": [
+        [
+          "Vertex",
+          "6b5764b30adb8b3cc2b322bf2d9fd2e35684ec0627c3f49bb8c00b9c44d14216"
+        ],
+        [
+          "Fragment",
+          "8544eefc62d9d9d2972469bb33008586c5c1617b641cf1af0abe8c9ffc778d96"
+        ]
+      ],
+      "asset_matches": [
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 4 bloom_gaussian variant 0 records=[0x3b168,0x3b310]"
+      ],
+      "asset_match_count": 1,
+      "stage_asset_matches": [
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 4 bloom_gaussian variant 0 records=[0x3b168,0x3b310]",
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_common.sharcb BAHS program 6 image_filter_gaussian variant 23 records=[0xde38,0xdf00]"
+      ],
+      "stage_asset_match_count": 2
+    },
+    {
+      "pipeline": 1590,
+      "sources": [
+        [
+          "Vertex",
+          "1e6cf2cf7ad0c14ef6e1af98f6c3bff62e7af92e6f0b147cc53b2e9bbb542a8f"
+        ],
+        [
+          "Fragment",
+          "17d2976b3debc230f0492a3634ecec84d88fb99018a68597dc48ce5440cb9aca"
+        ]
+      ],
+      "asset_matches": [
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 4 bloom_gaussian variant 1 records=[0x3b478,0x3b540]"
+      ],
+      "asset_match_count": 1,
+      "stage_asset_matches": [
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 4 bloom_gaussian variant 1 records=[0x3b478,0x3b540]",
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_common.sharcb BAHS program 6 image_filter_gaussian variant 21 records=[0xdb90,0xdc58]"
+      ],
+      "stage_asset_match_count": 2
+    },
+    {
+      "pipeline": "color_correction",
+      "sources": [
+        [
+          "Vertex",
+          "5b49ec98cfde5204f91b9f72969a1c1ef89d8c25662521756bf9716cc9bc3b26"
+        ],
+        [
+          "Fragment",
+          "a6a175f4f8a41f386680a51505a9adf40a30457ef894defe24a10207e75effa7"
+        ]
+      ],
+      "asset_matches": [
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 2 color_correction variant 0 records=[0x43e8,0x4558]"
+      ],
+      "asset_match_count": 1,
+      "stage_asset_matches": [
+        "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb BAHS program 2 color_correction variant 0 records=[0x43e8,0x4558]"
+      ],
+      "stage_asset_match_count": 1
+    }
+  ],
+  "limits": [
+    "Metadata-only source/asset authentication; no compiler or game.",
+    "Full-pair asset match does not establish physical descriptors or values."
+  ]
+}
