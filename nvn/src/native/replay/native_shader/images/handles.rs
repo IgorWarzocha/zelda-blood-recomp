@@ -69,7 +69,7 @@ pub(in crate::native::replay::native_shader) fn immutable_inputs(analysis: &n::A
 
 impl Executor {
     pub(in crate::native::replay) fn known_native_image_handles(
-        &self,
+        &mut self,
         runtime: &Runtime,
         source: &n::Source,
         analysis: &n::Analysis,
@@ -86,12 +86,13 @@ impl Executor {
     }
 
     pub(super) fn native_image_handle_words(
-        &self,
+        &mut self,
         runtime: &Runtime,
         source: &n::Source,
         analysis: &n::Analysis,
         banks: &mut Banks,
     ) -> Result<Vec<Word>, Error> {
+        let recovered = memory::image_handle_values(self, runtime, source, analysis, banks)?;
         let cold;
         let recipe = if let Some(plan) = self.native_products.source_plan(&source.identity()) {
             &plan.image_handles
@@ -99,7 +100,6 @@ impl Executor {
             cold = Recipe::new(analysis);
             &cold
         };
-        let recovered = memory::image_handle_values(self, runtime, source, analysis, banks)?;
         let resolved = recipe
             .operands
             .iter()
