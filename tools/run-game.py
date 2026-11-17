@@ -19,21 +19,13 @@ from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, validate_fault_source, verification
 import run_capture
 import run_resources
+import run_window
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
 from run_retention import prune
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def window(pid):
-    result = subprocess.run(["hyprctl", "-j", "clients"], capture_output=True, text=True)
-    if result.returncode:
-        return None
-    matches = [w for w in json.loads(result.stdout)
-               if w["class"] == "zelda-rust-recomp" and w["pid"] == pid and w["mapped"]]
-    return matches[0] if len(matches) == 1 else None
 
 
 def descendant(pid, parent):
@@ -394,7 +386,7 @@ def main():
                     causal_trigger.touch(exist_ok=False)
                     gate.checkpoint("frame-causal-triggered", elapsed, trigger=str(causal_trigger))
                     causal_trigger = None
-                w = window(pid) if pid else None
+                w, window_source = run_window.owned_window(pid) if pid else (None, None)
                 if w:
                     interval = 2 if gate.present_at is not None else 10
                     marks = (int(elapsed // interval) * interval,)
@@ -402,16 +394,21 @@ def main():
                         if mark > 0 and elapsed >= mark and mark not in captures:
                             captures.add(mark)
                             path = out / f"window-{mark}.png"
+                            compositor = run_window.observe(w, window_source)
+                            capture_source = dict(started=run_window.timestamp())
                             try:
                                 captured = subprocess.run(["grim", "-T", str(w["stableId"]), str(path)],
                                                           stdout=subprocess.DEVNULL, stderr=stderr, timeout=4)
+                                capture_source.update(finished=run_window.timestamp(), exit_code=captured.returncode)
                                 if captured.returncode == 0:
                                     gate.inspect(path, elapsed)
                             except subprocess.TimeoutExpired:
+                                capture_source.update(finished=run_window.timestamp(), failure="capture-timeout")
                                 gate.fail(elapsed, "game-window capture timed out")
                             memory = memory_snapshot(pid)
                             (out / f"window-{mark}.json").write_text(json.dumps(
                                 dict(elapsed=elapsed, window=w, memory=memory,
+                                     compositor=compositor, capture_source=capture_source,
                                      scope="exact game only"), indent=2))
                             resident = resident_vram_kib(memory)
                             if previous_memory is not None and resident is not None:
