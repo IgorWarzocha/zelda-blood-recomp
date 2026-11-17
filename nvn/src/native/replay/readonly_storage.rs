@@ -1,6 +1,7 @@
 //! Original queued input authority and immutable physical source chunks.
 use super::{Error, Executor, Range, Runtime};
 use crate::native::asynchronous::CapturedInputPart;
+use std::collections::HashSet;
 mod chunks;
 mod generations;
 mod plan;
@@ -10,9 +11,42 @@ mod values;
 #[derive(Default)]
 pub(in crate::native::replay) struct Cache {
     chunks: chunks::Chunks,
+    operation: InputOperation,
+}
+
+#[derive(Default)]
+struct InputOperation {
+    active: bool,
+    bindings: HashSet<u64>,
+    retired: Vec<u64>,
 }
 
 impl Executor {
+    pub(super) fn begin_immutable_input_operation(&mut self) -> Result<(), Error> {
+        let operation = &mut self.readonly_storage.operation;
+        if operation.active || !operation.retired.is_empty() {
+            return Err(Error::Argument);
+        }
+        operation.active = true;
+        Ok(())
+    }
+
+    pub(super) fn finish_immutable_input_operation(
+        &mut self,
+        transients: &mut Vec<u64>,
+    ) -> Result<(), Error> {
+        let operation = &mut self.readonly_storage.operation;
+        if !operation.active {
+            return Err(Error::Argument);
+        }
+        operation.active = false;
+        operation.bindings.clear();
+        // The caller's existing success/suspension/failure teardown now owns
+        // these IDs. Actual recorded buffer uses still own physical retirement.
+        transients.append(&mut operation.retired);
+        Ok(())
+    }
+
     /// Bytes and physical lifetime only. The caller separately proves this
     /// operation may replace its guest binding with the selected CPU source.
     pub(super) fn immutable_input_binding(
@@ -39,6 +73,11 @@ impl Executor {
         if bytes != size || chunks.next().is_some() {
             return Err(Error::Argument);
         }
+        let operation = &mut self.readonly_storage.operation;
+        if !operation.active {
+            return Err(Error::Argument);
+        }
+        operation.bindings.insert(buffer);
         Ok(Some((buffer, offset, bytes)))
     }
 

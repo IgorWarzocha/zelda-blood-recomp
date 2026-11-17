@@ -25,23 +25,42 @@ impl Executor {
         }
         let mut retired = Vec::new();
         let pieces = self
-            .immutable_source_chunks(capture, offset, size, &mut retired)?
-            .map(|(relative, buffer, source_offset, size)| {
-                Ok((
-                    buffer,
-                    source_offset,
-                    destination_offset
-                        .checked_add(relative)
-                        .ok_or(Error::Argument)?,
-                    size,
-                ))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+            .immutable_source_chunks(capture, offset, size, &mut retired)
+            .and_then(|pieces| {
+                pieces
+                    .map(|(relative, buffer, source_offset, size)| {
+                        Ok((
+                            buffer,
+                            source_offset,
+                            destination_offset
+                                .checked_add(relative)
+                                .ok_or(Error::Argument)?,
+                            size,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, Error>>()
+            });
+        let operation = &mut self.readonly_storage.operation;
+        if operation.active {
+            // This cache also supplies direct shader BDA inputs. A nested
+            // texture upload can evict an already prepared stage's buffer;
+            // its earlier copy prefix cannot own that stage's later draw use.
+            // Transfer even on failure into the enclosing operation's teardown.
+            retired.retain(|buffer| {
+                if operation.bindings.contains(buffer) {
+                    operation.retired.push(*buffer);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let pieces = pieces?;
         self.gpu
             .copy_buffer_pack(destination, &pieces, true)
             .map_err(Error::Renderer)?;
-        // Eviction removes cache ownership, not this copy's physical reads.
-        // Failed recording keeps the renderer-owned buffers for teardown.
+        // Outside native preparation this copy is the final known consumer.
+        // Failed recording keeps renderer-owned buffers for ordinary teardown.
         for buffer in retired {
             self.gpu.destroy_buffer(buffer).map_err(Error::Renderer)?;
         }
