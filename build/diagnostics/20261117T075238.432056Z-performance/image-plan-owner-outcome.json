@@ -1,0 +1,64 @@
+{
+  "schema": "zelda-image-plan-owner-run-outcome-v1",
+  "run": "20261117T075238.432056Z-performance",
+  "phase_receipt": {
+    "path": "image-plan-owner-runtime.json",
+    "commit": "ab6f77258a5fc3beadf31ef331f5d9376c89c16c",
+    "sha256": "cd91eca270803884144cdb75626b1c1e1c90d8fa4e5921a5d6d781735c52e68b"
+  },
+  "root_stop": {
+    "sha256": "bc7f57a2d2f233e8ace3f4db76e17d2dedf28ce6cb1cbedbb3b1d7ef34cec1d6",
+    "data": {
+      "monotonic_ns": 164816456727719,
+      "host_pid": 934720,
+      "reason": "Completed loading phase; root observed persistent washed-out Kokiri Forest with HUD after MUFU correction. Stop for targeted late fog operation capture.",
+      "observed_image": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T075238.432056Z-performance/window-874.png",
+      "observed_image_sha256": "15e24f4e4ec192152193f562d36ab2801bbeb88aacb66835a4b8666fdba7d34e",
+      "observed_scene": "heavily washed-out white world with faint geometry, hearts, Kokiri Forest title, I wonder, Talk and minimap",
+      "hud_frame_ms": 5517.4,
+      "hud_replay_ms": 4264.6,
+      "forest_usable": false,
+      "phase_capture_closed": true,
+      "causal_triggered": false,
+      "normal_performance_eligible": false,
+      "signals": [
+        {
+          "name": "SIGTERM",
+          "monotonic_ns": 164816456839110
+        }
+      ]
+    }
+  },
+  "runner_result": {
+    "sha256": "6c9d09e69e471e249325c41ee93ae887cb537b9645dcbe826aa964dbb69897a6",
+    "data": {
+      "status": "process-error",
+      "runner_exit": -6,
+      "signal": null,
+      "outcome": "process-error",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    }
+  },
+  "final_game_err": {
+    "bytes": 11574768,
+    "sha256": "ba1e467fe4450cbd7c89141c8bf446e14e31f85a724a37bce2e1b32f89473f24",
+    "stable_during_read": true,
+    "final_boundary": "Native CPU fault broker Stopped { stop: Process(0) } after root SIGTERM; address omitted."
+  },
+  "classification": {
+    "root_observed_visual_failure": true,
+    "automatic_result": "process-error",
+    "host_exit": -6,
+    "no_sigkill": true,
+    "clean_exit": false,
+    "usable_forest": false,
+    "normal_fps_acceptance": false,
+    "audio_video_sync_verified": false,
+    "explanation": "Root observed the washed-out world with HUD after the phase window and intentionally sent SIGTERM. The runner records process-error/-6, not automatic visual-failure. Neither classification is replaced by the other.",
+    "automatic_visual_failure_json_present": false
+  },
+  "source_or_runtime_mutation_by_this_receipt": false
+}
