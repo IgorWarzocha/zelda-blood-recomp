@@ -1,0 +1,170 @@
+{
+  "schema": 1,
+  "change": {
+    "base": "fa4e2b324e28530ec39ada1e1e5f56aaef5dcaed",
+    "source_commit": "9e3ee7fbd8f24d5776d2d5b49dcddd21cd8778ab",
+    "branch": "perf/queued-scalar-plan-handoff-20261117",
+    "crate": "nvn"
+  },
+  "observed_run": {
+    "revision": "8f3ce6de900061a37c3888bf035721024e689b58",
+    "directory": "20261117T105447.013762Z-performance",
+    "trace": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T105447.013762Z-performance/frame-causal.tsv",
+      "bytes": 38491645,
+      "sha256": "16ef0373369561f14f6969d5456ce6d7580675ac5365775b53b28a4779afaaec",
+      "line_count": 262146
+    },
+    "headers": [
+      "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=8 whole_run=false whole_on_trigger=false collection_cap_ns=2000000000 records_limit=262144 tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+      "# capture_end frames=0 dropped=17118 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred"
+    ],
+    "phase_count": 6205,
+    "malformed_intervals": 0,
+    "analyzer_exit": 1,
+    "analyzer_issues": [
+      "GPU owner 1 calibration max deviation: 3.511 us",
+      "GPU owner 2 calibration max deviation: 5.081 us",
+      "Observed waits=27 releases=18 video pictures=0; unmatched early/late spans=1",
+      "INCOMPLETE: captured frames=0, expected 8",
+      "INCOMPLETE: dropped=17118",
+      "INCOMPLETE: present boundaries=1, expected 9 including capture start"
+    ],
+    "recorded_end_monotonic_ns": "175412275239234",
+    "root_trigger_monotonic_ns": [
+      "175406926078419",
+      "175406926141129"
+    ],
+    "start_monotonic_ns": "175410654516687",
+    "root_visual": "Root reported white forest at window552, without visible HUD. No gameplay or FPS acceptance."
+  },
+  "observed_owner": {
+    "source": "524b8fc720db4a785deec3f6d2f8b2f82c934bc10bc43b5dacfae591c65ecef9",
+    "stage": "Compute",
+    "program_serial": 44578,
+    "source_code_bytes": 31488,
+    "artifact_fingerprint": "abb7fe6140ba05389a00d1e37ba71e5fd6b1d504808dcd07bed55b2a2e67f09c",
+    "spirv_words": 75313,
+    "queue": "0x13d5eb020",
+    "submission": 176086,
+    "first_attempt": {
+      "cursor": 17,
+      "logical_plan_begin_ns": "175410852367924",
+      "logical_plan_end_ns": "175410880156737",
+      "logical_plan_ms": 27.788813,
+      "phase_line": 15972,
+      "cursor_line": 15975,
+      "result": "Blocked(ReplayEpoch(466375))"
+    },
+    "later_attempt": {
+      "logical_plan_begin_ns": "175410881436861",
+      "logical_plan_end_ns": "175410921842661",
+      "logical_plan_ms": 40.4058,
+      "phase_line": 16245,
+      "enclosing_dispatch_ms": 45.047533,
+      "recorded_operation_line": 16299,
+      "recorded_program": "0x9",
+      "groups": [
+        169,
+        1,
+        1
+      ],
+      "owner": 1,
+      "generation": 315920,
+      "command_buffer": 140205794315072,
+      "sample": 1,
+      "later_cursor": 34,
+      "later_next_operation": "DISPATCH_IND"
+    },
+    "source_rows": [
+      {
+        "line": 12226,
+        "text": "175410852290443\t1954733\tnative_stage_source\tprogram=44578 source=[52, 4b, 8f, c7, 20, db, 4a, 78, 5d, ee, c3, f6, d2, f8, b2, f8, 2c, 93, 4b, c1, 0b, c4, 3b, 5d, ac, fa, e5, 91, c6, 5e, ce, f9] stage=Compute global_access=3 unresolved_global_access=3 descriptor_declarations=0 artifact_fingerprint=[ab, b7, fe, 61, 40, ba, 05, 38, 9a, 00, d1, e3, 7b, a7, 1e, 5f, d6, b1, d5, 04, 80, 8d, cd, 07, be, d5, 5b, 2a, 2e, 67, f0, 9c] control_flow=BlockDispatch spirv_words=75313 local_bytes=0 shared_bytes=1536 constant_banks=6 indexed_constant_banks=5"
+      },
+      {
+        "line": 16155,
+        "text": "175410881410341\t1954733\tnative_stage_source\tprogram=44578 source=[52, 4b, 8f, c7, 20, db, 4a, 78, 5d, ee, c3, f6, d2, f8, b2, f8, 2c, 93, 4b, c1, 0b, c4, 3b, 5d, ac, fa, e5, 91, c6, 5e, ce, f9] stage=Compute global_access=3 unresolved_global_access=3 descriptor_declarations=0 artifact_fingerprint=[ab, b7, fe, 61, 40, ba, 05, 38, 9a, 00, d1, e3, 7b, a7, 1e, 5f, d6, b1, d5, 04, 80, 8d, cd, 07, be, d5, 5b, 2a, 2e, 67, f0, 9c] control_flow=BlockDispatch spirv_words=75313 local_bytes=0 shared_bytes=1536 constant_banks=6 indexed_constant_banks=5"
+      }
+    ],
+    "logical_plan_observations": {
+      "scope": "native-global",
+      "phase": "logical-plan",
+      "observed_count": 47,
+      "sum_observed_wall_ms_nonadditive": 110.504895,
+      "max_ms": 40.4058
+    },
+    "qualification": "The logical-plan interval includes deferred roots, scalar proofs and final range planning. No retained inner interval assigns all 40.4058 ms to repeated scalar coverage construction. The prefix does not contain a complete 145\u2013157 ms replay call."
+  },
+  "log_prefix": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T105447.013762Z-performance/game.err",
+    "bytes": 20287531,
+    "sha256": "424df82863647dc1df0d7f5904965e3d4c15c841a7fbdc06b61c1b4a832680f8",
+    "lines": 123848,
+    "final": false
+  },
+  "startup_exact_product_row": {
+    "line": 533,
+    "text": "nvn: prepared native compute installed program=0x9 source=524b8fc720db4a785deec3f6d2f8b2f82c934bc10bc43b5dacfae591c65ecef9 fingerprint=abb7fe6140ba05389a00d1e37ba71e5fd6b1d504808dcd07bed55b2a2e67f09c; exact executable identity, not GPU execution"
+  },
+  "source_files": [
+    {
+      "path": "nvn/src/native/replay/native_shader/memory/values.rs",
+      "base_sha256": "f7019836ef5d8ec8fa5e5ae72ba7e3bea53284febf330b511e5de8ffb2e2a42e",
+      "base_equals_run32": true,
+      "changed_sha256": "b7802160817da0ad62251e32bdc884bd1ffc78ebbfe83d8578302491fadbb2ad",
+      "changed_lines": 394
+    },
+    {
+      "path": "nvn/src/native/replay/readonly_storage/plan.rs",
+      "base_sha256": "acf77b4421194dff78da58623888f49c7f97b72614f65d7283f75e1bd11aced0",
+      "base_equals_run32": true,
+      "changed_sha256": "3f9e3ac7a264b47a3faafc0fd988980233952c6fa2224702823bdfccac533bbf",
+      "changed_lines": 241
+    },
+    {
+      "path": "nvn/src/native/replay/readonly_storage/values.rs",
+      "base_sha256": "64101e5543de15b3ce3dc22001d2a0d7b747b04f61e186366cc6c3daf5abab56",
+      "base_equals_run32": true,
+      "changed_sha256": "67cb90b0784c1d3f232a8f01c51450fcf547a4dd2823dd6f6742e48865a65085",
+      "changed_lines": 54
+    }
+  ],
+  "construction_change": {
+    "complete_cpu_input": "One fresh Plan before and after the change.",
+    "missing_cpu_with_successful_first_plan": "Up to four Plan constructions become two: one initial CPU-byte/hole observation and one unconditional final fresh coverage/byte observation.",
+    "initial_unavailable": "Keep a fresh queued_missing_cpu_ranges attempt after the unavailable initial read. This exceptional path can build an additional Plan; there is no fixed two-call claim.",
+    "stored_state": "No new cache or owner field. Both Plan values and their immutable capture references are attempt-local and dropped before returning."
+  },
+  "ownership_contract": [
+    "Plan::cpu_bytes preserves exact ordered complete CPU coverage, size/offset arithmetic and completed_gpu rejection. Its source data are immutable captured byte owners, not current guest RAM.",
+    "Plan::missing_cpu_ranges is the former interval subtraction with the same request-relative order; it grants no resource permission.",
+    "The first Plan is consumed only for an immediate CPU result or its hole list. Its ownership verdict is never reused after capture or concurrent frontend publication.",
+    "Each existing capture_unchanged_queued_target call retains historical-first selection, current mapping/checkpoint qualification, canonical checks and final publication identity checks.",
+    "The final queued_input_plan is unconditional, even when the first Plan has no holes. It reobserves catalogue mapping, active queued sources, live/retired native owners and completion publication.",
+    "InputGeometry still checks the catalogue generation before captured-input selection and re-resolves changed mappings. Live owner observation remains before packet validity.",
+    "Final GPU coverage and CPU bytes are derived from the same newly built Plan. A newly incomplete Plan returns no CPU bytes and follows the existing native-pointer discovery/retry path.",
+    "Native-pointer reads retain fresh cut, logical mapping/pool generation, native-content version and physical input-copy version checks. No old Plan grants their authority.",
+    "HandleInputs permission checks still precede scalar discovery; image resolution retains its closing input/revision checks. Bounds operation stamps, dependency rereads and loan restoration are unchanged."
+  ],
+  "error_and_retry_order": [
+    "Zero or mismatched scalar size still fails before input planning.",
+    "An initial unavailable-memory failure still permits the existing fresh coverage attempt. Other failures propagate.",
+    "Capture failures and final planning failures preserve the unavailable-memory fallback to native pointer discovery and propagate other errors.",
+    "No CPU bytes or current native read appends the same missing range for ordinary request_native_pointer_reads; command suspension, readback ownership and retry publication are unchanged."
+  ],
+  "validation": {
+    "source_review": "Direct caller/ownership audit; no reviewer agents. Root review and actual runtime validation pending.",
+    "rustfmt": "Passed on the three owned Rust files.",
+    "git_diff_check": "Passed.",
+    "build": false,
+    "compiler": false,
+    "game_run": false,
+    "tests": false
+  },
+  "limits": [
+    "Focused trace is record-capped at 262144 records, with 0 complete frames and 17118 dropped records. Missing edges cannot establish absence.",
+    "Phase wall intervals overlap and include scheduling/wait time; they are not additive CPU service costs.",
+    "The Run32 prefix is diagnostic and incomplete. It does not establish a forest-frame timing share, repeated 150 ms-draw cause or improvement from this source change.",
+    "No compiler, cache, admission reserve, resource extent, queued-byte authority or executed fault policy changes."
+  ]
+}
