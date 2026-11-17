@@ -1,5 +1,6 @@
 //! CPU publication retires exact bytes while unrelated epochs remain pending.
 use super::*;
+mod lease;
 
 #[derive(Clone)]
 pub(in crate::native::asynchronous) struct CpuPublication {
@@ -7,6 +8,7 @@ pub(in crate::native::asynchronous) struct CpuPublication {
     prerequisite: Option<ReplayEpoch>,
     fault_prerequisite: Option<ReplayEpoch>,
     ranges: Vec<(u64, u64)>,
+    lease: Option<Arc<lease::PublicationLease>>,
 }
 
 impl Writers {
@@ -78,6 +80,7 @@ impl Runtime {
             prerequisite: access.epoch,
             fault_prerequisite,
             ranges,
+            lease: None,
         }))
     }
 
@@ -98,13 +101,19 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn begin_cpu_publication(
         &self,
         epoch: ReplayEpoch,
-        publication: &CpuPublication,
+        publication: &mut CpuPublication,
     ) -> Result<(), Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
-        if writers.active != Some(epoch) || !writers.accesses.contains_key(&publication.id) {
+        if publication.lease.is_some() {
             return Err(Error::Argument);
         }
+        publication.lease = Some(lease::PublicationLease::acquire(
+            &self.asynchronous.writers,
+            &mut writers,
+            epoch,
+            publication.id,
+        )?);
         // Later unrelated verdicts cannot become this consumer's dependency.
         writers.active_fault_limit = Some(publication.fault_prerequisite.unwrap_or(ReplayEpoch(0)));
         Ok(())

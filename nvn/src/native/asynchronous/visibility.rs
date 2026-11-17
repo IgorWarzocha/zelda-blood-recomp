@@ -150,8 +150,8 @@ impl Runtime {
         // this loan publishes; a fresh reservation would wait on this loan.
         let mut work = self.loan_visibility_work(Scope::CpuRanges(pages))?;
         work.access_id = access.id();
-        if let Some(publication) = publication {
-            self.begin_cpu_publication(work.epoch, &publication)?;
+        if let Some(mut publication) = publication {
+            self.begin_cpu_publication(work.epoch, &mut publication)?;
             work.cpu_publication = Some(publication);
             static LOANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = LOANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
