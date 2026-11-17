@@ -118,3 +118,60 @@ impl Dependencies {
         Ok(())
     }
 }
+
+/// Exact diagnostic content of an evicted proof; grants no current admission.
+pub(super) struct Snapshot {
+    spans: Box<[Span]>,
+    mappings: Box<[(u64, u64)]>,
+    null_slot: Option<(u64, bool)>,
+    definition_version: u64,
+    mapping_version: u64,
+}
+
+impl Snapshot {
+    pub(super) fn matches(&self, current: &Dependencies) -> bool {
+        let identity = |s: &Span| {
+            (
+                s.serial,
+                s.pool,
+                s.offset,
+                s.size,
+                s.storage_size,
+                s.cpu_address,
+            )
+        };
+        self.null_slot == current.null_slot
+            && self.definition_version == current.definition_version
+            && self.mapping_version == current.mapping_version
+            && self.mappings.as_ref() == current.mappings.as_slice()
+            && self.spans.len() == current.spans.len()
+            && self
+                .spans
+                .iter()
+                .zip(&current.spans)
+                .all(|(a, b)| identity(a) == identity(b))
+    }
+}
+
+impl Dependencies {
+    pub(super) fn snapshot_bytes(&self) -> usize {
+        self.spans
+            .len()
+            .saturating_mul(std::mem::size_of::<Span>())
+            .saturating_add(
+                self.mappings
+                    .len()
+                    .saturating_mul(std::mem::size_of::<(u64, u64)>()),
+            )
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            spans: self.spans.as_slice().into(),
+            mappings: self.mappings.as_slice().into(),
+            null_slot: self.null_slot,
+            definition_version: self.definition_version,
+            mapping_version: self.mapping_version,
+        }
+    }
+}

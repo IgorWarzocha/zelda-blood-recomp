@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::replay::phase_profile::Span;
 use std::collections::HashMap;
+mod journal;
 
 fn advance_plan_phase(timing: &mut Option<&mut Span>, phase: &'static str) {
     if let Some(timing) = timing.as_deref_mut() {
@@ -108,6 +109,7 @@ pub(in crate::native::replay) struct Plans {
     mapping_checks: u64,
     evicted: u64,
     raced_builds: u64,
+    journal: journal::Journal,
 }
 
 impl Plans {
@@ -132,6 +134,7 @@ impl Plans {
         plan: Arc<Plan>,
         generation: Generation,
         admissions: Arc<[diagnostics::Admission]>,
+        observed: bool,
     ) {
         // Only CPU binding metadata is discarded. Existing physical command
         // users and their fault/publication tickets are not owned here.
@@ -142,6 +145,12 @@ impl Plans {
                 .min_by_key(|(_, entry)| entry.used_at)
                 .map(|(key, _)| key.clone())
             {
+                if self.journal.recording()
+                    && let Some(entry) = self.entries.get(&oldest)
+                {
+                    self.journal
+                        .evicted(observed, &oldest, &entry.plan.dependencies);
+                }
                 self.entries.remove(&oldest);
                 self.evicted += 1;
             }
@@ -287,6 +296,10 @@ impl Executor {
         advance_plan_phase(&mut timing, "image-plan-cache");
         let generation = Generation::read(runtime)?;
         let key = Key::new(self, source, words);
+        let observed = self
+            .native_image_plans
+            .journal
+            .begin(timing.as_deref().map(Span::collecting), &key);
         let mut miss = Miss::Cold;
         if let Some((plan, validated, admissions)) = self.native_image_plans.get(&key) {
             let definitions = validated.definitions != generation.definitions;
@@ -307,6 +320,7 @@ impl Executor {
                     self.native_image_plans.outside_changes_reused +=
                         u64::from(definitions || mappings);
                     self.native_image_plans.record(None, &plan);
+                    self.native_image_plans.journal.hit(observed);
                     advance_plan_phase(&mut timing, "image-plan-protection");
                     if protect {
                         diagnostics::record(source.identity(), &admissions);
@@ -318,6 +332,7 @@ impl Executor {
                 }
             };
         }
+        self.native_image_plans.journal.miss(observed, &key, miss);
         advance_plan_phase(&mut timing, "image-plan-build");
         let (mut plan, admissions) =
             self.build_native_image_plan(runtime, analysis, key.words())?;
@@ -331,6 +346,9 @@ impl Executor {
         // Frontend publications can proceed while the renderer is lent. Never
         // memoize a construction that straddled a definition or mapping change.
         let stable = Generation::read(runtime)? == generation;
+        self.native_image_plans
+            .journal
+            .built(observed, &plan.dependencies, stable);
         let validation = stable.then(|| Validation::new(&key, generation, admissions.clone()));
         if stable {
             self.native_image_plans.insert(
@@ -338,6 +356,7 @@ impl Executor {
                 Arc::clone(&plan),
                 generation,
                 Arc::clone(&admissions),
+                observed,
             );
         } else {
             self.native_image_plans.raced_builds += 1;
