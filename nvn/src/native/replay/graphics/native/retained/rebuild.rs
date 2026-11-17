@@ -1,12 +1,15 @@
 //! Resolve retained requests using current compiler/device facts and normal keys.
 use super::*;
 
+type Rebuilt = (Job, native_shader::pipeline::Key, Option<families::Fetch>);
+
 impl Executor {
     pub(super) fn rebuild_graphics_recipe(
         &mut self,
         root: &Path,
         mut record: Record,
-    ) -> Result<Option<(Job, native_shader::pipeline::Key)>, Error> {
+        alternative: Option<&families::Fetch>,
+    ) -> Result<Option<Rebuilt>, Error> {
         let caps = self.gpu.native_capabilities();
         let mut products = Vec::new();
         for key in &record.requests {
@@ -89,6 +92,20 @@ impl Executor {
                 record.primitive = recipe.mesh_primitive.clone()?;
             }
         }
+        let mut fetch = families::Fetch::observed(&record, &recipe);
+        if let Some(alternative) = alternative {
+            if !fetch
+                .as_ref()
+                .is_some_and(|current| current.compatible(alternative))
+            {
+                eprintln!(
+                    "nvn: vertex family candidate unavailable reason=current-input-shape-changed; ordinary live dependency retained"
+                );
+                return Ok(None);
+            }
+            alternative.apply(&mut record);
+            fetch = Some(alternative.clone());
+        }
         // The startup setting owns clip convention; old records never override it.
         if record.negative != self.depth_minus_w {
             eprintln!("nvn: retained graphics clip convention rebuilt for current startup setting");
@@ -136,6 +153,7 @@ impl Executor {
                 options: plan.options,
             },
             plan.key,
+            fetch,
         )))
     }
 }

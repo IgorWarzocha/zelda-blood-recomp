@@ -2,7 +2,9 @@
 use super::*;
 use std::{collections::HashMap, fs, io::Read, path::Path};
 mod codec;
+mod families;
 mod pending;
+mod prediction;
 mod rebuild;
 
 const MAGIC: &[u8; 8] = b"NVNGPS01";
@@ -167,25 +169,18 @@ impl Executor {
         let mut pending = HashMap::new();
         let mut installed = 0;
         let mut skipped = 0;
+        let mut families = families::Families::default();
         for (index, path) in paths.iter().enumerate() {
-            let mut bytes = Vec::new();
-            fs::File::open(path)
-                .map_err(io_error)?
-                .take(MAX_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(io_error)?;
-            if bytes.len() < 40
-                || bytes.len() as u64 > MAX_BYTES
-                || (&bytes[..8] != MAGIC && &bytes[..8] != PENDING_MAGIC)
-                || bytes[8..40] != n::preparation_digest(&bytes[40..])
-            {
-                return Err(Error::Argument.context(format!("graphics recipe {}", path.display())));
-            }
-            let record = codec::decode(&bytes[40..], &bytes[..8] == PENDING_MAGIC)?;
-            let Some((job, key)) = self.rebuild_graphics_recipe(root, record)? else {
+            let (record, source) = load_graphics_record(path)?;
+            let interface_pending = record.interface_pending;
+            let requests = record.requests.clone();
+            let Some((job, key, fetch)) = self.rebuild_graphics_recipe(root, record, None)? else {
                 skipped += 1;
                 continue;
             };
+            if let Some(fetch) = fetch {
+                families.observe(path, source, interface_pending, requests, &key, fetch);
+            }
             if self.native_pipelines.contains_key(&key) || pending.values().any(|k| k == &key) {
                 continue;
             }
@@ -202,9 +197,14 @@ impl Executor {
                     .map_err(Error::Renderer)?;
                 let candidate = job.take().unwrap();
                 let id = candidate.recipe.id;
+                let words: usize = candidate.recipe.stages.iter().map(|s| s.spirv.len()).sum();
                 job = driver.try_submit(candidate).map_err(Error::Renderer)?;
                 if job.is_none() {
                     pending.insert(id, key);
+                    eprintln!(
+                        "nvn: retained graphics preparation QUEUED id={id} recipe={} words={words} interface_pending={interface_pending}; ordinary exact key awaits owner installation",
+                        families::hex(&source),
+                    );
                     break;
                 }
                 self.preparation_progress("GRAPHICS RECIPES", index, paths.len())?;
@@ -236,8 +236,29 @@ impl Executor {
             "nvn: retained graphics recipes={} owner_installed={installed} unavailable_current_products={skipped}; unforeseen variants remain live dependencies, not gameplay acceptance",
             paths.len()
         );
-        Ok(())
+        self.prepare_graphics_families(root, families)
     }
+}
+
+fn load_graphics_record(path: &Path) -> Result<(Record, [u8; 32]), Error> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(io_error)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() < 40
+        || bytes.len() as u64 > MAX_BYTES
+        || (&bytes[..8] != MAGIC && &bytes[..8] != PENDING_MAGIC)
+        || bytes[8..40] != n::preparation_digest(&bytes[40..])
+    {
+        return Err(Error::Argument.context(format!("graphics recipe {}", path.display())));
+    }
+    let source = bytes[8..40].try_into().unwrap();
+    Ok((
+        codec::decode(&bytes[40..], &bytes[..8] == PENDING_MAGIC)?,
+        source,
+    ))
 }
 
 fn io_error(e: std::io::Error) -> Error {
