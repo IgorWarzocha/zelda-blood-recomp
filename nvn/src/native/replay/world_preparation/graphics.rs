@@ -7,14 +7,16 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+mod image_candidates;
 mod image_family;
+mod image_projection;
 
 pub(super) struct Session {
     cancel: Arc<AtomicBool>,
     ready: Arc<AtomicUsize>,
     total: usize,
     jobs: Arc<preparation::jobs::Jobs>,
-    candidates: Arc<image_family::Progress>,
+    candidates: Arc<image_candidates::Progress>,
     handle: Option<JoinHandle<Result<Vec<n::Compiler>, String>>>,
 }
 
@@ -43,7 +45,7 @@ impl Session {
         let ready = Arc::new(AtomicUsize::new(0));
         let worker_cancel = cancel.clone();
         let worker_ready = ready.clone();
-        let candidates = Arc::new(image_family::Progress::default());
+        let candidates = Arc::new(image_candidates::Progress::default());
         let worker_candidates = candidates.clone();
         let handle = std::thread::spawn(move || {
             let workers = std::thread::available_parallelism()
@@ -53,6 +55,7 @@ impl Session {
             let next = AtomicUsize::new(0);
             let claimed = Mutex::new(HashSet::new());
             let families = image_family::Catalog::default();
+            let projections = image_projection::Catalog::default();
             let (tx, rx) = mpsc::sync_channel(workers.max(1) * 2);
             let started = Instant::now();
             let cancel = worker_cancel.as_ref();
@@ -71,6 +74,7 @@ impl Session {
                     let requests = &requests;
                     let claimed = &claimed;
                     let families = &families;
+                    let projections = &projections;
                     let root = &root;
                     let tx = tx.clone();
                     let mut compiler = compiler.fork_worker();
@@ -110,6 +114,7 @@ impl Session {
                                     sampled_capacity,
                                 );
                                 families.consider(key, &source, &spec);
+                                projections.consider(key, &source, &spec, sampled_capacity);
                                 let generic = if sampled_capacity >= 4 {
                                     let analysis = source.analysis().map_err(|e| e.to_string())?;
                                     let mut generic = spec.clone();
@@ -203,6 +208,14 @@ impl Session {
             })?;
             // Required requests have all joined. Optional hypotheses cannot
             // take a graphics worker ahead of an observed graphics CPU product.
+            compilers.extend(projections.prepare(
+                &root,
+                target,
+                &compiler,
+                cancel,
+                &worker_candidates,
+                workers,
+            ));
             compilers.extend(families.prepare(
                 &root,
                 target,
@@ -234,7 +247,7 @@ impl Session {
                 )?;
             } else {
                 owner.preparation_progress(
-                    "SHADER CANDIDATES",
+                    self.candidates.caption(),
                     self.candidates.completed.load(Ordering::Acquire),
                     candidates,
                 )?;
