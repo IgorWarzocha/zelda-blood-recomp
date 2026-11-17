@@ -1,0 +1,862 @@
+{
+  "schema": 1,
+  "created_utc": "2026-11-17T04:59:03.240453+00:00",
+  "purpose": "Analyze root's completed independent CPU/task observation during slow forest replay. The profiler failed; proc task counters and existing DRM/HUD observations are separate valid evidence.",
+  "observation": {
+    "pid": 4056033,
+    "process_starttime_ticks": "15240008",
+    "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance",
+    "revision": "7f414ce0d39e9f7890719fd392ea6f7b856f5388",
+    "scope": "Independent bounded CPU/task observation during forest load; no causal rearm or input",
+    "normal_performance_eligible": false,
+    "cpu_frequency_hz": 199,
+    "duration_seconds": 20,
+    "privileged": false,
+    "start_monotonic_ns": 153029752828853,
+    "image_before": {
+      "path": "window-628.png",
+      "sha256": "c3298504aba06c3359e3efa446e131ff3eac6731c7659c6d72fec55e78216796",
+      "mtime_ns": 1794891081468983815
+    },
+    "recording": {
+      "command": ["perf", "record", "-p", "4056033", "-e", "cpu-clock:u", "-F", "199", "--call-graph", "dwarf,16384", "-k", "mono", "-N", "-B", "-m", "1024", "-D", "-1", "--control", "fifo:/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/forest-replay-cpu-private/perf-control.fifo,/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/forest-replay-cpu-private/perf-ack.fifo", "-o", "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/forest-replay-cpu-private/perf.data"],
+      "returncode": 255,
+      "ownership_returncode": 0,
+      "ownership": "already-current-user"
+    },
+    "profiler_status": "failed",
+    "profiler_error": "perf: perf exited 255 before ping ACK",
+    "end_monotonic_ns": 153049856273983,
+    "image_after": {
+      "path": "window-648.png",
+      "sha256": "48e5c384a37a371509d6ce482301649131bc70b05e5a99afdb3324854f45ee3b",
+      "mtime_ns": 1794891101194209546
+    }
+  },
+  "files": [
+    {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/forest-replay-cpu-private/observation.json",
+      "bytes": 1974,
+      "sha256": "f96306685c35a7bbe368dedc441932b097bba5c007540a10a38c83ef7dcde45c"
+    },
+    {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/forest-replay-cpu-private/task-observations.jsonl",
+      "bytes": 2233800,
+      "sha256": "d73d54f1994caea3033f7a3ec713bbfd096d72449b77cfe5d09d8986b10f9ffe"
+    },
+    {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/forest-replay-cpu-private/perf-record.err",
+      "bytes": 987,
+      "sha256": "b3d9cebdb40a6102cdb69a73e6a358ee5c84e8f44ec8572e6b6821ffc2eb367a"
+    },
+    {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/forest-replay-cpu-private/perf.data",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "profiler": {
+    "status": "failed-before-enable",
+    "record_returncode": 255,
+    "data_bytes": 0,
+    "stacks_valid": false,
+    "error_summary": "perf failed to open cpu-clock:u, reported access restrictions and perf_event_paranoid=2, then reported that no events could be opened. This is an event-open failure, not an unwind failure. The exact denying policy was not independently isolated.",
+    "permission_changes": false
+  },
+  "task_accounting": {
+    "sample_count": 96,
+    "observed_task_lifetimes": 131,
+    "clock_ticks_per_second": 100,
+    "first_sample_bounds_ns": [153029856385939, 153029865526306],
+    "last_sample_bounds_ns": [153049705852397, 153049715589532],
+    "elapsed_seconds": 19.859203593,
+    "observed_task_cpu_seconds_sum": 24.416927927,
+    "renderer_tasks": [
+      {
+        "tid": 4062442,
+        "name": "nvn-replay",
+        "starttime_ticks": "15246951",
+        "states": {
+          "R": 83,
+          "S": 13
+        },
+        "wait_channels": {
+          "0": 82,
+          "__futex_wait": 14
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 15.45,
+        "kernel_seconds": 1.1,
+        "cpu_running_ns": 16560187354,
+        "runqueue_ns": 2679621,
+        "timeslices": 10832
+      },
+      {
+        "tid": 4062441,
+        "name": "nvn-completion",
+        "starttime_ticks": "15246951",
+        "states": {
+          "S": 90,
+          "R": 6
+        },
+        "wait_channels": {
+          "__futex_wait": 85,
+          "drm_syncobj_array_wait_timeout.constprop.0": 6,
+          "0": 5
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.93,
+        "kernel_seconds": 0.11,
+        "cpu_running_ns": 1040031892,
+        "runqueue_ns": 2515611,
+        "timeslices": 6438
+      },
+      {
+        "tid": 4056131,
+        "name": "host-presentati",
+        "starttime_ticks": "15240107",
+        "states": {
+          "S": 95,
+          "D": 1
+        },
+        "wait_channels": {
+          "__futex_wait": 94,
+          "lock_mm_and_find_vma": 1,
+          "0": 1
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.1,
+        "kernel_seconds": 0.01,
+        "cpu_running_ns": 105649887,
+        "runqueue_ns": 52660,
+        "timeslices": 221
+      }
+    ],
+    "highest_CPU_tasks": [
+      {
+        "tid": 4062442,
+        "name": "nvn-replay",
+        "starttime_ticks": "15246951",
+        "states": {
+          "R": 83,
+          "S": 13
+        },
+        "wait_channels": {
+          "0": 82,
+          "__futex_wait": 14
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 15.45,
+        "kernel_seconds": 1.1,
+        "cpu_running_ns": 16560187354,
+        "runqueue_ns": 2679621,
+        "timeslices": 10832
+      },
+      {
+        "tid": 4062917,
+        "name": "audren",
+        "starttime_ticks": "15247409",
+        "states": {
+          "S": 82,
+          "D": 1,
+          "R": 13
+        },
+        "wait_channels": {
+          "__futex_wait": 82,
+          "lock_mm_and_find_vma": 1,
+          "0": 13
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 2.46,
+        "kernel_seconds": 0.23,
+        "cpu_running_ns": 2694973711,
+        "runqueue_ns": 2481012,
+        "timeslices": 20163
+      },
+      {
+        "tid": 4062441,
+        "name": "nvn-completion",
+        "starttime_ticks": "15246951",
+        "states": {
+          "S": 90,
+          "R": 6
+        },
+        "wait_channels": {
+          "__futex_wait": 85,
+          "drm_syncobj_array_wait_timeout.constprop.0": 6,
+          "0": 5
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.93,
+        "kernel_seconds": 0.11,
+        "cpu_running_ns": 1040031892,
+        "runqueue_ns": 2515611,
+        "timeslices": 6438
+      },
+      {
+        "tid": 4062460,
+        "name": "guest-82",
+        "starttime_ticks": "15246959",
+        "states": {
+          "S": 92,
+          "D": 1,
+          "R": 3
+        },
+        "wait_channels": {
+          "__futex_wait": 92,
+          "process_vm_rw_core.constprop.0": 1,
+          "0": 3
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.46,
+        "kernel_seconds": 0.18,
+        "cpu_running_ns": 644988247,
+        "runqueue_ns": 474740,
+        "timeslices": 2101
+      },
+      {
+        "tid": 4062918,
+        "name": "guest-124",
+        "starttime_ticks": "15247409",
+        "states": {
+          "S": 90,
+          "D": 1,
+          "R": 5
+        },
+        "wait_channels": {
+          "__futex_wait": 89,
+          "lock_mm_and_find_vma": 1,
+          "0": 6
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.46,
+        "kernel_seconds": 0.06,
+        "cpu_running_ns": 509961465,
+        "runqueue_ns": 871800,
+        "timeslices": 6662
+      },
+      {
+        "tid": 4062922,
+        "name": "guest-128",
+        "starttime_ticks": "15247410",
+        "states": {
+          "S": 93,
+          "D": 1,
+          "R": 2
+        },
+        "wait_channels": {
+          "__futex_wait": 93,
+          "lock_mm_and_find_vma": 1,
+          "0": 2
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.29,
+        "kernel_seconds": 0.0,
+        "cpu_running_ns": 305470074,
+        "runqueue_ns": 21438587,
+        "timeslices": 4194
+      },
+      {
+        "tid": 4092464,
+        "name": "vk-stream-0",
+        "starttime_ticks": "15279348",
+        "states": {
+          "S": 95,
+          "R": 1
+        },
+        "wait_channels": {
+          "__futex_wait": 95,
+          "0": 1
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.21,
+        "kernel_seconds": 0.02,
+        "cpu_running_ns": 235980920,
+        "runqueue_ns": 6120,
+        "timeslices": 18
+      },
+      {
+        "tid": 4056033,
+        "name": "host",
+        "starttime_ticks": "15240008",
+        "states": {
+          "S": 94,
+          "D": 1,
+          "R": 1
+        },
+        "wait_channels": {
+          "__futex_wait": 93,
+          "lock_mm_and_find_vma": 1,
+          "handle_userfault": 2
+        },
+        "samples": 96,
+        "first_sample": 0,
+        "last_sample": 95,
+        "user_seconds": 0.16,
+        "kernel_seconds": 0.06,
+        "cpu_running_ns": 223329121,
+        "runqueue_ns": 1075110,
+        "timeslices": 22447
+      }
+    ],
+    "method": "Join TID plus process starttime, then subtract schedstat runtime/runqueue counters and utime/stime ticks between each task's first and last observed sample. The three renderer tasks are present in all 96 samples.",
+    "limits": "Task snapshots are sequential and wchan/state values are point observations, not exact duration fractions. Newly born or ended tasks may have only partial intervals, so the sum of observed task deltas is not a complete process CPU accounting claim.",
+    "kernel_reference": {
+      "url": "https://docs.kernel.org/scheduler/sched-stats.html",
+      "retrieved_utc": "2026-11-17",
+      "section": "/proc/<pid>/schedstat",
+      "semantics": "The three counters are time spent on CPU in nanoseconds, time waiting on a runqueue in nanoseconds, and timeslices."
+    }
+  },
+  "drm_samples": [
+    {
+      "file": "window-628.json",
+      "sha256": "22f4c51937e0379dde3954814826d63472895855f10a3cd537620a8591861eb4",
+      "elapsed_seconds": 628.3884374240006,
+      "read_wall_bounds_ns": [1794891081474866313, 1794891081504610452],
+      "capture_finished_monotonic_bounds_ns": [153028547214011, 153028547214491],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 205267850251,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-630.json",
+      "sha256": "0f4e66067d535a1fdc6d8630c8641d0b242ac91f4a67b28d3cbf07e49394d9ec",
+      "elapsed_seconds": 630.1101884050004,
+      "read_wall_bounds_ns": [1794891083197633986, 1794891083224943776],
+      "capture_finished_monotonic_bounds_ns": [153030269981474, 153030269982154],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 205316999096,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-632.json",
+      "sha256": "79f51d1d5084e5821a164ddb19aa9632ad545901ec4018132354d4061fd3deea",
+      "elapsed_seconds": 632.2387462899787,
+      "read_wall_bounds_ns": [1794891085325289311, 1794891085350862291],
+      "capture_finished_monotonic_bounds_ns": [153032397636869, 153032397637459],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 205542549441,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-634.json",
+      "sha256": "ea43e64cbd53bc4400c893b99d91d0217bc827ca5ac6766aa62914621f853876",
+      "elapsed_seconds": 634.3621808459866,
+      "read_wall_bounds_ns": [1794891087449459185, 1794891087474457028],
+      "capture_finished_monotonic_bounds_ns": [153034521806873, 153034521807293],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 205759788891,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-636.json",
+      "sha256": "74a46bde3a3cf0824127d0fe3a56ee0eb9587e7c93865cf64e533ed23bf225e2",
+      "elapsed_seconds": 636.0839544159826,
+      "read_wall_bounds_ns": [1794891089172010294, 1794891089197017168],
+      "capture_finished_monotonic_bounds_ns": [153036244357382, 153036244358462],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 206016203466,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-638.json",
+      "sha256": "6df8dbf5109ba13a53da9868bbc57e63277dae02d77780ac3cd27b78372419df",
+      "elapsed_seconds": 638.2055995699775,
+      "read_wall_bounds_ns": [1794891091291468172, 1794891091317467627],
+      "capture_finished_monotonic_bounds_ns": [153038363815750, 153038363816330],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 206116034795,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-640.json",
+      "sha256": "8e268debc46b182f4f9766274e0cebac0de2b5a9c3cfe53d4334749ccf7dadbb",
+      "elapsed_seconds": 640.3252914899786,
+      "read_wall_bounds_ns": [1794891093462979461, 1794891093489408561],
+      "capture_finished_monotonic_bounds_ns": [153040535326929, 153040535327629],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 206413180604,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-642.json",
+      "sha256": "8713a011e25f6c022823730562859feb8ffcb3973eb6121481add0d27fc4fe5a",
+      "elapsed_seconds": 642.0971788379829,
+      "read_wall_bounds_ns": [1794891095185047454, 1794891095210458672],
+      "capture_finished_monotonic_bounds_ns": [153042257395032, 153042257395582],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 206583668852,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-644.json",
+      "sha256": "1946127289742c42173d0ac98fa079b2143e19ae78fa853b7bee586cb51f858b",
+      "elapsed_seconds": 644.2244713069813,
+      "read_wall_bounds_ns": [1794891097360755872, 1794891097386835168],
+      "capture_finished_monotonic_bounds_ns": [153044433103350, 153044433104050],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 206844486838,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-646.json",
+      "sha256": "67ff1bde292f8094496e6658e135cab4851ca92281931cfcacb0c63ff55f9c17",
+      "elapsed_seconds": 646.3946969099925,
+      "read_wall_bounds_ns": [1794891099481368932, 1794891099507220185],
+      "capture_finished_monotonic_bounds_ns": [153046553716240, 153046553717060],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 206919681531,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    },
+    {
+      "file": "window-648.json",
+      "sha256": "53bd46ef95fe665319fc3ed38f00e5cd7f1be7cdf67cd297c90f37b0a73463b2",
+      "elapsed_seconds": 648.1141405020026,
+      "read_wall_bounds_ns": [1794891101200308158, 1794891101225970209],
+      "capture_finished_monotonic_bounds_ns": [153048272655736, 153048272656326],
+      "clients": [
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2456",
+          "engine_ns": {
+
+          },
+          "capacity": {
+
+          }
+        },
+        {
+          "pci": "0000:2d:00.0",
+          "client": "2455",
+          "engine_ns": {
+            "drm-engine-gfx": 207230320699,
+            "drm-engine-enc": 43027968400
+          },
+          "capacity": {
+
+          }
+        }
+      ]
+    }
+  ],
+  "drm_intervals": [
+    {
+      "from": "window-628.json",
+      "to": "window-648.json",
+      "pci": "0000:2d:00.0",
+      "client": "2455",
+      "wall_seconds_range": [19.695697706, 19.751103896],
+      "engines": {
+        "drm-engine-gfx": {
+          "delta_ns": 1962470448,
+          "seconds": 1.962470448,
+          "fraction_of_wall_range": [0.09936003872661721, 0.09963954957544675]
+        },
+        "drm-engine-enc": {
+          "delta_ns": 0,
+          "seconds": 0.0,
+          "fraction_of_wall_range": [0.0, 0.0]
+        }
+      }
+    },
+    {
+      "from": "window-630.json",
+      "to": "window-648.json",
+      "pci": "0000:2d:00.0",
+      "client": "2455",
+      "wall_seconds_range": [17.975364382, 18.028336223],
+      "engines": {
+        "drm-engine-gfx": {
+          "delta_ns": 1913321603,
+          "seconds": 1.913321603,
+          "fraction_of_wall_range": [0.106128573337735, 0.1064413250457356]
+        },
+        "drm-engine-enc": {
+          "delta_ns": 0,
+          "seconds": 0.0,
+          "fraction_of_wall_range": [0.0, 0.0]
+        }
+      }
+    }
+  ],
+  "hud": {
+    "method": "OCR of the root's existing before/after PNGs, without recapture or modification.",
+    "raw_reading": "\nOCR window-628.png 0\nGuest presents Stalled, age 6.4s\nCPU (total) 7.4%\nRAM 13.82GiB\nRenderer sample 6.4s ago\nLast frame 10085.7 ms\nVRAM 15.6/15.9 GiB\nLast GPU span 8505.6 ms\nReplay / WSI / wait 8235.8/0.1/0.0ms\nPipelines 118 compute / 1115 graphics installed\n\nOCR window-648.png 0\nGuest presents 0.1 fps, age 1.4s\nCPU (total) 9.1%\nRAM 13.59 GiB\nRenderer sample 1.4s ago\nLast frame 7414.0 ms\nVRAM 15.7/15.9 GiB\nLast GPU span Unavailable\nReplay / WSI / wait 6011.7/0.1/0.0 ms\nPipelines 118 compute / 1119 graphics installed",
+    "images": [
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/window-628.png",
+        "bytes": 48544,
+        "sha256": "c3298504aba06c3359e3efa446e131ff3eac6731c7659c6d72fec55e78216796"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/window-648.png",
+        "bytes": 58261,
+        "sha256": "48e5c384a37a371509d6ce482301649131bc70b05e5a99afdb3324854f45ee3b"
+      }
+    ],
+    "samples": [
+      {
+        "image": "window-628.png",
+        "last_frame_ms": 10085.7,
+        "replay_ms": 8235.8,
+        "wsi_ms": 0.1,
+        "completion_wait_ms": 0.0,
+        "gpu_span_ms": 8505.6
+      },
+      {
+        "image": "window-648.png",
+        "last_frame_ms": 7414.0,
+        "replay_ms": 6011.7,
+        "wsi_ms": 0.1,
+        "completion_wait_ms": 0.0,
+        "gpu_span": "unavailable"
+      }
+    ],
+    "gpu_span_caveat": "The valid baseline GPU span includes queue idle and scheduling gaps; it is not engine busy time."
+  },
+  "interpretation": {
+    "supported": "nvn-replay used 16.560187354 CPU seconds across 19.859203593 observed wall seconds, about 83.4% of one core, with only 2.679621 ms runnable-queue delay. The interval is predominantly on-CPU replay work, not predominantly descheduling or a parked replay owner. Completion used 1.040031892 CPU seconds; presentation used 0.105649887 CPU seconds. The fully interior window 630 to 648 adds 1.913321603 gfx-engine seconds over about 18.00 s, around 10.6%, consistent with a poorly fed observed graphics client.",
+    "unknown": "The hot replay functions and the precise per-frame dependency chain remain unmeasured because no CPU stacks were recorded. GPU engine counters from client 2456 are absent. This does not assign blame to query arithmetic, shader execution, readback bandwidth, a specific resource owner or the displayed white producer.",
+    "acceptance": "Independent diagnostic observation is not normal-performance eligible. No usable rendering or gameplay acceptance follows from these counters."
+  },
+  "next_measurement": {
+    "owner": "root",
+    "kind": "A bounded independent process-scoped CPU stack sample using the existing Recording helper if its configured noninteractive privileged path is authorized and available.",
+    "existing_source": {
+      "path": "tools/profile_recording.py",
+      "revision": "7f414ce0d39e9f7890719fd392ea6f7b856f5388",
+      "symbols": ["Recording.__init__", "Recording.start", "Recording.control", "Recording.close", "export_recordings"],
+      "line_ranges": [[12, 86], [127, 146]],
+      "sha256": "5a45e9fe6b0ed402a1ba59dde4932a6677ec12f72bf00a08284d99ac7cca6876",
+      "meaning": "privileged=True prepends sudo -n to the selected perf command. It does not edit perf settings. Close stops only that recorder, returns file ownership and exports real samples."
+    },
+    "parameters": ["-p <validated-live-host-pid>", "-e cpu-clock:u", "-F199", "--call-graph dwarf,16384"],
+    "duration_seconds": 20,
+    "scope": "Validate current host UID, executable, starttime and run ownership. Use a new private output directory and preserve enable/disable ACK timestamps. Do not rearm the consumed causal trigger or request system-wide scheduler events. Failure remains failure; do not change security settings."
+  },
+  "source_timing_receipt": "run17b-replay-intervals.json",
+  "drm_reference": {
+    "url": "https://docs.kernel.org/gpu/drm-usage-stats.html",
+    "retrieved_utc": "2026-11-17",
+    "semantics": "drm-engine values report client engine busy time; they do not report frequency-scaled utilization. Device plus client ID avoids double counting. Absent engine counters remain unknown."
+  },
+  "measurement_limits": ["GPU counters cover the exported engines of named clients, not an independently instrumented whole-device utilization measurement.", "HUD replay wall time and GPU engine time can overlap. Do not add them or subtract them as an exhaustive per-frame critical-path decomposition.", "A zero rounded completion-wait HUD value does not rule out earlier physical waits, unsuccessful completion polls, queue residence or canonical publication.", "No shader-source, event-query or displayed-image ancestry is inferred from these timing counters."],
+  "agent_actions": "Analyzed the completed root-owned observation and existing metadata only. The agent did not start a profiler, run a game, change permissions, build or edit runtime source.",
+  "later_root_observation": {
+    "image": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance/window-840.png",
+    "sha256": "9c962740eaa2f4019fd5b2f531dbb7a8591812cb3259f87f56b3e3f1eb63225f",
+    "observer": "root, reported after this task observation completed",
+    "reported_visible_UI": ["hearts", "KOKIRI FOREST region title", "minimap", "NPC speech: I wonder...", "A Talk prompt"],
+    "reported_world": "white",
+    "acceptance": "Scene-logic progress; usable rendering and gameplay remain unverified. This is not attributed to a particular draw or inferred from the CPU counters."
+  },
+  "next_measurement_update": {
+    "status": "Superseded; the historical next_measurement above is not a request to retry perf.",
+    "reason": "The root exercised both existing supported process-scoped paths. Neither produced a CPU stack recording. Subsequent diagnosis used the existing replay phase summaries.",
+    "run20_privileged_attempt": {
+      "source_revision": "98ea7ef45606d0854fbb61e57a3f8e871aa384cf",
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T050735.649912Z-performance",
+      "pid": 12230,
+      "mode": "Existing Recording(privileged=True), configured sudo -n only",
+      "returncode": 1,
+      "profiler_status": "failed before ping ACK",
+      "exact_error": "sudo: a password is required",
+      "start_monotonic_ns": 154172931595348,
+      "end_monotonic_ns": 154193035923670,
+      "cpu_stack_recording": false
+    },
+    "run20b_profiler_owned_attempt": {
+      "directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf",
+      "mode": "Unprivileged profiler-owned workload",
+      "returncode": 255,
+      "profiler_status": "failed before ping ACK",
+      "event": "cpu-clock:u",
+      "exact_error": "Failure to open any events for recording.",
+      "perf_data_bytes": 0,
+      "created_monotonic_ns": 154656056930764,
+      "finished_monotonic_ns": 154656158683908,
+      "root_observed_outcome": "Event-open failed before the game launched.",
+      "cpu_stack_recording": false,
+      "no_run_manifest_at_receipt": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/current-run.json"
+    },
+    "subsequent_measurement": {
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T052025.278493Z-performance",
+      "source_revision": "98ea7ef45606d0854fbb61e57a3f8e871aa384cf",
+      "path": "Existing replay phase profiling",
+      "manifest_replay_phase_profile": true,
+      "example_lines": [
+        "22166:nvn.replay_cpu summary=1 kind=replay-loan calls=4931 total_wall_us=3790029 first_elapsed_ms=30000 last_elapsed_ms=34997 emit_wall_ns=1794892903729950055 phases_wall_us=bind-receipts:5945,completion-metadata:15,continuation-bookkeeping:1576,counter-scope:5694,execute-job:3518527,finish-write-ownership:4,flush-staged:105571,job-admission:138,packet-adoption:2618,packet-release:16,prefix-staging:133252 contended_samples=2443 nested_not_additive=true",
+        "22167:nvn.replay_cpu sample=1 kind=replay-loan total_us=4968 elapsed_ms=31664 wall_ns=1794892900393960964 resource=None phases_us=job-admission:0,job-admission:0,packet-adoption:0,counter-scope:0,execute-job:2390,prefix-staging:2530,finish-write-ownership:0,packet-release:0,continuation-bookkeeping:0,flush-staged:43,bind-receipts:2,completion-metadata:0",
+        "22168:nvn.replay_cpu summary=1 kind=replay-commit calls=4931 total_wall_us=11093 first_elapsed_ms=30000 last_elapsed_ms=34997 emit_wall_ns=1794892903730065316 phases_wall_us=register-prefix:3165,retain-submitted:2954,return-renderer:10,return-unused-jobs:124,validate-finished:7 contended_samples=2443 nested_not_additive=true",
+        "22169:nvn.replay_cpu summary=1 kind=runtime-facade calls=11592 total_wall_us=11159 first_elapsed_ms=30000 last_elapsed_ms=34997 emit_wall_ns=1794892903730125247 phases_wall_us=default-owners:1278,share-existing-owners:4621 contended_samples=2443 nested_not_additive=true"
+      ],
+      "interpretation": "These actual summary records establish that phase observation ran. They are wall-time phase intervals and do not manufacture CPU call stacks.",
+      "terminal_outcome": "This Options run later ended in the independently investigated glyph texture-source ConcurrentWrite; see PR182."
+    },
+    "policy": {
+      "further_perf_retries": "Not justified by the current evidence or task scope.",
+      "permission_changes": "None requested or performed; do not change perf settings, capabilities, sysctls or security policy to obtain a sample.",
+      "tool_pr180": "Remains a reviewed draft, frozen without further implementation or execution.",
+      "historical_evidence": "The original Run17b/Run19 task, DRM, HUD and failure findings remain unchanged. No FPS or forest acceptance is added."
+    },
+    "files": [
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T050735.649912Z-performance/options-replay-cpu-private/observation.json",
+        "bytes": 1933,
+        "sha256": "d03fce9fb7f89ed391744fa5d0c14978cc4a3d2e6fcbfa8804d8f43d4169b017"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T050735.649912Z-performance/options-replay-cpu-private/perf-record.err",
+        "bytes": 29,
+        "sha256": "9b3a3b7a78f239c4473bb193476b1a860c91f1c2b4fab9c7639eceea414a60fb"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/parent-cpu-private/observation.json",
+        "bytes": 1357,
+        "sha256": "8d9f8a50949cf0227f30d3428b1d3b2042e0c536bbde0cdeb94175661eeca9dd"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/parent-cpu-private/perf-record.err",
+        "bytes": 987,
+        "sha256": "b3d9cebdb40a6102cdb69a73e6a358ee5c84e8f44ec8572e6b6821ffc2eb367a"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/parent-cpu-private/perf.data",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-20/parent-perf/attempt.json",
+        "bytes": 300,
+        "sha256": "28f416844155c3f3917d912f48edda6e5a0745302933024c0a03be689b5350b6"
+      },
+      {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T052025.278493Z-performance/run.json",
+        "bytes": 3531,
+        "sha256": "31e64540067a314e13fc05547bde18c5c0866a1254058a60105b15611ff2724d"
+      }
+    ],
+    "recorded_utc": "2026-11-17T05:41:03.899844+00:00"
+  }
+}
