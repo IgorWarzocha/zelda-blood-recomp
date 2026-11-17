@@ -36,10 +36,20 @@ pub(super) fn roots(
     instructions: &[Inst],
     dispatch: &crate::blocks::Plan,
     calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
-) -> (Vec<IndexedGlobalRoot>, u32, Vec<u32>) {
-    if !instructions
-        .iter()
-        .any(|inst| matches!(inst, Inst::Mem { .. } | Inst::Atom { .. }))
+) -> (
+    Vec<IndexedGlobalRoot>,
+    u32,
+    Vec<u32>,
+    Vec<ImageHandleSource>,
+) {
+    let image_handles = words.iter().any(|word| {
+        super::image_use(*word, 0)
+            .is_some_and(|image| matches!(image.handle, ImageHandle::Register { .. }))
+    });
+    if !image_handles
+        && !instructions
+            .iter()
+            .any(|inst| matches!(inst, Inst::Mem { .. } | Inst::Atom { .. }))
         && !words.iter().any(|word| {
             matches!(
                 word.opcode(),
@@ -47,16 +57,17 @@ pub(super) fn roots(
             )
         })
     {
-        return (Vec::new(), 0, Vec::new());
+        return (Vec::new(), 0, Vec::new(), Vec::new());
     }
     let consumer::Facts {
         mut roots,
         unresolved,
         covered,
+        image_handles,
     } = flow::analyze(words, instructions, dispatch, calls);
     roots.sort_by_key(|r| (r.instruction, r.bank, r.byte, r.stride, r.access, r.path));
     roots.dedup();
-    (roots, unresolved, covered)
+    (roots, unresolved, covered, image_handles)
 }
 
 fn pair(origins: &Bank<Origins>, register: usize) -> Origins {

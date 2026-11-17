@@ -4,6 +4,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Facts {
     pub roots: Vec<IndexedGlobalRoot>,
+    pub image_handles: Vec<ImageHandleSource>,
     pub unresolved: u32,
     pub covered: Vec<u32>,
 }

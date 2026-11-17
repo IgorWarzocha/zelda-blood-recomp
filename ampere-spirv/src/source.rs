@@ -71,6 +71,7 @@ impl Prepared {
         bytes = bytes.saturating_add(self.shared_barriers.1.retained_bytes());
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.constants));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.image_handle_sources));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.global_roots));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.indexed_global_roots));
         let mut nodes = HashSet::new();
@@ -86,12 +87,29 @@ impl Prepared {
                     .iter()
                     .map(|root| &root.extent),
             )
+            .chain(
+                self.analysis
+                    .image_handle_sources
+                    .iter()
+                    .filter_map(|source| {
+                        if let crate::interface::ImageHandleValue::Loaded(root) = &source.value {
+                            Some(&root.extent)
+                        } else {
+                            None
+                        }
+                    }),
+            )
         {
             if let Some(displacement) = &extent.displacement {
                 bytes = bytes.saturating_add(displacement.terms.retained_bytes(&mut terms));
                 for term in displacement.terms.iter() {
                     bytes = bytes.saturating_add(term.retained_bytes(&mut nodes));
                 }
+            }
+        }
+        for source in &self.analysis.image_handle_sources {
+            if let crate::interface::ImageHandleValue::Scalar(value) = &source.value {
+                bytes = bytes.saturating_add(value.retained_bytes(&mut nodes));
             }
         }
         bytes
