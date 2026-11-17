@@ -134,9 +134,13 @@ impl Runtime {
             writers
                 .destinations
                 .release_ranges_through(producer.0, &publication.ranges);
+            writers
+                .reserved_results
+                .release_ranges_through(producer.0, &publication.ranges);
         }
         writers.intervals.release_epoch(epoch.0);
         writers.destinations.release_epoch(epoch.0);
+        writers.reserved_results.release_epoch(epoch.0);
         // Do not advance the contiguous canonical frontier over earlier work.
         writers.completed_visibility.insert(epoch.0);
         loop {

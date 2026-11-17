@@ -2,7 +2,9 @@
 """Drive the observed title-to-Options route during one real-game profile."""
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -29,12 +31,25 @@ def main():
                         help="observed title readiness offset, not a readiness assertion")
     parser.add_argument("--continue-after-return", action="store_true",
                         help="after Options, select Continue and leave save selection to live input")
+    parser.add_argument("--causal-after-options", type=float,
+                        help="trigger built-in capture during Options settling; scene needs verification")
     parser.add_argument("command", nargs=argparse.REMAINDER,
                         help="profile_causal.py command including its --launch runner")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or args.title_after_present < 0:
         parser.error("provide a profiler command and nonnegative title offset")
+    delay = args.causal_after_options
+    if delay is not None:
+        if not math.isfinite(delay) or not 0 <= delay <= 8:
+            parser.error("causal offset must be finite and within the existing eight-second settle")
+        if ("--frame-causal-manual" not in command
+                or not any(Path(arg).name == "run-game.py" for arg in command)
+                or any(Path(arg).name in {"profile_causal.py", "profile_owned.py"}
+                       or arg.startswith("--cpu-profile")
+                       or (arg.startswith("--frame-causal") and arg != "--frame-causal-manual")
+                       for arg in command)):
+            parser.error("route trigger requires a direct manual runner without another capture owner")
     with live_input() as live:
         os.environ["DKB_LIVE_INPUT"] = str(live)
         run, pid, controller = launch(command)
@@ -66,6 +81,24 @@ def main():
             held("")
             return active and wait(.5)
 
+        def settle_options():
+            started_ns = time.monotonic_ns()
+            if delay is None:
+                return wait(8)
+            if not wait(delay):
+                return False
+            trigger = run / "frame-causal-now"
+            if trigger.exists() or (run / "frame-causal.tsv").exists():
+                raise RuntimeError("route capture is single-use; trigger or trace already exists")
+            trigger.touch(exist_ok=False)
+            (run / "options-causal-trigger.json").write_text(json.dumps(dict(
+                monotonic_ns=time.monotonic_ns(), settle_started_ns=started_ns,
+                settle_offset_seconds=delay, host_pid=pid, scene_intent="Options",
+                scene_verified=False, cpu_stack_join=False, timing_acceptance=False,
+                controller_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                binary_identity_source="run.json"), indent=2))
+            return wait(max(0, 8 - (time.monotonic_ns() - started_ns) / 1e9))
+
         try:
             # The route was observed on this game's title: Continue, New Game,
             # Options. Never send another accept after entering that selection.
@@ -93,7 +126,7 @@ def main():
                     if not press(button):
                         break
                 else:
-                    if wait(8):
+                    if settle_options():
                         for button in ("Down", "Down", "Up", "Up"):
                             if not press(button, hold=.75):
                                 break

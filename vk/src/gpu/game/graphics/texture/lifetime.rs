@@ -39,6 +39,13 @@ impl GameRenderer {
             .forget(super::super::super::dependencies::Resource::Image(
                 image.handle,
             ));
+        // A presentation handoff changes the renderer/ID, not this allocation's
+        // accounting owner. Charge exactly once until its deferred use retires.
+        let allocation_total = image.allocation_total.clone();
+        let bytes = image.allocation_bytes;
+        allocation_total
+            .retiring
+            .fetch_add(bytes, std::sync::atomic::Ordering::AcqRel);
         let lifetime = self.lifetime.clone();
         self.defer_image_release(image.handle, move |device| {
             lifetime
@@ -46,6 +53,11 @@ impl GameRenderer {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .put(device, image);
+            // Idle storage remains physically charged until pool trim destroys
+            // it. This ends only the dependency on an outstanding GPU use.
+            allocation_total
+                .retiring
+                .fetch_sub(bytes, std::sync::atomic::Ordering::AcqRel);
         })
     }
 }

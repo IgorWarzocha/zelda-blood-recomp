@@ -46,6 +46,7 @@ const MAP_NORESERVE: c_int = 0x4000;
 const MAP_FIXED_NOREPLACE: c_int = 0x100000;
 const MADV_DONTNEED: c_int = 4;
 const MADV_NOHUGEPAGE: c_int = 15;
+const MADV_DONTDUMP: c_int = 16;
 
 const ST_RESERVED: u8 = 0;
 const ST_NONE: u8 = 1;
@@ -183,6 +184,11 @@ impl HostMap {
             }
             return Err(Fail { addr, size: len });
         }
+        if let Err(error) = exclude_from_core(mapped, len as usize) {
+            eprintln!("memory: guest mapping core exclusion {addr:#x}+{len:#x} failed: {error}");
+            unsafe { munmap(mapped, len as usize) };
+            return Err(Fail { addr, size: len });
+        }
         if watch {
             unsafe { madvise(mapped, len as usize, MADV_NOHUGEPAGE) };
         }
@@ -292,4 +298,14 @@ fn page_range(addr: u64, len: u64) -> bool {
 }
 fn mmap_failed() -> *mut c_void {
     usize::MAX as *mut c_void
+}
+
+fn exclude_from_core(address: *mut c_void, bytes: usize) -> std::io::Result<()> {
+    // Crash dumping a sparse guest memfd can fault in its untouched pages and
+    // exhaust RAM after a fail-closed abort. Both guest and canonical aliases
+    // stay excluded; host stacks/objects and explicit game captures remain.
+    if unsafe { madvise(address, bytes, MADV_DONTDUMP) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }

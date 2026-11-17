@@ -125,7 +125,7 @@ impl GameRenderer {
                     handle: *handle,
                     memory,
                     allocation_bytes: requirements.size,
-                    allocation_total: self.graphics.texture_allocated.clone(),
+                    allocation_total: self.graphics.texture_memory.clone(),
                     format: key.format,
                     extent: vk::Extent3D {
                         width: key.extent.0,
@@ -149,7 +149,8 @@ impl GameRenderer {
                     pool_key: key.clone(),
                 };
                 self.graphics
-                    .texture_allocated
+                    .texture_memory
+                    .allocated
                     .fetch_add(requirements.size, std::sync::atomic::Ordering::AcqRel);
                 prepared.storage.take();
                 image

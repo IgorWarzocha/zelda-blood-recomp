@@ -160,7 +160,18 @@ impl Executor {
             self.release_texture_heap("first-live-resource-after-preparation");
         }
         self.update_texture_memory_budget()?;
-        let budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
+        let mut budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
+        if self
+            .gpu
+            .allocated_texture_bytes()
+            .saturating_add(new_physical_bytes)
+            > budget
+        {
+            // Completion can move retired images into the idle pool. Reclaim
+            // those allocations before asking live cache owners to make room.
+            self.gpu.poll_completed().map_err(Error::Renderer)?;
+            budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
+        }
         if self.texture_cache.gpu_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
             eprintln!(
                 "nvn: native texture residency budget adjusted previous={} current={budget} logical_bytes={} physical_bytes={}; actual device heap headroom, CPU shadow budget independent",
@@ -191,14 +202,63 @@ impl Executor {
         // Enter the native LRU only for actual device-residency pressure, with
         // a low-water mark to avoid reallocating around one allocation boundary.
         let gpu_target = budget.saturating_sub((budget / 8).min(512 * 1024 * 1024));
-        let gpu_pressure = self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > budget;
-        while gpu_pressure
-            && self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > gpu_target
-        {
+        let gpu_pressure = self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > budget
+            || self
+                .gpu
+                .allocated_texture_bytes()
+                .saturating_add(new_physical_bytes)
+                > budget;
+        // Stop at the logical low-water mark while actual retirement is pending.
+        // Without retirement debt, physical pressure still needs ordinary LRU
+        // candidates or the existing protected-working-set overshoot policy.
+        let mut protected_working_set = false;
+        while gpu_pressure {
+            if protected_working_set
+                || self.texture_cache.gpu_bytes.saturating_add(logical_bytes) <= gpu_target
+            {
+                self.gpu.poll_completed().map_err(Error::Renderer)?;
+                // Completion moves retired images into the idle pool; only its
+                // destruction reduces physical bytes. Reclaim it before waiting.
+                budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
+                let physical = self.gpu.allocated_texture_bytes();
+                if physical.saturating_add(new_physical_bytes) <= budget {
+                    break;
+                }
+                let retiring = self.gpu.retiring_texture_bytes();
+                if retiring != 0 {
+                    if runtime.replay_recording {
+                        static YIELDS: std::sync::atomic::AtomicU64 =
+                            std::sync::atomic::AtomicU64::new(0);
+                        let n = YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if n.is_power_of_two() {
+                            eprintln!(
+                                "nvn: physical image retirement yields={n} logical_bytes={} physical_bytes={physical} retiring_bytes={retiring} next_logical_bytes={logical_bytes} next_physical_bytes={new_physical_bytes} budget_bytes={budget}; submit real recording prefix before retry/allocation, pending users retained",
+                                self.texture_cache.gpu_bytes,
+                            );
+                        }
+                        self.recording_budget_yield = true;
+                        return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                    }
+                    break;
+                }
+                if protected_working_set {
+                    // Live presentation/scene/operation owners cannot retire
+                    // merely by sealing this same empty preparation prefix.
+                    static OVERSIZE: std::sync::Once = std::sync::Once::new();
+                    OVERSIZE.call_once(|| eprintln!(
+                        "nvn: prepared command working sets exceed native texture cache budget logical_bytes={} physical_bytes={physical} retiring_bytes=0 next_logical_bytes={logical_bytes} next_physical_bytes={new_physical_bytes} budget_bytes={budget}; no reclaimable candidate or pending image destruction, protected owners retained through one-operation overshoot",
+                        self.texture_cache.gpu_bytes,
+                    ));
+                    break;
+                }
+            }
             let candidates = || {
                 self.texture_cache
                     .inactive
                     .oldest()
+                    // A published ticket can still own its native identity
+                    // until the renderer validates and retires its consumer receipt.
+                    .filter(|serial| !self.image_consumers.pinned(*serial))
                     .map(|serial| (serial, &self.textures[&serial]))
             };
             let clean = candidates()
@@ -254,9 +314,7 @@ impl Executor {
                 // replay admission can apply the same pressure boundary.
                 break;
             }
-            static OVERSIZE: std::sync::Once = std::sync::Once::new();
-            OVERSIZE.call_once(|| eprintln!("nvn: prepared command working sets exceed native texture cache budget; current and suspended resources remain owned, not dropped"));
-            break;
+            protected_working_set = true;
         }
         if canonical_before.saturating_sub(self.texture_cache.canonical_bytes) >= 128 * 1024 * 1024
             && self.texture_cache.pressure_low
@@ -268,40 +326,6 @@ impl Executor {
                 .is_some_and(|heap| heap.free_arena_bytes >= 128 * 1024 * 1024)
         {
             self.release_texture_heap("canonical-shadow-release-native-images-retained");
-        }
-        // Logical LRU removal is not physical reclamation. Seal its prefix
-        // before continuing expensive preparation while retired images still
-        // exceed the device budget. One active operation may overshoot.
-        if runtime.replay_recording
-            && self.texture_cache.gpu_bytes.saturating_add(logical_bytes) <= budget
-            && self
-                .gpu
-                .allocated_texture_bytes()
-                .saturating_add(new_physical_bytes)
-                > budget
-        {
-            // Completion waiters observe hardware independently, but only the
-            // renderer reclaims its deferred image destruction callbacks.
-            // A cache-hit retry may record no Vulkan operation of its own.
-            self.gpu.poll_completed().map_err(Error::Renderer)?;
-            if self
-                .gpu
-                .allocated_texture_bytes()
-                .saturating_add(new_physical_bytes)
-                > budget
-            {
-                static YIELDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let n = YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                if n.is_power_of_two() {
-                    eprintln!(
-                        "nvn: physical image retirement yields={n} logical_bytes={} physical_bytes={} next_logical_bytes={logical_bytes} next_physical_bytes={new_physical_bytes} budget_bytes={budget}; submit real recording prefix before retry/allocation, pending users retained",
-                        self.texture_cache.gpu_bytes,
-                        self.gpu.allocated_texture_bytes()
-                    );
-                }
-                self.recording_budget_yield = true;
-                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
-            }
         }
         Ok(())
     }

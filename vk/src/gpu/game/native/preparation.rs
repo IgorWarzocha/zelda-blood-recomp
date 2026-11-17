@@ -46,7 +46,8 @@ pub trait NativeComputeJob: Send + 'static {
     fn driver_started(&self) {}
     fn driver_returned(&self, _success: bool) {}
     /// Gameplay allocation ceiling and current required-consumer priority.
-    /// Startup jobs retain their separate policy by returning None.
+    /// None uses the startup session's worker ceiling and required priority;
+    /// both use the same whole-call driver memory admission and measurements.
     fn live_admission(&self) -> Option<(usize, bool)> {
         None
     }
@@ -163,7 +164,7 @@ impl GameRenderer {
                         let item = Instant::now();
                         let logical = &lifetime.logical;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            compilation::run(logical, &work.job, queue.cancellation(), &mut progress, &graphics_compile)
+                            compilation::run(logical, &work.job, workers, queue.cancellation(), &mut progress, &graphics_compile)
                         })).unwrap_or(Err(Error::CompilerPanic));
                         progress.finish(result.is_ok(), queue.cancellation().load(std::sync::atomic::Ordering::Acquire));
                         if let Err(error) = &result {

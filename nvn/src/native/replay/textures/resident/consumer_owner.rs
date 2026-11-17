@@ -67,7 +67,14 @@ impl Executor {
         let texture = self
             .textures
             .get(&owner.serial)
-            .ok_or(Error::Object(owner.serial))?;
+            .ok_or_else(|| {
+                Error::Object(owner.serial).context(format!(
+                    "image consumer native owner missing: serial={} image={} image_generation={} canonical_generation={} epoch={} logical_definition_present={}",
+                    owner.serial, owner.image, owner.image_generation,
+                    owner.canonical_generation, owner.epoch.0,
+                    runtime.textures.contains_key(&owner.serial),
+                ))
+            })?;
         if texture.id != owner.image || !texture.progress.published(owner.canonical_generation) {
             return Err(Error::Argument.context("image consumer lost its published generation"));
         }

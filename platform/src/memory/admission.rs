@@ -1,6 +1,7 @@
 //! Shared host-memory admission for CPU IR heaps and native driver creation.
 mod driver;
 mod request;
+pub use driver::DriverKind;
 pub use request::{DriverAdmissionRequest, IsolatedAdmissionRequest};
 use std::{
     io,
@@ -98,10 +99,11 @@ impl CompilationPermit {
             .and_then(DriverAdmission::into_permit)
     }
 
-    /// Driver IR estimate shared by preparation and live creation, not a hard
-    /// bound on opaque driver allocations. The runner owns process containment.
+    /// Whole-call floor shared by preparation, live creation and owner-side
+    /// reclamation. Learned driver envelopes may require more at admission.
+    /// This is not a hard bound on opaque allocations; containment stays live.
     pub fn driver_estimate(words: usize) -> u64 {
-        (64u64 << 20).saturating_add((words as u64).saturating_mul(256))
+        driver::initial_estimate(words)
     }
 
     /// Includes desktop/system reserve, but never treats swap as available RAM.
@@ -134,7 +136,11 @@ impl CompilationPermit {
     /// Replay can hold unsubmitted work and resources needed by that work.
     /// Fail visibly rather than waiting for its own retirement to free memory.
     pub fn try_acquire_driver(words: usize) -> io::Result<Self> {
-        DriverAdmissionRequest::new(words)
+        Self::try_acquire_driver_for(words, DriverKind::Unspecified)
+    }
+
+    pub fn try_acquire_driver_for(words: usize, kind: DriverKind) -> io::Result<Self> {
+        DriverAdmissionRequest::for_pipeline(words, kind, 1, true)
             .poll(&AtomicBool::new(false))
             .and_then(DriverAdmission::into_permit)
     }
@@ -169,7 +175,7 @@ impl CompilationPermit {
         wait: bool,
         cancel: &AtomicBool,
         file_reclaimed: &mut bool,
-        live: Option<driver::Work>,
+        driver_work: Option<driver::Work>,
     ) -> io::Result<DriverAdmission> {
         let mut state = STATE
             .lock()
@@ -186,16 +192,16 @@ impl CompilationPermit {
             let reserve = (total / 16).max(256 * 1024 * 1024);
             let reserved = state.reserved;
             state.drivers.observe(pressure, reserve, reserved);
-            let estimate = live.map_or(estimate, |work| state.drivers.estimate(work));
-            let allocation_limited = live.map_or_else(
-                || state.drivers.priority(),
-                |work| !state.drivers.eligible(work),
-            );
+            let estimate = driver_work.map_or(estimate, |work| state.drivers.estimate(work));
             // Outstanding credits are conservative: resident portions may
             // already be charged in MemAvailable. Never count swap as RAM.
             let headroom = available
                 .saturating_sub(reserve)
                 .saturating_sub(state.reserved);
+            let allocation_limited = driver_work.map_or_else(
+                || state.drivers.priority(),
+                |work| !state.drivers.eligible(work, headroom),
+            );
             let ordered = !allocation_limited
                 && !state.exclusive
                 && if exclusive {
@@ -313,7 +319,8 @@ impl CompilationPermit {
                 }
                 state.active += 1;
                 state.reserved += bytes;
-                let driver = live.map(|work| state.drivers.admit(work, pressure, bytes));
+                let driver =
+                    driver_work.map(|work| state.drivers.admit(work, pressure, bytes, headroom));
                 return Ok(DriverAdmission::Granted(Self {
                     bytes,
                     exclusive: isolated,

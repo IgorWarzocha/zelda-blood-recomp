@@ -8,7 +8,7 @@ mod content;
 pub(in crate::native::replay) use content::{InputCopy, InputCopyReuse};
 mod entry_inputs;
 mod generations;
-pub(in crate::native) use generations::GpuGeneration;
+pub(in crate::native) use generations::{GpuGeneration, GpuGenerationFacts};
 mod inheritance;
 mod inputs;
 mod packet_sources;

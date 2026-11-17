@@ -1,0 +1,48 @@
+{
+  "receipt_name": "event-equality-stall",
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T220034.193457Z-performance",
+  "revision": "c371f75f8a6e63178609a754d2ec4e2d0bc2cd90",
+  "game_err_sha256": "0415056c32334bf91e3a1f65b45873b8cbd359865232ce7268b0d59ff40893a5",
+  "game_err_bytes": 3123676,
+  "initial_current_word_reads": [
+    {
+      "line": 11786,
+      "text": "nvn: async queue 0x13d5eb020, submit 9357 suspended at command 2, event 0x13d6c8000, mode Equal, target 1336, current 1335 (asynchronous CPU submission)"
+    },
+    {
+      "line": 11787,
+      "text": "nvn: async queue 0x13d640020, submit 9358 suspended at command 2, event 0x13d6c8000, mode Equal, target 1336, current 1335 (asynchronous CPU submission)"
+    },
+    {
+      "line": 11788,
+      "text": "nvn: async queue 0x13d6aa020, submit 9359 suspended at command 2, event 0x13d6c8000, mode Equal, target 1336, current 1335 (asynchronous CPU submission)"
+    }
+  ],
+  "first_qualification": {
+    "line": 13228,
+    "text": "nvn.event_qualification sample=1 elapsed_ms=30000 queue=0x13d5eb020 ticket=10693 cursor=2 wait=WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 } release_epoch=None remaining=[count,first12ops,first_gpu_cursor_op_scan4096]:(2, [\"SET_SAMP_POOL\", \"SET_TEX_POOL\"], None) next_job=Some(\"ticket=10701 sequence=9364 operations=(5, [\\\"BIND_STATE\\\", \\\"BIND_STATE\\\", \\\"WAIT_EVENT\\\", \\\"SET_SAMP_POOL\\\", \\\"SET_TEX_POOL\\\"], None) sync_waits=[]\") queued_jobs=932 [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((20099, 2673, 0, Some(ReplayEpoch(28074)))) wait_aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }]) pending_counter_aliases=[count,first4(epoch,span_count,first4spans)]=Ok((0, [])) sealed_alias_producers=[] sealed_write_matches_wait=false producer_history_omitted=0; metadata only, no event read/acquire/continuation proof"
+  },
+  "last_qualification": {
+    "line": 16424,
+    "text": "nvn.event_qualification sample=39 elapsed_ms=85000 queue=0x13d5eb020 ticket=10693 cursor=2 wait=WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 } release_epoch=None remaining=[count,first12ops,first_gpu_cursor_op_scan4096]:(2, [\"SET_SAMP_POOL\", \"SET_TEX_POOL\"], None) next_job=Some(\"ticket=10701 sequence=9364 operations=(5, [\\\"BIND_STATE\\\", \\\"BIND_STATE\\\", \\\"WAIT_EVENT\\\", \\\"SET_SAMP_POOL\\\", \\\"SET_TEX_POOL\\\"], None) sync_waits=[]\") queued_jobs=1575 [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((20099, 2673, 0, Some(ReplayEpoch(38608)))) wait_aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }]) pending_counter_aliases=[count,first4(epoch,span_count,first4spans)]=Ok((0, [])) sealed_alias_producers=[\"queue=0x134133020 ticket=23288 epoch=ReplayEpoch(38608) submitted=Some(Submitted { owner: 1, value: 26647 }) signal=SignalEvent { storage: GuestAddr(5325488128), mode: Write, value: 2910 } [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((65391, 5822, 0, Some(ReplayEpoch(38600)))) aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }])\", \"queue=0x134133020 ticket=23280 epoch=ReplayEpoch(38600) submitted=Some(Submitted { owner: 1, value: 26641 }) signal=SignalEvent { storage: GuestAddr(5325488128), mode: Write, value: 2909 } [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((65373, 5820, 0, Some(ReplayEpoch(38590)))) aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }])\", \"queue=0x134133020 ticket=23272 epoch=ReplayEpoch(38590) submitted=Some(Submitted { owner: 1, value: 26634 }) signal=SignalEvent { storage: GuestAddr(5325488128), mode: Write, value: 2908 } [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((65350, 5818, 0, Some(ReplayEpoch(38572)))) aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }])\", \"queue=0x134133020 ticket=23264 epoch=ReplayEpoch(38572) submitted=Some(Submitted { owner: 1, value: 26619 }) signal=SignalEvent { storage: GuestAddr(5325488128), mode: Write, value: 2907 } [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((65295, 5816, 0, Some(ReplayEpoch(38553)))) aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }])\"] sealed_write_matches_wait=false producer_history_omitted=388; metadata only, no event read/acquire/continuation proof"
+  },
+  "first_pending_progress": {
+    "line": 13245,
+    "text": "nvn.replay_progress sample=1 elapsed_ms=30003 wall_ns=1794866511436214594 active_queue=0x134133020 submit=15877 next_cursor=1 commands=811 next_op=Some(\"WAIT_EVENT\") pending=[queue,submit,cursor,commands,blocked_epoch,wait]:[(5324582944, 9357, 2, 5, Some(ReplayEpoch(19849)), Some(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 })), (5324931104, 9358, 2, 5, Some(ReplayEpoch(19849)), Some(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 })), (5325365280, 9359, 2, 3, Some(ReplayEpoch(19849)), Some(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 }))] pending_omitted=0 recorded=None submitted=Some(Submitted { owner: 1, value: 459e }) observed_physical_complete=17817 observed_canonical=[completed_epoch,active_epoch,faulted]:Some((28082, Some(ReplayEpoch(28083)), false)) last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:None last_released_signal=[signal,canonical_epoch,source_ticket,elapsed_ms]:None last_present=[window,guest_frame,texture,displayed,elapsed_ms]:Some((5215842912, 2145, 2, true, 30002)) present_outcomes=[not_displayed,displayed]:[0, 1]; cached observations only, no polling or gameplay acceptance"
+  },
+  "last_pending_progress": {
+    "line": 16258,
+    "text": "nvn.replay_progress sample=5 elapsed_ms=50002 wall_ns=1794866531434997623 active_queue=0x134133020 submit=20266 next_cursor=2630 commands=3127 next_op=Some(\"BIND_PROGRAM\") pending=[queue,submit,cursor,commands,blocked_epoch,wait]:[(5324582944, 9357, 2, 5, Some(ReplayEpoch(19849)), Some(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 })), (5324931104, 9358, 2, 5, Some(ReplayEpoch(19849)), Some(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 })), (5325365280, 9359, 2, 3, Some(ReplayEpoch(19849)), Some(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1336 }))] pending_omitted=0 recorded=None submitted=Some(Submitted { owner: 1, value: 6731 }) observed_physical_complete=26415 observed_canonical=[completed_epoch,active_epoch,faulted]:Some((38329, Some(ReplayEpoch(38337)), false)) last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:Some((Some((5168640032, 20266, 1)), WaitEvent { storage: GuestAddr(5215846400), mode: Equal, value: 1 }, 1, true, 49975)) last_released_signal=[signal,canonical_epoch,source_ticket,elapsed_ms]:Some((SignalEvent { storage: GuestAddr(5325488128), mode: Write, value: 2894 }, ReplayEpoch(38326), Some(23160), 49975)) last_present=[window,guest_frame,texture,displayed,elapsed_ms]:Some((5215842912, 2770, 2, true, 49968)) present_outcomes=[not_displayed,displayed]:[2, 626]; cached observations only, no polling or gameplay acceptance"
+  },
+  "source_repair": {
+    "commit": "4b9fc2385d9a8fa5ac6a28cdd88a92184e7eeae1",
+    "cloud_commit": "2c3a6f1",
+    "behavior": "Separate future host-result CPU reservations from actual GPU byte destinations; current event snapshot equality, release completion and acquire remain authoritative."
+  },
+  "limits": [
+    "Epoch 19849 remains the recorded blocked dependency, but its exact producer was outside the bounded trace window. No historical signal or advanced value is used as wait authority.",
+    "The later same-binary normal 220604 run passed Options return and reached save loading; this race was not reproduced in that run.",
+    "Sealed signal metadata alone does not prove completed release. Retained replay_progress observations separately record actual completed event-release callbacks.",
+    "No scene is inferred from these records. Root observed the frozen title background; no manual save acceptance was sent during this stalled run."
+  ]
+}

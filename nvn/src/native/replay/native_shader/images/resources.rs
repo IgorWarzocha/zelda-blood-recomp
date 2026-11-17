@@ -78,15 +78,26 @@ impl Executor {
         global_access: u32,
         transients: &mut Vec<u64>,
     ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
+        let mut timing = super::super::super::phase_profile::Span::begin(
+            "native-image-resources",
+            "source-visibility",
+        );
         let mut images = Vec::with_capacity(plan.map.len());
         let mut written = Vec::new();
         if stage == n::Stage::Compute {
             self.prepare_texture_source_visibility(runtime, plan.schedule.images.iter().copied())?;
         }
+        timing.advance("canonical-consumers");
         self.materialize_texture_candidates(runtime, &plan.schedule.images)?;
+        timing.advance("view-groups");
         for (spec, entries) in plan.specializations.iter().zip(&plan.entries) {
             let storage = spec.kind == n::ImageKind::Storage;
             let texel = spec.shape == n::ImageShape::Buffer;
+            timing.advance(if texel {
+                "texel-views"
+            } else {
+                "texture-views"
+            });
             for (element, entry) in entries.iter().enumerate() {
                 let (handle, attached) = (entry.handle, entry.attached);
                 let write =
@@ -137,6 +148,7 @@ impl Executor {
                 });
             }
         }
+        timing.advance("samplers");
         if let Some(spec) = plan.samplers.first() {
             for (element, &(id, parameters)) in plan.sampler_entries.iter().enumerate() {
                 let sampler = if let Some(parameters) = parameters {

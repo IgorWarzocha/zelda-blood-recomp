@@ -1,0 +1,278 @@
+{
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T211115.495097Z-performance",
+  "revision": "4b3e36e6718347621f19ac8bb72f403891290665",
+  "log_sha256": "d360c9868f0c51a3fba9d5c1843f3ad5f6136be6660e2ac0488ab08fdd623927",
+  "fault_line": 42865,
+  "fault": {
+    "stage": "Compute",
+    "source": "2be2c87542c348c06d252d2f3de3456309ba9dd67d673d80c88067432aabb79d",
+    "first_address": 11203219520,
+    "site": 26880,
+    "access": 2,
+    "width": 4,
+    "misses": 157,
+    "program": 24766,
+    "queue": 5324582944,
+    "submission": 55188,
+    "cursor": 16,
+    "dispatch": [
+      169,
+      1,
+      1
+    ]
+  },
+  "context_file": "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T211115.495097Z-performance/compute-fault-context.txt",
+  "context_sha256": "f3395d00a4c33cc2abdd0e261a969e3a212e8d21e7bbba3ad82ec9c58b785c92",
+  "bound": [
+    {
+      "slot": 0,
+      "driver_byte": 16,
+      "guest_start": 11201944064,
+      "bytes": 1792,
+      "kind": "uniform",
+      "pool": {
+        "serial": 1954,
+        "generation": 1964,
+        "base": 11201941504,
+        "size": 8192,
+        "flags": 34
+      }
+    },
+    {
+      "slot": 1,
+      "driver_byte": 32,
+      "guest_start": 11201960960,
+      "bytes": 384,
+      "kind": "uniform",
+      "pool": {
+        "serial": 1955,
+        "generation": 1965,
+        "base": 11201953792,
+        "size": 8192,
+        "flags": 34
+      }
+    },
+    {
+      "slot": 2,
+      "driver_byte": 48,
+      "guest_start": 11201359872,
+      "bytes": 18560,
+      "kind": "uniform",
+      "pool": {
+        "serial": 1174,
+        "generation": 1177,
+        "base": 11201359872,
+        "size": 40960,
+        "flags": 34
+      }
+    },
+    {
+      "slot": 3,
+      "driver_byte": 64,
+      "guest_start": 11201343488,
+      "bytes": 6144,
+      "kind": "uniform",
+      "pool": {
+        "serial": 1173,
+        "generation": 1176,
+        "base": 11201343488,
+        "size": 12288,
+        "flags": 34
+      }
+    },
+    {
+      "slot": 0,
+      "driver_byte": 80,
+      "guest_start": 11201703936,
+      "bytes": 1152,
+      "kind": "storage",
+      "pool": {
+        "serial": 1182,
+        "generation": 1185,
+        "base": 11201703936,
+        "size": 8192,
+        "flags": 36
+      }
+    },
+    {
+      "slot": 1,
+      "driver_byte": 96,
+      "guest_start": 11201706240,
+      "bytes": 512,
+      "kind": "storage",
+      "pool": {
+        "serial": 1182,
+        "generation": 1185,
+        "base": 11201703936,
+        "size": 8192,
+        "flags": 36
+      }
+    },
+    {
+      "slot": 2,
+      "driver_byte": 112,
+      "guest_start": 11202707456,
+      "bytes": 120896,
+      "kind": "storage",
+      "pool": {
+        "serial": 1968,
+        "generation": 1978,
+        "base": 11202707456,
+        "size": 122880,
+        "flags": 36
+      }
+    },
+    {
+      "slot": 3,
+      "driver_byte": 128,
+      "guest_start": 11202568192,
+      "bytes": 4160,
+      "kind": "storage",
+      "pool": {
+        "serial": 1966,
+        "generation": 1976,
+        "base": 11202568192,
+        "size": 8192,
+        "flags": 36
+      }
+    }
+  ],
+  "admitted_spans": [
+    {
+      "guest": 11201343488,
+      "physical": 18446673709261783000,
+      "bytes": 6144,
+      "access": 3
+    },
+    {
+      "guest": 11201359872,
+      "physical": 18446673709261520000,
+      "bytes": 18560,
+      "access": 3
+    },
+    {
+      "guest": 11201703936,
+      "physical": 18446673709262045000,
+      "bytes": 1152,
+      "access": 3
+    },
+    {
+      "guest": 11201706240,
+      "physical": 18446673709262047000,
+      "bytes": 512,
+      "access": 3
+    },
+    {
+      "guest": 11201944064,
+      "physical": 18446673709260999000,
+      "bytes": 1792,
+      "access": 3
+    },
+    {
+      "guest": 11201960960,
+      "physical": 18446673709261267000,
+      "bytes": 384,
+      "access": 3
+    },
+    {
+      "guest": 11202048000,
+      "physical": 18446673709262242000,
+      "bytes": 73728,
+      "access": 1
+    },
+    {
+      "guest": 11202301952,
+      "physical": 18446673709357662000,
+      "bytes": 73728,
+      "access": 1
+    },
+    {
+      "guest": 11202568192,
+      "physical": 18446673709357531000,
+      "bytes": 4160,
+      "access": 3
+    },
+    {
+      "guest": 11202707456,
+      "physical": 18446673709717062000,
+      "bytes": 120896,
+      "access": 3
+    },
+    {
+      "guest": 11301462016,
+      "physical": 18446673709633634000,
+      "bytes": 1449984,
+      "access": 1
+    },
+    {
+      "guest": 11302916096,
+      "physical": 18446673709378372000,
+      "bytes": 405504,
+      "access": 1
+    },
+    {
+      "guest": 11303325696,
+      "physical": 18446673709637829000,
+      "bytes": 2510848,
+      "access": 1
+    },
+    {
+      "guest": 11305840640,
+      "physical": 18446673709728006000,
+      "bytes": 21053440,
+      "access": 1
+    },
+    {
+      "guest": 11326898176,
+      "physical": 18446673709336429000,
+      "bytes": 102400,
+      "access": 1
+    },
+    {
+      "guest": 11327004672,
+      "physical": 18446673709336690000,
+      "bytes": 143360,
+      "access": 1
+    }
+  ],
+  "fault_covered_by_bound": false,
+  "fault_covered_by_admitted_span": false,
+  "c4_provenance": " Some(\n                    RangeFacts {\n                        queued_inputs: Inputs {\n                            packet_ticket_epoch_cpu_epoch: Some(\n                                (\n                                    0xf65f,\n                                    0x3b8e2,\n                                    0x3d97,\n                                ),\n                            ),\n                            captures: [\n                                Capture {\n                                    serial: 0x7a3,\n                                    offset: 0x1c00,\n                                    canonical_version_observed: 0x0,\n                                    source_identity: 0x7f293c80daa0,\n                                    requested_bytes: 0x180,\n                                    valid_bytes: 0x180,\n                                    cpu_delta_claim_bytes: 0x0,\n                                },\n                            ],\n                            omitted_captures: 0x0,\n                        },\n                        invalidations: [\n                            (\n                                0x7a3,\n                                0x1c00,\n                                None,\n                                None,\n                            ),\n                        ],\n                        writers: [],\n                        omitted_writers: 0x0,\n                    },\n                ),\n                provenance_error: None,\n            },\n",
+  "source_analysis_identity": {
+    "source_identity": "2be2c87542c348c06d252d2f3de3456309ba9dd67d673d80c88067432aabb79d",
+    "source_sha256": "5247df8c0a5bd557abee603f1b65894f336bf24a6f1fadbdf7e0e9e72a345c00",
+    "revision": "221c4796ad3674b2c0158b1c223eb621ec16b8e7",
+    "inspector_sha256": "5b39de54e33ac692d75e547f8d6e8813f80d662f549b44aae504aa7055fc0177",
+    "source_analysis_only": true,
+    "gpu_execution": false
+  },
+  "matching_indexed_roots": [
+    "IndexedGlobalRoot {\n            instruction: 26880,\n            bank: 4,\n            byte: 0,\n            stride: 16,\n            access: 2,\n            path: PointerPath {\n                offsets: [\n                    0,\n                    0,\n                    0,\n                    0,\n                ],\n                depth: 0,\n            },\n            extent: GlobalExtent {\n                displacement: None,\n                bytes: 4,\n            },\n        },"
+  ],
+  "startup": {
+    "recipes": 735,
+    "installed": 578,
+    "unavailable": 0,
+    "graphics_artifacts": 1856,
+    "graphics_warm": 1856,
+    "inventory_before_manifest": 735,
+    "pending_records": [
+      {
+        "record": "28fa5100c53079be89f6460263f2ebd02553ea98a41fe7b0217829118f69638a.pipeline",
+        "sha256": "bbbd5757ce8a3396e2d7e6b9e459d7aa5aea7d34ea4dc440f535d8a201299c46",
+        "checked_payload": true,
+        "before_run_manifest": true
+      },
+      {
+        "record": "4707c8739e138018b3e500d8b0c47d532f99192db82d458f0b4d3c8165603f04.pipeline",
+        "sha256": "13f51fa8d033e7f60d2438390fa1a0b5da5d7fe2ab3927ea62d2f77fe62ca83d",
+        "checked_payload": true,
+        "before_run_manifest": true
+      }
+    ]
+  },
+  "changes": {
+    "guest_pointer_recipe_commit": "b849359",
+    "runtime_acceptance": "not yet established; prior run had no selected root receipts"
+  }
+}

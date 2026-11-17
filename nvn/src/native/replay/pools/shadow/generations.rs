@@ -18,7 +18,46 @@ pub(in crate::native) struct GpuGeneration {
     parts: Mutex<Vec<Part>>,
 }
 
+/// Error-only metadata. These observations confer no source authority.
+#[derive(Debug)]
+#[allow(dead_code)]
+pub(in crate::native) struct GpuGenerationFacts {
+    original: Vec<(u64, u64, u64)>,
+    original_copies: Vec<(u64, u64, u64)>,
+    retained: Vec<(u64, u64, u64)>,
+}
+
 impl GpuGeneration {
+    pub(in crate::native) fn diagnostic_coverage(
+        &self,
+        span: Span,
+    ) -> Result<GpuGenerationFacts, Error> {
+        let end = span.offset.checked_add(span.size).ok_or(Error::Argument)?;
+        let original = self
+            .original
+            .iter()
+            .filter_map(|&(offset, size, version)| {
+                let lo = span.offset.max(offset);
+                let hi = end.min(offset + size);
+                (span.serial == self.span.serial && lo < hi).then(|| (lo, hi - lo, version))
+            })
+            .collect();
+        let parts = self.parts.lock().map_err(|_| Error::Argument)?;
+        let retained = parts
+            .iter()
+            .filter_map(|part| {
+                let lo = span.offset.max(part.range.start as u64);
+                let hi = end.min(part.range.end as u64);
+                (span.serial == self.span.serial && lo < hi).then(|| (lo, hi - lo, part.version))
+            })
+            .collect();
+        Ok(GpuGenerationFacts {
+            original,
+            original_copies: self.copies.segments(span.offset, span.size)?,
+            retained,
+        })
+    }
+
     pub(in crate::native) fn retained_len(
         &self,
         sources: &mut std::collections::HashSet<usize>,

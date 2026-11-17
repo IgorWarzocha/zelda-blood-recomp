@@ -89,8 +89,11 @@ pub(super) struct Writers {
     fault_checks: std::collections::BTreeMap<u64, u64>,
     failure: Arc<std::sync::OnceLock<Error>>,
     intervals: intervals::Intervals,
-    // Semantic byte destinations differ from page-rounded PTE admission.
+    // Actual GPU byte destinations differ from page-rounded PTE admission.
     destinations: intervals::Intervals,
+    // Future host-published event/counter/present results still exclude CPU
+    // access, but cannot make an atomic event wait skip its current value.
+    reserved_results: intervals::Intervals,
     publications: aliases::Publications,
     accesses: HashMap<u64, Access>,
     canonical_reads: HashMap<u64, (u64, u64)>,
@@ -269,7 +272,7 @@ impl Runtime {
         writers.destinations.begin(epoch.0);
         for &(start, end) in intervals {
             writers.insert(epoch, start, end);
-            writers.destinations.insert(epoch.0, start, end);
+            writers.reserved_results.insert(epoch.0, start, end);
         }
         Ok(Some(epoch))
     }
@@ -290,6 +293,7 @@ impl Runtime {
         }
         writers.intervals.release_through(epoch.0);
         writers.destinations.release_through(epoch.0);
+        writers.reserved_results.release_through(epoch.0);
         writers
             .counter_producers
             .retain(|(producer, _)| producer.0 > epoch.0);

@@ -26,13 +26,17 @@ impl Executor {
         indirect: Option<g::IndirectBuffer>,
         mesh: Option<MeshLaunch>,
     ) -> Result<(), Error> {
-        let mut timing = super::super::phase_profile::Span::begin("native-draw", "sources-targets");
+        let mut timing = super::super::phase_profile::Span::begin("native-draw", "bound-sources");
         let mut transients = Vec::new();
+        self.begin_immutable_input_operation()?;
         let result = (|| {
             let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
+            timing.advance("image-plans");
             let image_plans = self.prepare_native_graphics_resources(runtime, state, &sources)?;
+            timing.advance("targets");
             let attachment_mapping = runtime.pool_catalog()?.mapping_generation();
             let targets = self.graphics_targets(runtime, state)?;
+            timing.advance("target-geometry");
             let samples = self.native_graphics_samples(runtime, &targets.written)?;
             let fragment = if self.gpu.scene_enabled() {
                 sources
@@ -471,6 +475,7 @@ impl Executor {
             Ok(())
         })();
         timing.advance("transient-retirement");
+        self.finish_immutable_input_operation(&mut transients)?;
         if !result
             .as_ref()
             .is_err_and(|error: &Error| error.renderer_failure())

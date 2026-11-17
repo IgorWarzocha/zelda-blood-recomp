@@ -1,0 +1,179 @@
+{
+  "run": "20261116T231957.921979Z-performance",
+  "revision": "6c9dbb867a933f672eb2ca10df8e5adeb737ee76",
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+    "sha256": "87a315082051099c6fdfd58f0cac836ac88e26f58ec36580fbb96c6420cbec87",
+    "expected_compiler_id": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+    "compiler_id_verified": true
+  },
+  "first_present_s": 116.07779406700865,
+  "instrumentation": {
+    "gpu_memory_audit": false,
+    "replay_phase_profile": false,
+    "gpu_operation_profile": true,
+    "gpu_operation_causal_profile": true,
+    "cpu_stats": true,
+    "frame_causal_armed": true
+  },
+  "trigger_exists": false,
+  "causal_trace_bytes": null,
+  "gpu_operation_samples": 0,
+  "phase_sample_lines": 0,
+  "hud_windows_seconds_after_first_present": {
+    "25..30": {
+      "count": 5,
+      "fps": [
+        74.8,
+        75.2,
+        74.4,
+        74.5,
+        73.4
+      ],
+      "median": 74.5,
+      "min": 73.4,
+      "max": 75.2
+    },
+    "35..40": {
+      "count": 5,
+      "fps": [
+        41.3,
+        41,
+        42.1,
+        41.2,
+        41.6
+      ],
+      "median": 41.3,
+      "min": 41,
+      "max": 42.1
+    },
+    "40..45": {
+      "count": 5,
+      "fps": [
+        40.6,
+        36.1,
+        35.4,
+        38.6,
+        40.6
+      ],
+      "median": 38.6,
+      "min": 35.4,
+      "max": 40.6
+    },
+    "35..45": {
+      "count": 10,
+      "fps": [
+        41.3,
+        41,
+        42.1,
+        41.2,
+        41.6,
+        40.6,
+        36.1,
+        35.4,
+        38.6,
+        40.6
+      ],
+      "median": 40.8,
+      "min": 35.4,
+      "max": 42.1
+    },
+    "45..50": {
+      "count": 5,
+      "fps": [
+        39.3,
+        39.4,
+        41.4,
+        40.8,
+        39.9
+      ],
+      "median": 39.9,
+      "min": 39.3,
+      "max": 41.4
+    },
+    "52..55": {
+      "count": 3,
+      "fps": [
+        74.8,
+        75.1,
+        75.3
+      ],
+      "median": 75.1,
+      "min": 74.8,
+      "max": 75.3
+    }
+  },
+  "sparse_activation_near_options": [
+    {
+      "preceding_hud_after_present_s": 21.437227018730482,
+      "following_hud_after_present_s": 22.44722700919374,
+      "line": "nvn: device-only CPU destination admissions calls=8192 spans=8192; current mappings have no CPU address, memory poison and coordinator health checked; GPU writes and publication unchanged, not completion"
+    },
+    {
+      "preceding_hud_after_present_s": 22.44722700919374,
+      "following_hud_after_present_s": 23.455226906196913,
+      "line": "nvn: direct pool alias visits queries=131072 physical_owners=3041 queries_with_aliases=0 alias_owners=0 dependency_queries=0; fresh single-span physical owner and distinct CPU aliases, exact exclusion and pending-writer queries; no overlap-list allocation, retained authority or completion"
+    },
+    {
+      "preceding_hud_after_present_s": 26.47822690810426,
+      "following_hud_after_present_s": 27.486227043526014,
+      "line": "nvn: device-only CPU destination admissions calls=16384 spans=16384; current mappings have no CPU address, memory poison and coordinator health checked; GPU writes and publication unchanged, not completion"
+    },
+    {
+      "preceding_hud_after_present_s": 28.49522686804994,
+      "following_hud_after_present_s": 29.503227003471693,
+      "line": "nvn: direct pool alias visits queries=262144 physical_owners=4481 queries_with_aliases=0 alias_owners=0 dependency_queries=0; fresh single-span physical owner and distinct CPU aliases, exact exclusion and pending-writer queries; no overlap-list allocation, retained authority or completion"
+    },
+    {
+      "preceding_hud_after_present_s": 32.52922702635988,
+      "following_hud_after_present_s": 33.53722692336305,
+      "line": "nvn: device-only CPU destination admissions calls=32768 spans=32768; current mappings have no CPU address, memory poison and coordinator health checked; GPU writes and publication unchanged, not completion"
+    },
+    {
+      "preceding_hud_after_present_s": 34.5452270587848,
+      "following_hud_after_present_s": 35.55322695578798,
+      "line": "nvn: direct pool alias visits queries=524288 physical_owners=10338 queries_with_aliases=0 alias_owners=0 dependency_queries=0; fresh single-span physical owner and distinct CPU aliases, exact exclusion and pending-writer queries; no overlap-list allocation, retained authority or completion"
+    },
+    {
+      "preceding_hud_after_present_s": 35.55322695578798,
+      "following_hud_after_present_s": 36.56222701873048,
+      "line": "nvn: device-only CPU destination admissions calls=65536 spans=65536; current mappings have no CPU address, memory poison and coordinator health checked; GPU writes and publication unchanged, not completion"
+    },
+    {
+      "preceding_hud_after_present_s": 40.59522701110109,
+      "following_hud_after_present_s": 41.605227001564344,
+      "line": "nvn: direct pool alias visits queries=1048576 physical_owners=23438 queries_with_aliases=0 alias_owners=0 dependency_queries=0; fresh single-span physical owner and distinct CPU aliases, exact exclusion and pending-writer queries; no overlap-list allocation, retained authority or completion"
+    },
+    {
+      "preceding_hud_after_present_s": 43.62122703398927,
+      "following_hud_after_present_s": 44.630227096931776,
+      "line": "nvn: device-only CPU destination admissions calls=131072 spans=131072; current mappings have no CPU address, memory poison and coordinator health checked; GPU writes and publication unchanged, not completion"
+    }
+  ],
+  "scene": {
+    "file": "window-152.png",
+    "sha256": "40cc2ad3f9f738075e2b9a81ef44969c704573a0475b7b9cd8d4e05024b431de",
+    "root_verified": "Options",
+    "root_reported_hud": {
+      "fps": 40.4,
+      "frame_ms": 22,
+      "replay_ms": 18.3,
+      "wsi_ms": 0.1,
+      "wait_ms": 0
+    }
+  },
+  "limits": [
+    "Combined candidate including shader and resource lifetime fixes; phase timers disabled. Not isolated per-change A/B.",
+    "Power-of-two activation counters have no intrinsic timestamp; their position is bracketed by neighboring HUD lines.",
+    "Guest-present HUD windows are rolling sampled FPS, not a complete frame-time distribution."
+  ],
+  "accepted_changes": {
+    "PR144": "allocation-free exact single-span pool/CPU-alias traversal",
+    "PR147": "empty CPU destination admission with memory poison and coordinator health checks"
+  },
+  "assessment": {
+    "activation": "Both paths executed during verified Options scene.",
+    "performance": "The 60 FPS target remains unmet; no isolated speedup claimed.",
+    "correctness_scope": "Options visibly rendered; this metadata does not certify the separately investigated forest fault or audio/video synchronization."
+  }
+}

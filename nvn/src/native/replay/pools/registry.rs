@@ -87,10 +87,8 @@ impl Registry {
         spans: &[Span],
         same: Option<u64>,
     ) -> Result<Option<crate::native::ReplayEpoch>, Error> {
-        if let [span] = spans
-            && same == Some(span.serial)
-        {
-            return self.pending_cpu_alias_epoch(*span);
+        if let [span] = spans {
+            return self.pending_single_epoch(*span, same);
         }
         let mut dependency: Option<crate::native::ReplayEpoch> = None;
         for pool in self.overlapping(spans) {
@@ -106,19 +104,28 @@ impl Registry {
         Ok(dependency)
     }
 
-    // Registry insert owns the invariant owner == Shadow.span.serial. Thus
-    // this one physical-index query could return only the excluded self owner.
-    // Every distinct alias is in the CPU index, once. An immutable Registry
-    // borrow retains each strong Pool/Arc<Shadow> while its fresh query runs.
-    fn pending_cpu_alias_epoch(
+    // Registry insert owns owner == Shadow.span.serial. The physical index
+    // therefore contains at most this one pool; every distinct alias is in
+    // the CPU index once. Retain the registry borrow through each fresh query.
+    fn pending_single_epoch(
         &self,
         span: Span,
+        same: Option<u64>,
     ) -> Result<Option<crate::native::ReplayEpoch>, Error> {
         let mut dependency: Option<crate::native::ReplayEpoch> = None;
+        let mut physical_owner = false;
+        if span.size != 0
+            && same != Some(span.serial)
+            && let Some(pool) = self.pools.get(&span.serial)
+            && super::shadow::overlaps(&pool.shadow.span, &span)
+        {
+            dependency = pool.shadow.pending_epoch(&[span])?;
+            physical_owner = true;
+        }
         let mut aliases = 0;
         if let Some(address) = span.cpu_address {
             self.backings.try_visit_cpu(address, span.size, |serial| {
-                if serial == span.serial {
+                if serial == span.serial || Some(serial) == same {
                     return Ok(());
                 }
                 aliases += 1;
@@ -131,7 +138,7 @@ impl Registry {
                 Ok::<(), Error>(())
             })?;
         }
-        observe_direct_aliases(aliases, dependency.is_some());
+        observe_direct_aliases(physical_owner, aliases, dependency.is_some());
         Ok(dependency)
     }
 }
@@ -143,12 +150,16 @@ impl std::ops::Index<&u64> for Registry {
     }
 }
 
-fn observe_direct_aliases(aliases: u64, dependency: bool) {
+fn observe_direct_aliases(physical_owner: bool, aliases: u64, dependency: bool) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static QUERIES: AtomicU64 = AtomicU64::new(0);
+    static PHYSICAL_OWNERS: AtomicU64 = AtomicU64::new(0);
     static WITH_ALIASES: AtomicU64 = AtomicU64::new(0);
     static ALIAS_OWNERS: AtomicU64 = AtomicU64::new(0);
     static DEPENDENCIES: AtomicU64 = AtomicU64::new(0);
+    if physical_owner {
+        PHYSICAL_OWNERS.fetch_add(1, Relaxed);
+    }
     if aliases != 0 {
         WITH_ALIASES.fetch_add(1, Relaxed);
         ALIAS_OWNERS.fetch_add(aliases, Relaxed);
@@ -159,7 +170,8 @@ fn observe_direct_aliases(aliases: u64, dependency: bool) {
     let queries = QUERIES.fetch_add(1, Relaxed) + 1;
     if queries.is_power_of_two() {
         eprintln!(
-            "nvn: direct pool alias visits queries={queries} queries_with_aliases={} alias_owners={} dependency_queries={}; fresh single-span CPU aliases, excluded physical self owner, unchanged pending-writer queries; no retained authority or completion",
+            "nvn: direct pool alias visits queries={queries} physical_owners={} queries_with_aliases={} alias_owners={} dependency_queries={}; fresh single-span physical owner and distinct CPU aliases, exact exclusion and pending-writer queries; no overlap-list allocation, retained authority or completion",
+            PHYSICAL_OWNERS.load(Relaxed),
             WITH_ALIASES.load(Relaxed),
             ALIAS_OWNERS.load(Relaxed),
             DEPENDENCIES.load(Relaxed),

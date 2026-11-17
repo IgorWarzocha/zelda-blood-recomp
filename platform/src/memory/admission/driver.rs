@@ -1,20 +1,44 @@
-//! Adaptive live cohorts. Charge growth is a conservative cohort envelope,
-//! never attributed to one driver job or refunded from a sampled small RSS.
+//! Individual call envelopes and finite, homogeneous driver cohorts.
+//! Process charge growth includes other allocations. It never refunds credits.
+
+/// Compute and graphics compiler heaps need independent measurements. A fast
+/// cached compute completion cannot qualify a new graphics expansion class.
+#[derive(Clone, Copy, Debug)]
+pub enum DriverKind {
+    Unspecified,
+    Compute,
+    Graphics,
+}
+
+const CLASSES: usize = 12;
+
+pub(super) fn initial_estimate(words: usize) -> u64 {
+    // The old 64 MiB + 256 bytes/word admitted opaque RADV heaps together
+    // before their allocations grew. This floor survives every small sample.
+    round(
+        (256u64 << 20)
+            .saturating_add((words as u64).saturating_mul(8192))
+            .max(512u64 << 20),
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Work {
     pub words: usize,
+    pub kind: DriverKind,
     pub ceiling: usize,
     pub required: bool,
 }
 
 impl Work {
     fn class(self) -> usize {
-        match self.words {
-            0..=16384 => 0,
-            16385..=65536 => 1,
-            65537..=262144 => 2,
-            _ => 3,
-        }
+        self.kind as usize * 4
+            + match self.words {
+                0..=16384 => 0,
+                16385..=65536 => 1,
+                65537..=262144 => 2,
+                _ => 3,
+            }
     }
 }
 
@@ -28,20 +52,29 @@ pub(super) struct Reservation {
 struct Class {
     trained: bool,
     envelope: u64,
+    parallel_envelope: u64,
+    window: usize,
+}
+
+struct Cohort {
+    class: usize,
+    issued: usize,
+    limit: usize,
+    ceiling: usize,
+    credits: u64,
+    start: Option<u64>,
+    peak: u64,
+    measured: bool,
+    successful: bool,
+    closed: bool,
+    pressure: bool,
 }
 
 pub(super) struct Budget {
-    classes: [Class; 4],
+    classes: [Class; CLASSES],
     active: usize,
-    window: usize,
-    ceiling: usize,
     required_waiters: usize,
-    cohort_start: Option<u64>,
-    cohort_peak: u64,
-    cohort_classes: u8,
-    cohort_success: u8,
-    pressure: bool,
-    untrained_active: bool,
+    cohort: Option<Cohort>,
 }
 
 impl Budget {
@@ -50,17 +83,12 @@ impl Budget {
             classes: [Class {
                 trained: false,
                 envelope: 0,
-            }; 4],
+                parallel_envelope: 0,
+                window: 1,
+            }; CLASSES],
             active: 0,
-            window: 1,
-            ceiling: 1,
             required_waiters: 0,
-            cohort_start: None,
-            cohort_peak: 0,
-            cohort_classes: 0,
-            cohort_success: 0,
-            pressure: false,
-            untrained_active: false,
+            cohort: None,
         }
     }
 
@@ -77,29 +105,45 @@ impl Budget {
     }
 
     pub fn estimate(&self, work: Work) -> u64 {
-        // The old 64 MiB + 256 bytes/word admitted 13 opaque RADV calls
-        // with just 1.59 GB of credits before a 23.40 GB charge/throttle peak.
-        // Reserve a whole-call IR expansion class, not SPIR-V input storage.
-        let initial = (256u64 << 20)
-            .saturating_add((work.words as u64).saturating_mul(8192))
-            .max(512u64 << 20);
-        round(initial).max(self.classes[work.class()].envelope)
+        initial_estimate(work.words).max(self.classes[work.class()].envelope)
     }
 
-    pub fn eligible(&self, work: Work) -> bool {
-        if self.untrained_active && self.active != 0 {
-            return false;
-        }
+    fn next_limit(&self, work: Work, headroom: u64) -> usize {
         let class = self.classes[work.class()];
         if !class.trained {
-            // An unknown class first earns a real required completion alone.
-            return work.required && self.active == 0;
+            return 1;
         }
-        let window = self.window.min(work.ceiling.max(1));
-        if work.required {
-            self.active < window
+        let estimate = self.estimate(work);
+        // A multi-call peak limits future concurrency. It is neither divided
+        // among its members nor charged again to every individual call.
+        if class.parallel_envelope != 0
+            && headroom < class.parallel_envelope.saturating_add(estimate)
+        {
+            return 1;
+        }
+        class
+            .window
+            .min(work.ceiling.max(1))
+            .min(usize::try_from((headroom / estimate).max(1)).unwrap_or(usize::MAX))
+    }
+
+    pub fn eligible(&self, work: Work, headroom: u64) -> bool {
+        let limit = if let Some(cohort) = &self.cohort {
+            let limit = cohort.limit.min(work.ceiling.max(1));
+            if cohort.class != work.class() || cohort.closed || cohort.issued >= limit {
+                return false;
+            }
+            limit
         } else {
-            !self.priority() && !self.pressure && self.active < window.saturating_sub(1)
+            if !self.classes[work.class()].trained && !work.required {
+                return false;
+            }
+            self.next_limit(work, headroom)
+        };
+        if work.required {
+            self.active < limit
+        } else {
+            !self.priority() && self.active < limit.saturating_sub(1)
         }
     }
 
@@ -109,20 +153,20 @@ impl Budget {
         reserve: u64,
         reserved: u64,
     ) {
-        if self.active == 0 {
+        let Some(cohort) = &mut self.cohort else {
             return;
-        }
-        if let Some(charge) = pressure.and_then(|p| p.cgroup_charge) {
-            self.cohort_peak = self.cohort_peak.max(charge);
-        }
-        if !self.pressure
+        };
+        cohort.observe(pressure);
+        if !cohort.pressure
             && pressure.is_none_or(|p| p.available_bytes <= reserve.saturating_add(reserved))
         {
-            self.pressure = true;
-            self.window = (self.window / 2).max(1);
+            cohort.pressure = true;
+            cohort.closed = true;
+            let class = &mut self.classes[cohort.class];
+            class.window = (class.window / 2).max(1);
             eprintln!(
-                "compiler.live pressure window={} active={} reserved={reserved}; new speculation paused, admitted whole-call credits retained",
-                self.window, self.active
+                "compiler.driver pressure class={} members={} window={} active={} reserved={reserved}; cohort closed, admitted whole-call credits retained",
+                cohort.class, cohort.issued, class.window, self.active,
             );
         }
     }
@@ -132,27 +176,42 @@ impl Budget {
         work: Work,
         pressure: Option<super::super::MemoryPressure>,
         bytes: u64,
+        headroom: u64,
     ) -> Reservation {
-        if self.active == 0 {
-            self.cohort_start = pressure.and_then(|p| p.cgroup_charge);
-            self.cohort_peak = self.cohort_start.unwrap_or(0);
-            self.cohort_classes = 0;
-            self.cohort_success = 0;
-            self.pressure = false;
-            self.untrained_active = false;
+        if self.cohort.is_none() {
+            let start = pressure.and_then(|p| p.cgroup_charge);
+            self.cohort = Some(Cohort {
+                class: work.class(),
+                issued: 0,
+                limit: self.next_limit(work, headroom),
+                ceiling: work.ceiling.max(1),
+                credits: 0,
+                start,
+                peak: start.unwrap_or(0),
+                measured: start.is_some(),
+                successful: true,
+                closed: false,
+                pressure: false,
+            });
         }
-        self.ceiling = work.ceiling.max(1);
+        let cohort = self.cohort.as_mut().unwrap();
+        cohort.limit = cohort.limit.min(work.ceiling.max(1));
+        cohort.ceiling = cohort.ceiling.min(work.ceiling.max(1));
+        cohort.issued += 1;
+        cohort.credits = cohort.credits.saturating_add(bytes);
         self.active += 1;
-        self.untrained_active |= !self.classes[work.class()].trained;
-        self.cohort_classes |= 1 << work.class();
         eprintln!(
-            "compiler.live admitted class={} required={} active={} window={} ceiling={} whole_call_credits={bytes} trained={}",
+            "compiler.driver admitted kind={:?} class={} words={} required={} active={} members={} limit={} ceiling={} whole_call_credits={bytes} cohort_credits={} trained={}",
+            work.kind,
             work.class(),
+            work.words,
             work.required,
             self.active,
-            self.window,
-            self.ceiling,
-            self.classes[work.class()].trained
+            cohort.issued,
+            cohort.limit,
+            cohort.ceiling,
+            cohort.credits,
+            self.classes[work.class()].trained,
         );
         Reservation {
             class: work.class(),
@@ -166,43 +225,71 @@ impl Budget {
         pressure: Option<super::super::MemoryPressure>,
         headroom: u64,
     ) {
-        if let Some(charge) = pressure.and_then(|p| p.cgroup_charge) {
-            self.cohort_peak = self.cohort_peak.max(charge);
-        }
+        let cohort = self.cohort.as_mut().unwrap();
+        debug_assert_eq!(cohort.class, job.class);
+        cohort.observe(pressure);
+        cohort.successful &= job.successful;
+        // No replacement joins after the first return. A long driver call
+        // cannot keep an open cohort alive through hundreds of shorter calls.
+        cohort.closed = true;
         self.active -= 1;
-        if job.successful {
-            self.cohort_success |= 1 << job.class;
-        }
         if self.active != 0 {
             return;
         }
-        let growth = self
-            .cohort_start
-            .map_or(0, |start| self.cohort_peak.saturating_sub(start));
-        for (index, class) in self.classes.iter_mut().enumerate() {
-            if self.cohort_classes & (1 << index) != 0 {
-                // Includes other allocations during this cohort. Apply the
-                // WHOLE observed envelope to each class, never divide by jobs.
+        let cohort = self.cohort.take().unwrap();
+        let growth = cohort
+            .start
+            .map_or(0, |start| cohort.peak.saturating_sub(start));
+        let class = &mut self.classes[cohort.class];
+        if cohort.measured {
+            if cohort.issued == 1 {
                 class.envelope = class.envelope.max(round(growth));
-                class.trained |= self.cohort_success & (1 << index) != 0;
+                class.trained |= cohort.successful;
+            } else {
+                class.parallel_envelope = class.parallel_envelope.max(round(growth));
             }
         }
-        let envelope = self
-            .classes
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| self.cohort_classes & (1 << index) != 0)
-            .map(|(_, class)| class.envelope)
-            .max()
-            .unwrap_or(0)
-            .max(512 << 20);
-        if !self.pressure && self.cohort_success != 0 && headroom >= envelope.saturating_mul(2) {
-            self.window = (self.window + 1).min(self.ceiling);
+        let underestimated = cohort.measured && growth > cohort.credits;
+        if underestimated {
+            // An aggregate overrun warrants serial observation, not an
+            // invented attribution of the whole batch to each member.
+            class.window = 1;
+        } else if cohort.measured
+            && cohort.successful
+            && !cohort.pressure
+            && headroom
+                >= class
+                    .envelope
+                    .max(round(growth))
+                    .max(512 << 20)
+                    .saturating_mul(2)
+        {
+            class.window = (class.window + 1).min(cohort.ceiling);
         }
         eprintln!(
-            "compiler.live cohort complete observed_charge_growth={growth} window={} ceiling={} pressure={} next_headroom={headroom}; conservative cohort envelope, not per-job heap attribution",
-            self.window, self.ceiling, self.pressure
+            "compiler.driver cohort complete class={} members={} limit={} credits={} observed_charge_growth={growth} measured={} successful={} window={} ceiling={} pressure={} underestimated={underestimated} single_call_envelope={} parallel_envelope={} next_headroom={headroom}; aggregate growth controls concurrency, credits live until actual return",
+            cohort.class,
+            cohort.issued,
+            cohort.limit,
+            cohort.credits,
+            cohort.measured,
+            cohort.successful,
+            class.window,
+            cohort.ceiling,
+            cohort.pressure,
+            class.envelope,
+            class.parallel_envelope,
         );
+    }
+}
+
+impl Cohort {
+    fn observe(&mut self, pressure: Option<super::super::MemoryPressure>) {
+        if let Some(charge) = pressure.and_then(|p| p.cgroup_charge) {
+            self.peak = self.peak.max(charge);
+        } else {
+            self.measured = false;
+        }
     }
 }
 

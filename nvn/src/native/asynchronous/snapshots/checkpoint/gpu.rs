@@ -8,7 +8,69 @@ pub(super) struct Cut {
     pub cpu_owned: Vec<(u64, u64)>,
 }
 
+#[derive(Debug)]
+#[allow(dead_code)]
+pub(in crate::native) struct TargetFacts {
+    checkpoint_epoch: u64,
+    mapping_matches: bool,
+    capture: &'static str,
+    cpu_history: Vec<(u64, u64)>,
+    gpu: Vec<crate::native::replay::pools::GpuGenerationFacts>,
+}
+
 impl Runtime {
+    /// Called only for an unavailable scalar. No guest bytes, waits or new proof.
+    pub(in crate::native) fn queued_native_target_facts(
+        &self,
+        range: Range,
+    ) -> Result<Option<TargetFacts>, Error> {
+        let pool = self.gpu_pool(range.address)?;
+        let spans = self.gpu_spans(range.address, range.size)?;
+        let checkpoint = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .active
+            .as_ref()
+            .and_then(|packet| packet.target_checkpoint.clone());
+        let Some(checkpoint) = checkpoint else {
+            return Ok(None);
+        };
+        let mut cpu_history = Vec::new();
+        if let Capture::History(history) = &checkpoint.capture {
+            for span in &spans {
+                if let Some(address) = span.cpu_address {
+                    cpu_history.extend(
+                        history
+                            .covered_ranges(::memory::GuestAddr::new(address), span.size)
+                            .map_err(|_| Error::Argument)?
+                            .into_iter()
+                            .map(|(address, size)| (address.get(), size)),
+                    );
+                }
+            }
+        }
+        let mut gpu = Vec::new();
+        for span in &spans {
+            if let Some(generations) = checkpoint.gpu.get(&span.serial) {
+                for generation in generations {
+                    gpu.push(generation.diagnostic_coverage(*span)?);
+                }
+            }
+        }
+        Ok(Some(TargetFacts {
+            checkpoint_epoch: checkpoint.epoch,
+            mapping_matches: checkpoint.contains(pool),
+            capture: match &checkpoint.capture {
+                Capture::History(_) => "history",
+                Capture::Unchanged(_) => "unchanged",
+            },
+            cpu_history,
+            gpu,
+        }))
+    }
+
     pub(super) fn capture_packet_gpu_generations(&self, pools: &[PoolInfo]) -> Result<Cut, Error> {
         let mut cpu_owned = self.captured_gpu_metadata_ownership()?;
         let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
