@@ -137,13 +137,19 @@ impl Executor {
                         depth: false,
                         format: 0,
                         access: usage.access,
-                        instructions: vec![usage.instruction],
+                        instructions: Vec::new(),
                         texel_swizzle: [2, 3, 4, 5],
                     };
                     if !usage.accepts_binding(&candidate) {
                         continue;
                     }
-                    plan.add(analysis.program.stage, candidate, handle, None)?;
+                    plan.add(
+                        analysis.program.stage,
+                        candidate,
+                        handle,
+                        None,
+                        usage.instruction,
+                    )?;
                     if consumes_sampler(usage.opcode) {
                         null_sampler = true;
                         if let Some(id) = static_sampler {
@@ -157,7 +163,7 @@ impl Executor {
                     .textures
                     .get(&attached.serial.value())
                     .ok_or(Error::Object(attached.serial.value()))?;
-                let Some(mut candidate) = types::candidate(usage, &texture, attached)? else {
+                let Some(candidate) = types::candidate(usage, &texture, attached)? else {
                     continue;
                 };
                 if !usage.accepts_binding(&candidate)
@@ -185,8 +191,13 @@ impl Executor {
                     }
                     dynamic_sampler |= dynamic;
                 }
-                candidate.instructions.push(usage.instruction);
-                plan.add(analysis.program.stage, candidate, handle, Some(attached))?;
+                plan.add(
+                    analysis.program.stage,
+                    candidate,
+                    handle,
+                    Some(attached),
+                    usage.instruction,
+                )?;
             }
             if profiling && admissions.len() < 256 {
                 admissions.push(diagnostics::Admission {

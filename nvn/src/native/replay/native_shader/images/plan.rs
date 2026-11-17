@@ -100,13 +100,16 @@ impl Plan {
         Ok(())
     }
 
+    /// Builder candidates carry no instructions; this group owns their union.
     pub(super) fn add(
         &mut self,
         stage: n::Stage,
         mut spec: n::ImageBinding,
         handle: u32,
         attached: Option<AttachedTexture>,
+        instruction: u32,
     ) -> Result<(), Error> {
+        let access = spec.access;
         let compatible = |other: &n::ImageBinding| {
             other.kind == spec.kind
                 && other.shape == spec.shape
@@ -128,29 +131,31 @@ impl Plan {
             }
             spec.binding = stage.native_index() as u32 * n::IMAGE_BINDING_STRIDE
                 + self.specializations.len() as u32;
-            self.specializations.push(spec.clone());
+            self.specializations.push(spec);
             self.entries.push(Vec::new());
             self.handles.push(Default::default());
             self.specializations.len() - 1
         };
         let group = &mut self.specializations[index];
-        group.access |= spec.access;
-        for instruction in spec.instructions {
-            if !group.instructions.contains(&instruction) {
-                group.instructions.push(instruction);
-            }
+        group.access |= access;
+        // A usage visits all its candidates together. Its last admitted
+        // instruction already proves membership without another union scan.
+        if group.instructions.last() != Some(&instruction)
+            && !group.instructions.contains(&instruction)
+        {
+            group.instructions.push(instruction);
         }
         let entries = &mut self.entries[index];
         match self.handles[index].entry(handle) {
             hash_map::Entry::Occupied(entry) => {
-                entries[*entry.get()].access |= spec.access;
+                entries[*entry.get()].access |= access;
             }
             hash_map::Entry::Vacant(entry) => {
                 entry.insert(entries.len());
                 entries.push(Entry {
                     handle,
                     attached,
-                    access: spec.access,
+                    access,
                 });
                 group.count = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
             }
