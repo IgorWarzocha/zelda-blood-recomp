@@ -1,0 +1,246 @@
+{
+  "schema": 1,
+  "base_revision": "fa4e2b324e28530ec39ada1e1e5f56aaef5dcaed",
+  "source_commit": "caff53c6173b682cbe399e1475fff2a00d17fccd",
+  "references": [
+    {
+      "checkout": "Hookshot",
+      "revision": "6fb89a33fe6f1f576eb9f8072eb031366cbcc4b5",
+      "files": [
+        {
+          "path": "/home/igorw/Server/Frameworks/zelda-references/Hookshot/gpu/vk/eden/shader_recompiler/frontend/ampere/lower_to_maxwell.h",
+          "sha256": "a32a7e86431c325c1b3132ae57280214136b9cae8a15a733660e6b921894efbc",
+          "selected_lines": [
+            {
+              "line": 2689,
+              "text": "case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23: case 0xc23: case 0xe23: { // FFMA"
+            },
+            {
+              "line": 2696,
+              "text": "case 0x220: case 0x820: case 0xa20: case 0xc20: { // FMUL"
+            },
+            {
+              "line": 2707,
+              "text": "case 0x221: case 0x421: case 0x621: case 0x821: case 0xa21: case 0xe21: { // FADD"
+            }
+          ]
+        },
+        {
+          "path": "/home/igorw/Server/Frameworks/zelda-references/Hookshot/gpu/vk/eden/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp",
+          "sha256": "f3df7d4e84f3a0ee622d8a34068df3c7d50a3f68da1dd9c1ac59a82aa80957cc",
+          "selected_lines": [
+            {
+              "line": 21,
+              "text": "// (amd-fix, Lichii #432/#437) The guest's FMNMX returns the operand that is not NaN and saturation turns NaN into 0."
+            },
+            {
+              "line": 24,
+              "text": "Id Clamp(EmitContext& ctx, Id type, Id value, Id zero, Id one) {"
+            },
+            {
+              "line": 25,
+              "text": "return ctx.OpNMin(type, ctx.OpNMax(type, value, zero), one);"
+            },
+            {
+              "line": 169,
+              "text": "Id EmitFPSaturate32(EmitContext& ctx, Id value) {"
+            },
+            {
+              "line": 172,
+              "text": "return Clamp(ctx, ctx.F32[1], value, zero, one);"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "checkout": "Longshot",
+      "revision": "ac7787515f7c4ca9dc48d70cad74dc009f0172d1",
+      "files": [
+        {
+          "path": "/home/igorw/Server/Frameworks/zelda-references/Longshot/gpu/vk/eden/shader_recompiler/frontend/ampere/lower_to_maxwell.h",
+          "sha256": "879f7842bc82864a360c2308f45b5ef995d74b49afdcb4434aaa41016d7e7299",
+          "selected_lines": [
+            {
+              "line": 2689,
+              "text": "case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23: case 0xc23: case 0xe23: { // FFMA"
+            },
+            {
+              "line": 2696,
+              "text": "case 0x220: case 0x820: case 0xa20: case 0xc20: { // FMUL"
+            },
+            {
+              "line": 2707,
+              "text": "case 0x221: case 0x421: case 0x621: case 0x821: case 0xa21: case 0xe21: { // FADD"
+            }
+          ]
+        },
+        {
+          "path": "/home/igorw/Server/Frameworks/zelda-references/Longshot/gpu/vk/eden/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp",
+          "sha256": "766a73504c44c1db4d41e12768b27fdd3f97bda98af14f2e76cea70f412b16db",
+          "selected_lines": [
+            {
+              "line": 21,
+              "text": "// (amd-fix, Lichii #432/#437) The guest's FMNMX returns the operand that is not NaN and saturation turns NaN into 0."
+            },
+            {
+              "line": 24,
+              "text": "Id Clamp(EmitContext& ctx, Id type, Id value, Id zero, Id one) {"
+            },
+            {
+              "line": 25,
+              "text": "return ctx.OpNMin(type, ctx.OpNMax(type, value, zero), one);"
+            },
+            {
+              "line": 169,
+              "text": "Id EmitFPSaturate32(EmitContext& ctx, Id value) {"
+            },
+            {
+              "line": 172,
+              "text": "return Clamp(ctx, ctx.F32[1], value, zero, one);"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "checkout": "Lichii",
+      "revision": "56deaeec436525ebac13a29848246c3f61b895a8",
+      "files": [
+        {
+          "path": "/home/igorw/Server/Frameworks/zelda-references/Lichii/src/shader_recompiler/frontend/ampere/lower_to_maxwell.h",
+          "sha256": "c124f03d07d5efe20fef96d274e75bf1680e1bd3f0a0cef30f5e8b5687c01d4d",
+          "selected_lines": [
+            {
+              "line": 126,
+              "text": "case 0x220: case 0xa20: case 0x221: case 0x421: case 0x621:"
+            },
+            {
+              "line": 127,
+              "text": "case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23:"
+            },
+            {
+              "line": 3144,
+              "text": "case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23: case 0xc23: case 0xe23: { // FFMA"
+            },
+            {
+              "line": 3151,
+              "text": "case 0x220: case 0x820: case 0xa20: case 0xc20: { // FMUL"
+            },
+            {
+              "line": 3162,
+              "text": "case 0x221: case 0x421: case 0x621: case 0x821: case 0xa21: case 0xe21: { // FADD"
+            }
+          ]
+        },
+        {
+          "path": "/home/igorw/Server/Frameworks/zelda-references/Lichii/src/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp",
+          "sha256": "696d2ed884ed603d4f434162b4a92265fcb6a8c99fe06ae1bbf644bbec9d9507",
+          "selected_lines": [
+            {
+              "line": 19,
+              "text": "// Maxwell's FMNMX and .SAT return the non-NaN operand (NaN saturates to 0). FMin/FMax/FClamp leave"
+            },
+            {
+              "line": 21,
+              "text": "Id Clamp(EmitContext& ctx, Id type, Id value, Id zero, Id one) {"
+            },
+            {
+              "line": 22,
+              "text": "return ctx.OpNMin(type, ctx.OpNMax(type, value, zero), one);"
+            },
+            {
+              "line": 193,
+              "text": "Id EmitFPSaturate32(EmitContext& ctx, Id value) {"
+            },
+            {
+              "line": 196,
+              "text": "return Clamp(ctx, ctx.F32[1], value, zero, one);"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "compiler_owners": {
+    "ampere-spirv/src/program.rs": {
+      "before_blob": "fb2a882fb738dd74cd9c2dc72420b852e4145a0c",
+      "before_sha256": "d72e36dee4fd287bb3b417339fc343c5fbf46983332b749cd194859d2f89af0c",
+      "after_blob": "fb2a882fb738dd74cd9c2dc72420b852e4145a0c",
+      "captured_compiler_blob": "fb2a882fb738dd74cd9c2dc72420b852e4145a0c"
+    },
+    "ampere-spirv/src/decode.rs": {
+      "before_blob": "db5d64c316e54e20802ebcaf15c84b14798d7ed6",
+      "before_sha256": "1e079edfbba6a00d86886795f674b40e772c0798bb79d41eefb0aab239ed5d3f",
+      "after_blob": "db5d64c316e54e20802ebcaf15c84b14798d7ed6",
+      "captured_compiler_blob": "db5d64c316e54e20802ebcaf15c84b14798d7ed6"
+    },
+    "ampere-spirv/src/decode/operands.rs": {
+      "before_blob": "5efa3075bba9dd6471a432dcdce085b197223941",
+      "before_sha256": "fca2cd3077297b0b5e0dfb377fdd817467cdd284fb43acde7d75a495321c3167",
+      "after_blob": "5efa3075bba9dd6471a432dcdce085b197223941",
+      "captured_compiler_blob": "5efa3075bba9dd6471a432dcdce085b197223941"
+    },
+    "ampere-spirv/src/decode/scalar_float.rs": {
+      "before_blob": "5e45d05a2708b8dc919e5048edc8be9a6bc8288c",
+      "before_sha256": "84eb798347ce2cb45e7d898f7f7e641d6058610a114c6088596d190606b1201d",
+      "after_blob": "5e45d05a2708b8dc919e5048edc8be9a6bc8288c",
+      "captured_compiler_blob": "5e45d05a2708b8dc919e5048edc8be9a6bc8288c"
+    },
+    "ampere-spirv/src/emit/instructions.rs": {
+      "before_blob": "17a46f773fc0124789385a137f482f45ada04dd1",
+      "before_sha256": "ea3ff703809f05a044660730913637cf4537288db1fac3b612d8b6b9f58db4d2",
+      "after_blob": "17a46f773fc0124789385a137f482f45ada04dd1",
+      "captured_compiler_blob": "17a46f773fc0124789385a137f482f45ada04dd1"
+    },
+    "ampere-spirv/src/emit/registers.rs": {
+      "before_blob": "3e1e56c62489491e11f6cb83639a74a751365119",
+      "before_sha256": "b1450cfe8b94ee00aa70247df7f0bc12314d41fcc6f5d6f3b987f7f226c30f5f",
+      "after_blob": "3e1e56c62489491e11f6cb83639a74a751365119",
+      "captured_compiler_blob": "3e1e56c62489491e11f6cb83639a74a751365119"
+    },
+    "ampere-spirv/src/emit/alu.rs": {
+      "before_blob": "7a43d39b03b6521240cff2fea6fde0a48479a9a7",
+      "before_sha256": "0d4bdf5c1e9b616804711a0a4c16465e11cf8767adc53a722c66d417fe1422e7",
+      "after_blob": "e19c00e81d83c420924c850fd4caf72491aa98fb",
+      "captured_compiler_blob": "7a43d39b03b6521240cff2fea6fde0a48479a9a7"
+    },
+    "ampere-spirv/src/emit/native/arithmetic.rs": {
+      "before_blob": "6f1a066b6c5e2a0e121081b1aade7ccfed5b8698",
+      "before_sha256": "4824f729215550bff9bca5176becb425dd19e7717ab16b456ed1ae87f89658fe",
+      "after_blob": "6f1a066b6c5e2a0e121081b1aade7ccfed5b8698",
+      "captured_compiler_blob": "6f1a066b6c5e2a0e121081b1aade7ccfed5b8698"
+    },
+    "ampere-spirv/src/emit/native/half.rs": {
+      "before_blob": "e1c958b4d143c581c0d61b28302d16f10f189bc6",
+      "before_sha256": "7d95d41f83019ee40a773c668d11bc8bee655e7e60879c63f03884c1b68d87ec",
+      "after_blob": "e1c958b4d143c581c0d61b28302d16f10f189bc6",
+      "captured_compiler_blob": "e1c958b4d143c581c0d61b28302d16f10f189bc6"
+    },
+    "ampere-spirv/src/emit/state.rs": {
+      "before_blob": "c0aa3d696af0c5b416612e12acabd240981ae441",
+      "before_sha256": "ce9344c7a8e0b9fc72df00f58546e45a130d1e5aca2b15c02cd997599552004f",
+      "after_blob": "c0aa3d696af0c5b416612e12acabd240981ae441",
+      "captured_compiler_blob": "c0aa3d696af0c5b416612e12acabd240981ae441"
+    },
+    "ampere-spirv/src/spirv.rs": {
+      "before_blob": "30312dbbcd5393bf8f15e1e216f6d1820ba5480f",
+      "before_sha256": "209ff51fdf13ba2817e9a972cbde61c1785dc0959e23266614fdd4aaf857b803",
+      "after_blob": "30312dbbcd5393bf8f15e1e216f6d1820ba5480f",
+      "captured_compiler_blob": "30312dbbcd5393bf8f15e1e216f6d1820ba5480f"
+    }
+  },
+  "primary_contracts": [
+    {
+      "url": "https://docs.nvidia.com/cuda/parallel-thread-execution/#floating-point-instructions-add",
+      "contract": "The .sat modifier maps NaN to positive zero.",
+      "verification": "Independently browsed and verified by the integrating agent before authorizing this patch."
+    },
+    {
+      "url": "https://registry.khronos.org/SPIR-V/specs/1.0/GLSL.std.450.html",
+      "contract": "NMin79 and NMax80 choose the non-NaN input when exactly one operand is NaN.",
+      "verification": "Independently browsed and verified by the integrating agent. Local reference backends use NMax then NMin."
+    }
+  ],
+  "captured_compiler_source_revision": "f10590d3c7b3e9522d01a905decb4192d0b2d3a4"
+}
