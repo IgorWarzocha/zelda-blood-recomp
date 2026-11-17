@@ -223,6 +223,7 @@ impl GameRenderer {
     /// Descriptor-set fallback retains exact counts across all graphics stages.
     pub fn native_sampled_capacity_limit(&self, graphics: bool) -> u32 {
         if self.logical.null_descriptor
+            && self.logical.native_bindless
             && self.logical.native_graphics.as_ref().is_some_and(|device| {
                 (!graphics || !device.diagnostic_sets)
                     && device.heap.properties.max_push_data >= native::NATIVE_HEAP_END
