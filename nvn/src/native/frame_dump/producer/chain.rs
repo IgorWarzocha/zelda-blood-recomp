@@ -121,7 +121,13 @@ impl CaptureProducer {
                     self.stages.push((name, artifact.clone()));
                 }
             }
-            self.select_inputs(draw, identity.image, &mut seen, &mut raw_bytes);
+            self.select_inputs(
+                draw,
+                identity.image,
+                &mut seen,
+                &mut raw_bytes,
+                super::super::input::InputPolicy::ColorOnly,
+            );
         }
         Ok(())
     }

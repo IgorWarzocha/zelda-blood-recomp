@@ -47,7 +47,13 @@ impl CaptureProducer {
                 "operation target pair exceeds shared raw capture budget".into(),
             ));
         }
-        capture.select_inputs(draw, image, &mut HashSet::new(), &mut reserved_target_bytes);
+        capture.select_inputs(
+            draw,
+            image,
+            &mut HashSet::new(),
+            &mut reserved_target_bytes,
+            super::super::input::InputPolicy::OperationSampled,
+        );
         Ok(capture)
     }
 
@@ -70,7 +76,8 @@ impl CaptureProducer {
                     image: texture.image,
                     level: input.plane.level,
                     layer: input.plane.layer,
-                    aspect: vk::graphics::api::ImageAspectFlags::COLOR,
+                    // Selection qualified this exact native color or D32 depth view.
+                    aspect: texture.native_view.aspect,
                 })
             })
             .collect()

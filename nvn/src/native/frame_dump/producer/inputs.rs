@@ -12,6 +12,7 @@ impl CaptureProducer {
         parent_image: u64,
         seen: &mut HashSet<PlaneKey>,
         raw_bytes: &mut u64,
+        policy: input::InputPolicy,
     ) {
         let mut images: HashSet<_> = self
             .inputs
@@ -49,7 +50,7 @@ impl CaptureProducer {
                 );
                 continue;
             }
-            let view = match input::view(texture) {
+            let view = match input::sampled_view(texture, policy) {
                 Ok(view) => view,
                 Err(reason) => {
                     let _ = writeln!(
@@ -127,7 +128,7 @@ impl CaptureProducer {
         }
         let _ = writeln!(
             self.text,
-            "input_selection image_generations={} planes={} raw_bytes={raw_bytes} max_image_generations={IMAGE_LIMIT} max_planes={PLANE_LIMIT} max_considered_planes_per_selection={PLANE_LIMIT} shared_raw_budget={RAW_BUDGET} omitted_binding_metadata={} executed_descriptor_lod_layer_unknown=true",
+            "input_selection sampled_policy={policy:?} image_generations={} planes={} raw_bytes={raw_bytes} max_image_generations={IMAGE_LIMIT} max_planes={PLANE_LIMIT} max_considered_planes_per_selection={PLANE_LIMIT} shared_raw_budget={RAW_BUDGET} omitted_binding_metadata={} executed_descriptor_lod_layer_unknown=true",
             images.len(),
             self.inputs.len(),
             draw.omitted_images
