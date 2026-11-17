@@ -100,3 +100,21 @@ Both independently generated artifact files also have the same SHA-256.
 The actual counts and hardware policies remain in the authenticated input
 records. No live descriptor membership follows from this compiler equivalence.
 The normal game run is a separate acceptance step.
+
+## Run14 runtime observation
+
+The frozen combined build reached title, Options and the forest save-load flow.
+Startup installed 494 graphics products from 1,269 retained recipes, with no
+unavailable current products; another 121 bounded vertex-family products were
+owner-installed. The exact Options window remained below target: median 39.7 FPS
+including the initial dip, compared with 74.1 FPS on title and 74.3 FPS after return.
+
+The forest did not load. The run exited at a required built-in mesh-argument
+converter: direct compute memory admission returned Pending before the driver
+was entered, and the existing call path converted it to Renderer(Memory).
+The converter was still lazily created on the first indirect mesh draw. Its
+startup owner-installation fix is separate from sampler normalization.
+
+[run14-runtime.json](run14-runtime.json) contains the frozen source/executable
+identity, exact log hash and line receipts, scene hashes, input events and
+terminal admission values. No forest, stable-60-FPS or audio-sync success is claimed.
