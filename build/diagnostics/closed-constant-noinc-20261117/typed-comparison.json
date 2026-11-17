@@ -1,0 +1,142 @@
+{
+  "cases": [
+    {
+      "after": {
+        "abi": 1,
+        "blocks": 1305,
+        "control_flow": "BlockDispatch",
+        "file_sha256": "320b0d40b93a35c9073282ea69f2ef8cc4ddd3364c98d76e090cdd596f60b35c",
+        "fingerprint": "c4834c9fd434097b6c0925221f45d098ac7fc2412eac5dd2ba5db50376d76d5f",
+        "interface_without_control_flow_sha256": "8327396328d7f2678ed1ad628f0e2154ca8729353b60f7f54205f1e20922ff7c",
+        "key": "a04dca9c07d6ba2bfad398454def6aefdd4a27035de37b8f27dbbfb2f10c6208",
+        "phi_widths": {
+          "2": 985,
+          "3": 1,
+          "30": 109
+        },
+        "phi_words": 13771,
+        "phis": 1095,
+        "stage": 4,
+        "switches": 2,
+        "words": 70214
+      },
+      "before": {
+        "abi": 1,
+        "blocks": 4718,
+        "control_flow": "InstructionDispatch",
+        "file_sha256": "1ae665e1a93a6a504eeebd3e10404e1b5b683bbb0afe7bfa38c31ef48a4461df",
+        "fingerprint": "a481bb4b4363430bc1ec726360bf31b9e9639d1abe433358aa897dccdc56852f",
+        "interface_without_control_flow_sha256": "8327396328d7f2678ed1ad628f0e2154ca8729353b60f7f54205f1e20922ff7c",
+        "key": "02292d1191b6e7d7c384cfd70d95a51791d5ab0a57d38db0efb1443ae77bab7f",
+        "phi_widths": {
+          "2": 10481,
+          "3": 1,
+          "30": 122
+        },
+        "phi_words": 81062,
+        "phis": 10604,
+        "stage": 4,
+        "switches": 2,
+        "words": 210929
+      },
+      "closure": {
+        "C1_bytes": 256,
+        "C1_offset": 28416,
+        "C1_sha256": "353854e3e449f3d4ff57d956860e0c0eb37d9dd3113659170c847c8737360326",
+        "files": {
+          "native-direct/973d194235dbc8f9a96a1a6db70e0bac43c22dd390d8bac863103d49188c4732.origin": "b28446f78b47bbae1c342223091626b2ae3b7b14464e150f08f7bd1cc410df51",
+          "originals/23122b1371767e5fe3d166c273a2cc9a652eaaf7df9ec3e8897c004c8677d582.source": "4ad8431a501ed1c505cc303a000b91eb1c72c72f3dc56defe043cb144c9b0fd9"
+        }
+      },
+      "cold_token": "c53dc8f73372c80588d1f8b41743502f361b0cddbe8826ebeddf17aa368fc95a",
+      "elapsed_ms": 717.075,
+      "interface_equal_except_control_flow": true,
+      "name": "run11",
+      "request": "0680f3f2b1bf4a57d4da7b7102d5d779b11656f798c58b68037960542e423fd9",
+      "source": "973d194235dbc8f9a96a1a6db70e0bac43c22dd390d8bac863103d49188c4732",
+      "source_abi_specialization_sha256": "589bdc7dc49224a0394781e6d3f0b82a40e4740df1ff70b4c3fe7f63e7557b83",
+      "spirv_val_both": true,
+      "target": [
+        32,
+        1,
+        1,
+        1,
+        1
+      ],
+      "typed_worker_validated": true
+    },
+    {
+      "after": {
+        "abi": 1,
+        "blocks": 1411,
+        "control_flow": "BlockDispatch",
+        "file_sha256": "0272f692245d798b62929d4955000db3bde47b670e6d6d3656fe68c68dae9c46",
+        "fingerprint": "0fbdf3f34f90ca7c4dfa0c517a9f1142862020992dffb353713d2196016f8ec7",
+        "interface_without_control_flow_sha256": "638dd4a1115d608c022ba395da6b19e1419eaea532193f5612316813afb93ddb",
+        "key": "c7843cfb9f3a8ee540588bf517ebc95c3ec55e09d91ca2a2c8159c373e03ffd4",
+        "phi_widths": {
+          "2": 1059,
+          "3": 1,
+          "30": 109
+        },
+        "phi_words": 14289,
+        "phis": 1169,
+        "stage": 4,
+        "switches": 2,
+        "words": 73663
+      },
+      "before": {
+        "abi": 1,
+        "blocks": 4826,
+        "control_flow": "InstructionDispatch",
+        "file_sha256": "5f49516a5766d3d9bee62706e651e196c02e11b61014a9717db25173138f2e78",
+        "fingerprint": "0aa13bd9f9e2bf53890a9dc3779a951d3185f1bafb847a8e56eb274199a560f7",
+        "interface_without_control_flow_sha256": "638dd4a1115d608c022ba395da6b19e1419eaea532193f5612316813afb93ddb",
+        "key": "6955d48a1b792c4085ea7b9d395d4ae79b6d033aeac22fca90e05b7826a0dce8",
+        "phi_widths": {
+          "2": 11595,
+          "3": 1,
+          "30": 123
+        },
+        "phi_words": 88923,
+        "phis": 11719,
+        "stage": 4,
+        "switches": 2,
+        "words": 221211
+      },
+      "closure": {
+        "C1_bytes": 256,
+        "C1_offset": 28672,
+        "C1_sha256": "1ecac93b4346ba2123f902c6619288084a934064ca48b629cbe1db90506b17fd",
+        "files": {
+          "native-direct/523d6ce3936e69bde7d9688c462221e01aacb62b7f944edaeb81d542b46d81b7.origin": "693dac07980e1b5e18b33d2e6974e0bbce98b1e7af49c959577464e0f286a0fe",
+          "originals/c6a7ac4e612880046efb3af645abeb2e579f417988666f41f408e89912dc78c0.source": "9e251c850b766ee937526bf949a8a31668f35455c83eb7345ab873809703d6d0"
+        }
+      },
+      "cold_token": "67e4b3a97f3c6406ddd21c178fef9fb8bbffe89b13f172a6c99a829be44f01cf",
+      "elapsed_ms": 817.186,
+      "interface_equal_except_control_flow": true,
+      "name": "run12",
+      "request": "05016a2baa54400eaebcb2ab463d844c036ac68a02d235206fe29f14f39c7f35",
+      "source": "523d6ce3936e69bde7d9688c462221e01aacb62b7f944edaeb81d542b46d81b7",
+      "source_abi_specialization_sha256": "17d71459880fa7b6cd318c84561b443a9816b464c104c58f39a658998f0dd131",
+      "spirv_val_both": true,
+      "target": [
+        32,
+        1,
+        1,
+        1,
+        1
+      ],
+      "typed_worker_validated": true
+    }
+  ],
+  "elapsed_ms": 2169.373,
+  "new_compiler": "b9a48736df767781e1aae94a44317f3e125b7161dcbc8658d3029ff78432fcb7",
+  "ok": true,
+  "old_compiler": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+  "producer_sha256": "eacb8a0748efadd9bfeb4e07d86e2fda3ea79c8e49039c1ce241b9b9ef797a19",
+  "total_budget_seconds": 60,
+  "validator_sha256": "9c8e391258f0eb48ebc9863ef1d8e7e0af0de471fe2ed75db15fb1d82965c8ee",
+  "worker_address_budget": 1073741824
+}
