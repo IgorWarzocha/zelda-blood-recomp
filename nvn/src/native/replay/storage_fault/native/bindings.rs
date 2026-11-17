@@ -6,6 +6,7 @@ use crate::native::{
     virtual_pool::{PoolInfo, Span},
 };
 use std::{fmt, sync::Arc};
+mod capture;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {

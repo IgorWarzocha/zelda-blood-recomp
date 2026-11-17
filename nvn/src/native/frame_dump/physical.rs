@@ -1,11 +1,13 @@
 //! Selected physical-input policy; replay owns all GPU copies and their lifetime.
-use crate::native::{Error, Runtime, provenance::Command};
+use crate::native::{Error, Runtime, provenance::Command, replay::storage_fault::BindingCapture};
+use std::fmt::Write as _;
 mod memory;
 
 #[derive(Default)]
 pub(in crate::native) struct Constants {
     enabled: bool,
     bindings: Vec<(u8, vk::BufferReadback)>,
+    binding_capture: Option<Box<BindingCapture>>,
     memory_enabled: bool,
     memory: memory::Memory,
 }
@@ -21,6 +23,15 @@ impl Constants {
                 dump.operation_pending() || dump.capture_producer_source(source)
             }),
             ..Self::default()
+        }
+    }
+
+    pub(in crate::native) fn retain_bindings(
+        &mut self,
+        capture: impl FnOnce() -> Option<BindingCapture>,
+    ) {
+        if self.enabled {
+            self.binding_capture = capture().map(Box::new);
         }
     }
 
@@ -138,6 +149,22 @@ pub(in crate::native) struct Plan {
 }
 
 impl Plan {
+    fn binding_metadata(stages: &[Stage<'_>]) -> String {
+        let mut output = String::new();
+        for stage in stages {
+            if let Some(capture) = &stage.constants.binding_capture {
+                capture.append(&mut output, stage.stage, stage.identity, stage.state);
+            } else {
+                let _ = writeln!(
+                    output,
+                    "stage_bound_context stage={:?} source={:02x?} root_state={} bound_context=UNAVAILABLE reason=not_retained_for_prepared_attempt",
+                    stage.stage, stage.identity, stage.state
+                );
+            }
+        }
+        output
+    }
+
     fn stage_requests(stages: &[Stage<'_>], compute: bool) -> Vec<(String, vk::BufferReadback)> {
         let mut requests = Vec::new();
         for stage in stages {
@@ -212,11 +239,12 @@ impl Plan {
             requests,
             pipeline,
             metadata: format!(
-                "physical_compute_inputs_v1 pipeline={pipeline} source={:02x?} producer_command={command:#x?} epoch={:?} direct_groups_hint={groups:?} indirect={indirect:?} root_words={} cbuf0_prefix_limit=128 ssbo_prefix_limit=65536 slots=1,2,3\n{}",
+                "physical_compute_inputs_v1 pipeline={pipeline} source={:02x?} producer_command={command:#x?} epoch={:?} direct_groups_hint={groups:?} indirect={indirect:?} root_words={} cbuf0_prefix_limit=128 ssbo_prefix_limit=65536 slots=1,2,3\n{}\n{}",
                 stage.identity,
                 runtime.active_replay_epoch()?,
                 shader::native::ROOT_WORDS,
-                stage.constants.memory.metadata
+                stage.constants.memory.metadata,
+                Self::binding_metadata(std::slice::from_ref(&stage))
             ),
         }))
     }
@@ -301,7 +329,7 @@ impl Plan {
                 packet.index.as_ref().map(|i| i.kind),
                 packet.indirect.is_some(),
                 format!(
-                    "{}\n{}",
+                    "{}\n{}\n{}",
                     state(),
                     stages
                         .iter()
@@ -310,7 +338,8 @@ impl Plan {
                             stage.stage.nvn_index(),
                             stage.constants.memory.metadata
                         ))
-                        .collect::<String>()
+                        .collect::<String>(),
+                    Self::binding_metadata(stages)
                 )
             ),
         }))

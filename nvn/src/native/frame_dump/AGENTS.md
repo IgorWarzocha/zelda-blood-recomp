@@ -48,3 +48,13 @@
   pre-operation copy. A draw's depth attachment is not a substitute for a sampled
   depth binding. Present ancestry and selected color0 targets remain color-only;
   shared image/plane/byte limits and physical/fault completion rules still apply.
+
+- Selected physical-input metadata may retain the same immutable NativeContext
+  Arc as its Prepared fault owner, only under the existing input-capture gate.
+  Match source, native stage and fresh root-state buffer before formatting; a
+  retry or fork without that owner is explicitly unavailable. Preserve the
+  original four-bound provenance limit and flat bounded capture/invalidation/
+  producer identities with omitted counts. These are preparation-time
+  observations, not accepted-source, executed-access or completion proofs.
+  Physical input copies and fault-checked tickets keep their existing authority.
+  Never reconstruct a guest UBO address from a native buffer ID or later RAM.

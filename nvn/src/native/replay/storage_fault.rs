@@ -12,6 +12,7 @@ mod validation;
 mod validation_batch;
 pub(super) use ledger::GraphicsLaunch;
 pub(in crate::native) use ledger::{Pending, PendingSources};
+pub(in crate::native) use native::BindingCapture;
 pub(super) use native::{
     BoundCache as NativeBoundCache, BoundGeometry as NativeBoundGeometry,
     Mappings as NativeMappings, NativeContext, Recording as NativeRecording,
