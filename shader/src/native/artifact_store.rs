@@ -12,6 +12,26 @@ pub(super) fn specialization<'a>(
     requested: &'a Specialization,
 ) -> Result<Cow<'a, Specialization>, Error> {
     let mut canonical = previous_specialization(source, requested)?;
+    if canonical.runtime_sampled_images {
+        let dynamic = canonical.runtime_image_directory();
+        if !dynamic
+            || canonical
+                .images
+                .iter()
+                .any(|image| image.runtime_array(true) && image.count != RUNTIME_SAMPLED_COUNT)
+        {
+            let canonical = canonical.to_mut();
+            canonical.runtime_sampled_images = dynamic;
+            for image in &mut canonical.images {
+                if image.runtime_array(dynamic) {
+                    // The emitted RuntimeArray and guarded map headers do not
+                    // depend on occupancy. Exact requests keep the original
+                    // count for another device's ordinary descriptor-set path.
+                    image.count = RUNTIME_SAMPLED_COUNT;
+                }
+            }
+        }
+    }
     let hardware_sampler = |sampler: &SamplerBinding| {
         sampler.address_modes.len() == sampler.count as usize
             && sampler
