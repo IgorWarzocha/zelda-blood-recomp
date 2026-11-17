@@ -217,6 +217,7 @@ impl Executor {
             driver: driver.map(|(offset, bytes)| (state, offset, u64::from(bytes))),
             diagnostic_constants,
             scene_graph: None,
+            diagnostic_image_plan: None,
             snapshot: None,
         })
     }

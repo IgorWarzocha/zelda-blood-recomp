@@ -54,6 +54,8 @@ impl std::fmt::Debug for NativePipeline {
 pub(in crate::native) struct ImageInput {
     pub binding: u32,
     pub element: u32,
+    /// Exact admitted plan entry; not proof of executed descriptor selection.
+    pub guest_texture_handle: Option<u32>,
     pub descriptor_kind: Option<i32>,
     pub view: Option<u64>,
     pub sampler: Option<u64>,
