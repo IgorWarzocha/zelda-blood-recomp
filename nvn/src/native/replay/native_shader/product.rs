@@ -1,7 +1,6 @@
 //! Resolve exact compiler products before allocating per-operation resources.
 use super::*;
 use crate::native::replay::world_preparation;
-use metadata::Construction;
 
 /// The early all-stage image owner lives only inside this graphics attempt.
 pub(in crate::native::replay) struct StageImages {
@@ -30,35 +29,24 @@ impl Executor {
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
-        self.native_shader_product_with_plan(
-            runtime,
-            source,
-            specialization,
-            None,
-            None,
-            false,
-            None,
-        )
+        self.native_shader_product_with_plan(runtime, source, specialization, None, false, None)
     }
 
-    pub(in crate::native::replay) fn native_graphics_shader_product(
+    pub(in crate::native::replay) fn native_shader_product_with_images(
         &mut self,
         runtime: &Runtime,
         source: &n::Source,
-        construction: Construction,
-        images: Option<StageImages>,
-        anticipated: bool,
-        pending_request: Option<&mut Option<[u8; 32]>>,
+        specialization: n::Specialization,
+        images: StageImages,
+        pending_request: &mut Option<[u8; 32]>,
     ) -> Result<StageProduct, Error> {
-        let (specialization, retained) = construction.into_parts();
         self.native_shader_product_with_plan(
             runtime,
             source,
             specialization,
-            retained,
-            images.map(ProductImages::Early),
-            anticipated,
-            pending_request,
+            Some(ProductImages::Early(images)),
+            false,
+            Some(pending_request),
         )
     }
 
@@ -68,15 +56,7 @@ impl Executor {
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
-        self.native_shader_product_with_plan(
-            runtime,
-            source,
-            specialization,
-            None,
-            None,
-            true,
-            None,
-        )
+        self.native_shader_product_with_plan(runtime, source, specialization, None, true, None)
     }
 
     pub(super) fn refresh_native_shader_product(
@@ -121,7 +101,6 @@ impl Executor {
                 runtime,
                 source,
                 prepared.product.specialization.clone(),
-                None,
                 Some(ProductImages::Checked(plan, prepared.banks, validation)),
                 false,
                 None,
@@ -136,8 +115,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         source: &n::Source,
-        specialization: n::Specialization,
-        retained: Option<Arc<metadata::Product>>,
+        mut specialization: n::Specialization,
         prepared: Option<ProductImages>,
         anticipated: bool,
         pending_request: Option<&mut Option<[u8; 32]>>,
@@ -165,19 +143,23 @@ impl Executor {
             return Err(Error::Argument.context("native NVN2 buffer-table capacity"));
         }
         let caps = self.gpu.native_capabilities();
+        specialization.dynamic_texture_offsets = caps.dynamic_texture_offsets;
         if !caps.buffer_device_address || !caps.shader_stages.contains(flags(info.stage)) {
             return Err(Error::Unsupported(format!(
                 "native Ampere device capability missing for {:?}",
                 info.stage
             )));
         }
-        let subgroup_size = if caps.subgroup32_stages.contains(flags(info.stage)) {
+        specialization.subgroup_size = if caps.subgroup32_stages.contains(flags(info.stage)) {
             32
         } else {
             caps.subgroup_size
         };
-        let fault_capture = self.native_fault_source == Some(identity);
-        if fault_capture {
+        specialization.cooperative_matrix = caps.cooperative_matrix;
+        specialization.preserved_float16 = caps.preserved_float16;
+        specialization.denorm_flush_32 = caps.denorm_flush_32;
+        specialization.fault_capture = self.native_fault_source == Some(identity);
+        if specialization.fault_capture {
             if !matches!(info.stage, n::Stage::Compute | n::Stage::Fragment) {
                 return Err(Error::Unsupported(
                     "selected native scalar capture requires a compute or fragment source".into(),
@@ -232,46 +214,7 @@ impl Executor {
                 (plan, banks, None)
             }
         };
-        timing.advance("retained-constructor");
-        if let Some(product) = &retained {
-            if product.identity != identity {
-                return Err(Error::Argument);
-            }
-            let spec = &product.specialization;
-            // Only the immutable constructor is retained. This attempt has
-            // already refreshed handles, descriptor/mapping stamps, counters
-            // and null slots; roots and all physical admission still follow.
-            if product
-                .request_recorded
-                .load(std::sync::atomic::Ordering::Relaxed)
-                && spec.dynamic_texture_offsets == caps.dynamic_texture_offsets
-                && spec.subgroup_size == subgroup_size
-                && spec.cooperative_matrix == caps.cooperative_matrix
-                && spec.preserved_float16 == caps.preserved_float16
-                && spec.denorm_flush_32 == caps.denorm_flush_32
-                && spec.fault_capture == fault_capture
-                && product.matches_typed_plan(&image_plan)
-            {
-                let product = self
-                    .native_products
-                    .reuse_graphics_construction(product.clone());
-                return Ok(StageProduct {
-                    product,
-                    image_plan,
-                    banks,
-                    image_validation,
-                });
-            }
-        }
         timing.advance("ordinary-product-lookup");
-        let mut specialization =
-            retained.map_or(specialization, |product| product.specialization.clone());
-        specialization.dynamic_texture_offsets = caps.dynamic_texture_offsets;
-        specialization.subgroup_size = subgroup_size;
-        specialization.cooperative_matrix = caps.cooperative_matrix;
-        specialization.preserved_float16 = caps.preserved_float16;
-        specialization.denorm_flush_32 = caps.denorm_flush_32;
-        specialization.fault_capture = fault_capture;
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
         specialization.runtime_sampled_images = image_plan.runtime_sampled_images;

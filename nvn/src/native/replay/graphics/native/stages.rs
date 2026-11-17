@@ -47,23 +47,29 @@ impl Executor {
         {
             return Err(Error::Argument);
         }
+        let mut images = images.map(Vec::into_iter);
         let mut specifications = Vec::with_capacity(sources.len());
-        for (index, bound) in sources.iter().enumerate() {
+        for bound in sources {
             let source = &bound.source;
             let info = source.info().map_err(|error| {
                 Error::Unsupported(format!("native graphics source: {error:?}"))
             })?;
-            let mut patch_vertices = 0;
+            let mut spec = n::Specialization::default();
             if info.stage == n::Stage::TessControl {
-                patch_vertices = state.patch_size;
+                spec.patch_vertices = state.patch_size;
             }
             if info.stage == n::Stage::TessEval {
+                spec.patch_vertices = sources
+                    .iter()
+                    .filter_map(|bound| bound.source.info().ok())
+                    .find(|info| info.stage == n::Stage::TessControl)
+                    .map_or(state.patch_size, |info| info.max_output_vertices);
                 return Err(Error::Unsupported(
                         "native tessellation evaluation requires SDK domain/spacing/output state; no inferred defaults".into(),
                     ));
             }
-            let geometry_input = if info.stage == n::Stage::Geometry {
-                Some(match draw.primitive {
+            if info.stage == n::Stage::Geometry {
+                spec.geometry_input = Some(match draw.primitive {
                     0 => n::GeometryInput::Points,
                     1 | 3 => n::GeometryInput::Lines,
                     4..=6 => n::GeometryInput::Triangles,
@@ -74,54 +80,31 @@ impl Executor {
                             "native geometry input topology {primitive} requires actual preceding-stage output state"
                         )));
                     }
-                })
-            } else {
-                None
-            };
-            let inputs = native_shader::metadata::GraphicsInputs {
-                attributes: (info.stage == n::Stage::Vertex).then_some(&state.attributes),
-                outputs: color_formats,
-                geometry_input,
-                patch_vertices,
-            };
-            let construction = self.native_products.graphics_construction(
-                source.identity(),
-                inputs,
-                images.as_ref().map(|images| &images[index]),
-            );
-            let construction = if let Some(construction) = construction {
-                construction
-            } else {
-                let mut spec = n::Specialization {
-                    geometry_input,
-                    patch_vertices,
-                    ..Default::default()
-                };
-                if let Some(attributes) = inputs.attributes {
-                    for (location, &attribute) in attributes.iter().enumerate() {
-                        let scalar = if attribute & 255 == 0 {
-                            n::Scalar::Float
-                        } else {
-                            native_scalar(vertex::format(attribute & 255)?.1)
-                        };
-                        for component in 0..4 {
-                            spec.inputs.push(n::Io {
-                                location: location as u32,
-                                component,
-                                scalar,
-                                flat: false,
-                                per_primitive: false,
-                            });
-                        }
+                });
+            }
+            if info.stage == n::Stage::Vertex {
+                for (location, &attribute) in state.attributes.iter().enumerate() {
+                    let scalar = if attribute & 255 == 0 {
+                        n::Scalar::Float
+                    } else {
+                        native_scalar(vertex::format(attribute & 255)?.1)
+                    };
+                    for component in 0..4 {
+                        spec.inputs.push(n::Io {
+                            location: location as u32,
+                            component,
+                            scalar,
+                            flat: false,
+                            per_primitive: false,
+                        });
                     }
                 }
-                spec.fragment_outputs = color_formats
-                    .iter()
-                    .map(|&format| native_scalar(vertex::scalar(format)))
-                    .collect();
-                native_shader::metadata::Construction::Fresh(Box::new(spec))
-            };
-            specifications.push((inputs, construction));
+            }
+            spec.fragment_outputs = color_formats
+                .iter()
+                .map(|&format| native_scalar(vertex::scalar(format)))
+                .collect();
+            specifications.push(spec);
         }
         // Admit every compiler product before any stage uploads live resources.
         // Carry the actual result into preparation instead of repeating source
@@ -130,37 +113,23 @@ impl Executor {
         let mut pending_requests = Vec::new();
         let mut pending = None;
         let mut unavailable = None;
-        let mut images = images.map(Vec::into_iter);
-        for (index, (bound, (inputs, construction))) in
-            sources.iter().zip(specifications).enumerate()
-        {
+        for (index, (bound, spec)) in sources.iter().zip(specifications).enumerate() {
             let mut pending_request = None;
-            let image = if anticipated {
-                None
+            let product = if anticipated {
+                self.anticipate_native_shader_product(runtime, &bound.source, spec)
+            } else if let Some(images) = &mut images {
+                self.native_shader_product_with_images(
+                    runtime,
+                    &bound.source,
+                    spec,
+                    images.next().ok_or(Error::Argument)?,
+                    &mut pending_request,
+                )
             } else {
-                images
-                    .as_mut()
-                    .map(|images| images.next().ok_or(Error::Argument))
-                    .transpose()?
+                self.native_shader_product(runtime, &bound.source, spec)
             };
-            let request = if image.is_some() {
-                Some(&mut pending_request)
-            } else {
-                None
-            };
-            let product = self.native_graphics_shader_product(
-                runtime,
-                &bound.source,
-                construction,
-                image,
-                anticipated,
-                request,
-            );
             match product {
-                Ok(product) => {
-                    product.product.remember_graphics_inputs(inputs);
-                    products.push(product);
-                }
+                Ok(product) => products.push(product),
                 Err(error @ Error::NativeCompilationPending(_)) => {
                     // Independent immutable stage jobs share the existing cold
                     // session. Discover all of this draw's exact requests before
