@@ -274,7 +274,7 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0x245 | 0xa45 | 0xc45 | 0x306 | 0xd06 => i2f(word, guard, mode),
         0x305 | 0x905 | 0xb05 | 0xd05 => f2i(word, opcode, guard, mode),
         0x307 | 0xb07 => frnd(word, guard, mode),
-        0x308 | 0x908 | 0xb08 | 0xd08 => mufu(word, opcode, guard, mode),
+        0x308 | 0x908 | 0xb08 | 0xd08 => mufu(word, guard, mode),
         0x816 => prmt(word, guard, mode),
         0x825 | 0x827 => mulhi(word, guard, mode),
         0x899 => ushf(word, guard),
