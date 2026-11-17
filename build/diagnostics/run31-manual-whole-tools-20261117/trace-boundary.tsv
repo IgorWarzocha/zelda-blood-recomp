@@ -1,0 +1,3 @@
+# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=0 whole_run=true whole_on_trigger=true collection_cap_ns=60000000000 records_limit=2000000 tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true
+173888198475863	1824631	capture_start	window=5215842912 boundary_frame=15171 host_frame=14185 source=3 displayed=true scope=guest completed_ns=173888198436692 requested_frames=0 whole_on_trigger=true missing_edges=preexisting_jobs_before_capture
+# capture_end frames=11 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred

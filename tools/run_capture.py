@@ -23,7 +23,9 @@ def arguments(parser):
     causal.add_argument("--frame-causal-manual", action="store_true",
                         help="arm causal capture only when the printed fresh trigger is created; supports acknowledged perf attachment")
     parser.add_argument("--frame-causal-whole-seconds", type=int, metavar="SECONDS",
-                        help="with --frame-causal-manual: lightweight whole-run queue/frame timeline from first present (1-120s), not an eight-frame zoom")
+                        help="with --frame-causal-manual: lightweight queue/frame overview (1-120s); starts at first present unless --frame-causal-whole-on-trigger")
+    parser.add_argument("--frame-causal-whole-on-trigger", action="store_true",
+                        help="with --frame-causal-manual and --frame-causal-whole-seconds: start overview at the first fault-checked guest present after the manual marker")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--frame-trigger-on-video", action="store_true",
                        help="retain frame capture settings and trigger after nonblank movie delivery")
@@ -40,6 +42,8 @@ def validate(parser, args):
         if not 1 <= args.gpu_audit_records <= GPU_AUDIT_MAX_RECORDS:
             parser.error(f"--gpu-audit-records must be between 1 and {GPU_AUDIT_MAX_RECORDS}")
     whole = args.frame_causal_whole_seconds
+    if args.frame_causal_whole_on_trigger and (not args.frame_causal_manual or whole is None):
+        parser.error("--frame-causal-whole-on-trigger requires --frame-causal-manual and --frame-causal-whole-seconds")
     if whole is not None:
         if args.mode != "performance" or not args.frame_causal_manual or not 1 <= whole <= 120:
             parser.error("--frame-causal-whole-seconds requires performance mode, --frame-causal-manual and 1-120 seconds")
@@ -55,8 +59,11 @@ def causal_environment(args, env, out):
     env.pop("ZELDA_FRAME_CAUSAL_TRACE", None)
     env.pop("ZELDA_FRAME_CAUSAL_TRIGGER", None)
     env.pop("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS", None)
+    env.pop("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER", None)
     if args.frame_causal_whole_seconds is not None:
         env["ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"] = str(args.frame_causal_whole_seconds)
+    if args.frame_causal_whole_on_trigger:
+        env["ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER"] = "1"
     if args.frame_causal_movie:
         env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
         return None
@@ -66,7 +73,11 @@ def causal_environment(args, env, out):
     env.update(ZELDA_FRAME_CAUSAL_TRACE=str(out / "frame-causal.tsv"),
                ZELDA_FRAME_CAUSAL_TRIGGER=str(trigger))
     if args.frame_causal_manual:
-        print(f"Manual causal trigger: {trigger}; do not create before profiler attachment acknowledgement", flush=True)
+        if args.frame_causal_whole_on_trigger:
+            print(f"Manual causal trigger: {trigger}; whole overview starts at the next fault-checked guest present after this marker", flush=True)
+            print(f"Collect {args.frame_causal_whole_seconds}s plus the existing bounded GPU-result tail; the run deadline is unchanged and preexisting job edges remain missing.", flush=True)
+        else:
+            print(f"Manual causal trigger: {trigger}; do not create before profiler attachment acknowledgement", flush=True)
         return None
     return trigger
 
