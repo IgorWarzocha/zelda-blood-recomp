@@ -15,10 +15,12 @@ pub(in crate::native::replay::native_shader) struct Plan {
     pub(in crate::native::replay::native_shader) specializations: Vec<n::ImageBinding>,
     pub(in crate::native::replay::native_shader) samplers: Vec<n::SamplerBinding>,
     pub(in crate::native::replay::native_shader) declarations: Arc<[g::DescriptorBinding]>,
+    pub(in crate::native::replay::native_shader) runtime_sampled_images: bool,
     pub(super) entries: Vec<Vec<Entry>>,
     handles: Vec<HashMap<u32, usize>>,
     pub(super) sampler_entries: Vec<(u32, Option<[u8; 44]>)>,
     pub(super) map: Vec<n::ImageMapEntry>,
+    pub(super) groups: Vec<n::ImageMapGroup>,
     pub(super) dependencies: dependencies::Dependencies,
     pub(super) schedule: schedule::Schedule,
 }
@@ -31,7 +33,13 @@ impl Plan {
         sampled_capacity: u32,
     ) -> Result<(), Error> {
         self.dependencies.finish(runtime)?;
-        sampled_capacities(&mut self.specializations, sampled_capacity);
+        self.runtime_sampled_images =
+            capacity::runtime_sampled_images(stage, &self.specializations, sampled_capacity);
+        if self.runtime_sampled_images {
+            self.abi = "runtime-sampled-heap";
+        } else {
+            sampled_capacities(&mut self.specializations, sampled_capacity);
+        }
         for (spec, entries) in self.specializations.iter().zip(&mut self.entries) {
             entries.resize_with(spec.count as usize, || Entry {
                 handle: u32::MAX,
@@ -39,8 +47,13 @@ impl Plan {
                 access: 0,
             });
         }
-        self.declarations =
-            resources::declarations(stage, &self.specializations, &self.samplers).into();
+        self.declarations = resources::declarations(
+            stage,
+            &self.specializations,
+            &self.samplers,
+            self.runtime_sampled_images,
+        )
+        .into();
         self.map = self
             .specializations
             .iter()
@@ -79,6 +92,7 @@ impl Plan {
         }
         self.map
             .sort_unstable_by_key(|entry| (entry.binding, entry.guest_handle));
+        self.finish_directory_groups()?;
         self.schedule = schedule::Schedule::new(self);
         // Construction indexes are not retained. Immutable readers keep the
         // ordered handles and their own access unions alongside the typed ABI.

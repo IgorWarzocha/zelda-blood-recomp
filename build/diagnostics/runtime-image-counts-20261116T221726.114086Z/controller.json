@@ -1,0 +1,68 @@
+{
+  "cleanup": [
+    {
+      "args": [
+        "systemctl",
+        "--user",
+        "stop",
+        "zelda_runtime_image_d498f0d9dfb84dba8a25d1429e8c88c6.scope",
+        "zelda_cpu-shaderd498f0d9dfb84dba8a25d1429e8c88c6.slice"
+      ],
+      "status": 5,
+      "stderr": "Failed to enqueue jobs: Unit zelda_runtime_image_d498f0d9dfb84dba8a25d1429e8c88c6.scope not loaded.\n",
+      "stdout": ""
+    },
+    {
+      "args": [
+        "systemctl",
+        "--user",
+        "revert",
+        "zelda_cpu-shaderd498f0d9dfb84dba8a25d1429e8c88c6.slice"
+      ],
+      "status": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "command": [
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--collect",
+    "--unit=zelda_runtime_image_d498f0d9dfb84dba8a25d1429e8c88c6",
+    "--slice=zelda_cpu-shaderd498f0d9dfb84dba8a25d1429e8c88c6.slice",
+    "--property=MemoryMax=1073741824",
+    "--property=MemorySwapMax=0",
+    "python3",
+    "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261116T204821.871026Z-performance/validate-runtime-image-counts.py",
+    "--tools-root",
+    "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116",
+    "--producer",
+    "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/prepare-shaders",
+    "--source-root",
+    "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source",
+    "--run",
+    "/home/igorw/Documents/zelda-worktrees/forest-integration-20261116/build/diagnostics/20261116T204821.871026Z-performance",
+    "--out",
+    "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/runtime-image-counts-20261116T221726.114086Z",
+    "--spirv-val",
+    "/usr/bin/spirv-val"
+  ],
+  "expected_compiler": "ed6564ef0e149ff9e37d9a61bae1759e27ae78c3ca215ac9232b1d494b0a7924",
+  "output": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/runtime-image-counts-20261116T221726.114086Z",
+  "owned_slice": "zelda_cpu-shaderd498f0d9dfb84dba8a25d1429e8c88c6.slice",
+  "owned_slice_cleanup": {
+    "is_active_status": 3,
+    "state": "inactive",
+    "stop_status": 0,
+    "stop_stderr": ""
+  },
+  "producer_sha256": "263001c15748016f5000b4a92dbb8840fd4ba7c246beabfce24c9d91d529467a",
+  "result_error": null,
+  "result_ok": true,
+  "source": "c93005dc2641dc82aa9a1cc462ae819b0894e91d",
+  "status": 0,
+  "unit": "zelda_runtime_image_d498f0d9dfb84dba8a25d1429e8c88c6.scope",
+  "validator": "/usr/bin/spirv-val"
+}

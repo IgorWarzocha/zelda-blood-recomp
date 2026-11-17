@@ -2,6 +2,37 @@
 //! Only sampled-image heaps admit an unaddressable null tail; real entries stay exact.
 use super::*;
 
+pub(in crate::native::replay) fn runtime_sampled_images(
+    stage: n::Stage,
+    images: &[n::ImageBinding],
+    limit: u32,
+) -> bool {
+    matches!(stage, n::Stage::Vertex | n::Stage::Fragment)
+        && limit != 0
+        && images.iter().any(|image| image.runtime_array(true))
+        && images
+            .iter()
+            .all(|image| !image.runtime_array(true) || image.count <= 1 << 20)
+        && images
+            .iter()
+            .filter(|image| image.kind == n::ImageKind::Sampled)
+            .map(|image| u64::from(image.count))
+            .sum::<u64>()
+            <= u64::from(limit)
+}
+
+/// Share the actual device route with live plans and every retained rebuild.
+pub(in crate::native::replay) fn graphics_image_counts(
+    stage: n::Stage,
+    spec: &mut n::Specialization,
+    limit: u32,
+) {
+    spec.runtime_sampled_images = runtime_sampled_images(stage, &spec.images, limit);
+    if !spec.runtime_sampled_images {
+        sampled_capacities(&mut spec.images, limit);
+    }
+}
+
 pub(in crate::native::replay) fn sampled_capacities(
     images: &mut [n::ImageBinding],
     limit: u32,
