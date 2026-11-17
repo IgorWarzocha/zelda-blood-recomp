@@ -92,8 +92,9 @@ inputs; there is no cache identity exemption.
 
 Formatting, source inspection and `git diff --check` passed. All six touched
 handwritten source/guidance files are below 500 lines (largest: 400).
-No compiler, SPIR-V validator, build or game was invoked for this checkpoint.
-Generated-code and real-game acceptance remain with the integrating owner.
+At the source checkpoint this agent had invoked no compiler, validator, build or game.
+The integrating owner subsequently passed Build17 and the authentic typed check below.
+Real-game acceptance is separate.
 
 Reproduce the bounded, actual-input source inspection from this worktree:
 
@@ -108,3 +109,25 @@ python3 build/diagnostics/run16-uniform-bound-20261117/inspect_source.py \
 The inspector caps address space at 256 MiB, execution at ten seconds and retained
 source ingestion at 64 MiB. It reads the authenticated original; it neither emits
 guest bytes nor modifies the source/cache.
+
+## Build17 captured-input validation
+
+The integrating owner built frozen source `8afde239355d24d53bc152f6d5229c5cf83e7bb9`
+in 163.999 seconds. `build17-provenance.json` records the exact host, producer,
+new compiler, source tree, build command and original file hashes.
+
+`typed-validation.json` is the exact metadata result from the independent fresh
+cache. The unchanged actual request
+`37e68271679d73935a053fef35b0c6cc1d05ea325b95c2db988f35e44dec636a`
+compiled and passed SPIR-V validation in 167.985 ms. Its 11,716-word Vertex artifact
+has canonical key
+`bbbb6432d50ee9b5278fdb763542775f7ff2f6a63ddf0ed5390e0929186ca59e`
+and fingerprint
+`5869708cb7f8029efea5b7703f19cab8aae4c5073c6e016190a64bf61ef60309`.
+The genuine new compiler identity is
+`83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c`.
+
+This validates typed emission and the inline/outlined control-flow structure.
+It does not execute zero results, verify a displayed forest scene or establish
+60 FPS. Private source copies, compiler logs and SPIR-V remain in the integrating
+owner's validation directory and are not published here.

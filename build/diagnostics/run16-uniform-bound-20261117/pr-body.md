@@ -12,4 +12,4 @@ The paired NVN commit `3c93e4a50712d5e22dd2c9fba68ed80a5231fede` supplies the SD
 
 The receipt in `build/diagnostics/run16-uniform-bound-20261117/` authenticates the exact source/link identities and records the decoded instructions, binding join, reference basis and limits. NVN SDK disassembly supports extent rounding; reference backends support zero outside the effective bound. The Ampere console result beyond that bound has not been directly measured.
 
-Formatting and diff checks pass; all touched handwritten files are below 500 lines. The bounded real-source inspector passed. No build, compiler, SPIR-V validator or GPU run was invoked for this draft. Integration acceptance is still pending.
+Formatting and diff checks pass; all touched handwritten files are below 500 lines. The bounded real-source inspector passed. The integrating owner passed Build17 and compiled the authentic Run16 typed request in a fresh cache; SPIR-V validation passed in 167.985 ms (11,716 words). Exact identities and bounded metadata are retained in the receipt. The CPU validator does not execute zero results; normal game acceptance is still pending.

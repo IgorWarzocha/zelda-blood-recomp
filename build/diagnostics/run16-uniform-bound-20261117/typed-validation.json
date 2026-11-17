@@ -1,0 +1,66 @@
+{
+  "artifact": {
+    "abi": 1,
+    "blocks": 160,
+    "control_flow": "Structured",
+    "file_sha256": "ef51740876a9bd7ab403705148d5ad4ad86fa497a10e60b122c9210fc4ce9129",
+    "fingerprint": "5869708cb7f8029efea5b7703f19cab8aae4c5073c6e016190a64bf61ef60309",
+    "interface_without_control_flow_sha256": "5856f3ba6cdfc5b0e2d6ad20060c474ed085027473fbc38bc718ae9acddf7546",
+    "key": "bbbb6432d50ee9b5278fdb763542775f7ff2f6a63ddf0ed5390e0929186ca59e",
+    "phi_widths": {
+      "2": 98
+    },
+    "phi_words": 686,
+    "phis": 98,
+    "stage": 0,
+    "switches": 0,
+    "words": 11716
+  },
+  "closure": {
+    "C1_bytes": 0,
+    "C1_offset": 4608,
+    "C1_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "files": {
+      "native-direct/0768a44f04180f18907961b7b459822029b16613487cd092b91e7c141d115727.origin": "f8f2b179cd6172e0cbd37fd91032b914881d514d64678600e553d22b47cfbdd7",
+      "originals/22c4c632ec50b039dce9a9f8e4e02f5ed23f8dabf2c442818604a526a3b188e0.source": "50b7e5123a55b2ca187032c693894e9e5f0863d74adce856793bc455e331acce"
+    }
+  },
+  "cold_token": "f63a725bc33b46a8135fbf4f17ced75b0f08e690a38b1f9dd3dc7962ae92607f",
+  "command": [
+    "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/prepare-shaders",
+    "--native-preparation-job",
+    "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-17/typed-uniform-validation/native-source",
+    "exact-record",
+    "f63a725bc33b46a8135fbf4f17ced75b0f08e690a38b1f9dd3dc7962ae92607f",
+    "64",
+    "1",
+    "1",
+    "1",
+    "1",
+    "-"
+  ],
+  "compiler": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+  "elapsed_ms": 167.985,
+  "fresh_root": true,
+  "helper_sha256": "11990f85ccbca8b9d8dbe77d2357a12864de6d9cc3f2276db04052cba03b6954",
+  "ok": true,
+  "old_compiler": "7eb1a50c17dfcf2fd3fb98fa516dce5ef413e7e449db5ada79f709d13c4b5089",
+  "producer_sha256": "3d16906c1e451057377e76506c1644c0b573866d74b3e65dac0c3337f2dfbab2",
+  "request": "37e68271679d73935a053fef35b0c6cc1d05ea325b95c2db988f35e44dec636a",
+  "runtime_zero_behavior_executed": false,
+  "script_sha256": "294064b7a735a139e0cfb518fe597eb31835b239afd045f63bf31872bbc5fc9c",
+  "source": "0768a44f04180f18907961b7b459822029b16613487cd092b91e7c141d115727",
+  "source_abi_specialization_sha256": "1e6c0c1d8637f798c4182ad22c666f88e18a48cab2688fcf7cf280944f2661d8",
+  "spirv_val": true,
+  "target": [
+    64,
+    1,
+    1,
+    1,
+    1
+  ],
+  "total_budget_seconds": 60,
+  "typed_worker_validated": true,
+  "validator_sha256": "9c8e391258f0eb48ebc9863ef1d8e7e0af0de471fe2ed75db15fb1d82965c8ee",
+  "worker_address_budget": 1073741824
+}
