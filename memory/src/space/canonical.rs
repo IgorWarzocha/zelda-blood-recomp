@@ -62,6 +62,27 @@ impl super::AddressSpace {
         }
     }
 
+    /// Append ordered internal canonical spans without clearing spare capacity.
+    /// Keeps complete earlier spans on failure and identifies the first failed
+    /// original span. This grants no CPU visibility or GPU completion.
+    pub fn canonical_read_append_parts(
+        &self,
+        parts: impl IntoIterator<Item = (GuestAddr, usize)>,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        self.host
+            .canonical_read_append_parts(
+                parts
+                    .into_iter()
+                    .map(|(address, size)| (address.get(), size)),
+                out,
+            )
+            .map_err(|failure| Error::Unreadable {
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
     pub fn canonical_write(&mut self, address: GuestAddr, bytes: &[u8]) -> Result<(), Error> {
         self.host
             .canonical_write(address.get(), bytes)

@@ -2,6 +2,7 @@
 use super::{Fail, HostMap};
 use crate::PAGE_SIZE;
 use std::sync::atomic::{AtomicU32, Ordering};
+mod append;
 
 impl HostMap {
     pub(crate) fn canonical_atomic_load_u32(&self, addr: u64) -> Result<u32, Fail> {
