@@ -1,0 +1,65 @@
+{
+  "schema": "canonical-scatter-build-and-runtime-validation-v1",
+  "status": "Build44 passed; awaiting closed Run48 and Run49 evidence",
+  "pr": 226,
+  "source_commit": "e9f2ee6e5c684d03aa6203c2d05531a11a5f8fd5",
+  "source_receipt": {
+    "path": "build/diagnostics/canonical-scatter-20261117/nvn-caller.json",
+    "sha256": "b6bd71b77f42f97221f7a4577fbe30e8a9006c4dcf30e24b71553aace3fd9b29"
+  },
+  "build": {
+    "root_owned": true,
+    "result_path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-44/result.json",
+    "result_sha256": "762876f9a6ed22234eaf04156599693f98766b20ead9cd38332fc778b88df20b",
+    "revision": "182d2ae0d83b5a7d1f69b17d545d10ce111031da",
+    "tree": "0b1e4babf14ead49fa5873960b6a6359c51e3f5c",
+    "returncode": 0,
+    "seconds": 168.66724183000042,
+    "host_sha256": "6fa534e164afa91c864fd2e6b7fd7d1a1366f6789701adb2ba5db0d2032f2fff",
+    "prepare_sha256": "651d1dd081331e89e28bbf2a5813cafe242ee8b6106a578b70c2e0d91a850fc1",
+    "compiler_id": "9c3def923048b7f00f188527ad38ebb2c62bd7494ee4f5626239fdbe7ba4dfd2",
+    "compiler_changed_from_build43": false,
+    "source_files": [
+      {
+        "path": "nvn/src/native/virtual_pool/access/read.rs",
+        "sha256": "567ef41f5d91c177677381ba21d6160a6f979e2b25237d55f7439cf93e066d11",
+        "bytes": 2935,
+        "matches_authored_source": true
+      }
+    ]
+  },
+  "runtime": {
+    "run48": {
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T171832.470547Z-performance",
+      "mode": "normal manual Options/title/forest; no triggered profile or capture",
+      "state": "awaiting root closed-run receipt",
+      "menu_summary": null,
+      "result": null,
+      "final_log": null,
+      "root_scene_evidence": null
+    },
+    "run49": {
+      "planned_package": "build/forest-build-44/forest-gperftools-49",
+      "mode": "root-owned forest CPU profile, disabled preload until exact-host control",
+      "state": "not yet accepted as a closed capture",
+      "run": null,
+      "profile_identity": null,
+      "root_scene_evidence": null
+    }
+  },
+  "activation": {
+    "observed": null,
+    "status": "unmeasured",
+    "ordinary_evidence_limit": "New API and eligibility branch have no activation log/counter. Inclusion in the frozen binary and ordinary successful output do not prove batch execution. Errors intentionally retain scalar identities.",
+    "possible_closed_profile_evidence": "A positively resolved stack in canonical_read_append_parts or its Batch::flush could show execution. Inlining, sampling and unresolved frames make absence inconclusive; samples do not retain iovec counts or removed syscall totals."
+  },
+  "acceptance": {
+    "normal_fps_gain": null,
+    "stable_60_options": null,
+    "audio_video_sync": null,
+    "usable_forest": null,
+    "isolated_performance_attribution": false,
+    "root_decision": "pending closed actual evidence"
+  },
+  "agent_validation": "Source/metadata reads and publication only. No test, synthetic input, build, game action, instrumentation or profiler invocation. PR body is unchanged."
+}
