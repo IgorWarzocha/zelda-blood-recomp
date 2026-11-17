@@ -6,11 +6,15 @@ import shlex
 
 
 GLYPH_FRAGMENT = "647bbb74b5ac33ea8444ae17d34c25bf2608be57c91069db1523a684d3c6d52f"
+GPU_AUDIT_DEFAULT_RECORDS = 8192
+GPU_AUDIT_MAX_RECORDS = 65536
 
 
 def arguments(parser):
     parser.add_argument("--gpu-audit-manual", action="store_true",
-                        help="arm a private manually triggered audit of up to 8192 records; sampled-input sweep disabled, diagnostic resource paths, not timing acceptance")
+                        help="arm a private manually triggered metadata audit; sampled-input sweep disabled, diagnostic resource paths, not timing acceptance")
+    parser.add_argument("--gpu-audit-records", type=int, metavar="N",
+                        help=f"with --gpu-audit-manual: record budget (1-{GPU_AUDIT_MAX_RECORDS}; default: {GPU_AUDIT_DEFAULT_RECORDS})")
     causal = parser.add_mutually_exclusive_group()
     causal.add_argument("--frame-causal-movie", action="store_true",
                         help="capture eight causal frames 10s after first guest present, without menu input; private diagnostic, bounded to 2s")
@@ -30,6 +34,11 @@ def arguments(parser):
 
 
 def validate(parser, args):
+    if args.gpu_audit_records is not None:
+        if not args.gpu_audit_manual:
+            parser.error("--gpu-audit-records requires --gpu-audit-manual")
+        if not 1 <= args.gpu_audit_records <= GPU_AUDIT_MAX_RECORDS:
+            parser.error(f"--gpu-audit-records must be between 1 and {GPU_AUDIT_MAX_RECORDS}")
     whole = args.frame_causal_whole_seconds
     if whole is not None:
         if args.mode != "performance" or not args.frame_causal_manual or not 1 <= whole <= 120:
@@ -65,25 +74,26 @@ def causal_environment(args, env, out):
 def audit_environment(args, env, out):
     if not args.gpu_audit_manual:
         return None
+    records = args.gpu_audit_records if args.gpu_audit_records is not None else GPU_AUDIT_DEFAULT_RECORDS
     path, trigger = out / "gpu-audit.txt", out / "gpu-audit-now"
     if any(p.exists() or p.is_symlink() for p in (path, trigger)):
         raise ValueError("manual GPU audit requires fresh run-local output and trigger paths")
     settings = dict(ZELDA_GPU_AUDIT_PATH=str(path),
                     ZELDA_GPU_AUDIT_TRIGGER=str(trigger),
-                    ZELDA_GPU_AUDIT_MAX_RECORDS="8192",
+                    ZELDA_GPU_AUDIT_MAX_RECORDS=str(records),
                     ZELDA_GPU_AUDIT_AFTER_MS="0",
                     ZELDA_GPU_AUDIT_READ_IMAGES="0")
-    # environment() removed inherited audits. Only this fixed metadata policy
+    # environment() removed inherited audits. Only this bounded metadata policy
     # is restored; WORLD_KEYS and the explicit sampled-input sweep stay disabled.
     env.update(settings)
     print(f"Manual GPU metadata audit trigger: {trigger}", flush=True)
     print("At the intended scene: touch -- " + shlex.quote(str(trigger)), flush=True)
-    print(f"GPU audit output: {path}; first-seen pipeline/view facts, not a complete pass history or timing acceptance",
+    print(f"GPU audit output: {path}; max_records={records}; first-seen pipeline/view facts, not a complete pass history or timing acceptance",
           flush=True)
     print("Active audit changes image sharing, visibility preflight, clear materialization and readback routing; READ_IMAGES=0 disables only the sampled-input sweep.",
           flush=True)
     return dict(mode="manual_metadata", path=str(path), trigger=str(trigger),
-                settings=settings, max_records=8192, read_images=False,
+                settings=settings, max_records=records, read_images=False,
                 world_boundary=False, timing_acceptance=False,
                 trigger_created=False, visibility_verified=False)
 
