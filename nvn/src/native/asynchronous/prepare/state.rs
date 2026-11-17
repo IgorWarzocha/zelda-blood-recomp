@@ -58,6 +58,7 @@ impl Runtime {
             .unwrap_or_default();
         let mut uniforms = super::uniforms::Uniforms::new(&bindings);
         let mut storage_ranges = Vec::new();
+        let mut storage_selection = super::storage::Selection::default();
         let mut fixed = Vec::new();
         let mut roots = Vec::new();
         let mut recipes = super::native_roots::Recipes::default();
@@ -76,6 +77,7 @@ impl Runtime {
                     };
                     if binding.storage {
                         storage[binding.stage][binding.slot] = range;
+                        storage_selection.bind(binding.stage, binding.slot);
                     } else {
                         bindings[binding.stage][binding.slot] = range;
                         uniforms.bind(binding.stage, binding.slot, range);
@@ -137,6 +139,7 @@ impl Runtime {
                             *compute,
                             &programs,
                             &storage,
+                            &mut storage_selection,
                             &mut storage_ranges,
                         )?;
                     }
@@ -156,6 +159,7 @@ impl Runtime {
                 }
             }
         }
+        storage_selection.record();
         storage_ranges.sort_unstable_by_key(|r| (r.address, r.size));
         storage_ranges.dedup_by_key(|r| (r.address, r.size));
         fixed.sort_unstable_by_key(|r| (r.address, r.size));
