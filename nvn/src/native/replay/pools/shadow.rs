@@ -253,7 +253,7 @@ impl Shadow {
             submitted: false,
             publication: None,
         });
-        state.writer_index.invalidate();
+        // Existing writer ordinals and ranges remain an indexable prefix.
         self.note_source_change()?;
         Ok(())
     }

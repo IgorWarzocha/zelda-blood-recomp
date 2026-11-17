@@ -11,6 +11,8 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Index {
     entries: Vec<Entry>,
+    // Exact geometry of an unchanged prefix, not necessarily the whole list.
+    // Every removal, reorder or range change invalidates it under State's lock.
     valid: bool,
 }
 
@@ -19,11 +21,27 @@ impl Index {
         self.valid = false;
     }
 
-    fn matching(&mut self, writers: &[Writer], ranges: &[Range<usize>]) -> Vec<usize> {
-        if ranges.is_empty() {
-            return Vec::new();
+    fn prefix_maxima(&mut self, start: usize) {
+        let mut end = start
+            .checked_sub(1)
+            .map_or(0, |index| self.entries[index].prefix_end);
+        for entry in &mut self.entries[start..] {
+            end = end.max(entry.range.end);
+            entry.prefix_end = end;
         }
-        if !self.valid {
+    }
+
+    fn refresh(&mut self, writers: &[Writer]) {
+        let indexed = self.entries.len();
+        // Appends preserve all indexed ordinals and their exact ranges. Qualify
+        // the entire new suffix before changing the retained prefix. Multiple
+        // intervening batches need not be in range order.
+        if !self.valid
+            || indexed > writers.len()
+            || writers[indexed..].windows(2).any(|pair| {
+                (pair[0].range.start, pair[0].range.end) > (pair[1].range.start, pair[1].range.end)
+            })
+        {
             self.entries.clear();
             self.entries
                 .extend(writers.iter().enumerate().map(|(writer, w)| Entry {
@@ -33,13 +51,55 @@ impl Index {
                 }));
             self.entries
                 .sort_unstable_by_key(|e| (e.range.start, e.range.end));
-            let mut end = 0;
-            for entry in &mut self.entries {
-                end = end.max(entry.range.end);
-                entry.prefix_end = end;
-            }
+            self.prefix_maxima(0);
             self.valid = true;
+            return;
         }
+        if indexed == writers.len() {
+            return;
+        }
+        self.entries.resize_with(writers.len(), || Entry {
+            range: 0..0,
+            writer: 0,
+            prefix_end: 0,
+        });
+        let mut old = indexed;
+        let mut incoming = writers.len();
+        let mut output = writers.len();
+        // Merge backwards using the authoritative suffix as input. Destination
+        // slots stay above every unread old entry; no second index is retained.
+        // Equal keys place the new ordinal after old ones. Matching still emits
+        // original writer order through its BTreeSet, independent of key ties.
+        while incoming > indexed {
+            output -= 1;
+            let next = &writers[incoming - 1];
+            if old != 0
+                && (
+                    self.entries[old - 1].range.start,
+                    self.entries[old - 1].range.end,
+                ) > (next.range.start, next.range.end)
+            {
+                old -= 1;
+                self.entries.swap(old, output);
+            } else {
+                incoming -= 1;
+                self.entries[output] = Entry {
+                    range: next.range.clone(),
+                    writer: incoming,
+                    prefix_end: 0,
+                };
+            }
+        }
+        // Everything before output stayed in place with its original maximum.
+        // Every moved or inserted entry depends on the newly merged prefix.
+        self.prefix_maxima(output);
+    }
+
+    fn matching(&mut self, writers: &[Writer], ranges: &[Range<usize>]) -> Vec<usize> {
+        if ranges.is_empty() {
+            return Vec::new();
+        }
+        self.refresh(writers);
         let mut matches = BTreeSet::new();
         for range in ranges {
             let mut at = self.entries.partition_point(|e| e.range.start < range.end);

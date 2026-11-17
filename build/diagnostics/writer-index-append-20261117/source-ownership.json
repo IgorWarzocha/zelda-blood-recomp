@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "source": {
+    "commit": "7004ba7bc202a38734c273102882233bfb343b44",
+    "base": "300f1983358c253ed6215be7c74dc20bdd68ab25",
+    "branch": "perf/incremental-writer-index-20261117",
+    "pr": "https://github.com/IgorWarzocha/zelda-rust-recomp/pull/218",
+    "files": {
+      "nvn/src/native/replay/pools/shadow.rs": {
+        "sha256": "3b201491132d6143c71b93c028dd3429c36e5f31769eed9207f01a6961e020fa",
+        "lines": 338
+      },
+      "nvn/src/native/replay/pools/shadow/writer_batch.rs": {
+        "sha256": "5f611f9e7ea96e62eda2805bb1eca84dc20f04c9a8ccccdc3bc3cba5bba0d0d7",
+        "lines": 104
+      },
+      "nvn/src/native/replay/pools/shadow/writer_index.rs": {
+        "sha256": "b231af35d59eef8c19e958ce129c698a8bd7e9de1aba25538da7d25f951b2241",
+        "lines": 150
+      }
+    },
+    "measured_original": "53348ee5e48319f1c8faf79de571a98022a3f1ec",
+    "original_file_equivalence": "All three original Rust files exactly matched the measured Build38 revision when this worktree was created."
+  },
+  "scope": "Geometry-only overlap-index retention under the existing Shadow State mutex. No writer, source, permission or completion verdict is retained.",
+  "invariant": {
+    "owner": "One Shadow owns one fixed backing Span/BackingLease and State. Index entries cannot cross pool identities; physical/CPU-alias query translation in matching_writers is unchanged.",
+    "prefix": "While valid, entries contains exactly one original ordinal and exact range for each writer in writers[0..entries.len()]. It is sorted by (range.start, range.end), and prefix_end is the maximum range.end through that entry. The writer Vec remains authoritative.",
+    "qualification": "Before touching entries, refresh checks validity, indexed length <= current writers length, and the complete new suffix's nondecreasing (start,end) order. Any rejection uses the original full clear/copy/sort/max rebuild. No partial incremental mutation precedes fallback.",
+    "merge": "With n=indexed, old=unread old entries, incoming=end of unread authoritative suffix and output=end of unfilled result, output=old+(incoming-n). While a new entry remains, the destination lies above every unread old entry. Moving the greater last key backwards cannot overwrite unread input. Only newly appended ranges are copied; existing entries move within the same Vec.",
+    "ties": "On equal keys, the new higher ordinal is placed after old entries. Existing equal-key order may come from the original unstable sort. Matching still returns the same deduplicated ascending ordinals through BTreeSet, so sort ties do not select or reorder writer authority.",
+    "maxima": "When the new suffix is exhausted, output==old. entries[..output] stayed in place with exact original maxima. Every moved/inserted entry from output onward is recomputed from the previous unchanged prefix maximum, or zero at index0.",
+    "empty": "An empty query returns before index refresh, as before. Empty writer lists and invalid indexes still use the ordinary full rebuild; the defensive shortened-prefix case also rebuilds.",
+    "storage": "No second index, append journal, retained payload or per-write maintenance. The existing Vec grows to current writer count only on a nonempty query. This is not an allocator/RSS bound."
+  },
+  "mutations": [
+    {
+      "path": "pools/shadow.rs::record_writer",
+      "effect": "Append one checked Writer. Existing ordinals/ranges remain the valid prefix. Write generation, exact write_versions, resident invalidation and source-change/error order are unchanged."
+    },
+    {
+      "path": "pools/shadow/writer_batch.rs::record_writers",
+      "effect": "Append the originally validated sorted batch. Multiple batches may accumulate unsorted, so the actual full suffix is checked again only at query. Existing clock/source reservation, fallback prefix behavior and all writer fields remain unchanged."
+    },
+    {
+      "path": "pools/shadow/writers.rs::freeze",
+      "effect": "May split ranges and assign publication IDs; still invalidates after replacing the Vec, including its original uncovered error path."
+    },
+    {
+      "path": "pools/shadow/writers.rs::coalesce_submitted",
+      "effect": "Partitions/reorders/merges submitted ranges and epochs; still invalidates after replacement."
+    },
+    {
+      "path": "pools/shadow/transfer.rs::relinquish_ranges",
+      "effect": "Cuts/splits/removes unpublished writers while preserving published records; still invalidates after replacement."
+    },
+    {
+      "path": "pools/shadow/batch.rs::publish_group (called by apply_batch)",
+      "effect": "Publication retirement removes writers; still invalidates immediately after retain. Existing completion/canonical/source/page effects remain unchanged."
+    },
+    {
+      "path": "pools/shadow/publication.rs::{sealed,submitted}",
+      "effect": "Seal/submit flags do not alter geometry. submitted still invokes the invalidating coalescer."
+    }
+  ],
+  "consumers": [
+    "pending_epoch retains State guard across matching and the maximum of current writer epochs.",
+    "pending_cpu_read retains State guard across matching and current publication/epoch lookup, including original errors.",
+    "owned_capture_ranges retains State guard across matching and exact current physical/CPU-alias intersections."
+  ],
+  "evidence": {
+    "phase_reference": {
+      "branch": "diagnostics/options-phase-run37-20261117",
+      "commit": "cf496ed9743762a4c575e5a45efe451326fdf81c",
+      "path": "build/diagnostics/run37-phase-20261117/options-cpu-phase-receipt.json",
+      "sha256": "f0362e6cd5e692b1d3808986fa892919f8348f06eb0c0757954040d2ea26b2f7",
+      "scope": "Eight completed five-second buckets inside retrospectively verified Options. texture-owner-admission/source-proof total1639363us is inclusive context; it does not isolate pending_epoch or index refresh and is not predicted savings."
+    },
+    "logs": [
+      {
+        "run": "20261117T124125.068698Z-performance",
+        "file": "game.err",
+        "bytes": 8806887,
+        "sha256": "9e1fb468c856a7b2128f4be9dc92f82ce5be6334dd850ed9e0fcd1a3c95edda6",
+        "row": 32407,
+        "reported_batches": 16384,
+        "reported_ranges": 1711668,
+        "reported_max_batch_ranges": 459
+      },
+      {
+        "run": "20261117T135158.428851Z-performance",
+        "file": "game.err",
+        "bytes": 20221343,
+        "sha256": "221c39f1b64587b14a19770cc9409a3ec7f27ab19a0ed75cfbc4d747e25c41d7",
+        "row": 61943,
+        "reported_batches": 32768,
+        "reported_ranges": 3088392,
+        "reported_max_batch_ranges": 459
+      }
+    ],
+    "limits": "Existing sparse batch rows span whole runs, including loading/forest, and independently loaded counters are progress observations. They demonstrate multi-range append execution, not simultaneous writer/index cardinality, query/rebuild counts, Options-only frequency or this new merge's activation. No retained log exposes those missing quantities."
+  },
+  "validation": {
+    "rustfmt": "passed on the three owned Rust files",
+    "diff_check": "passed",
+    "manual_review": "all writer mutation sites, current matching callers and backwards-merge invariants reviewed",
+    "agent_tests_builds_games_profiles": "none",
+    "runtime_activation": "pending root combined build and actual-game validation",
+    "performance": "No FPS, exclusive CPU time, A/V or forest improvement claimed."
+  }
+}
