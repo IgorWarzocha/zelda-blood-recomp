@@ -114,7 +114,7 @@ struct Support {
 struct Target {
     path: PathBuf,
     source: [u8; 32],
-    pending: bool,
+    pending_only: bool,
     key: Key,
     fetch: Fetch,
 }
@@ -124,6 +124,7 @@ pub(super) struct Candidate {
     pub source: [u8; 32],
     pub donor: [u8; 32],
     pub support: usize,
+    pub pending_only: bool,
     pub key: Key,
     pub fetch: Fetch,
 }
@@ -161,14 +162,14 @@ impl Families {
         let replace = self
             .targets
             .get(key)
-            .is_none_or(|old| (!pending, source) < (!old.pending, old.source));
+            .is_none_or(|old| (pending, source) < (old.pending_only, old.source));
         if replace {
             self.targets.insert(
                 key.clone(),
                 Target {
                     path: path.to_owned(),
                     source,
-                    pending,
+                    pending_only: pending,
                     key: key.clone(),
                     fetch,
                 },
@@ -178,9 +179,9 @@ impl Families {
 
     pub fn select(self, mut installed: impl FnMut(&Key) -> bool) -> Vec<Candidate> {
         let mut targets: Vec<_> = self.targets.into_values().collect();
-        // A draw whose shader first appeared last run gets its family before old
-        // complete draws. Within that class, content identities fix the order.
-        targets.sort_by_key(|t| (!t.pending, t.source));
+        // Only keys without any equivalent complete observation get pending
+        // priority. Persistent old v2 records never outrank their v1 equivalent.
+        targets.sort_by_key(|t| (!t.pending_only, t.source));
         let targets_n = targets.len();
         let layouts: usize = self.observed.values().map(BTreeMap::len).sum();
         let mut selected = HashSet::new();
@@ -217,6 +218,7 @@ impl Families {
                     source: target.source,
                     donor: support.donor,
                     support: support.requests.len(),
+                    pending_only: target.pending_only,
                     key,
                     fetch: fetch.clone(),
                 });
