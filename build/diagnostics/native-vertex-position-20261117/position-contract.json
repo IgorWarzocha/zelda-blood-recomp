@@ -1,0 +1,354 @@
+{
+  "schema": 1,
+  "source_commit": "00d04c0b6bda5d5128316bde45cf6c2cbc3e983a",
+  "base_commit": "caf14cb00d031f2bdf519c1ea5d08bed3e9fbb72",
+  "captured_build_revision": "39090080b86fa59951a4216eb47e2e6333974523",
+  "captured_compiler": "039024c449d97d3c8ead4df967ed9c1c8e61c60ac6b36ffba2226e5fd729093c",
+  "operation": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-42/late-fog-d3-operation/capture/fog.operation.json",
+    "bytes": 910,
+    "sha256": "ce1a8d635c4a2425cf71dc618b00e3f257f14b4a5b96f76a0edfc5909176eb2e"
+  },
+  "producer": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-42/late-fog-d3-operation/capture/fog.producer.txt",
+    "bytes": 222272,
+    "sha256": "5ac13cde73de627872e1ce6ebc9f585df40dd0fe58ac3ace3bf08a170bd0dfa1"
+  },
+  "source_identity": "edb66d265d8a1b2aef499aac3e542608ffea10b93b63be08f1da6d7de3ee2786",
+  "native_origin": {
+    "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-direct/edb66d265d8a1b2aef499aac3e542608ffea10b93b63be08f1da6d7de3ee2786.origin",
+    "bytes": 136,
+    "sha256": "da95ee4fffc91866f47570047a5ccf731703a74e4fc61f3aea50776978729a4e"
+  },
+  "original_identity": "b57b9ecd75d7bcd8a4763089ae3916704d0b9f5cc3ccea1219e83662b65bf095",
+  "original": {
+    "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/originals/b57b9ecd75d7bcd8a4763089ae3916704d0b9f5cc3ccea1219e83662b65bf095.source",
+    "bytes": 832,
+    "sha256": "58d0cb49450fa73586c093b34c38ab507337c91a8765ecb632c448fc674dabb6"
+  },
+  "original_code": {
+    "offset": 288,
+    "bytes": 512,
+    "declared_bytes": 512,
+    "sha256": "e5c114d925f2537c26e3d72d081a22c4c408e1cee303abb454081496d78fb74e",
+    "graphics_header_bytes": 128,
+    "omap_system_b_byte_offset": 53,
+    "omap_system_b": 48,
+    "position_mask_xyzw": [
+      true,
+      true,
+      false,
+      false
+    ],
+    "attribute_stores": [
+      {
+        "native_site": "0x50",
+        "opcode": "0x322",
+        "address": "0x90",
+        "count": 1,
+        "src": 4
+      },
+      {
+        "native_site": "0x70",
+        "opcode": "0x322",
+        "address": "0x94",
+        "count": 1,
+        "src": 5
+      },
+      {
+        "native_site": "0xa0",
+        "opcode": "0x322",
+        "address": "0x80",
+        "count": 2,
+        "src": 2
+      },
+      {
+        "native_site": "0xb0",
+        "opcode": "0x322",
+        "address": "0x70",
+        "count": 2,
+        "src": 0
+      }
+    ],
+    "position_stores": [
+      {
+        "native_site": "0xb0",
+        "opcode": "0x322",
+        "address": "0x70",
+        "count": 2,
+        "src": 0
+      }
+    ],
+    "exit_sites": [
+      "0xc0"
+    ]
+  },
+  "artifact": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-42/late-fog-d3-operation/capture/fog.pipeline-1398-0-edb66d265d8a1b2aef499aac3e542608ffea10b93b63be08f1da6d7de3ee2786.spv",
+    "bytes": 6776,
+    "sha256": "d3a2d8976351e0bff9007f6c98f814c25d2b3d39a690a6ac3cfd068e152effb9",
+    "abi": 1,
+    "actual_stage": "Vertex",
+    "filename_nvn_index": 0,
+    "fingerprint_native_index": 0,
+    "content_fingerprint": "735f1a973eed0072c2a5a4640c8a29ae503864b8d5eb65cb4bf45553891a3845",
+    "words": 1694,
+    "entry_execution_models": [
+      0
+    ],
+    "position_struct": 57,
+    "position_member": 0,
+    "output_variable": 59,
+    "variable_initializer": null,
+    "position_accesses": [
+      {
+        "word": 1346,
+        "result_id": 771,
+        "indexes": [
+          0,
+          0
+        ]
+      },
+      {
+        "word": 1355,
+        "result_id": 774,
+        "indexes": [
+          0,
+          1
+        ]
+      }
+    ],
+    "position_stores": [
+      {
+        "word": 1352,
+        "pointer_id": 771,
+        "indexes": [
+          0,
+          0
+        ],
+        "value_id": 751
+      },
+      {
+        "word": 1361,
+        "pointer_id": 774,
+        "indexes": [
+          0,
+          1
+        ],
+        "value_id": 763
+      }
+    ],
+    "stored_components": [
+      0,
+      1
+    ],
+    "missing_components": [
+      2,
+      3
+    ],
+    "binding_decorations": [],
+    "heap_binding_rewrite_changes_words": false
+  },
+  "reference_initializers": [
+    {
+      "repository": "/home/igorw/Server/Frameworks/zelda-references/Hookshot",
+      "revision": "6fb89a33fe6f1f576eb9f8072eb031366cbcc4b5",
+      "path": "gpu/vk/eden/shader_recompiler/backend/spirv/emit_spirv_special.cpp",
+      "sha256": "e05abb045400e0c7492180f3cacabecd977725a58a787f2f13b20b553364a93e",
+      "lines": [
+        152,
+        156
+      ],
+      "excerpt": "152:     if (ctx.stage == Stage::VertexB) {\n153:         const Id zero{ctx.Const(0.0f)};\n154:         const Id one{ctx.Const(1.0f)};\n155:         const Id default_vector{ctx.ConstantComposite(ctx.F32[4], zero, zero, zero, one)};\n156:         ctx.OpStore(ctx.output_position, default_vector);"
+    },
+    {
+      "repository": "/home/igorw/Server/Frameworks/zelda-references/Longshot",
+      "revision": "ac7787515f7c4ca9dc48d70cad74dc009f0172d1",
+      "path": "gpu/vk/eden/shader_recompiler/backend/spirv/emit_spirv_special.cpp",
+      "sha256": "e05abb045400e0c7492180f3cacabecd977725a58a787f2f13b20b553364a93e",
+      "lines": [
+        152,
+        156
+      ],
+      "excerpt": "152:     if (ctx.stage == Stage::VertexB) {\n153:         const Id zero{ctx.Const(0.0f)};\n154:         const Id one{ctx.Const(1.0f)};\n155:         const Id default_vector{ctx.ConstantComposite(ctx.F32[4], zero, zero, zero, one)};\n156:         ctx.OpStore(ctx.output_position, default_vector);"
+    },
+    {
+      "repository": "/home/igorw/Server/Frameworks/zelda-references/Lichii",
+      "revision": "56deaeec436525ebac13a29848246c3f61b895a8",
+      "path": "src/shader_recompiler/backend/spirv/emit_spirv_special.cpp",
+      "sha256": "2c75740fb76267bf2489b9d558619162b05dc47c014edcf8c34db6ed83fb4e34",
+      "lines": [
+        151,
+        155
+      ],
+      "excerpt": "151:     if (ctx.stage == Stage::VertexB) {\n152:         const Id zero{ctx.Const(0.0f)};\n153:         const Id one{ctx.Const(1.0f)};\n154:         const Id default_vector{ctx.ConstantComposite(ctx.F32[4], zero, zero, zero, one)};\n155:         ctx.OpStore(ctx.output_position, default_vector);"
+    },
+    {
+      "repository": "/home/igorw/Server/Frameworks/zelda-references/Hookshot",
+      "revision": "6fb89a33fe6f1f576eb9f8072eb031366cbcc4b5",
+      "path": "gpu/vk/vk_shader.cpp",
+      "sha256": "ed42d0f887e1d4f4506a3a0b04a2a98677ad895c9be31fa40b4be0cc078d160c",
+      "lines": [
+        1649,
+        1656
+      ],
+      "excerpt": "1649:         } else {\n1650:             Env vs_env{s, *vsc, Shader::Stage::VertexB};\n1651:             auto vs = translate(vs_env, true);\n1652:             questions += vs_env.texture_questions;\n1653:             std::unique_ptr<Translation> fs;\n1654:             if (fsc) {\n1655:                 Env fs_env{s, *fsc, Shader::Stage::Fragment};\n1656:                 fs = translate(fs_env, true);"
+    },
+    {
+      "repository": "/home/igorw/Server/Frameworks/zelda-references/Lichii",
+      "revision": "56deaeec436525ebac13a29848246c3f61b895a8",
+      "path": "src/shader_recompiler/backend/glsl/emit_glsl_special.cpp",
+      "sha256": "c4b805de854997f74a2894a05e7dfc03da65d68ffe72b8d799d278dc969af52c",
+      "lines": [
+        15,
+        21
+      ],
+      "excerpt": "15: void InitializeOutputVaryings(EmitContext& ctx) {\n16:     if (ctx.uses_geometry_passthrough) {\n17:         return;\n18:     }\n19:     if (ctx.stage == Stage::VertexB || ctx.stage == Stage::Geometry) {\n20:         ctx.Add(\"gl_Position=vec4(0,0,0,1);\");\n21:     }"
+    }
+  ],
+  "frozen_downstream_source": [
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "ampere-spirv/src/decode/images.rs",
+      "sha256": "33674056ac206d32157e11bd4707a9f69ec871f59cb2ef8c392670eb2ee50c87",
+      "lines": [
+        31,
+        46
+      ],
+      "excerpt": "31: pub(super) fn attr_store(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {\n32:     let address = word.bits(40, 10);\n33:     let count = word.bits(74, 2) + 1;\n34:     if word.bits(77, 1) != 0\n35:         || word.bits(79, 1) != 0\n36:         || word.bits(24, 8) != 255\n37:         || !address.is_multiple_of(4)\n38:     {\n39:         return Err(mode);\n40:     }\n41:     Ok(Inst::AttrStore {\n42:         src: word.bits(32, 8) as u8,\n43:         address,\n44:         count: count as u8,\n45:         guard,\n46:     })"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "ampere-spirv/src/emit/attributes.rs",
+      "sha256": "a3b6aaebbf55067bf875b2b6cff9571c289b56bbae6a6ecf4a51c23c9914e5f8",
+      "lines": [
+        238,
+        243
+      ],
+      "excerpt": "238:     pub(super) fn store_position(&mut self, position: u32, component: u32, value: u32) {\n239:         let index = self.uconst(component);\n240:         let pointer = self\n241:             .module\n242:             .access_chain(self.out_float, position, &[self.index0, index]);\n243:         self.module.store(pointer, value);"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "ampere-spirv/src/emit.rs",
+      "sha256": "5c997f44d1f5ba030ed7d0f514937fa41a546dd97e16396cf16c6cb5a61b2d9b",
+      "lines": [
+        132,
+        148
+      ],
+      "excerpt": "132:     code.open_function(function, guest);\n133:     if let Some((nodes, falls)) = forward {\n134:         code.forward_flow(guest, insts, nodes)?;\n135:         if *falls {\n136:             let address = code.native_u64(insts.len() as u64 * 16);\n137:             code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);\n138:             code.module.ret();\n139:         }\n140:     } else {\n141:         code.dispatch_flow(guest, insts, dispatch)?;\n142:     }\n143:     code.module.function_end();\n144:     code.native_outlined_spans_emit();\n145:     code.native_constant_loads_emit();\n146:     code.native_matrix_loads_emit();\n147:     code.native_fault_report_emit();\n148:     code.native_fault_capture_emit();"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "nvn/src/native/replay/graphics/native/pipeline.rs",
+      "sha256": "f403f2afc313bf11cd46d9fca8e1a500bf70e5040bd59c823ec83bdd7885244f",
+      "lines": [
+        8,
+        18
+      ],
+      "excerpt": "8: #[path = \"output_capture.rs\"]\n9: mod output_capture;\n10: \n11: type CapturedModules = (Arc<[u32]>, Arc<[u32]>);\n12: \n13: pub(super) struct ProductWords(pub(super) Arc<native_shader::metadata::Product>);\n14: \n15: impl g::ShaderWordSource for ProductWords {\n16:     fn words(&self) -> &[u32] {\n17:         &self.0.artifact.spirv\n18:     }"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "nvn/src/native/replay/graphics/native/pipeline.rs",
+      "sha256": "f403f2afc313bf11cd46d9fca8e1a500bf70e5040bd59c823ec83bdd7885244f",
+      "lines": [
+        141,
+        165
+      ],
+      "excerpt": "141:         let code = stages\n142:             .iter()\n143:             .map(|stage| {\n144:                 let spirv = match (capture_address, stage.artifact.stage) {\n145:                     (Some(address), n::Stage::Vertex) => {\n146:                         let words: Arc<[u32]> =\n147:                             output_capture::instrument(&stage.artifact.spirv, address)?.into();\n148:                         captured_vertex = Some(words.clone());\n149:                         words.into()\n150:                     }\n151:                     (Some(address), n::Stage::Fragment) => {\n152:                         let address = address\n153:                             .checked_add(output_capture::BUFFER_BYTES)\n154:                             .ok_or(Error::Argument)?;\n155:                         let words: Arc<[u32]> =\n156:                             fragment_capture::instrument(&stage.artifact.spirv, address)?.into();\n157:                         captured_fragment = Some(words.clone());\n158:                         words.into()\n159:                     }\n160:                     _ => g::ShaderWords::retain(ProductWords(stage.clone())),\n161:                 };\n162:                 Ok(g::PreparationShaderStage {\n163:                     stage: native_shader::flags(stage.artifact.stage),\n164:                     spirv,\n165:                 })"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "vk/src/gpu/game/graphics/heap.rs",
+      "sha256": "221188310f56810685aa9dd7b9a78279cb42f3935304e10436dfcc9650e34e0f",
+      "lines": [
+        144,
+        168
+      ],
+      "excerpt": "144: pub(super) fn stages(spec: &GraphicsPipeline<'_>) -> Result<Vec<Stage>, Error> {\n145:     spec.stages\n146:         .iter()\n147:         .map(|stage| {\n148:             canonical(\n149:                 stage.stage,\n150:                 stage.spirv,\n151:                 spec.bindings\n152:                     .iter()\n153:                     .filter(|b| b.stages.intersects(stage.stage))\n154:                     .map(|b| (b.binding, b.kind)),\n155:             )\n156:         })\n157:         .collect()\n158: }\n159: \n160: pub(in crate::gpu::game) fn native_stage(\n161:     stage: vk::ShaderStageFlags,\n162:     source: &[u32],\n163:     declared: impl Iterator<Item = (u32, vk::DescriptorType)>,\n164: ) -> Result<Stage, Error> {\n165:     let mut lowered = canonical(stage, source, declared)?;\n166:     lowered.push_offset = super::super::native::NATIVE_HEAP_BASE\n167:         + super::super::native::stage_index(stage)? as u32 * 8;\n168:     Ok(lowered)"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "vk/src/gpu/game/graphics/heap.rs",
+      "sha256": "221188310f56810685aa9dd7b9a78279cb42f3935304e10436dfcc9650e34e0f",
+      "lines": [
+        171,
+        244
+      ],
+      "excerpt": "171: pub(super) fn canonical(\n172:     stage: vk::ShaderStageFlags,\n173:     source: &[u32],\n174:     declared: impl Iterator<Item = (u32, vk::DescriptorType)>,\n175: ) -> Result<Stage, Error> {\n176:     if source.len() < 5 || source[0] != 0x0723_0203 {\n177:         return Err(Error::Shader);\n178:     }\n179:     let mut bindings = BTreeMap::new();\n180:     for (binding, kind) in declared {\n181:         if bindings.insert(binding, kind).is_some() {\n182:             return Err(Error::Pipeline);\n183:         }\n184:     }\n185:     let mut all = bindings\n186:         .keys()\n187:         .copied()\n188:         .collect::<std::collections::BTreeSet<_>>();\n189:     let mut at = 5;\n190:     while at < source.len() {\n191:         let n = (source[at] >> 16) as usize;\n192:         if n == 0 || at + n > source.len() {\n193:             return Err(Error::Shader);\n194:         }\n195:         if source[at] & 0xffff == 71 && n == 4 && source[at + 2] == 33 {\n196:             all.insert(source[at + 3]);\n197:         }\n198:         at += n;\n199:     }\n200:     let local: BTreeMap<_, _> = all\n201:         .into_iter()\n202:         .enumerate()\n203:         .map(|(i, global)| (global, i as u32))\n204:         .collect();\n205:     let mut words = source.to_vec();\n206:     let mut at = 5;\n207:     while at < words.len() {\n208:         let n = (words[at] >> 16) as usize;\n209:         if n == 0 || at + n > words.len() {\n210:             return Err(Error::Shader);\n211:         }\n212:         if words[at] & 0xffff == 71 && n == 4 {\n213:             match words[at + 2] {\n214:                 34 if words[at + 3] != 0 => return Err(Error::Unsupported),\n215:                 33 => {\n216:                     // Optimizers may leave unused descriptor declarations in\n217:                     // SPIR-V. All live ones must have a reflected mapping.\n218:                     words[at + 3] = *local.get(&words[at + 3]).ok_or(Error::Missing)?;\n219:                 }\n220:                 _ => {}\n221:             }\n222:         }\n223:         at += n;\n224:     }\n225:     Ok(Stage {\n226:         stage,\n227:         push_offset: match stage {\n228:             vk::ShaderStageFlags::COMPUTE => 0,\n229:             vk::ShaderStageFlags::TESSELLATION_CONTROL => 32,\n230:             vk::ShaderStageFlags::TESSELLATION_EVALUATION => 40,\n231:             vk::ShaderStageFlags::GEOMETRY => 48,\n232:             _ => push_offset(stage)?,\n233:         },\n234:         words: words.into(),\n235:         bindings: bindings\n236:             .into_iter()\n237:             .map(|(global, kind)| Binding {\n238:                 global,\n239:                 local: local[&global],\n240:                 kind,\n241:             })\n242:             .collect(),\n243:     })\n244: }"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "vk/src/gpu/game/graphics/pipeline/create.rs",
+      "sha256": "b378c5bc93734e6cda777c1411d5419ec94c56ed6ba2a60b876b53378c049b4a",
+      "lines": [
+        34,
+        41
+      ],
+      "excerpt": "34:                 let code = heap_stages\n35:                     .as_ref()\n36:                     .map_or(stage.spirv, |stages| stages[index].words.as_ref());\n37:                 let module = crate::gpu::shader_module::ShaderModule::new(\n38:                     device,\n39:                     code,\n40:                     self.logical.maintenance5,\n41:                 )"
+    },
+    {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "path": "vk/src/gpu/shader_module.rs",
+      "sha256": "a7a151e52f105c121eeac15d17c98887f0beefce6233c2072989b521dfbe7867",
+      "lines": [
+        15,
+        38
+      ],
+      "excerpt": "15:     ) -> Result<Self, vk::Result> {\n16:         use std::sync::atomic::{AtomicU8, Ordering};\n17:         static REPORTED: AtomicU8 = AtomicU8::new(0);\n18:         let bit = if maintenance5 { 1 } else { 2 };\n19:         if REPORTED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {\n20:             eprintln!(\n21:                 \"vk.pipeline inline_shader_code={maintenance5}; enabled maintenance5 uses borrowed SPIR-V, other devices retain owned shader modules\"\n22:             );\n23:         }\n24:         let code = vk::ShaderModuleCreateInfo::default().code(words);\n25:         let handle = if maintenance5 {\n26:             vk::ShaderModule::null()\n27:         } else {\n28:             unsafe { device.create_shader_module(&code, None) }?\n29:         };\n30:         Ok(Self {\n31:             device,\n32:             handle,\n33:             code,\n34:         })\n35:     }\n36: \n37:     pub(super) fn stage(\n38:         &mut self,"
+    }
+  ],
+  "correction": {
+    "path": "ampere-spirv/src/emit/state.rs",
+    "old_sha256": "ce9344c7a8e0b9fc72df00f58546e45a130d1e5aca2b15c02cd997599552004f",
+    "new_sha256": "b58b4f27289211dc1f8369a6f8f2799d19f12bee24172afd4d76dfda77430515",
+    "new_lines": 307,
+    "initial_position": [
+      0,
+      0,
+      0,
+      1
+    ],
+    "entry_only": true,
+    "later_guest_stores_unchanged": true
+  },
+  "compiler_identity": {
+    "owner": {
+      "repository": "/home/igorw/Documents/zelda-worktrees/forest-native-vertex-position-20261117",
+      "revision": "00d04c0b6bda5d5128316bde45cf6c2cbc3e983a",
+      "path": "shader/native_identity.rs",
+      "sha256": "d01037504d9342b7ef18bd062eb127cec90ea0fe147a138414f21e8a169de705",
+      "lines": [
+        19,
+        66
+      ],
+      "excerpt": "19:     let mut files = Vec::new();\n20:     collect(Path::new(\"../ampere-spirv/src\"), &mut files);\n21:     collect(Path::new(\"src/native\"), &mut files);\n22:     // Hash emission, ABI and serialization, not preparation APIs, cache owners\n23:     // or process scheduling. Optimizer transform code stays in this set;\n24:     // policy.rs has its own constrained-policy key and flags/tools below.\n25:     files.retain(|path| {\n26:         ![\n27:             \"src/native/artifact_store.rs\",\n28:             \"src/native/cache.rs\",\n29:             \"src/native/cache/shared.rs\",\n30:             \"src/native/eligibility.rs\",\n31:             \"src/native/persistence.rs\",\n32:             \"src/native/preparation.rs\",\n33:             \"src/native/preparation/cold.rs\",\n34:             \"src/native/preparation/graphics_requests.rs\",\n35:             \"src/native/preparation/image_family.rs\",\n36:             \"src/native/preparation/source_analysis.rs\",\n37:             \"src/native/preparation/source_owners.rs\",\n38:             \"src/native/preparation/vertex.rs\",\n39:             \"src/native/prepared.rs\",\n40:             \"src/native/optimizer.rs\",\n41:             \"src/native/optimizer/slots.rs\",\n42:             \"src/native/optimizer/process.rs\",\n43:             \"src/native/optimizer/policy.rs\",\n44:         ]\n45:         .iter()\n46:         .any(|excluded| path == Path::new(excluded))\n47:     });\n48:     files.extend(\n49:         [\n50:             \"../ampere-spirv/Cargo.toml\",\n51:             \"src/native.rs\",\n52:             \"src/sha256.rs\",\n53:         ]\n54:         .map(PathBuf::from),\n55:     );\n56:     files.sort();\n57:     let mut bytes = b\"DIRECT-RUST-EMISSION-2\".to_vec();\n58:     for path in files {\n59:         println!(\"cargo:rerun-if-changed={}\", path.display());\n60:         let name = path.to_string_lossy();\n61:         bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());\n62:         bytes.extend_from_slice(name.as_bytes());\n63:         bytes.extend_from_slice(&crate::sha256::sha256(\n64:             &fs::read(path).expect(\"read direct compiler input\"),\n65:         ));\n66:     }"
+    },
+    "changed_emitter_included": true,
+    "new_identity_rule": false,
+    "new_compiler_id": null,
+    "new_artifact_validation": "awaiting root build"
+  },
+  "primary_header_reference": {
+    "url": "https://download.nvidia.com/open-gpu-doc/Shader-Program-Header/1/Shader-Program-Header.html",
+    "supports": "SPH layout and explicit OMAP component flags",
+    "does_not_establish": "missing-component default value"
+  },
+  "limits": [
+    "The three reference implementations share translator ancestry and are not three hardware measurements.",
+    "The (0,0,0,1) default is reference-backed compatibility, not proved by SPH or direct console measurement.",
+    "The captured driver input module has undefined Z/W. Proprietary machine code and actual hardware exports were not captured.",
+    "No claim that missing Z/W caused the white forest or that this patch fixes it.",
+    "No build, compiler, test, game or capture was run for this patch by the owner.",
+    "This inspector only reads the closed real capture and source revisions. It invokes git show, not a compiler."
+  ]
+}

@@ -294,8 +294,7 @@ impl Gen {
         }
         self.store(self.pc, self.zero);
         self.native_open();
-        if self.native.is_none()
-            && guest.stage == Stage::Vertex
+        if guest.stage == Stage::Vertex
             && let Some(position) = self.position
         {
             for component in 0u32..4 {
