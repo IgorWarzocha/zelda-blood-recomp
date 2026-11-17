@@ -1,0 +1,1532 @@
+{
+  "schema": "single-sampled-construction-runtime-v1",
+  "source_commit": "3d1f0236f1a445ac6b128d7f91db8f47cc9b6e8d",
+  "source_receipt_commit": "d3d52435e5fba14b73ae4d5dfdf0999c5e30caec",
+  "decision": "Keep PR204 open. The path executed, but this ordinary menu run does not demonstrate a useful FPS gain. Retention remains pending the measured limiting-leaf result.",
+  "build": {
+    "revision": "8f3ce6de900061a37c3888bf035721024e689b58",
+    "started_utc": "2026-11-17T10:48:54.816028+00:00",
+    "command": [
+      "systemd-run",
+      "--user",
+      "--scope",
+      "--quiet",
+      "--collect",
+      "--slice=zelda_cpu-forestbuild20261117.slice",
+      "--property=CPUQuota=1200%",
+      "--property=MemoryMax=16G",
+      "--property=MemorySwapMax=0",
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "-p",
+      "host",
+      "--bin",
+      "host",
+      "--bin",
+      "prepare-shaders",
+      "--jobs",
+      "6"
+    ],
+    "returncode": 0,
+    "seconds": 163.18129879399203,
+    "host_sha256": "62688054c0648d6207a60d2f61c548ddebbc6cbff28f0d591fe9d1458d064c84",
+    "prepare-shaders_sha256": "caa4c776d00c8334784acb8af1d3c3b2b4d71f63b4042b1dbf2dd279b32d9ddc",
+    "compiler_id": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24"
+  },
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T105447.013762Z-performance",
+  "run_manifest": {
+    "mode": "performance",
+    "seconds": 1200,
+    "build_requested": false,
+    "visual_failure_observation": {
+      "requested_seconds": 300,
+      "diagnostic_only": true,
+      "normal_performance_eligible": false,
+      "boundary": "Observation never clears visual failure or verifies gameplay."
+    },
+    "gpu_metadata_audit": null,
+    "instrumentation": {
+      "gpu_memory_audit": false,
+      "replay_phase_profile": false,
+      "gpu_operation_profile": true,
+      "gpu_operation_causal_profile": true,
+      "cpu_stats": true,
+      "frame_causal_armed": true
+    },
+    "shader_preparation": {
+      "policy": "local",
+      "startup": "desktop",
+      "live_cold": "desktop"
+    },
+    "cpu_budget": {
+      "percent": 75,
+      "available_cpus": 16,
+      "cpu_equivalents": 12.0,
+      "slice": "zelda_cpu-runefdb4df32eb24376b77acd903a332a57.slice",
+      "memory_max_bytes": 25172721664,
+      "memory_high_bytes": 22655447040,
+      "memory_swap_max_bytes": 0,
+      "ram_backed_swap": true,
+      "scope": "aggregate build, preparation, transport and game"
+    },
+    "revision": "8f3ce6de900061a37c3888bf035721024e689b58",
+    "dirty": "?? tools/__pycache__/\n?? tools/diagnostics/__pycache__/\n",
+    "native_code": {
+      "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+      "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+    },
+    "flags": {
+      "ZELDA_NATIVE_SPIRV_OPTIMIZE": "1",
+      "ZELDA_GPU_MEMORY_AUDIT": "0",
+      "ZELDA_CPU_STATS": "1",
+      "ZELDA_GPU_OPERATION_PROFILE": "1",
+      "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "1",
+      "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+      "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "30000",
+      "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+      "ZELDA_REPLAY_PHASE_PROFILE": "0",
+      "ZELDA_REPLAY_PHASE_AFTER_PRESENT": "1",
+      "ZELDA_REPLAY_PHASE_AFTER_MS": "30000",
+      "ZELDA_REPLAY_PHASE_DURATION_MS": "60000",
+      "ZELDA_FRAME_CAUSAL_TRACE": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T105447.013762Z-performance/frame-causal.tsv",
+      "ZELDA_FRAME_CAUSAL_TRIGGER": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T105447.013762Z-performance/frame-causal-now",
+      "ZELDA_NATIVE_PREP_CPU_LIMIT": "75",
+      "ZELDA_EXPERIMENT_RESIDENT_TEXTURE_TRANSFER": "1",
+      "ZELDA_EXPERIMENT_BATCH_CHECKPOINTS": "1",
+      "ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY": "1"
+    },
+    "executable": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "sha256": "62688054c0648d6207a60d2f61c548ddebbc6cbff28f0d591fe9d1458d064c84",
+      "expected_compiler_id": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24",
+      "compiler_id_verified": true
+    },
+    "preparation_seconds": 1800,
+    "frame_capture": null,
+    "visual_gate": {
+      "movie_fade_seconds": 10.0,
+      "blank_seconds": 5.0,
+      "startup_wall_seconds": 60.0,
+      "frame_trigger": null
+    },
+    "interrupt_at": null,
+    "input_delay": 30,
+    "input_pulses": null,
+    "memory_gib": null,
+    "command": [
+      "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "/home/igorw/Documents/zelda_pc/build/oot-update/exefs",
+      "/home/igorw/Documents/zelda_pc/build/oot-update/romfs",
+      "/home/igorw/Documents/zelda_pc/build/fsr411",
+      "--profile",
+      "build/profile-rust",
+      "--native-code",
+      "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so"
+    ],
+    "live_input": null
+  },
+  "prefix": {
+    "bytes": 19310531,
+    "sha256": "5ccbe081d741109dcabc70b2737bcabb0d9313231a00b2fada4727f099302cce"
+  },
+  "compiled_blobs": {
+    "nvn/src/native/replay/native_shader/images.rs": {
+      "matches_compiled_source": true,
+      "sha256": "d3abaea266b77fbf1148e238f3f57c3a9c5a178be211694b89c39e602b28fb57",
+      "lines": 234
+    },
+    "nvn/src/native/replay/native_shader/metadata.rs": {
+      "matches_compiled_source": true,
+      "sha256": "8cc20eb05c4535a6a4b42174a682c95a2075d99be83367c2bd5a9f327ed56d47",
+      "lines": 198
+    },
+    "nvn/src/native/replay/native_shader/images/plan.rs": {
+      "matches_compiled_source": true,
+      "sha256": "55f653b9716e13978ada396c26da73880ea0e37c9cc426a95d84221e56146099",
+      "lines": 186
+    },
+    "nvn/src/native/replay/native_shader/images/cache.rs": {
+      "matches_compiled_source": true,
+      "sha256": "ca8f8f530704bca9033979646349330761421dac833a567cd86f81e5a6aa0147",
+      "lines": 443
+    },
+    "nvn/src/native/replay/native_shader/images/generic.rs": {
+      "matches_compiled_source": true,
+      "sha256": "02facc29650aef441481fef8254fb4573d338364eee9c69e3148fabc79233373",
+      "lines": 86
+    },
+    "nvn/src/native/replay/native_shader/images/sampled.rs": {
+      "matches_compiled_source": true,
+      "sha256": "c89b62761a827df019a3432a64587ad3e538f70eff8b7303ae66c81cf17b8fe1",
+      "lines": 157
+    }
+  },
+  "private_full_report": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T105447.013762Z-performance/menu-periods-19310531-13bdf5fb.json",
+    "bytes": 93834,
+    "sha256": "f70b40294b358228da8ac92cc4fcc2567e3e96b3d1849cfd5106f036c72f864b"
+  },
+  "reporting_helper": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-32/normal-options-forest/summarize_menus.py",
+    "sha256": "dbadef8f3db3920e6b6d0940b1194087cdf336aba2699ce76dbfadb19460912c",
+    "execution": "Read-only analysis of actual retained game telemetry; no game, input, build, profiler or synthetic workload executed by the implementation agent."
+  },
+  "method": {
+    "measurement": "Existing completed-guest-present meter: rolling two-second wall window, rounded to one decimal, logged about once per second.",
+    "clock": "HUD wall milliseconds are joined through bracketing capture wall/monotonic stamps. Offset envelopes and millisecond quantization are retained; this is not an atomic clock observation.",
+    "clock_limits": "Missing brackets, gaps over15s or offset spreads over10ms remain unjoined. The envelope assumes no hidden wall-clock jump between the bracketing stamps.",
+    "window": "Only records wholly inside the explicit bounds whose full nominal two-second lookback is also inside are summarized.",
+    "not_available": "No raw per-present timestamp series or interval frame-count delta is exported in this ordinary path.",
+    "acceptance": "Meter distributions are not exact interval FPS, every-frame stability, scanout, scene acceptance or A/V synchronization. Root scene evidence is carried separately."
+  },
+  "periods": [
+    {
+      "name": "held-options",
+      "start_monotonic_ns": 174971865334382,
+      "end_monotonic_ns": 175068070604983,
+      "boundary_evidence": {
+        "start_file": "root-options-scene.json",
+        "start_receipt": {
+          "root_visually_verified": true,
+          "scene": "Options menu, amiibo row selected, ordinary rendering with no active capture",
+          "image": "window-104.png",
+          "sha256": "6448188c3a85e932fdf697515152265515c2536969a0dffdd22408e5dc2dcba6",
+          "monotonic_ns": 174971865334382,
+          "unix_ns": 1794913024792986934,
+          "stable_60fps": false,
+          "audio_video_sync_acceptance": false,
+          "boundary": "Still image establishes scene only; rate and held interval assessed separately."
+        },
+        "end_file": "root-input-events.jsonl",
+        "end_input": {
+          "monotonic_ns": 175068070604983,
+          "host_pid": 1950999,
+          "buttons": "B",
+          "context": "root-observed-options-return-to-title",
+          "observed_image": "window-214.png",
+          "observed_image_sha256": "6db618eb35fbacb7163fed2ccc93691cd687cc37d24df43e79e68f4c9b7af59c"
+        },
+        "input_prefix_bytes": 2544,
+        "input_prefix_sha256": "39cb723d341654a8073979874ab80d1f35bfbaeb6c9b4029eaee0250879586db"
+      },
+      "scene_verification": "root supplied visual inspection; reporter does not inspect or infer pixels",
+      "duration_seconds": 96.205270601,
+      "timestamp_contained_records": 96,
+      "rolling_boundary_records_excluded": 2,
+      "interior_status_counts": {
+        "rate": 94
+      },
+      "rate_sample_count": 94,
+      "median_meter_fps": 42.9,
+      "minimum_meter_fps": 36.8,
+      "maximum_meter_fps": 45.8,
+      "meter_samples_below_60": 94,
+      "max_inter_sample_gap_seconds": 1.00900011,
+      "stable_60_verified": false,
+      "visual_acceptance_inferred": false,
+      "audio_video_sync_verified": false,
+      "sample_columns": [
+        "unix_ms",
+        "monotonic_low_ns",
+        "monotonic_high_ns",
+        "meter_fps",
+        "age_seconds"
+      ],
+      "sample_rows": [
+        [
+          1794913027247,
+          174974319347498,
+          174974320348177,
+          42.8,
+          0.0
+        ],
+        [
+          1794913028255,
+          174975327347478,
+          174975328348167,
+          43.0,
+          0.0
+        ],
+        [
+          1794913029263,
+          174976335347478,
+          174976336348167,
+          42.9,
+          0.0
+        ],
+        [
+          1794913030271,
+          174977343347478,
+          174977344348167,
+          41.9,
+          0.0
+        ],
+        [
+          1794913031279,
+          174978351347478,
+          174978352348167,
+          42.6,
+          0.0
+        ],
+        [
+          1794913032287,
+          174979359347488,
+          174979360348187,
+          42.9,
+          0.0
+        ],
+        [
+          1794913033294,
+          174980366347488,
+          174980367348187,
+          42.3,
+          0.0
+        ],
+        [
+          1794913034302,
+          174981374347498,
+          174981375348177,
+          42.7,
+          0.0
+        ],
+        [
+          1794913035310,
+          174982382347498,
+          174982383348177,
+          43.0,
+          0.0
+        ],
+        [
+          1794913036317,
+          174983389346818,
+          174983390348077,
+          41.9,
+          0.0
+        ],
+        [
+          1794913037325,
+          174984397346818,
+          174984398348077,
+          41.7,
+          0.0
+        ],
+        [
+          1794913038333,
+          174985405347508,
+          174985406348167,
+          42.3,
+          0.0
+        ],
+        [
+          1794913039341,
+          174986413347508,
+          174986414348167,
+          42.9,
+          0.0
+        ],
+        [
+          1794913040349,
+          174987421347458,
+          174987422348167,
+          43.9,
+          0.0
+        ],
+        [
+          1794913041357,
+          174988429347458,
+          174988430348167,
+          43.7,
+          0.0
+        ],
+        [
+          1794913042364,
+          174989436346888,
+          174989437348097,
+          43.4,
+          0.0
+        ],
+        [
+          1794913043372,
+          174990444346888,
+          174990445348097,
+          43.8,
+          0.0
+        ],
+        [
+          1794913044380,
+          174991452347518,
+          174991453348127,
+          43.9,
+          0.0
+        ],
+        [
+          1794913045388,
+          174992460347518,
+          174992461348127,
+          43.9,
+          0.0
+        ],
+        [
+          1794913046396,
+          174993468347458,
+          174993469348157,
+          44.4,
+          0.0
+        ],
+        [
+          1794913047404,
+          174994476347458,
+          174994477348157,
+          44.3,
+          0.0
+        ],
+        [
+          1794913048412,
+          174995484347478,
+          174995485348167,
+          44.5,
+          0.0
+        ],
+        [
+          1794913049420,
+          174996492347478,
+          174996493348167,
+          45.1,
+          0.0
+        ],
+        [
+          1794913050428,
+          174997500347328,
+          174997501348207,
+          44.9,
+          0.0
+        ],
+        [
+          1794913051436,
+          174998508347328,
+          174998509348207,
+          44.9,
+          0.0
+        ],
+        [
+          1794913052444,
+          174999516347178,
+          174999517348257,
+          45.5,
+          0.0
+        ],
+        [
+          1794913053452,
+          175000524347178,
+          175000525348257,
+          45.4,
+          0.0
+        ],
+        [
+          1794913054461,
+          175001533347468,
+          175001534348187,
+          45.4,
+          0.0
+        ],
+        [
+          1794913055468,
+          175002540347468,
+          175002541348187,
+          45.3,
+          0.0
+        ],
+        [
+          1794913056477,
+          175003549347548,
+          175003550348167,
+          44.4,
+          0.0
+        ],
+        [
+          1794913057484,
+          175004556347518,
+          175004557348087,
+          44.8,
+          0.0
+        ],
+        [
+          1794913058492,
+          175005564347518,
+          175005565348087,
+          45.8,
+          0.0
+        ],
+        [
+          1794913059499,
+          175006571347528,
+          175006572348137,
+          41.6,
+          0.0
+        ],
+        [
+          1794913060507,
+          175007579347528,
+          175007580348137,
+          37.3,
+          0.0
+        ],
+        [
+          1794913061514,
+          175008586347468,
+          175008587348137,
+          37.3,
+          0.0
+        ],
+        [
+          1794913062521,
+          175009593347468,
+          175009594348137,
+          37.9,
+          0.0
+        ],
+        [
+          1794913063529,
+          175010601347468,
+          175010602348137,
+          40.8,
+          0.0
+        ],
+        [
+          1794913064537,
+          175011609347138,
+          175011610348067,
+          42.9,
+          0.0
+        ],
+        [
+          1794913065545,
+          175012617347138,
+          175012618348067,
+          42.9,
+          0.0
+        ],
+        [
+          1794913066553,
+          175013625347348,
+          175013626348227,
+          42.4,
+          0.0
+        ],
+        [
+          1794913067561,
+          175014633347348,
+          175014634348227,
+          41.4,
+          0.0
+        ],
+        [
+          1794913068569,
+          175015641347498,
+          175015642348087,
+          40.1,
+          0.0
+        ],
+        [
+          1794913069577,
+          175016649347498,
+          175016650348087,
+          41.0,
+          0.0
+        ],
+        [
+          1794913070585,
+          175017657347467,
+          175017658348177,
+          42.9,
+          0.0
+        ],
+        [
+          1794913071593,
+          175018665347467,
+          175018666348177,
+          43.0,
+          0.0
+        ],
+        [
+          1794913072601,
+          175019673347308,
+          175019674348257,
+          42.0,
+          0.0
+        ],
+        [
+          1794913073609,
+          175020681347308,
+          175020682348257,
+          41.4,
+          0.0
+        ],
+        [
+          1794913074617,
+          175021689347568,
+          175021690348177,
+          41.0,
+          0.0
+        ],
+        [
+          1794913075626,
+          175022698347558,
+          175022699348167,
+          39.5,
+          0.0
+        ],
+        [
+          1794913076634,
+          175023706347558,
+          175023707348167,
+          38.5,
+          0.0
+        ],
+        [
+          1794913077642,
+          175024714347368,
+          175024715348107,
+          38.7,
+          0.0
+        ],
+        [
+          1794913078650,
+          175025722347368,
+          175025723348107,
+          40.7,
+          0.0
+        ],
+        [
+          1794913079658,
+          175026730347388,
+          175026731348187,
+          42.2,
+          0.0
+        ],
+        [
+          1794913080666,
+          175027738347388,
+          175027739348187,
+          42.4,
+          0.0
+        ],
+        [
+          1794913081674,
+          175028746347608,
+          175028747348217,
+          42.4,
+          0.0
+        ],
+        [
+          1794913082682,
+          175029754347608,
+          175029755348217,
+          42.9,
+          0.0
+        ],
+        [
+          1794913083690,
+          175030762347468,
+          175030763348157,
+          43.1,
+          0.0
+        ],
+        [
+          1794913084698,
+          175031770347468,
+          175031771348157,
+          43.4,
+          0.0
+        ],
+        [
+          1794913085706,
+          175032778347578,
+          175032779348177,
+          42.8,
+          0.0
+        ],
+        [
+          1794913086713,
+          175033785347578,
+          175033786348177,
+          42.4,
+          0.0
+        ],
+        [
+          1794913087721,
+          175034793347478,
+          175034794348167,
+          42.9,
+          0.0
+        ],
+        [
+          1794913088729,
+          175035801347478,
+          175035802348167,
+          43.2,
+          0.0
+        ],
+        [
+          1794913089737,
+          175036809347578,
+          175036810348157,
+          42.3,
+          0.0
+        ],
+        [
+          1794913090745,
+          175037817347578,
+          175037818348157,
+          42.4,
+          0.0
+        ],
+        [
+          1794913091753,
+          175038825347488,
+          175038826348147,
+          43.4,
+          0.0
+        ],
+        [
+          1794913092761,
+          175039833347488,
+          175039834348147,
+          43.0,
+          0.0
+        ],
+        [
+          1794913093769,
+          175040841347208,
+          175040842348167,
+          42.9,
+          0.0
+        ],
+        [
+          1794913094776,
+          175041848347208,
+          175041849348167,
+          43.8,
+          0.0
+        ],
+        [
+          1794913095784,
+          175042856347508,
+          175042857348077,
+          44.2,
+          0.0
+        ],
+        [
+          1794913096792,
+          175043864347508,
+          175043865348077,
+          44.2,
+          0.0
+        ],
+        [
+          1794913097800,
+          175044872347458,
+          175044873348137,
+          44.0,
+          0.0
+        ],
+        [
+          1794913098808,
+          175045880347458,
+          175045881348137,
+          44.1,
+          0.0
+        ],
+        [
+          1794913099816,
+          175046888347548,
+          175046889348107,
+          42.8,
+          0.0
+        ],
+        [
+          1794913100824,
+          175047896347548,
+          175047897348107,
+          42.9,
+          0.0
+        ],
+        [
+          1794913101831,
+          175048903347578,
+          175048904348147,
+          44.2,
+          0.0
+        ],
+        [
+          1794913102839,
+          175049911347578,
+          175049912348147,
+          44.5,
+          0.0
+        ],
+        [
+          1794913103847,
+          175050919347558,
+          175050920348117,
+          43.5,
+          0.0
+        ],
+        [
+          1794913104854,
+          175051926347558,
+          175051927348117,
+          38.1,
+          0.0
+        ],
+        [
+          1794913105862,
+          175052934347438,
+          175052935348147,
+          36.8,
+          0.0
+        ],
+        [
+          1794913106869,
+          175053941347438,
+          175053942348147,
+          38.2,
+          0.0
+        ],
+        [
+          1794913107877,
+          175054949347478,
+          175054950348187,
+          39.9,
+          0.0
+        ],
+        [
+          1794913108885,
+          175055957347478,
+          175055958348187,
+          43.7,
+          0.0
+        ],
+        [
+          1794913109893,
+          175056965347428,
+          175056966348177,
+          43.3,
+          0.0
+        ],
+        [
+          1794913110901,
+          175057973347428,
+          175057974348177,
+          41.5,
+          0.0
+        ],
+        [
+          1794913111909,
+          175058981347488,
+          175058982348097,
+          41.5,
+          0.0
+        ],
+        [
+          1794913112916,
+          175059988347488,
+          175059989348097,
+          43.4,
+          0.0
+        ],
+        [
+          1794913113924,
+          175060996347348,
+          175060997348087,
+          43.4,
+          0.0
+        ],
+        [
+          1794913114932,
+          175062004347348,
+          175062005348087,
+          43.4,
+          0.0
+        ],
+        [
+          1794913115939,
+          175063011347478,
+          175063012348077,
+          42.4,
+          0.0
+        ],
+        [
+          1794913116947,
+          175064019347478,
+          175064020348077,
+          42.6,
+          0.0
+        ],
+        [
+          1794913117956,
+          175065028347478,
+          175065029348107,
+          42.4,
+          0.0
+        ],
+        [
+          1794913118963,
+          175066035347478,
+          175066036348107,
+          42.1,
+          0.0
+        ],
+        [
+          1794913119971,
+          175067043347508,
+          175067044348077,
+          42.0,
+          0.0
+        ],
+        [
+          1794913120980,
+          175068052347508,
+          175068053348077,
+          41.2,
+          0.0
+        ]
+      ],
+      "maximum_clock_offset_spread_ns": 1260,
+      "maximum_anchor_wall_gap_ns": 1678697671
+    },
+    {
+      "name": "returned-title",
+      "start_monotonic_ns": 175122413250477,
+      "end_monotonic_ns": 175172515018407,
+      "boundary_evidence": {
+        "start_file": "root-returned-title-scene.json",
+        "start_receipt": {
+          "root_visually_verified": true,
+          "scene": "Returned title menu, Options row selected, video background visible",
+          "image": "window-236.png",
+          "sha256": "c46002d54fdd71a005db86daa9292d1f9795dcacea6c13b82f6c9ef8773b9cb4",
+          "monotonic_ns": 175122413250477,
+          "unix_ns": 1794913175340902949,
+          "audio_video_sync_acceptance": false,
+          "boundary": "Still image verifies scene only; sustained rate is reported separately."
+        },
+        "end_file": "root-input-events.jsonl",
+        "end_input": {
+          "monotonic_ns": 175172515018407,
+          "host_pid": 1950999,
+          "buttons": "UP",
+          "context": "root-observed-returned-title-select-continue",
+          "observed_image": "window-236.png",
+          "observed_image_sha256": "c46002d54fdd71a005db86daa9292d1f9795dcacea6c13b82f6c9ef8773b9cb4"
+        },
+        "input_prefix_bytes": 2544,
+        "input_prefix_sha256": "39cb723d341654a8073979874ab80d1f35bfbaeb6c9b4029eaee0250879586db"
+      },
+      "scene_verification": "root supplied visual inspection; reporter does not inspect or infer pixels",
+      "duration_seconds": 50.10176793,
+      "timestamp_contained_records": 50,
+      "rolling_boundary_records_excluded": 2,
+      "interior_status_counts": {
+        "rate": 48
+      },
+      "rate_sample_count": 48,
+      "median_meter_fps": 74.65,
+      "minimum_meter_fps": 73.7,
+      "maximum_meter_fps": 75.6,
+      "meter_samples_below_60": 0,
+      "max_inter_sample_gap_seconds": 1.008000085,
+      "stable_60_verified": false,
+      "visual_acceptance_inferred": false,
+      "audio_video_sync_verified": false,
+      "sample_columns": [
+        "unix_ms",
+        "monotonic_low_ns",
+        "monotonic_high_ns",
+        "meter_fps",
+        "age_seconds"
+      ],
+      "sample_rows": [
+        [
+          1794913177412,
+          175124484347508,
+          175124485348067,
+          74.7,
+          0.0
+        ],
+        [
+          1794913178420,
+          175125492347408,
+          175125493348127,
+          74.3,
+          0.0
+        ],
+        [
+          1794913179428,
+          175126500347488,
+          175126501348097,
+          74.6,
+          0.0
+        ],
+        [
+          1794913180436,
+          175127508347488,
+          175127509348097,
+          74.4,
+          0.0
+        ],
+        [
+          1794913181444,
+          175128516347478,
+          175128517348097,
+          74.5,
+          0.0
+        ],
+        [
+          1794913182452,
+          175129524347478,
+          175129525348097,
+          74.4,
+          0.0
+        ],
+        [
+          1794913183459,
+          175130531347478,
+          175130532348097,
+          74.1,
+          0.0
+        ],
+        [
+          1794913184467,
+          175131539347548,
+          175131540348097,
+          74.0,
+          0.0
+        ],
+        [
+          1794913185474,
+          175132546347548,
+          175132547348097,
+          74.4,
+          0.0
+        ],
+        [
+          1794913186482,
+          175133554347478,
+          175133555348167,
+          74.8,
+          0.0
+        ],
+        [
+          1794913187490,
+          175134562347478,
+          175134563348167,
+          75.1,
+          0.0
+        ],
+        [
+          1794913188498,
+          175135570347308,
+          175135571348117,
+          74.8,
+          0.0
+        ],
+        [
+          1794913189505,
+          175136577347408,
+          175136578348187,
+          74.2,
+          0.0
+        ],
+        [
+          1794913190513,
+          175137585347408,
+          175137586348187,
+          75.0,
+          0.0
+        ],
+        [
+          1794913191521,
+          175138593347488,
+          175138594348097,
+          75.0,
+          0.0
+        ],
+        [
+          1794913192528,
+          175139600347488,
+          175139601348097,
+          74.7,
+          0.0
+        ],
+        [
+          1794913193535,
+          175140607347488,
+          175140608348097,
+          74.4,
+          0.0
+        ],
+        [
+          1794913194543,
+          175141615347298,
+          175141616348157,
+          74.9,
+          0.0
+        ],
+        [
+          1794913195551,
+          175142623347458,
+          175142624348167,
+          74.5,
+          0.0
+        ],
+        [
+          1794913196559,
+          175143631347458,
+          175143632348167,
+          74.8,
+          0.0
+        ],
+        [
+          1794913197566,
+          175144638347498,
+          175144639348187,
+          74.5,
+          0.0
+        ],
+        [
+          1794913198574,
+          175145646347498,
+          175145647348187,
+          74.5,
+          0.0
+        ],
+        [
+          1794913199582,
+          175146654347488,
+          175146655348167,
+          74.9,
+          0.0
+        ],
+        [
+          1794913200589,
+          175147661347488,
+          175147662348167,
+          74.7,
+          0.0
+        ],
+        [
+          1794913201597,
+          175148669347508,
+          175148670348147,
+          74.2,
+          0.0
+        ],
+        [
+          1794913202604,
+          175149676347508,
+          175149677348147,
+          74.6,
+          0.0
+        ],
+        [
+          1794913203612,
+          175150684347508,
+          175150685348147,
+          74.7,
+          0.0
+        ],
+        [
+          1794913204620,
+          175151692347448,
+          175151693348077,
+          74.4,
+          0.0
+        ],
+        [
+          1794913205628,
+          175152700347398,
+          175152701348107,
+          74.9,
+          0.0
+        ],
+        [
+          1794913206636,
+          175153708347398,
+          175153709348107,
+          74.6,
+          0.0
+        ],
+        [
+          1794913207643,
+          175154715347508,
+          175154716348187,
+          74.8,
+          0.0
+        ],
+        [
+          1794913208651,
+          175155723347508,
+          175155724348187,
+          74.1,
+          0.0
+        ],
+        [
+          1794913209659,
+          175156731347478,
+          175156732348167,
+          74.7,
+          0.0
+        ],
+        [
+          1794913210667,
+          175157739347478,
+          175157740348167,
+          75.0,
+          0.0
+        ],
+        [
+          1794913211675,
+          175158747347538,
+          175158748348137,
+          74.7,
+          0.0
+        ],
+        [
+          1794913212682,
+          175159754347538,
+          175159755348137,
+          74.9,
+          0.0
+        ],
+        [
+          1794913213690,
+          175160762347348,
+          175160763348187,
+          74.5,
+          0.0
+        ],
+        [
+          1794913214698,
+          175161770347348,
+          175161771348187,
+          74.7,
+          0.0
+        ],
+        [
+          1794913215706,
+          175162778347438,
+          175162779348127,
+          75.6,
+          0.0
+        ],
+        [
+          1794913216714,
+          175163786347438,
+          175163787348127,
+          74.8,
+          0.0
+        ],
+        [
+          1794913217722,
+          175164794347468,
+          175164795348107,
+          74.3,
+          0.0
+        ],
+        [
+          1794913218730,
+          175165802347468,
+          175165803348107,
+          73.7,
+          0.0
+        ],
+        [
+          1794913219737,
+          175166809347488,
+          175166810348197,
+          74.4,
+          0.0
+        ],
+        [
+          1794913220745,
+          175167817347488,
+          175167818348197,
+          75.4,
+          0.0
+        ],
+        [
+          1794913221753,
+          175168825347428,
+          175168826348167,
+          74.4,
+          0.0
+        ],
+        [
+          1794913222761,
+          175169833347428,
+          175169834348167,
+          73.9,
+          0.0
+        ],
+        [
+          1794913223769,
+          175170841347528,
+          175170842348147,
+          74.8,
+          0.0
+        ],
+        [
+          1794913224776,
+          175171848347528,
+          175171849348147,
+          75.0,
+          0.0
+        ]
+      ],
+      "maximum_clock_offset_spread_ns": 860,
+      "maximum_anchor_wall_gap_ns": 1683195744
+    }
+  ],
+  "activation_samples": [
+    {
+      "line": 9530,
+      "uses": 1,
+      "source_union_d2": 1,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 9550,
+      "uses": 2,
+      "source_union_d2": 2,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 9615,
+      "uses": 4,
+      "source_union_d2": 4,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 9654,
+      "uses": 8,
+      "source_union_d2": 8,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 9691,
+      "uses": 16,
+      "source_union_d2": 16,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 9737,
+      "uses": 32,
+      "source_union_d2": 32,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 9851,
+      "uses": 64,
+      "source_union_d2": 64,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 10045,
+      "uses": 128,
+      "source_union_d2": 128,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912936486,
+      "next_hud_unix_ms": 1794912937492
+    },
+    {
+      "line": 10306,
+      "uses": 256,
+      "source_union_d2": 256,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912937492,
+      "next_hud_unix_ms": 1794912938499
+    },
+    {
+      "line": 10652,
+      "uses": 512,
+      "source_union_d2": 512,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912938499,
+      "next_hud_unix_ms": 1794912939507
+    },
+    {
+      "line": 11468,
+      "uses": 1024,
+      "source_union_d2": 1024,
+      "exact": 0,
+      "single_sampled_constructions": 1,
+      "previous_hud_unix_ms": 1794912940514,
+      "next_hud_unix_ms": 1794912941521
+    },
+    {
+      "line": 12215,
+      "uses": 2048,
+      "source_union_d2": 1504,
+      "exact": 544,
+      "single_sampled_constructions": 2,
+      "previous_hud_unix_ms": 1794912942529,
+      "next_hud_unix_ms": 1794912943536
+    },
+    {
+      "line": 12932,
+      "uses": 4096,
+      "source_union_d2": 2384,
+      "exact": 1712,
+      "single_sampled_constructions": 2,
+      "previous_hud_unix_ms": 1794912944544,
+      "next_hud_unix_ms": 1794912945552
+    },
+    {
+      "line": 14391,
+      "uses": 8192,
+      "source_union_d2": 4137,
+      "exact": 4055,
+      "single_sampled_constructions": 2,
+      "previous_hud_unix_ms": 1794912948576,
+      "next_hud_unix_ms": 1794912949583
+    },
+    {
+      "line": 17094,
+      "uses": 16384,
+      "source_union_d2": 7648,
+      "exact": 8736,
+      "single_sampled_constructions": 2,
+      "previous_hud_unix_ms": 1794912955629,
+      "next_hud_unix_ms": 1794912956637
+    },
+    {
+      "line": 18561,
+      "uses": 32768,
+      "source_union_d2": 18744,
+      "exact": 14024,
+      "single_sampled_constructions": 31,
+      "previous_hud_unix_ms": 1794912959661,
+      "next_hud_unix_ms": 1794912960669
+    },
+    {
+      "line": 20707,
+      "uses": 65536,
+      "source_union_d2": 39915,
+      "exact": 25621,
+      "single_sampled_constructions": 31,
+      "previous_hud_unix_ms": 1794912965707,
+      "next_hud_unix_ms": 1794912966715
+    },
+    {
+      "line": 22085,
+      "uses": 131072,
+      "source_union_d2": 71312,
+      "exact": 59760,
+      "single_sampled_constructions": 1352,
+      "previous_hud_unix_ms": 1794912970747,
+      "next_hud_unix_ms": 1794912971755
+    },
+    {
+      "line": 23131,
+      "uses": 262144,
+      "source_union_d2": 128758,
+      "exact": 133386,
+      "single_sampled_constructions": 3990,
+      "previous_hud_unix_ms": 1794912975786,
+      "next_hud_unix_ms": 1794912976794
+    },
+    {
+      "line": 25182,
+      "uses": 524288,
+      "source_union_d2": 243651,
+      "exact": 280637,
+      "single_sampled_constructions": 9272,
+      "previous_hud_unix_ms": 1794912986928,
+      "next_hud_unix_ms": 1794912987936
+    },
+    {
+      "line": 29136,
+      "uses": 1048576,
+      "source_union_d2": 473433,
+      "exact": 575143,
+      "single_sampled_constructions": 19810,
+      "previous_hud_unix_ms": 1794913008095,
+      "next_hud_unix_ms": 1794913009103
+    },
+    {
+      "line": 36825,
+      "uses": 2097152,
+      "source_union_d2": 932991,
+      "exact": 1164161,
+      "single_sampled_constructions": 40867,
+      "previous_hud_unix_ms": 1794913050428,
+      "next_hud_unix_ms": 1794913051436
+    },
+    {
+      "line": 74338,
+      "uses": 4194304,
+      "source_union_d2": 1932685,
+      "exact": 2261619,
+      "single_sampled_constructions": 75172,
+      "previous_hud_unix_ms": 1794913189505,
+      "next_hud_unix_ms": 1794913190513
+    }
+  ],
+  "activation_boundary": "Sparse cumulative constructor counts may include empty plans or later finish/closing failures; they are not saved allocations, timing or GPU completions. Adjacent HUD lines only bound log position.",
+  "capture_state_at_report": {
+    "causal_marker_present": false,
+    "causal_trace_present": false,
+    "journal_flag": null,
+    "phase_flag": "0",
+    "frame_capture": null,
+    "gpu_metadata_audit": null,
+    "hud_timestamp_queries": "Existing baseline HUD queries may still run; untriggered operation profiling does not mean every GPU timestamp query is disabled."
+  },
+  "interpretation": [
+    "The root-verified held Options interval lasts 96.205270601 seconds. Its 94 interior rolling-meter samples have median 42.9 FPS and range 36.8 to45.8; all are below 60.",
+    "The root-verified returned-title interval lasts 50.10176793 seconds. Its 48 interior rolling-meter samples have median 74.65 FPS and range 73.7 to75.6.",
+    "Both summaries exclude the first two seconds at the explicit scene boundary so each included nominal meter window is contained. Samples have no raw per-frame timestamps or interval frame-count delta.",
+    "The latest retained constructor counter is 75,172 at 4,194,304 image-plan uses. It proves activation of the general shortcut, not a saved-time count, exact per-source coverage or completed GPU work.",
+    "No useful FPS benefit or stable 60 is demonstrated. Prior short movie-relative windows differ in elapsed movie content and source composition; no isolated across-run improvement is assigned.",
+    "Still images establish the observed menus; they do not establish motion or A/V synchronization. Audio/video acceptance remains absent.",
+    "The whole run retains the existing post-visual-failure observation option and is marked diagnostic for that purpose. These menu periods use ordinary image routing with no phase/journal/frame capture/audit or triggered causal capture. Later forest profiling/outcome is outside this menu receipt."
+  ],
+  "claims": {
+    "build_passed": true,
+    "source_blobs_match": true,
+    "shortcut_executed": true,
+    "useful_fps_gain_demonstrated": false,
+    "stable_60_verified": false,
+    "audio_video_sync_verified": false,
+    "usable_forest_verified": false,
+    "merge_recommended_from_activation_only": false
+  }
+}
