@@ -12,10 +12,17 @@ pub(crate) struct ConstantTargets {
 
 impl ConstantTargets {
     pub(crate) fn prove(guest: &Guest, code: &[u8], insts: &[Inst]) -> Option<Self> {
-        if guest.words.len() != insts.len()
-            || insts.is_empty()
-            || guest.words.iter().any(|word| word.opcode() == 0x944)
-        {
+        if guest.words.len() != insts.len() || insts.is_empty() {
+            return None;
+        }
+        // Bare CALL.REL.NOINC pushes no return address. Its guarded direct
+        // target and false-predicate continuation remain ordinary block entries.
+        // Other modes retain unknown-entry dispatch; every actual indirect,
+        // including RET, must still pass the complete C1-load proof below.
+        if guest.words.iter().any(|word| {
+            word.opcode() == 0x944
+                && (word.word(0) & !0xf000 != 0x944 || word.word(2) & !0x3_ffff != 0x03c0_0000)
+        }) {
             return None;
         }
         let lo = guest.info.constants_offset as usize;
