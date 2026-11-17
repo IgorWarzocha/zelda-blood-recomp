@@ -1,6 +1,6 @@
 # Selected-operation D3 input ownership
 
-Source checkpoint: `3267201599713bcd564d14fe04a243a3b14bc72b`, based on `f45e72dda687ce5c3493acf61aba5ea674579d0e`. PR220 is an NVN-only diagnostic change. It has not been built or exercised.
+Source checkpoint: `3267201599713bcd564d14fe04a243a3b14bc72b`, based on `f45e72dda687ce5c3493acf61aba5ea674579d0e`. PR220 is an NVN-only diagnostic change. This document records the original source review; actual Build42 / Run43 validation is in run43-validation.json.
 
 ## Why this scope
 
