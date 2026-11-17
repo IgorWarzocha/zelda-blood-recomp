@@ -34,6 +34,7 @@ pub(super) struct Texture {
     coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
     full_coverage: Option<std::sync::Arc<[std::ops::Range<usize>]>>,
     pub(super) views: HashMap<view::Key, view::View>,
+    pub(super) recorded_writer: Option<std::sync::Arc<crate::native::provenance::ImageProducer>>,
     resident: Option<resident::Resident>,
     source: Option<source::Proof>,
     gpu_source: Option<source::gpu::Proof>,
