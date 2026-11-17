@@ -6,6 +6,9 @@ use crate::interface::Specialization;
 /// requests keep their actual count; this cannot be a guest descriptor count.
 pub const RUNTIME_SAMPLED_COUNT: u32 = u32::MAX;
 
+/// The independent sampler field in a native guest handle has twelve bits.
+pub const MAX_RUNTIME_SAMPLER_COUNT: u32 = 1 << 12;
+
 /// One 16-byte header per binding, in binding order, before the ordinary map.
 /// Bounds are record indices in that same immutable allocation. The root's
 /// image_count includes headers and entries; every header repeats that total.
@@ -61,6 +64,29 @@ impl ImageBinding {
     }
 }
 
+impl SamplerBinding {
+    /// Requires the actual header-based image-directory route, not only the
+    /// device flag. Hardware wrapping remains on the live sampler objects.
+    pub fn runtime_array(&self, directory: bool) -> bool {
+        directory
+            && (2..=MAX_RUNTIME_SAMPLER_COUNT).contains(&self.count)
+            && self.binding % super::super::IMAGE_BINDING_STRIDE == 255
+            && self.address_modes.len() == self.count as usize
+            && self
+                .address_modes
+                .iter()
+                .flatten()
+                .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7))
+    }
+
+    fn same_executable(&self, other: &Self, directory: bool) -> bool {
+        self == other
+            || (self.binding == other.binding
+                && self.runtime_array(directory)
+                && other.runtime_array(directory))
+    }
+}
+
 impl Specialization {
     pub fn runtime_image_directory(&self) -> bool {
         self.images
@@ -71,6 +97,7 @@ impl Specialization {
     /// Exact code equivalence for this explicit ABI only. Resource membership,
     /// live counts, mapping generations and faults are never proven by it.
     pub fn same_executable(&self, other: &Self) -> bool {
+        let directory = self.runtime_image_directory() && other.runtime_image_directory();
         let Self {
             fault_capture,
             cooperative_matrix,
@@ -98,7 +125,11 @@ impl Specialization {
                 .iter()
                 .zip(&other.images)
                 .all(|(a, b)| a.same_executable(b, *runtime_sampled_images))
-            && *samplers == other.samplers
+            && samplers.len() == other.samplers.len()
+            && samplers
+                .iter()
+                .zip(&other.samplers)
+                .all(|(a, b)| a.same_executable(b, directory))
             && *inputs == other.inputs
             && *fragment_outputs == other.fragment_outputs
             && *subgroup_size == other.subgroup_size

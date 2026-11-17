@@ -46,16 +46,19 @@ impl Gen {
         let nonempty = self.module.with_id(176, self.bool_ty, &[first, end]);
         let within = self.module.with_id(178, self.bool_ty, &[end, total]);
         let count = self.module.with_id(130, self.uint_ty, &[end, first]);
-        let count_valid = if let Some(expected) = header.count {
-            let expected = self.uconst(expected);
-            self.module.with_id(170, self.bool_ty, &[count, expected])
-        } else {
-            // Dynamic sampled arrays are multi-element and cannot exceed the
-            // guest texture20 directory. This is a bound, never a null tail.
-            let maximum = self.uconst(1 << 20);
-            let lower = self.module.with_id(172, self.bool_ty, &[count, self.one]);
-            let upper = self.module.with_id(178, self.bool_ty, &[count, maximum]);
-            self.module.with_id(167, self.bool_ty, &[lower, upper])
+        let count_valid = match header.count {
+            lookup::Count::Exact(expected) => {
+                let expected = self.uconst(expected);
+                self.module.with_id(170, self.bool_ty, &[count, expected])
+            }
+            lookup::Count::Runtime { maximum } => {
+                // Independent texture20 and sampler12 bounds cover real map
+                // occupancy. Neither bound allocates or authorizes a tail.
+                let maximum = self.uconst(maximum);
+                let lower = self.module.with_id(172, self.bool_ty, &[count, self.one]);
+                let upper = self.module.with_id(178, self.bool_ty, &[count, maximum]);
+                self.module.with_id(167, self.bool_ty, &[lower, upper])
+            }
         };
         let mut shape = same_binding;
         for check in [same_total, after_headers, nonempty, within, count_valid] {
