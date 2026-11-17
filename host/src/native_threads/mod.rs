@@ -181,6 +181,12 @@ impl Workers {
         Ok(())
     }
 
+    /// This host requests only native stop(0), encoded by the bridge as flag 1.
+    /// Retained callback errors must be checked before decoding that raw flag.
+    pub(crate) fn native_stop_requested(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
     /// Callbacks observe this flag; arbitrary native code cannot be preempted
     /// safely from another OS thread.
     pub(crate) fn shutdown(&self) {
