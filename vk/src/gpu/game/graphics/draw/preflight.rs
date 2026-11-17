@@ -35,6 +35,7 @@ pub(super) struct ResolvedDraw {
     pub written: Vec<(u64, u32, u32, vk::ImageAspectFlags)>,
     pub descriptors: ResolvedDescriptors,
     pub set_layout: vk::DescriptorSetLayout,
+    pub feedback: Vec<u64>,
     pub validation: Validation,
 }
 
@@ -95,7 +96,11 @@ impl GameRenderer {
             self.validate_vertices(packet, &mut validation);
         }
 
-        let descriptors = self.preflight_bindings(packet, pipeline, &limits, &mut validation);
+        // Both consumers observe these same immutable packet/view relationships.
+        // Keep the exact result within this preflight and its one draw.
+        let feedback = self.feedback_images(packet);
+        let descriptors =
+            self.preflight_bindings(packet, pipeline, &limits, &feedback, &mut validation);
         if let Err(error) = validation.result() {
             self.log_draw_failure(packet, mesh, "preflight", error, &validation, &limits);
             return Err(error);
@@ -107,6 +112,7 @@ impl GameRenderer {
             written,
             descriptors: descriptors.ok_or(Error::Missing)?,
             set_layout: pipeline.ok_or(Error::Missing)?.set_layout,
+            feedback,
             validation,
         })
     }
