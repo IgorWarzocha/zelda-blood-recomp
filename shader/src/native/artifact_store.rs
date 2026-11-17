@@ -40,8 +40,11 @@ pub(super) fn specialization<'a>(
                 .flatten()
                 .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7))
     };
+    let directory = canonical.runtime_image_directory();
     if canonical.samplers.iter().any(|sampler| {
-        hardware_sampler(sampler) && sampler.address_modes.iter().any(|modes| *modes != [7; 3])
+        hardware_sampler(sampler)
+            && (sampler.address_modes.iter().any(|modes| *modes != [7; 3])
+                || (sampler.runtime_array(directory) && sampler.count != 2))
     }) {
         for sampler in canonical
             .to_mut()
@@ -52,7 +55,15 @@ pub(super) fn specialization<'a>(
             // native_sampler_policy emits no software policy or fault payload
             // when every element uses hardware-native wrap modes. The actual
             // Vulkan sampler retains these modes at the live binding boundary.
-            sampler.address_modes.fill([7; 3]);
+            if sampler.runtime_array(directory) {
+                // Keep a valid multi-element representative for the same
+                // RuntimeArray and sampler12 header guard. Live requests and
+                // descriptor owners retain their actual occupancy and modes.
+                sampler.count = 2;
+                sampler.address_modes = vec![[7; 3]; 2];
+            } else {
+                sampler.address_modes.fill([7; 3]);
+            }
         }
     }
     let default_input = |io: &Io| io.scalar == Scalar::Float && !io.flat;
