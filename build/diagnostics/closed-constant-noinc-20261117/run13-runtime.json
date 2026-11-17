@@ -20,10 +20,26 @@
   ],
   "host_sha256": "aceb9f660a55b09083cadb7b24d93726288d38e31413b9e04a960cc996538942",
   "integrator_observation": {
-    "cpu_startup_seconds": 175.3486,
+    "normal_options": {
+      "boundary": "Normal instrumentation; below60 FPS. Combined build differs from the earlier baseline; no isolated gain or audio synchronization claim.",
+      "image": "window-222.png",
+      "image_sha256": "814e0d92dc77054485745527536158a359d3eeb4a2f7da5592f9f91080dd72dc",
+      "median_fps": 41.45,
+      "range_fps": [
+        38.7,
+        42.7
+      ],
+      "samples": 10,
+      "seconds_after_first_present": [
+        35,
+        45
+      ]
+    },
     "provenance": "Integrating owner observed the normal game and supplied these scene/exit observations.",
     "reported_options_hud_fps": 40.9,
     "runner_exit_code": 0,
+    "startup_boundary": "Complete startup preparation, including CPU products and native driver pipelines.",
+    "startup_preparation_seconds": 175.3486,
     "visually_verified": [
       "title",
       "Options"
