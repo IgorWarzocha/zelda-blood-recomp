@@ -1,6 +1,8 @@
 //! A binding is not a consumer: overwritten/inactive slots can already be dead.
 use super::*;
 use crate::native::replay::Range;
+mod selection;
+pub(super) use selection::Selection;
 
 fn stage_index(stage: shader::Stage) -> usize {
     match stage {
@@ -40,6 +42,7 @@ impl Runtime {
         compute: bool,
         programs: &[Option<u64>; 8],
         bindings: &[[Range; 16]; 8],
+        selection: &mut Selection,
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {
         for (index, serial) in programs.iter().enumerate() {
@@ -69,7 +72,7 @@ impl Runtime {
             if count > 16 {
                 return Err(Error::Argument);
             }
-            ranges.extend_from_slice(&bindings[index][..count]);
+            selection.select(index, count, &bindings[index], ranges);
         }
         Ok(())
     }
