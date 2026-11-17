@@ -10,6 +10,24 @@ impl Executor {
         root: &Path,
         families: families::Families,
     ) -> Result<(), Error> {
+        match self.prepare_graphics_family_candidates(root, families) {
+            Err(Error::Renderer(error)) if prediction_rejection(error) => {
+                // The speculative session has dropped, drained and joined. Exact
+                // observations were already installed by its separate predecessor.
+                eprintln!(
+                    "nvn: vertex family unavailable error={error:?}; speculative phase stopped, exact installed pipelines retained and ordinary live dependency preserved"
+                );
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn prepare_graphics_family_candidates(
+        &mut self,
+        root: &Path,
+        families: families::Families,
+    ) -> Result<(), Error> {
         let candidates = families.select(|key| self.native_pipelines.contains_key(key));
         let total = candidates.len();
         if total == 0 {
@@ -17,10 +35,11 @@ impl Executor {
         }
         for (index, candidate) in candidates.iter().enumerate() {
             eprintln!(
-                "nvn: vertex family candidate index={index} target={} donor={} distinct_stage_pairs={} attributes={:?}; target stages/fixed/attachment/shading state retained, not installed",
+                "nvn: vertex family candidate index={index} target={} donor={} distinct_stage_pairs={} pending_only={} attributes={:?}; target stages/fixed/attachment/shading state retained, not installed",
                 families::hex(&candidate.source),
                 families::hex(&candidate.donor),
                 candidate.support,
+                candidate.pending_only,
                 candidate.fetch.attributes,
             );
         }
@@ -125,5 +144,26 @@ impl Executor {
             started.elapsed().as_millis(),
         );
         Ok(())
+    }
+}
+
+// Keep declines explicit, matching the renderer's optional pipeline rejection
+// classes. Device loss/fault/reset, shutdown, phase errors, memory admission
+// failure and compiler panic remain fatal; arbitrary driver errors do not pass.
+fn prediction_rejection(error: vk::Error) -> bool {
+    match error {
+        vk::Error::PipelineCompileRequired
+        | vk::Error::Pipeline
+        | vk::Error::Shader
+        | vk::Error::Unsupported => true,
+        vk::Error::PipelineCreate { result } => matches!(
+            v::Result::from_raw(result),
+            v::Result::ERROR_OUT_OF_HOST_MEMORY
+                | v::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                | v::Result::ERROR_INVALID_SHADER_NV
+                | v::Result::PIPELINE_COMPILE_REQUIRED
+                | v::Result::ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS
+        ),
+        _ => false,
     }
 }
