@@ -5,6 +5,8 @@ use crate::native::replay::comparison::Comparison;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
+const MAX_CAPTURE_ATTEMPTS: usize = 3;
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Key(u64, u64, u64, u64, Option<u64>);
 impl From<Span> for Key {
@@ -40,6 +42,8 @@ pub(in crate::native::replay::textures) struct Captures {
     proof_cpu: u64,
     upload_checks: u64,
     upload_skips: u64,
+    interval_retries: u64,
+    interval_recoveries: u64,
 }
 
 pub(in crate::native::replay::textures) struct Snapshot {
@@ -91,6 +95,24 @@ impl Captures {
             eprintln!(
                 "nvn: texture source upload_checks={} generation_identity_skips={}; changed sources retain ordinary uploads",
                 self.upload_checks, self.upload_skips
+            );
+        }
+    }
+    fn interval_retry(&mut self, backing: Span, address: u64, attempt: usize) {
+        self.interval_retries += 1;
+        if self.interval_retries.is_power_of_two() {
+            eprintln!(
+                "nvn: texture source capture retry count={} address={address:#x} size={} backing={} cpu_address={:?} rejected_attempt={attempt}/{MAX_CAPTURE_ATTEMPTS}; CPU stamp changed, GPU/canonical/mapping unchanged, tentative bytes discarded",
+                self.interval_retries, backing.size, backing.serial, backing.cpu_address,
+            );
+        }
+    }
+    fn interval_recovered(&mut self, backing: Span, address: u64, attempts: usize) {
+        self.interval_recoveries += 1;
+        if self.interval_recoveries.is_power_of_two() {
+            eprintln!(
+                "nvn: texture source capture recovered count={} address={address:#x} size={} backing={} attempts={attempts}/{MAX_CAPTURE_ATTEMPTS}; fresh CPU/GPU/canonical/mapping interval qualified before cache or upload",
+                self.interval_recoveries, backing.size, backing.serial,
             );
         }
     }
@@ -215,44 +237,69 @@ impl Executor {
             self.texture_cache.captures.shared_absent += 1;
         }
         // Reuse may consult the period's first-touch observation. A NEW read
-        // needs a fresh acquisition stamp: earlier CPU stores are input, not
-        // a race with this read. Close the interval with a second fresh scan.
-        let proof = Proof::acquire(runtime, *backing, version)?;
-        let bytes = runtime.gpu_read(address, length)?;
-        // The shared identity may justify other views, not just this upload.
-        // Validate a fresh observation after the actual read before publishing
-        // it; a cached first-touch token cannot close this capture interval.
-        if let Some(proof) = &proof {
-            let stable = match &proof.stamp {
-                Some(stamp) => runtime
-                    .memory
-                    .lock()
-                    .map_err(|_| Error::Argument)?
-                    .cpu_write_unchanged(stamp)
-                    .map_err(|_| Error::Argument)?,
-                None => true,
-            };
-            let current_version =
-                runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
-            let canonical_after = runtime.physical_canonical_witness(*backing)?;
-            let mapping_after = runtime
-                .pool_catalog()?
-                .mapping_version(&[(address, size)])?;
-            if !stable
-                || current_version != version
-                || canonical_after != canonical_version
-                || mapping_after != mapping
-            {
+        // needs a fresh acquisition stamp and a second fresh closing scan.
+        // Page-level CPU observations may include neighbouring/equal stores.
+        // Retry only the uncommitted copy, never the consuming guest command.
+        let mut attempt = 0;
+        let (proof, bytes) = loop {
+            attempt += 1;
+            let proof = Proof::acquire(runtime, *backing, version)?;
+            if attempt > 1 && proof.is_none() {
                 return Err(Error::ConcurrentWrite {
                     address,
                     size: length,
                 }
                 .context(format!(
-                    "texture source capture interval changed cpu_stable={stable} gpu_version={version}->{current_version} canonical={canonical_version:?}->{canonical_after:?} mapping={mapping}->{mapping_after} backing={}",
+                    "texture source capture retry lost CPU observation backing={} attempt={attempt}/{MAX_CAPTURE_ATTEMPTS}",
                     backing.serial,
                 )));
             }
-        }
+            let bytes = runtime.gpu_read(address, length)?;
+            if let Some(proof) = &proof {
+                let stable = match &proof.stamp {
+                    Some(stamp) => runtime
+                        .memory
+                        .lock()
+                        .map_err(|_| Error::Argument)?
+                        .cpu_write_unchanged(stamp)
+                        .map_err(|_| Error::Argument)?,
+                    None => true,
+                };
+                let current_version =
+                    runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
+                let canonical_after = runtime.physical_canonical_witness(*backing)?;
+                let mapping_after = runtime
+                    .pool_catalog()?
+                    .mapping_version(&[(address, size)])?;
+                let identity_stable = current_version == version
+                    && canonical_after == canonical_version
+                    && mapping_after == mapping;
+                if !stable || !identity_stable {
+                    if !stable && identity_stable && attempt < MAX_CAPTURE_ATTEMPTS {
+                        // These bytes never become a cache entry or an upload.
+                        // The next iteration rereads under a new exact stamp.
+                        self.texture_cache
+                            .captures
+                            .interval_retry(*backing, address, attempt);
+                        continue;
+                    }
+                    return Err(Error::ConcurrentWrite {
+                        address,
+                        size: length,
+                    }
+                    .context(format!(
+                        "texture source capture interval changed cpu_stable={stable} gpu_version={version}->{current_version} canonical={canonical_version:?}->{canonical_after:?} mapping={mapping}->{mapping_after} backing={} attempts={attempt}/{MAX_CAPTURE_ATTEMPTS}",
+                        backing.serial,
+                    )));
+                }
+            }
+            if attempt > 1 {
+                self.texture_cache
+                    .captures
+                    .interval_recovered(*backing, address, attempt);
+            }
+            break (proof, bytes);
+        };
         // Equal-value/ABA writes are not CPU ownership proofs. A fresh exact
         // read can nevertheless prove identical image contents, once for all
         // views, while retaining the NEW write proof for this capture.
