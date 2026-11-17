@@ -269,18 +269,13 @@ impl GraphicsCompiler {
             Error::Unsupported,
             "unique descriptor bindings"
         );
-        let runtime_arrays = native.is_some()
-            && self.logical.native_bindless
-            && self.logical.native_graphics.as_ref().is_some_and(|device| {
-                !device.diagnostic_sets
-                    && device.heap.properties.max_push_data
-                        >= super::super::super::native::NATIVE_HEAP_END
-            });
+        let runtime_arrays =
+            native.is_some() && super::super::descriptors::runtime::enabled(&self.logical);
         reject!(
             bindings.iter().any(|b| b.count == 0
-                && !(runtime_arrays && b.kind == vk::DescriptorType::SAMPLED_IMAGE)),
+                && !(runtime_arrays && super::super::descriptors::runtime::supported_kind(b.kind))),
             Error::Unsupported,
-            "exact descriptor counts or enabled native heap sampled runtime arrays"
+            "exact descriptor counts or enabled native heap sampled/sampler runtime arrays"
         );
         reject!(
             bindings.iter().any(|b| b.stages.is_empty()),
