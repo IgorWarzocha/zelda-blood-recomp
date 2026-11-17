@@ -98,15 +98,15 @@
   },
   "complete_metadata_receipt": {
     "pr": 195,
-    "commit": "f34cd68c5aa7d408366dc1ed4f5372f21d92b2d1",
+    "commit": "ab64a0d884356a1cd4582f80f1a57189119fa48e",
     "path": "build/diagnostics/run28-manual-audit-20261117/acceptance.json",
     "sha256": "aa52ffa6719a1804e19f72316e2fe6a172511ad7a083ccdc6c6f66c325dcf700",
     "catalogue_path": "build/diagnostics/run28-manual-audit-20261117/selected-pipelines.json"
   },
   "limits": [
-    "32768 was accepted and 31271 records retained; the previous 8192 limit was exceeded. Exact closure at32768 and accepted65536 maximum remain unexercised.",
-    "The backend default512 and existing trigger, finite closure, fault and readback behavior remain unchanged by this source patch.",
-    "Root observed washed-out white forest world with HUD, not usable rendering or60FPS/audio-sync acceptance.",
+    "32768 was accepted and 31271 records retained; the previous 8192 limit was exceeded. Exact closure at 32768 and accepted 65536 maximum remain unexercised.",
+    "The backend default 512 and existing trigger, finite closure, fault and readback behavior remain unchanged by this source patch.",
+    "Root observed washed-out white forest world with HUD, not usable rendering or 60 FPS/audio-sync acceptance.",
     "Operation capture and active metadata audit alter image routing; this is not normal timing or alias acceptance.",
     "This checkpoint adds metadata only. No runtime source, build, game, trigger, input, profiler or synthetic test was executed by this owner."
   ]
