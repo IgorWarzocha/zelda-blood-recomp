@@ -38,7 +38,7 @@ impl Executor {
         if self.command_cursor.is_none() {
             facts.unresolved |= analysis.global_access;
         }
-        let mut pointers = match pointers::Pointers::collect(roots, info, facts.unresolved) {
+        let mut pointers = match pointers::Pointers::collect(roots, facts.unresolved) {
             Ok(pointers) => pointers,
             Err(reason) => return Ok(Err(reason)),
         };
