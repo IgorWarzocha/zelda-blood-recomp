@@ -3,11 +3,16 @@ use super::*;
 
 mod cold;
 mod graphics_requests;
+mod image_family;
 mod source_analysis;
 mod source_owners;
 mod vertex;
 pub use cold::ColdRequest;
 pub use graphics_requests::GraphicsRequest;
+pub use image_family::{
+    IMAGE_PREPARATION_FAMILY_LIMIT, ImagePreparationCandidate, ImagePreparationFamily,
+    ImagePreparationRejection, image_preparation_family,
+};
 pub use vertex::{
     AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
     asset_vertex_candidate,
