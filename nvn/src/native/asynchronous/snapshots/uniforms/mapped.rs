@@ -41,8 +41,8 @@ impl Runtime {
             spans,
         };
         drop(catalog);
-        if prepared.is_some() {
-            observe_prepared(current.is_some());
+        if current.is_some() {
+            observe_prepared();
         }
         Ok(geometry)
     }
@@ -61,16 +61,11 @@ impl Runtime {
     }
 }
 
-fn observe_prepared(reused: bool) {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static REQUESTS: AtomicU64 = AtomicU64::new(0);
-    static REUSED: AtomicU64 = AtomicU64::new(0);
-    REUSED.fetch_add(u64::from(reused), Relaxed);
-    let requests = REQUESTS.fetch_add(1, Relaxed) + 1;
-    if requests.is_power_of_two() {
+fn observe_prepared() {
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| {
         eprintln!(
-            "nvn: prepared input geometry requests={requests} reused={}; same-generation checked logical start and complete physical span; fresh source, ownership and CPU input selection retained",
-            REUSED.load(Relaxed),
+            "nvn: prepared input geometry reused; same-generation checked logical start and complete physical span; fresh source, ownership and CPU input selection retained"
         );
-    }
+    });
 }
