@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "scope": "Actual performance-mode diagnostic continuation after the first real visual failure; no gameplay or FPS acceptance.",
+  "run": "20261117T044052.798783Z-performance",
+  "source": {
+    "controller_revision": "7f414ce0d39e9f7890719fd392ea6f7b856f5388",
+    "binary_source_revision": "d0987a8812c88a89714494b12b15332a5413168e",
+    "executable": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "sha256": "c9b4a278c6176daca8c9b294485d3b6f8a7eacb1986815e043fc79646078bf61",
+      "expected_compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+      "compiler_id_verified": true
+    },
+    "native_code": {
+      "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+      "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+    },
+    "source_commit": "87b8bef797cb61c75a197230bba92b0b052433b3",
+    "docs_commit": "e73e0cf8303c3b0736dae9b94f5eeb5efd72502f",
+    "file_sha256": {
+      "tools/run-game.py": "d4c7cfcb59483138e47be3947e50b49ca235f9819085cd74a6d47b2f4d616357",
+      "tools/run_visual_observation.py": "54fcfe20751be648e4fe036151708ef5a5d016bff82b6af37d40fb8dc4c1212e",
+      "tools/run_visual.py": "abd07259f794854418a7e321e247706b82b864ae533cf8b44ded132b701a3e28",
+      "tools/run_evidence.py": "789cdba369fd99c5d5f1a872ada56e155fd9c72145fefa8b9d9f53522724cf84"
+    }
+  },
+  "configuration": {
+    "mode": "performance",
+    "post_present_budget_seconds": 900,
+    "preparation_seconds": 900,
+    "visual_failure_observation": {
+      "requested_seconds": 300,
+      "diagnostic_only": true,
+      "normal_performance_eligible": false,
+      "boundary": "Observation never clears visual failure or verifies gameplay."
+    },
+    "phase_profile": "0",
+    "causal_note": "A separate root-verified Options capture was triggered earlier in this diagnostic run; no performance acceptance is claimed."
+  },
+  "first_present": {
+    "stage": "first-guest-present",
+    "elapsed": 78.29630034699221,
+    "source": "game.err",
+    "marker": "first guest image successfully presented"
+  },
+  "first_failure": {
+    "bytes": 489,
+    "sha256": "3e5a7451a0bbb34b05bc2d32bfd5943cd4514b3972da8bcfeee0ffd906c44e6c",
+    "mtime_ns": 1794891045247070000,
+    "data": {
+      "reason": "white transition exceeded 10s; current source visibility unverified",
+      "elapsed": 592.1370163179818,
+      "image": "window-592.png",
+      "blank_seconds": 11.930210139980773,
+      "nonblank_source_observed": true,
+      "delivered_movie_seconds": 64.25,
+      "statistics": {
+        "classification": "white",
+        "black_fraction": 0,
+        "white_fraction": 0.9981699938015919,
+        "maximum_rgb": 242,
+        "pixels": 1016390,
+        "loading_indicator": false,
+        "image": "window-592.png"
+      }
+    }
+  },
+  "continuation": {
+    "bytes": 462,
+    "sha256": "dc90cd885eb5d43a76135c7fefb7dcb89787b003462cf0e08f4d461b24a4ed0b",
+    "mtime_ns": 1794891045248829200,
+    "data": {
+      "diagnostic_only": true,
+      "normal_performance_eligible": false,
+      "requested_seconds": 300,
+      "first_failure_elapsed": 592.1370163179818,
+      "original_budget_deadline_elapsed": 978.2963003469922,
+      "fixed_deadline_elapsed": 892.1370163179818,
+      "failure_artifact": "visual-failure.json",
+      "failure_reason": "white transition exceeded 10s; current source visibility unverified",
+      "boundary": "Existing captures/input only; original failure remains final."
+    }
+  },
+  "checkpoint_counts": {
+    "visual_failure": 1,
+    "continuation_started": 1
+  },
+  "deadline_evidence": {
+    "first_failure_elapsed": 592.1370163179818,
+    "requested_seconds": 300,
+    "fixed_deadline_elapsed": 892.1370163179818,
+    "original_budget_deadline_elapsed": 978.2963003469922,
+    "fixed_equals_minimum": true,
+    "observed_branch": "The failure-relative 300-second deadline is earlier than the original post-present budget in this real run.",
+    "other_branch": "The tighter-original-budget case and load mode were source-reviewed, not separately exercised in this run.",
+    "last_visual_sample": {
+      "classification": "nonblank",
+      "black_fraction": 0,
+      "white_fraction": 0.9087033520597408,
+      "maximum_rgb": 255,
+      "pixels": 1016390,
+      "loading_indicator": false,
+      "elapsed": 890.1186991439899,
+      "image": "window-890.png"
+    },
+    "seconds_last_sample_precedes_cutoff": 2.018317173991818,
+    "samples_at_or_after_fixed_deadline": 0,
+    "termination_evidence": "No visual sample was recorded at or beyond the fixed cutoff. The result file appears during existing process cleanup; its file timestamp is not the loop-break timestamp.",
+    "result_file_elapsed_approx": 896.7712480079899,
+    "result_file_clock_basis": "Final window's bracketed wall/monotonic observation and runner elapsed joined to result.json mtime. Includes capture/metadata delay; approximate cleanup evidence only."
+  },
+  "observation": {
+    "total_visual_samples": 407,
+    "post_failure_visual_samples": 149,
+    "first_post_failure_sample": {
+      "classification": "white",
+      "black_fraction": 0,
+      "white_fraction": 0.9981699938015919,
+      "maximum_rgb": 242,
+      "pixels": 1016390,
+      "loading_indicator": false,
+      "elapsed": 594.2564239619824,
+      "image": "window-594.png"
+    },
+    "post_failure_pixel_classifications": {
+      "black": 0,
+      "white": 19,
+      "nonblank": 130
+    },
+    "boundary": "Later automatic nonblank classification does not verify the forest or scene correctness. The last sample is still about90.9 percent white."
+  },
+  "permanent_failure": {
+    "final_status": "visual-failure",
+    "final_result": {
+      "bytes": 324,
+      "sha256": "354f2309ffdda53bb4e87612e879bd1cee4ba892b46f8f3b9097f7e691bd78f1",
+      "mtime_ns": 1794891349786751500,
+      "data": {
+        "status": "visual-failure",
+        "runner_exit": 0,
+        "signal": null,
+        "outcome": "white transition exceeded 10s; current source visibility unverified",
+        "intentional_interrupt": false,
+        "gameplay_verified": false,
+        "forest_verified": false,
+        "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+      }
+    },
+    "verification": {
+      "bytes": 1297,
+      "sha256": "3d5a2f874e2f529d6406f2d9682b4930e7af296337dd1bfee2dd84a2f6e48cdf",
+      "mtime_ns": 1794891349787487000,
+      "data": {
+        "revision": "7f414ce0d39e9f7890719fd392ea6f7b856f5388",
+        "native_code": {
+          "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+          "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+        },
+        "executable": {
+          "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+          "sha256": "c9b4a278c6176daca8c9b294485d3b6f8a7eacb1986815e043fc79646078bf61",
+          "expected_compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+          "compiler_id_verified": true
+        },
+        "build": "not-run",
+        "process": "visual-failure",
+        "first_present": {
+          "stage": "first-guest-present",
+          "elapsed": 78.29630034699221,
+          "source": "game.err",
+          "marker": "first guest image successfully presented"
+        },
+        "nonblank_window": {
+          "stage": "video-nonblank-observed",
+          "elapsed": 84.36203843000112,
+          "image": "window-84.png",
+          "meaning": "pixel content only; scene correctness unverified"
+        },
+        "gameplay": "unverified",
+        "forest": "unverified",
+        "dpm_restore": "not-run",
+        "acceptance": "unverified",
+        "artifacts": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance"
+      }
+    },
+    "original_failure_matches_checkpoint": true,
+    "boundary": "The original first-failure reason, elapsed time and image remain in visual-failure.json and its sole checkpoint. Later nonblank samples and a clean process exit do not clear the failure."
+  },
+  "artifacts": {
+    "game_err": {
+      "bytes": 53610793,
+      "sha256": "32a403ae0f18238e3b517c6c2ced86c9e2f3826c99bb63d5581deafc5af130bb"
+    },
+    "private_raw_images_and_logs": "Retained in the original exact run; raw trace, inputs and binaries are not copied into this receipt."
+  },
+  "validation": {
+    "python_ast": "passed before publication",
+    "diff_check": "passed before publication",
+    "real_runner_outcome": "The requested diagnostic observation occurred, stopped capturing before its fixed cutoff, and retained visual-failure with runner_exit0.",
+    "synthetic_tests": "not run",
+    "agent_build_or_game": "not run",
+    "normal_fps": false,
+    "av_synchronization": "unverified",
+    "forest": "unverified"
+  }
+}
