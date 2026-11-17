@@ -1,0 +1,21 @@
+game.err:57: nvn: startup request plan compute=122 warm=122 cold=0 archive_sources=not-enumerated; exact current compiler/device/fault artifacts checked, unseen requests compile at live use
+game.err:848: nvn: graphics artifact preparation complete ready=3996 rebuilt=0 coalesced=0 warm=3996 elapsed_ms=4358 driver_jobs=0; exact compiler store products only, live resources and unforeseen variants remain live
+game.err:5084: nvn: retained graphics recipes=2297 owner_installed=904 unavailable_current_products=0; unforeseen variants remain live dependencies, not gameplay acceptance
+game.err:7562: nvn: pipeline preparation finished original_ampere=1263 elapsed_ms=40354; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness
+game.err:82750: hud.live: unix_ms=1794906392815 Guest presents: 0.2 fps, age 0.1s
+game.err:82756: nvn: complete native graphics recipe retained stages=2 bytes=488 interface_pending=false; next startup prepares real PSO, no guest resources
+game.err:82757: nvn: live shader allocation ceiling=12 cpu_unfinished_limit=12 driver_required=1 driver_prediction_capacity=11 driver_admission=adaptive-cohorts-start-one memory=whole-call-envelopes cpu=existing-aggregate-envelope; explicit ZELDA_LIVE_SHADER_WORKERS=4/8/16 selects a ceiling, not proven busy jobs
+game.err:82758: vk: native-compute streaming workers=1 pending_capacity=2 result_capacity=2 cache=shared-internally-synchronized order=typed-largest-spirv-first
+game.err:82759: vk.native_compile returned id=1805 kind=graphics pipelines=1 thread=nvn-replay elapsed_ms=0 success=Some(false); native object creation only, not execution or presentation
+game.err:82760: nvn: required native graphics QUEUED id=2948414 pending=1; consuming command not issued
+game.err:82761: compiler.driver admitted kind=Graphics class=9 words=56420 required=true active=1 members=1 limit=1 ceiling=12 whole_call_credits=805306368 cohort_credits=805306368 trained=true
+game.err:82762: nvn: native compile lookahead cursor=2786 through=3273 commands_total=39875 operations=32 deferred=0 unavailable=11 waiting=0 synchronization_crossed=0 engine_switches=53 stopped=None first_missing=Some("Unsupported(\"native lookahead needs guest handle inputs\")") elapsed_us=275; binding shadow only, no event acquire, guest operation or resource readiness
+game.err:82763: nvn: native compilation suspended queue=0x134133020 submit=109040 command=2786 operation=Some("DRAW_IDX"); consuming operation not issued, seal real prefix and return renderer for CPU visibility
+game.err:82773: nvn: native compile lookahead cursor=2786 through=6883 commands_total=39875 operations=25 deferred=0 unavailable=0 waiting=0 synchronization_crossed=0 engine_switches=37 stopped=None first_missing=None elapsed_us=81; binding shadow only, no event acquire, guest operation or resource readiness
+game.err:82774: nvn: live driver activity running=0 peak_running=1 returned=1 failed=0 credit_wait_jobs=0 elapsed_ms=243 rss_bytes=Some(15501266944); admitted host calls only, not installed PSOs or GPU progress
+game.err:82775: compiler.driver cohort complete class=9 members=1 limit=1 credits=805306368 observed_charge_growth=38666240 measured=true successful=true window=2 ceiling=12 pressure=false underestimated=false single_call_envelope=268435456 parallel_envelope=268435456 next_headroom=2149894656; aggregate growth controls concurrency, credits live until actual return
+game.err:82776: vk: native-compute streaming compiler worker=0 job=0 id=2948414 typed=true spirv_words=56420 start_ms=3 elapsed_ms=244 success=true compile_required=false
+game.err:82777: nvn: required native graphics READY id=2948414 pending=0; owner-installed executable, not gameplay acceptance
+game.err:82778: hud.live: unix_ms=1794906393822 Guest presents: 0.1 fps, age 1.1s
+game.err:82922: nvn: async queue 0x134133020, submit 109082 suspended at command 1, event 0x136e38004, mode Equal, target 1, current 0 (asynchronous CPU submission)
+game.err:82945: hud.live: unix_ms=1794906434133 Guest presents: Stalled, age 6.7s
