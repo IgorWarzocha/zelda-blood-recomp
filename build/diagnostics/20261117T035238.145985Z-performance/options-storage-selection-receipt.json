@@ -603,11 +603,94 @@
     "sha256": "efe7687f30b5b680def0d4e112ae0cf7b2db004bb69b3f3c222d12618cdc8be4",
     "final": false
   },
-  "outcome_at_receipt": "Menu windows completed; game continues under root ownership for separate forest acceptance. The log hash is the observed live prefix at the recorded observation time, not a final-run hash.",
+  "outcome_at_receipt": "The menu windows and storage-selection activation were accepted as recorded. The later forest attempt ended with the runner's visual-failure gate: white transition exceeded 10 seconds (11.941307369s observed, image window-934.png), runner_exit=-9. Forest/gameplay remain unverified. The numeric exit code alone is not assigned to a native fault or OOM; the recorded outcome is the white-visibility gate.",
   "boundaries": [
     "HUD FPS samples are approximately one-second overlapping live summaries, not raw frame-time quantiles.",
     "Movie-delivery counts and still screenshots do not verify motion or A/V synchronization.",
     "Current foreground observations do not reconstruct monitor state in Runs16/16b.",
     "No profile trigger, runtime mutation, game/window control, build or game launch was performed by this observer."
-  ]
+  ],
+  "final_run_evidence": {
+    "result": {
+      "bytes": 325,
+      "sha256": "69f88acbf0ce71f46b058917207c48555cb057170e2d6bfcf1839ac80c99aeec",
+      "value": {
+        "status": "visual-failure",
+        "runner_exit": -9,
+        "signal": null,
+        "outcome": "white transition exceeded 10s; current source visibility unverified",
+        "intentional_interrupt": false,
+        "gameplay_verified": false,
+        "forest_verified": false,
+        "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+      }
+    },
+    "visual_failure": {
+      "bytes": 490,
+      "sha256": "06b1dabd5b0c8c45b55f34d0299884a055f9fabbc5337ff51fb4122a0a0d4c9c",
+      "value": {
+        "reason": "white transition exceeded 10s; current source visibility unverified",
+        "elapsed": 934.2250930530136,
+        "image": "window-934.png",
+        "blank_seconds": 11.941307369008427,
+        "nonblank_source_observed": true,
+        "delivered_movie_seconds": 10.917,
+        "statistics": {
+          "classification": "white",
+          "black_fraction": 0,
+          "white_fraction": 0.9982241068881039,
+          "maximum_rgb": 242,
+          "pixels": 1016390,
+          "loading_indicator": false,
+          "image": "window-934.png"
+        }
+      }
+    },
+    "verification": {
+      "bytes": 1299,
+      "sha256": "5f435edceda60201a013ee3d05f4cf2f44b20cb9672cf7feef9c749b6a76c16d",
+      "value": {
+        "revision": "8afde239355d24d53bc152f6d5229c5cf83e7bb9",
+        "native_code": {
+          "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+          "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+        },
+        "executable": {
+          "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+          "sha256": "4922e00b58f1f4426cf5511963144682926a79add6eca6253e3c1e4481fdd893",
+          "expected_compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+          "compiler_id_verified": true
+        },
+        "build": "not-run",
+        "process": "visual-failure",
+        "first_present": {
+          "stage": "first-guest-present",
+          "elapsed": 489.5966452260036,
+          "source": "game.err",
+          "marker": "first guest image successfully presented"
+        },
+        "nonblank_window": {
+          "stage": "video-nonblank-observed",
+          "elapsed": 494.04928504201234,
+          "image": "window-494.png",
+          "meaning": "pixel content only; scene correctness unverified"
+        },
+        "gameplay": "unverified",
+        "forest": "unverified",
+        "dpm_restore": "not-run",
+        "acceptance": "unverified",
+        "artifacts": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T035238.145985Z-performance"
+      }
+    },
+    "game_err": {
+      "bytes": 28337459,
+      "sha256": "f9aedca0ba4dc0a7598f284edb27a7e4a50c20a60c0b35abfed615fe6ade8856"
+    },
+    "exit_txt": {
+      "bytes": 3,
+      "sha256": "cfeb3721a817579ed0f8bf7235b8b586be2d1f6426e5f7e4c3d3d62a3015f8d7",
+      "value": "-9\n"
+    },
+    "run_private_evidence_pinned": true
+  }
 }
