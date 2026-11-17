@@ -120,6 +120,10 @@ impl Executor {
         anticipated: bool,
         pending_request: Option<&mut Option<[u8; 32]>>,
     ) -> Result<StageProduct, Error> {
+        let mut timing = super::super::phase_profile::Span::begin(
+            "native-product-selection",
+            "source-capabilities",
+        );
         let identity = source.identity();
         self.native_compiler.remember(source).map_err(|error| {
             Error::Unsupported(format!("native original source persistence: {error}"))
@@ -169,6 +173,7 @@ impl Executor {
                 ));
             }
         }
+        timing.advance("image-plan-validation");
         let (image_plan, banks, image_validation) = match prepared {
             Some(ProductImages::Checked(plan, banks, validation)) => (plan, banks, validation),
             Some(ProductImages::Early(mut images)) => {
@@ -209,6 +214,7 @@ impl Executor {
                 (plan, banks, None)
             }
         };
+        timing.advance("ordinary-product-lookup");
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
         specialization.runtime_sampled_images = image_plan.runtime_sampled_images;

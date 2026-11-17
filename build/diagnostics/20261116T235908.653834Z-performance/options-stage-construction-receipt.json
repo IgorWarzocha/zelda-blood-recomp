@@ -1,0 +1,284 @@
+{
+  "run": "20261116T235908.653834Z-performance",
+  "revision": "6120daffd6e7f94da036e3e5cba6cbd3cc3ba957",
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+    "sha256": "a762bccc554650352bf2a12a7cd118d6d1d2cd3b75b37f5d30b32a5b4513e3af",
+    "expected_compiler_id": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+    "compiler_id_verified": true
+  },
+  "first_present_s": 16.73777341900859,
+  "instrumentation": {
+    "gpu_memory_audit": false,
+    "replay_phase_profile": false,
+    "gpu_operation_profile": true,
+    "gpu_operation_causal_profile": true,
+    "cpu_stats": true,
+    "frame_causal_armed": true
+  },
+  "trigger_exists": false,
+  "causal_trace_bytes": null,
+  "gpu_operation_samples": 0,
+  "phase_sample_lines": 0,
+  "hud_windows_seconds_after_first_present": {
+    "25..30": {
+      "count": 5,
+      "fps": [
+        69.1,
+        74.2,
+        74.5,
+        75.3,
+        74.8
+      ],
+      "median": 74.5,
+      "min": 69.1,
+      "max": 75.3
+    },
+    "35..40": {
+      "count": 5,
+      "fps": [
+        39.8,
+        41.7,
+        40.2,
+        39.4,
+        41.9
+      ],
+      "median": 40.2,
+      "min": 39.4,
+      "max": 41.9
+    },
+    "40..45": {
+      "count": 5,
+      "fps": [
+        40.3,
+        38.6,
+        38.6,
+        37.1,
+        37.2
+      ],
+      "median": 38.6,
+      "min": 37.1,
+      "max": 40.3
+    },
+    "35..45": {
+      "count": 10,
+      "fps": [
+        39.8,
+        41.7,
+        40.2,
+        39.4,
+        41.9,
+        40.3,
+        38.6,
+        38.6,
+        37.1,
+        37.2
+      ],
+      "median": 39.599999999999994,
+      "min": 37.1,
+      "max": 41.9
+    },
+    "45..50": {
+      "count": 4,
+      "fps": [
+        38,
+        38.4,
+        39.5,
+        34.7
+      ],
+      "median": 38.2,
+      "min": 34.7,
+      "max": 39.5
+    },
+    "35..50": {
+      "count": 14,
+      "fps": [
+        39.8,
+        41.7,
+        40.2,
+        39.4,
+        41.9,
+        40.3,
+        38.6,
+        38.6,
+        37.1,
+        37.2,
+        38,
+        38.4,
+        39.5,
+        34.7
+      ],
+      "median": 39,
+      "min": 34.7,
+      "max": 41.9
+    },
+    "52..55": {
+      "count": 3,
+      "fps": [
+        63.4,
+        75.1,
+        74.6
+      ],
+      "median": 74.6,
+      "min": 63.4,
+      "max": 75.1
+    }
+  },
+  "constructor_rows_near_options": [
+    {
+      "requests": 32768,
+      "reused": 32232,
+      "built": 536,
+      "retained": 536,
+      "evicted": 0,
+      "constructions_reused": 8854,
+      "preceding_hud_after_present_s": 21.769392489804886,
+      "following_hud_after_present_s": 22.77739238680806
+    },
+    {
+      "requests": 65536,
+      "reused": 65000,
+      "built": 536,
+      "retained": 536,
+      "evicted": 0,
+      "constructions_reused": 24005,
+      "preceding_hud_after_present_s": 29.83639240206685,
+      "following_hud_after_present_s": 30.84339237154927
+    },
+    {
+      "requests": 131072,
+      "reused": 130534,
+      "built": 538,
+      "retained": 538,
+      "evicted": 0,
+      "constructions_reused": 69116,
+      "preceding_hud_after_present_s": 35.88439249934163,
+      "following_hud_after_present_s": 36.8923923963448
+    },
+    {
+      "requests": 262144,
+      "reused": 261606,
+      "built": 538,
+      "retained": 538,
+      "evicted": 0,
+      "constructions_reused": 162070,
+      "preceding_hud_after_present_s": 43.95139241160359,
+      "following_hud_after_present_s": 44.9603924745461
+    }
+  ],
+  "constructor_deltas_inside_options": [
+    {
+      "earliest_start_s": 35.88439249934163,
+      "latest_end_s": 44.9603924745461,
+      "requests": 131072,
+      "constructions_reused": 92954,
+      "fraction_of_all_product_requests": 0.7091827392578125,
+      "built_delta": 0
+    }
+  ],
+  "scene": {
+    "file": "window-52.png",
+    "sha256": "87f8ec8051cf40d5fe1ac7896b08a2c67b34439904a60307a588f10db78f0061",
+    "nominal_after_present_s": 35.26222658099141,
+    "verified_scene": "Options",
+    "observed_hud": {
+      "fps": 39.5,
+      "last_frame_ms": 23.4,
+      "replay_ms": 20.1,
+      "wsi_ms": 0.1,
+      "wait_ms": 0
+    }
+  },
+  "last_hud_after_present_s": 150.82039236964192,
+  "limits": [
+    "Combined stage-construction and finite-writer/source-diagnostic changes; not an isolated per-change A/B.",
+    "Counter timing is bounded by neighboring HUD observations; counters are cumulative and emitted at powers of two.",
+    "HUD windows contain rolling sampled FPS, not the full frame-time distribution."
+  ],
+  "return_scene": {
+    "file": "window-70.png",
+    "sha256": "679bc95a89f84f7128a91d718afd38b6b153a5f9f4d312d918157499ee3e8f5f",
+    "verified_scene": "Title",
+    "nominal_after_present_s": 53.26222658099141,
+    "observed_hud": {
+      "fps": 74.6,
+      "last_frame_ms": 11,
+      "replay_ms": 3.5,
+      "wsi_ms": 0.1,
+      "wait_ms": 0
+    }
+  },
+  "additional_root_scene": {
+    "file": "window-60.png",
+    "sha256": "30fb48f9e57498e5af76b8fee553ae8809c24cc543aec74a095055a4f97e8082",
+    "verified_scene": "Options",
+    "observed_hud": {
+      "fps": 37.2,
+      "last_frame_ms": 24,
+      "replay_ms": 19.8
+    }
+  },
+  "comparison": {
+    "run8": "20261116T231957.921979Z-performance",
+    "run8_revision": "6c9dbb867a933f672eb2ca10df8e5adeb737ee76",
+    "run8_compiler_id": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+    "options_35_45_fps_median": {
+      "run8": 40.8,
+      "run9": 39.6
+    },
+    "title_25_30_fps_median": {
+      "run8": 74.5,
+      "run9": 74.5
+    },
+    "returned_title_52_55_fps_median": {
+      "run8": 75.1,
+      "run9": 74.6
+    }
+  },
+  "assessment": {
+    "activation": "Retained construction executed for 92,954 of 131,072 total product requests between two counter samples wholly inside the verified Options interval.",
+    "performance": "No demonstrated FPS improvement; stable 60 FPS remains unmet. This combined comparison does not isolate a per-change regression.",
+    "decision": "PR148 remains pending and unmerged until the detailed owner cost result determines whether constructor retention is useful.",
+    "denominator": "All product requests, including compute and refreshed-product lookups; 70.9% is not an eligible-graphics cache hit rate."
+  },
+  "final_file_identities": {
+    "game.err": {
+      "sha256": "5bbe1897fc58d09f123db74a23e057c105acb712123751b3e1d25b71e48a2a80",
+      "bytes": 7986990
+    },
+    "run.json": {
+      "sha256": "0b342b4352e5a55adf1fa26890a4bac62225ebeed6297dd4d2f75708c2789e26",
+      "bytes": 3312
+    },
+    "checkpoints.jsonl": {
+      "sha256": "cc4ab73d61b224e856f3b7327eb0235ff508898518216c4ff192b5197b9b2c8d",
+      "bytes": 983
+    },
+    "menu-route.json": {
+      "sha256": "f2f8dcd40172248c81b78ab20f8411c390ce71caa8a5aeb30efe22612d914f71",
+      "bytes": 325
+    },
+    "result.json": {
+      "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc",
+      "bytes": 253
+    }
+  },
+  "run_outcome": {
+    "status": "ended",
+    "runner_exit": 0,
+    "signal": null,
+    "outcome": "ended",
+    "intentional_interrupt": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "operator_stop": {
+    "signal": "SIGINT",
+    "monotonic_ns": 135826790046107,
+    "host_pid": 2523730,
+    "reason": "No guest presents while host memory was exhausted and swapping increased. Stopped the owned capture to inspect the exact final blocker.",
+    "runner_exit": 0
+  },
+  "run_outcome_note": "The runner's intentional_interrupt field describes its own controller. Root separately sent the recorded SIGINT to this exact host."
+}
