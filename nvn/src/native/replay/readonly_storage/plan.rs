@@ -49,17 +49,12 @@ impl Plan {
     }
 }
 
-impl Executor {
-    pub(in crate::native::replay) fn queued_missing_cpu_ranges(
-        &self,
-        runtime: &Runtime,
-        range: Range,
-    ) -> Result<Vec<Range>, Error> {
-        let plan = self.queued_input_plan(runtime, range)?;
+impl Plan {
+    pub(in crate::native::replay) fn missing_cpu_ranges(&self, range: Range) -> Vec<Range> {
         let mut missing = Vec::new();
-        for hole in plan.gpu {
+        for hole in &self.gpu {
             let mut at = hole.start;
-            for owner in plan.owners.iter().filter(|owner| owner.start < hole.end) {
+            for owner in self.owners.iter().filter(|owner| owner.start < hole.end) {
                 if owner.end <= at {
                     continue;
                 }
@@ -78,7 +73,19 @@ impl Executor {
                 });
             }
         }
-        Ok(missing)
+        missing
+    }
+}
+
+impl Executor {
+    pub(in crate::native::replay) fn queued_missing_cpu_ranges(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<Vec<Range>, Error> {
+        Ok(self
+            .queued_input_plan(runtime, range)?
+            .missing_cpu_ranges(range))
     }
 
     pub(in crate::native::replay) fn queued_input_plan(
