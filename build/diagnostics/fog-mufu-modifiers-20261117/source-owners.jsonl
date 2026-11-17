@@ -1,0 +1,14 @@
+{"kind":"before","path":"ampere-spirv/AGENTS.md","sha256":"789cc9f23af841adc2bcc11def3c242c136f94947daa935871374aeee84d9395"}
+{"kind":"before","path":"ampere-spirv/src/decode/scalar_float.rs","sha256":"7b0834c50d5da7b05a90a848c5eaf50e232e7c1db0b7a950958fcd7fd5798f1a"}
+{"kind":"before","path":"ampere-spirv/src/emit/native/arithmetic.rs","sha256":"4824f729215550bff9bca5176becb425dd19e7717ab16b456ed1ae87f89658fe"}
+{"kind":"before","path":"ampere-spirv/src/decode.rs","sha256":"9aea9d93dd56133901ff5b502fc2fa8377f6048f23dcc63889510b6994acc175"}
+{"kind":"before","path":"ampere-spirv/src/emit/alu.rs","sha256":"0d4bdf5c1e9b616804711a0a4c16465e11cf8767adc53a722c66d417fe1422e7"}
+{"kind":"before","path":"ampere-spirv/src/decode/operands.rs","sha256":"fca2cd3077297b0b5e0dfb377fdd817467cdd284fb43acde7d75a495321c3167"}
+{"kind":"before","path":"ampere-spirv/src/emit/instructions.rs","sha256":"ea3ff703809f05a044660730913637cf4537288db1fac3b612d8b6b9f58db4d2"}
+{"kind": "checkpoint", "source_commit": "3aef71dc6ffe9a0ff9db690fa43fd34c30964089", "path": "ampere-spirv/src/decode.rs", "sha256": "1e079edfbba6a00d86886795f674b40e772c0798bb79d41eefb0aab239ed5d3f"}
+{"kind": "checkpoint", "source_commit": "3aef71dc6ffe9a0ff9db690fa43fd34c30964089", "path": "ampere-spirv/src/decode/scalar_float.rs", "sha256": "84eb798347ce2cb45e7d898f7f7e641d6058610a114c6088596d190606b1201d"}
+{"kind": "checkpoint", "source_commit": "3aef71dc6ffe9a0ff9db690fa43fd34c30964089", "path": "ampere-spirv/AGENTS.md", "sha256": "451f9cdc154c5c2c31c61a3b9948bf05269bd5dc6b57a6375fd23a9e6204ef19"}
+{"kind": "checkpoint", "source_commit": "3aef71dc6ffe9a0ff9db690fa43fd34c30964089", "path": "ampere-spirv/src/emit/registers.rs", "sha256": "b1450cfe8b94ee00aa70247df7f0bc12314d41fcc6f5d6f3b987f7f226c30f5f"}
+{"kind": "checkpoint", "source_commit": "3aef71dc6ffe9a0ff9db690fa43fd34c30964089", "path": "ampere-spirv/src/source.rs", "sha256": "c1d5082c47991a3db1a3602772208f5204fc4149aabbd70fec452d30988d4aac"}
+{"kind": "checkpoint", "source_commit": "3aef71dc6ffe9a0ff9db690fa43fd34c30964089", "path": "ampere-spirv/src/source/owner.rs", "sha256": "fe0b63773b53ec1c7e2be9dfdc0ba0daf26d692fa969ad9889f46b1c9df9a2fa"}
+{"kind": "checkpoint", "source_commit": "3aef71dc6ffe9a0ff9db690fa43fd34c30964089", "path": "shader/native_identity.rs", "sha256": "d01037504d9342b7ef18bd062eb127cec90ea0fe147a138414f21e8a169de705"}
