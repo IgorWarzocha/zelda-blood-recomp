@@ -49,6 +49,16 @@ impl Allocation {
         allocation
     }
 
+    /// A moved-from shell. `release` does not change the role counters.
+    pub(in crate::gpu) fn inert() -> Self {
+        Self {
+            role: Role::Sparse,
+            bytes: 0,
+            blocks: 0,
+            buffer: false,
+        }
+    }
+
     pub(in crate::gpu) fn mapped_page(role: Role, bytes: u64) -> Self {
         let mut allocation = Self {
             role,

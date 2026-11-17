@@ -14,6 +14,7 @@ pub(in crate::gpu) struct Statistics {
     pub physical: AtomicU64,
     pub buffers: AtomicU64,
     pub binds: AtomicU64,
+    pub made: AtomicU64,
 }
 
 pub(in crate::gpu) struct Pages {
@@ -27,9 +28,104 @@ pub(in crate::gpu) struct Pages {
     logical: u64,
     physical: u64,
     pub(in crate::gpu) last_bind: u64,
+    /// Sparse-timeline value that must complete before this VkBuffer is destroyed.
+    /// A reused virtual address keeps the unbind that emptied its previous owner.
+    pub(in crate::gpu) retire_after: u64,
+    usage: vk::BufferUsageFlags,
+}
+
+/// A sparse VkBuffer whose device memory has been detached. The virtual
+/// address stays alive for another pool of the same size and usage.
+pub(in crate::gpu) struct KeptVa {
+    pub buffer: vk::Buffer,
+    pub size: u64,
+    pub requirements: vk::MemoryRequirements,
+    pub chunk: u64,
+    pub usage: vk::BufferUsageFlags,
+    pub statistics: Arc<Statistics>,
+    pub accounting: super::accounting::Allocation,
+    pub identity: crate::gpu::resource_identity::Identity,
+    pub unbind: u64,
+}
+
+impl KeptVa {
+    pub(in crate::gpu) fn destroy(self, device: &ash::Device, memories: Vec<vk::DeviceMemory>) {
+        crate::gpu::buffer::address_ledger::state(self.identity, "destroyed");
+        unsafe { device.destroy_buffer(self.buffer, None) };
+        for memory in memories {
+            unsafe { device.free_memory(memory, None) };
+        }
+        self.statistics
+            .logical
+            .fetch_sub(self.size, Ordering::Relaxed);
+        self.statistics.buffers.fetch_sub(1, Ordering::Relaxed);
+        let mut accounting = self.accounting;
+        accounting.release();
+    }
 }
 
 impl Buffer {
+    pub(in crate::gpu) fn into_sparse_va(
+        mut self,
+    ) -> (KeptVa, Vec<vk::SparseMemoryBind>, Vec<vk::DeviceMemory>) {
+        crate::gpu::buffer::address_ledger::state(self.identity, "sparse-va-kept");
+        let mut pages = self.sparse.take().expect("sparse virtual address");
+        let (unbinds, memories) = pages.detach_backing();
+        let kept = KeptVa {
+            buffer: self.buffer,
+            size: self.size,
+            requirements: pages.requirements,
+            chunk: pages.chunk,
+            usage: pages.usage,
+            statistics: pages.statistics.clone(),
+            accounting: std::mem::replace(
+                &mut self.accounting,
+                super::accounting::Allocation::inert(),
+            ),
+            identity: self.identity,
+            unbind: pages.retire_after,
+        };
+        self.buffer = vk::Buffer::null();
+        (kept, unbinds, memories)
+    }
+
+    pub(in crate::gpu) fn adopt_sparse(device: &ash::Device, kept: KeptVa) -> Self {
+        let old = kept.identity;
+        let usage = kept.usage;
+        let buffer = Self {
+            identity: crate::gpu::resource_identity::Identity::new(),
+            recorded_use: None,
+            buffer: kept.buffer,
+            device_address: std::sync::OnceLock::new(),
+            memory: vk::DeviceMemory::null(),
+            size: kept.size,
+            capacity: kept.size,
+            allocation_size: 0,
+            host_access: false,
+            host_mapping: None,
+            snapshot: false,
+            cached_copy_source: false,
+            shared_snapshot: std::mem::ManuallyDrop::new(None),
+            imported: None,
+            sparse: Some(Pages {
+                requirements: kept.requirements,
+                chunk: kept.chunk,
+                allocations: BTreeMap::new(),
+                coverage: BTreeMap::new(),
+                statistics: kept.statistics,
+                logical: kept.size,
+                physical: 0,
+                last_bind: 0,
+                retire_after: kept.unbind,
+                usage,
+            }),
+            accounting: kept.accounting,
+        }
+        .track_address(device, usage);
+        crate::gpu::buffer::address_ledger::state(old, "destroyed");
+        buffer
+    }
+
     pub(in crate::gpu) fn sparse(
         device: &ash::Device,
         size: u64,
@@ -49,6 +145,7 @@ impl Buffer {
         }
         statistics.logical.fetch_add(size, Ordering::Relaxed);
         statistics.buffers.fetch_add(1, Ordering::Relaxed);
+        statistics.made.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             identity: crate::gpu::resource_identity::Identity::new(),
             recorded_use: None,
@@ -73,6 +170,8 @@ impl Buffer {
                 logical: size,
                 physical: 0,
                 last_bind: 0,
+                retire_after: 0,
+                usage,
             }),
             accounting: accounting::Allocation::new(accounting::Role::Sparse, 0),
         }
@@ -250,6 +349,30 @@ impl Pages {
             .resource_offset(start * self.chunk)
             .size(bytes)
             .memory(memory))
+    }
+
+    /// Drop committed pages from this virtual address. The caller unbinds them
+    /// on the sparse queue, then frees the device memory only after that unbind.
+    pub(in crate::gpu) fn detach_backing(
+        &mut self,
+    ) -> (Vec<vk::SparseMemoryBind>, Vec<vk::DeviceMemory>) {
+        let mut binds = Vec::with_capacity(self.allocations.len());
+        let mut memories = Vec::with_capacity(self.allocations.len());
+        for (&page, &(memory, bytes)) in &self.allocations {
+            binds.push(
+                vk::SparseMemoryBind::default()
+                    .resource_offset(page * self.chunk)
+                    .size(bytes)
+                    .memory(vk::DeviceMemory::null()),
+            );
+            memories.push(memory);
+        }
+        self.allocations.clear();
+        self.statistics
+            .physical
+            .fetch_sub(self.physical, Ordering::Relaxed);
+        self.physical = 0;
+        (binds, memories)
     }
 
     pub(in crate::gpu) fn destroy(self, device: &ash::Device) {
