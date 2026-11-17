@@ -137,28 +137,17 @@ pub(super) fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Res
     })
 }
 
-pub(super) fn mufu(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
+pub(super) fn mufu(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let op = word.bits(74, 6);
     if op > 9 || op == 6 || op == 7 {
         return Err(mode);
     }
-    let val = if opcode == 0x908 {
-        Val::Imm(word.word(1))
-    } else if opcode == 0xb08 {
-        cbuf(word).map_err(|()| mode)?
-    } else if opcode == 0xd08 {
-        Val::Ur(word.bits(32, 8) as u8)
-    } else {
-        source(word, 1, true).map_err(|()| mode)?.val
-    };
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
         op: Alu::Mufu { op: op as u8 },
-        a: Operand {
-            val,
-            abs: false,
-            neg: false,
-        },
+        // Preserve source modifiers before the special function. The shared
+        // decoder keeps immediate high bits as literal data, not abs/neg flags.
+        a: source(word, 1, true).map_err(|()| mode)?,
         b: zero_op(),
         c: zero_op(),
         scale: 4,
