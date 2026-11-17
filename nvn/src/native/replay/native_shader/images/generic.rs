@@ -7,11 +7,12 @@ impl Plan {
         analysis: &n::Analysis,
         words: &[handles::Word],
         sampled_capacity: u32,
+        sampled: Option<&SampledRecipe>,
     ) -> &'static str {
         if !matches!(
             analysis.program.stage,
             n::Stage::Vertex | n::Stage::Fragment
-        ) || n::SingleSampledImage::from_uses(&analysis.images).is_err()
+        ) || (sampled.is_none() && n::SingleSampledImage::from_uses(&analysis.images).is_err())
         {
             return "exact-source-ineligible";
         }
@@ -44,8 +45,13 @@ impl Plan {
         if parameters[2..5].iter().any(|&mode| mode > 7) {
             return "exact-sampler-mode";
         }
-        let recipe = n::SingleSampledImage::from_uses(&analysis.images).unwrap();
-        let groups = recipe.bindings(analysis.program.stage, &analysis.images);
+        let groups = if let Some(sampled) = sampled {
+            sampled.bindings.clone()
+        } else {
+            n::SingleSampledImage::from_uses(&analysis.images)
+                .unwrap()
+                .bindings(analysis.program.stage, &analysis.images)
+        };
         let actual = &self.specializations[0];
         let Some(selected) = groups.iter().position(|group| {
             group.kind == actual.kind

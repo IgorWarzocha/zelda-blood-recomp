@@ -102,6 +102,7 @@ pub(in crate::native::replay) struct Plans {
     pub(super) maps: maps::Maps,
     uses: u64,
     source_union_uses: u64,
+    pub(super) single_sampled_constructions: u64,
     hits: u64,
     misses: [u64; 5],
     outside_changes_reused: u64,
@@ -176,10 +177,11 @@ impl Plans {
         }
         if self.uses.is_power_of_two() {
             eprintln!(
-                "nvn: image ABI uses={} source_union_d2={} exact={} latest={}; queued admission retained",
+                "nvn: image ABI uses={} source_union_d2={} exact={} single_sampled_constructions={} latest={}; queued admission retained",
                 self.uses,
                 self.source_union_uses,
                 self.uses - self.source_union_uses,
+                self.single_sampled_constructions,
                 plan.abi
             );
             eprintln!(
@@ -334,12 +336,17 @@ impl Executor {
         }
         self.native_image_plans.journal.miss(observed, &key, miss);
         advance_plan_phase(&mut timing, "image-plan-build");
+        let sampled = self
+            .native_products
+            .source_plan(&key.source)
+            .and_then(|source| source.sampled_recipe.clone());
         let (mut plan, admissions) =
-            self.build_native_image_plan(runtime, analysis, key.words())?;
+            self.build_native_image_plan(runtime, analysis, key.words(), sampled.as_deref())?;
         let sampled_capacity = self
             .gpu
             .native_sampled_capacity_limit(analysis.program.stage != n::Stage::Compute);
-        plan.abi = plan.generic_sampled_d2(analysis, key.words(), sampled_capacity);
+        plan.abi =
+            plan.generic_sampled_d2(analysis, key.words(), sampled_capacity, sampled.as_deref());
         let admissions: Arc<[diagnostics::Admission]> = admissions.into();
         plan.finish(runtime, analysis.program.stage, sampled_capacity)?;
         let plan = Arc::new(plan);

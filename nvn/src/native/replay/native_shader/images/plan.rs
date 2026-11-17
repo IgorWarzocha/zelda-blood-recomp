@@ -26,6 +26,27 @@ pub(in crate::native::replay::native_shader) struct Plan {
 }
 
 impl Plan {
+    /// The source recipe has one freshly admitted non-null handle and a
+    /// first-use-ordered instruction union. No construction index is needed.
+    pub(super) fn install_single_sampled(
+        &mut self,
+        stage: n::Stage,
+        mut spec: n::ImageBinding,
+        handle: u32,
+        attached: AttachedTexture,
+        instructions: &[u32],
+    ) {
+        spec.binding = stage.native_index() as u32 * n::IMAGE_BINDING_STRIDE;
+        spec.count = 1;
+        spec.instructions = instructions.to_vec();
+        self.entries.push(vec![Entry {
+            handle,
+            attached: Some(attached),
+            access: spec.access,
+        }]);
+        self.specializations.push(spec);
+    }
+
     pub(super) fn finish(
         &mut self,
         runtime: &Runtime,

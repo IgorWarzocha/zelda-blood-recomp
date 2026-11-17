@@ -21,7 +21,9 @@ mod plan;
 mod resources;
 mod schedule;
 pub(in crate::native::replay) use resources::declarations;
+mod sampled;
 mod samplers;
+pub(super) use sampled::Recipe as SampledRecipe;
 mod trace;
 mod types;
 pub(in crate::native::replay) use cache::Plans;
@@ -41,16 +43,23 @@ impl Executor {
         runtime: &Runtime,
         analysis: &n::Analysis,
         words: &[handles::Word],
+        sampled: Option<&SampledRecipe>,
     ) -> Result<(Plan, Vec<diagnostics::Admission>), Error> {
-        let mut plan = Plan::default();
-        let mut admissions = Vec::new();
         let profiling = diagnostics::enabled();
         if analysis.images.is_empty() {
-            return Ok((plan, admissions));
+            return Ok((Plan::default(), Vec::new()));
         }
         let Some(pool) = self.images.texture_pool else {
-            return Ok((plan, admissions));
+            return Ok((Plan::default(), Vec::new()));
         };
+        if let Some(sampled) = sampled
+            && let Some(result) = sampled.build(self, runtime, analysis, words, pool, profiling)?
+        {
+            self.native_image_plans.single_sampled_constructions += 1;
+            return Ok(result);
+        }
+        let mut plan = Plan::default();
+        let mut admissions = Vec::new();
         let mut sampler_ids = std::collections::BTreeSet::new();
         let mut dynamic_sampler = false;
         let mut texture_directory = None;
