@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "run": "20261116T235908.653834Z-performance",
+  "source_revision": "6120daffd6e7f94da036e3e5cba6cbd3cc3ba957",
+  "host_sha256": "a762bccc554650352bf2a12a7cd118d6d1d2cd3b75b37f5d30b32a5b4513e3af",
+  "compiler_id": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+  "log": {
+    "sha256": "5bbe1897fc58d09f123db74a23e057c105acb712123751b3e1d25b71e48a2a80",
+    "bytes": 7986990,
+    "lines": 50549
+  },
+  "source_fixes": {
+    "finite_domains_pr": 150,
+    "ownership_diagnostics_pr": 151,
+    "checked_arithmetic_corrections_included": true
+  },
+  "observed": {
+    "coherence_fault_headers": 0,
+    "missing_native_input_headers": 0,
+    "queued_handle_recovery_receipts": 42,
+    "original_target_source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+    "target_proven_sites": 7,
+    "target_resolved_sites": 7,
+    "target_opaque_sites": 0,
+    "target_receipt_line": 44093
+  },
+  "final_proven_blocker": {
+    "queue": "0x134133020",
+    "submission": 59993,
+    "cursor": 35346,
+    "operation": "DRAW_IDX",
+    "cpu_request_token": "4a32470a290857c82c272dacb785563f3e148031454707fe4ced1eff4633155b",
+    "available_bytes": 0,
+    "requested_bytes": 1073741824,
+    "reserve_bytes": 2097726976,
+    "active_compilers": 0,
+    "compiler_child_started": false,
+    "canonical_released_bytes": 3172557952,
+    "available_after_reclaim": 473120768,
+    "canonical_retained_bytes": 3812406784,
+    "evidence_lines": [
+      50378,
+      50380,
+      50384,
+      50386,
+      50523
+    ]
+  },
+  "operator_stop": {
+    "signal": "SIGINT",
+    "monotonic_ns": 135826790046107,
+    "host_pid": 2523730,
+    "reason": "No guest presents while host memory was exhausted and swapping increased. Stopped the owned capture to inspect the exact final blocker.",
+    "runner_exit": 0
+  },
+  "assessment": {
+    "finite_domain_runtime": "Combined run progressed through later forest graphics work without the earlier executed Compute73 coherence fault; exact source proof remains the correctness basis.",
+    "diagnostics_runtime": "Unavailable queued words reported historical CPU coverage and a later recorded writer absent from the capture subscriptions; no new authority granted.",
+    "retirement": "Later resource completion and cursor35346 prove progress beyond sampled retirement yields. The capture does not establish a retirement deadlock.",
+    "forest_loaded": false,
+    "limits": "Combined changes, not an isolated A/B. A missing fault in one run does not prove all queued-source handoff cases. No gameplay or audio-sync acceptance."
+  }
+}
