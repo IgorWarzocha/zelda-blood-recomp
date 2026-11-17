@@ -109,12 +109,12 @@ impl Executor {
             remote.wait_inventory(|| screen.transport_progress(&mut executor.gpu))?;
         }
         executor.preparation = Some(screen);
-        executor.preparation_progress("NATIVE HELPERS", 0, 1)?;
+        executor.preparation_progress("NATIVE HELPERS", 0, 2)?;
         executor
             .gpu
             .prepare_builtin_pipelines()
             .map_err(Error::Renderer)?;
-        executor.preparation_progress("NATIVE HELPERS", 1, 1)?;
+        executor.prepare_mesh_argument_helper()?;
         executor.prepare_known_native_compute(&source_root, remote)?;
         let count = executor.native_pipelines.len();
         if capture_only {
@@ -136,5 +136,33 @@ impl Executor {
             screen.finish(&mut executor.gpu)?;
         }
         Ok(executor)
+    }
+
+    fn prepare_mesh_argument_helper(&mut self) -> Result<(), Error> {
+        let program = self.id()?;
+        let mut failure = None;
+        let screen = &mut self.preparation;
+        let result = self
+            .gpu
+            .prepare_native_mesh_arguments(program, |gpu, ready, total| {
+                if let Some(screen) = screen.as_mut() {
+                    if let Err(error) = screen.show(gpu, "NATIVE HELPERS", 1 + ready, 1 + total) {
+                        failure = Some(error);
+                        return false;
+                    }
+                }
+                true
+            });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        result.map_err(Error::Renderer)?;
+        // The Vulkan owner installed the actual object and joined its worker.
+        // Every successful Executor::open reaches this boundary before replay.
+        self.native_mesh_arguments = Some(program);
+        eprintln!(
+            "nvn: native mesh argument helper READY program={program}; startup owner-installed, worker joined, no guest conversion or execution"
+        );
+        Ok(())
     }
 }
