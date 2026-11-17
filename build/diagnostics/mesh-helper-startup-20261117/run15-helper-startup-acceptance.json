@@ -1,0 +1,146 @@
+{
+  "schema": 1,
+  "title": "Run15 actual mesh argument helper startup installation",
+  "scope": "Acceptance of startup admission, owner installation and worker joining for the embedded helper; no forest or FPS acceptance",
+  "run_directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T025003.308534Z-performance",
+  "source_correction": {
+    "vk_commit": "09532e039f91bdce230e86cec54925e95488e560",
+    "nvn_commit": "3a1fbeff35b37f933fbf056b7261be50fbc317d5",
+    "prior_failure_receipt_commit": "9af5b6d0c34dd9b7bda65804b3b56ee5c9c8e68d",
+    "vk_pr": 168,
+    "nvn_pr": 169
+  },
+  "actual_helper": {
+    "program_id": 1,
+    "spirv_words": 717,
+    "workers": 1,
+    "job": 0,
+    "worker": 0,
+    "driver_kind": "Compute",
+    "class": 4,
+    "required": true,
+    "admitted_active": 1,
+    "admitted_members": 1,
+    "limit": 1,
+    "ceiling": 1,
+    "whole_call_credits_bytes": 536870912,
+    "cohort_credits_bytes": 536870912,
+    "worker_elapsed_ms": 1,
+    "worker_success": true,
+    "installed_count": 1,
+    "total_count": 1,
+    "joined": true,
+    "vulkan_owner_installed": true,
+    "nvn_ready_published": true,
+    "observed_charge_growth_bytes": 0,
+    "seeded_cache_bytes": 1200,
+    "next_headroom_bytes": 15693867520
+  },
+  "interpretation": [
+    "The exact embedded helper was admitted with the existing 512 MiB whole-call credit policy and a single worker before retained shader preparation and first guest presentation.",
+    "The worker returned success, the owner installed its actual program and the session joined before NVN published program 1 as ready.",
+    "The driver cache was seeded with 1,200 bytes. One-millisecond completion and zero observed charge growth do not measure a cold helper's peak memory requirement.",
+    "Preparation creates executable code only. This receipt does not claim that a live mesh indirect command was converted or that the forest rendered.",
+    "The root-owned Build15 and run had materially more host memory headroom than Build14; timing and later scene progress are not solely attributable to the helper change."
+  ],
+  "runner_observation": {
+    "build_passed": true,
+    "build_elapsed_seconds": 162.792919,
+    "runner_startup_complete_seconds": 14.7,
+    "first_guest_present_seconds": 23.7,
+    "basis": "Root-owned build completion and read-only runner pane t6n5; exact log joins below"
+  },
+  "verification_boundary": {
+    "no_build_compiler_game_or_input_actions_by_this_agent": true,
+    "live_capture_prefix": "Only the authenticated prefix through the first guest-present line is hashed; later appended log data are outside this receipt.",
+    "forest_verified": false,
+    "fps_verified": false
+  },
+  "run_identity": {
+    "revision": "102c1c48659d36020372078158c0383650d3b4e4",
+    "executable": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "sha256": "6b5025e8952ab473e643bc4651634faa791148c8bcc34ac7089361d11f700c65",
+      "expected_compiler_id": "7eb1a50c17dfcf2fd3fb98fa516dce5ef413e7e449db5ada79f709d13c4b5089",
+      "compiler_id_verified": true
+    },
+    "cpu_budget": {
+      "percent": 75,
+      "available_cpus": 16,
+      "cpu_equivalents": 12.0,
+      "slice": "zelda_cpu-run3da0aa731e1944c89643d60751457249.slice",
+      "memory_max_bytes": 25172721664,
+      "memory_high_bytes": 22655447040,
+      "memory_swap_max_bytes": 0,
+      "ram_backed_swap": true,
+      "scope": "aggregate build, preparation, transport and game"
+    },
+    "shader_preparation": {
+      "policy": "local",
+      "startup": "desktop",
+      "live_cold": "desktop"
+    },
+    "instrumentation": {
+      "gpu_memory_audit": false,
+      "replay_phase_profile": false,
+      "gpu_operation_profile": true,
+      "gpu_operation_causal_profile": true,
+      "cpu_stats": true,
+      "frame_causal_armed": true
+    }
+  },
+  "log_evidence": [
+    {
+      "line": 61,
+      "text": "vk: native mesh argument helper preparation id=1 spirv_words=717 workers=1; immutable renderer helper, ordinary driver admission"
+    },
+    {
+      "line": 62,
+      "text": "vk: native-compute streaming workers=1 pending_capacity=2 result_capacity=2 cache=shared-internally-synchronized order=typed-largest-spirv-first"
+    },
+    {
+      "line": 63,
+      "text": "compiler.driver admitted kind=Compute class=4 words=717 required=true active=1 members=1 limit=1 ceiling=1 whole_call_credits=536870912 cohort_credits=536870912 trained=false"
+    },
+    {
+      "line": 64,
+      "text": "vk.pipeline_cache artifact_retired jobs=1 seeded_bytes=1200 saved_bytes=None rss_before=Some(145371136) rss_after=Some(145371136); driver cache destroyed, executable lifetime independent"
+    },
+    {
+      "line": 65,
+      "text": "compiler.driver cohort complete class=4 members=1 limit=1 credits=536870912 observed_charge_growth=0 measured=true successful=true window=1 ceiling=1 pressure=false underestimated=false single_call_envelope=0 parallel_envelope=0 next_headroom=15693867520; aggregate growth controls concurrency, credits live until actual return"
+    },
+    {
+      "line": 66,
+      "text": "vk: native-compute streaming compiler worker=0 job=0 id=1 typed=false spirv_words=717 start_ms=0 elapsed_ms=1 success=true compile_required=false"
+    },
+    {
+      "line": 67,
+      "text": "vk: native-compute streaming joined ready=1 total=1 elapsed_ms=1 success=true"
+    },
+    {
+      "line": 68,
+      "text": "vk: native mesh argument helper installed id=1; driver worker joined, no guest conversion or execution"
+    },
+    {
+      "line": 69,
+      "text": "nvn: native mesh argument helper READY program=1; startup owner-installed, worker joined, no guest conversion or execution"
+    },
+    {
+      "line": 3765,
+      "text": "nvn: pipeline preparation finished original_ampere=716 elapsed_ms=13271; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness"
+    },
+    {
+      "line": 5730,
+      "text": "nvn: first guest image successfully presented, texture_serial=1, window=0x136e37260"
+    }
+  ],
+  "captured_prefix": {
+    "path": "game.err",
+    "through_line": 5730,
+    "bytes": 1117312,
+    "sha256": "8246b344b29a61b8381b9dfaa0c588d5d57a9d019f71d9e555ac94cec6c69265"
+  },
+  "run_metadata_sha256": "c78f393ac7d065cc3b42f0bf598f9cfffe9bbc4b15c827673e7d75a19d728b8a",
+  "source_preparation_elapsed_ms": 13271
+}

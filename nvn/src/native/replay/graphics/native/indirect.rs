@@ -34,16 +34,9 @@ impl Executor {
         if stride < words * 4 || stride % 4 != 0 {
             return Err(Error::Argument);
         }
-        let program = if let Some(program) = self.native_mesh_arguments {
-            program
-        } else {
-            let program = self.id()?;
-            self.gpu
-                .install_native_mesh_arguments(program)
-                .map_err(Error::Renderer)?;
-            self.native_mesh_arguments = Some(program);
-            program
-        };
+        let program = self.native_mesh_arguments.ok_or_else(|| {
+            Error::Argument.context("native mesh argument helper missing after startup preparation")
+        })?;
         let mut transients = Vec::new();
         let result = (|| {
             let scratch = self.id()?;
