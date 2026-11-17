@@ -19,7 +19,7 @@
     "logical_plan_wall_us": 1330820,
     "global_binding_admission_wall_us": 2395914,
     "native_stage_global_admission_wall_us": 4370733,
-    "limits": "Nested inclusive wall spans and nonidentical populations are not additive. The1.330820s logical-plan owner is only an upper bound on this candidate, not predicted savings. Existing records do not count the nonempty vectors or allocations removed. No normal FPS, A/V or forest claim."
+    "limits": "Nested inclusive wall spans and nonidentical populations are not additive. The 1.330820 s logical-plan owner is only an upper bound on this candidate, not predicted savings. Existing records do not count the nonempty vectors or allocations removed. No normal FPS, A/V or forest claim."
   },
   "source_equivalence": {
     "nvn/src/native/replay/native_shader/memory/plan.rs": {
