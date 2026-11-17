@@ -1,0 +1,309 @@
+//! The presentation engine releases a swapchain image through a fence waited
+//! on the CPU. A queue wait for that release sits in front of every later
+//! submission on the same queue. AMD's Windows driver returns from
+//! `vkAcquireNextImageKHR` at once and signals the fence later; a covered
+//! window may never signal it.
+//!
+//! Longshot `7f880b33ffc596bcd8c646a167cf54a8dbab1ee6`.
+
+use super::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Long enough for a driver to signal an image it has already released.
+/// The guest thread waits on this call, so a hidden window must not sit here
+/// for a frame. Later presents only poll the held image.
+const FRESH_WAIT_NS: u64 = 1_000_000;
+
+pub(super) struct ReadyImage {
+    pub index: u32,
+    pub suboptimal: bool,
+    pub slot: usize,
+    pub acquire_ns: u64,
+}
+
+pub(super) enum Acquired {
+    Ready(ReadyImage),
+    Unavailable(PresentUnavailable),
+}
+
+impl GameRenderer {
+    pub(super) fn acquire_swapchain_image(
+        &mut self,
+        id: u64,
+        window_extent: vk::Extent2D,
+        source_srgb: bool,
+        overlay: bool,
+        host_refresh: bool,
+    ) -> Result<Acquired, Error> {
+        release_wsi_fences(&self.logical.device, &mut self.graphics.wsi_fences, false);
+        let acquire_start = Instant::now();
+        let trace = platform::frame_trace::Span::begin(
+            "wsi_acquire",
+            format_args!(
+                "source={id} host_owner={} host_refresh={host_refresh}",
+                self.lifetime.owner
+            ),
+        );
+        let acquired = if self
+            .graphics
+            .present
+            .as_ref()
+            .is_some_and(|present| present.held.is_some())
+        {
+            self.poll_held_image(id, acquire_start)
+        } else {
+            self.acquire_fresh_image(id, window_extent, source_srgb, overlay, acquire_start)
+        };
+        drop(trace);
+        acquired
+    }
+
+    fn poll_held_image(&mut self, id: u64, acquire_start: Instant) -> Result<Acquired, Error> {
+        let held = self
+            .graphics
+            .present
+            .as_ref()
+            .ok_or(Error::Surface)?
+            .held
+            .ok_or(Error::Phase)?;
+        let fence = self
+            .graphics
+            .present
+            .as_ref()
+            .ok_or(Error::Surface)?
+            .image_fence;
+        if !self.image_fence_signaled(fence, 0)? {
+            platform::frame_trace::event(
+                "wsi_unavailable",
+                format_args!("source={id} reason=Held"),
+            );
+            return Ok(Acquired::Unavailable(PresentUnavailable::Timeout));
+        }
+        self.reset_image_fence()?;
+        let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
+        present.held = None;
+        note_released();
+        self.ready_image(id, held.index, held.suboptimal, held.slot, acquire_start)
+    }
+
+    fn acquire_fresh_image(
+        &mut self,
+        id: u64,
+        window_extent: vk::Extent2D,
+        source_srgb: bool,
+        overlay: bool,
+        acquire_start: Instant,
+    ) -> Result<Acquired, Error> {
+        let mut rebuilt = false;
+        loop {
+            if self.graphics.present.is_none() {
+                self.recover_guest_swapchain(window_extent, source_srgb)?;
+                if self.graphics.present.is_none() {
+                    return Ok(Acquired::Unavailable(
+                        PresentUnavailable::SurfaceUnavailable,
+                    ));
+                }
+            }
+            let slot = self.available_present_slot()?;
+            if overlay {
+                let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
+                if present.views.len() != present.images.len() {
+                    return Err(Error::Unsupported);
+                }
+            }
+            let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
+            if present.image_pending || present.held.is_some() {
+                return Err(Error::Phase);
+            }
+            let fence = present.image_fence;
+            let handle = present.handle;
+            let images = present.images.len();
+            let extent = present.extent;
+            let acquired = unsafe {
+                present.loader.acquire_next_image(
+                    handle,
+                    // An unmapped or covered window may withhold images.
+                    // This call must return; the fence carries the real release.
+                    0,
+                    vk::Semaphore::null(),
+                    fence,
+                )
+            };
+            match acquired {
+                Ok((index, suboptimal)) => {
+                    self.graphics
+                        .present
+                        .as_mut()
+                        .ok_or(Error::Surface)?
+                        .image_pending = true;
+                    if !self.image_fence_signaled(fence, FRESH_WAIT_NS)? {
+                        self.graphics.present.as_mut().ok_or(Error::Surface)?.held =
+                            Some(HeldImage {
+                                index,
+                                suboptimal,
+                                slot,
+                            });
+                        note_held();
+                        platform::frame_trace::event(
+                            "wsi_unavailable",
+                            format_args!("source={id} reason=ReleasePending index={index}"),
+                        );
+                        return Ok(Acquired::Unavailable(PresentUnavailable::Timeout));
+                    }
+                    self.reset_image_fence()?;
+                    return self.ready_image(id, index, suboptimal, slot, acquire_start);
+                }
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                    self.retire_guest_swapchain()?;
+                    if rebuilt {
+                        return Ok(Acquired::Unavailable(PresentUnavailable::OutOfDate));
+                    }
+                    rebuilt = true;
+                }
+                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                    self.invalidate_lost_surface()?;
+                    if rebuilt {
+                        return Ok(Acquired::Unavailable(
+                            PresentUnavailable::SurfaceUnavailable,
+                        ));
+                    }
+                    rebuilt = true;
+                }
+                Err(vk::Result::TIMEOUT) => {
+                    platform::frame_trace::event(
+                        "wsi_unavailable",
+                        format_args!("source={id} reason=Timeout"),
+                    );
+                    return Ok(Acquired::Unavailable(PresentUnavailable::Timeout));
+                }
+                Err(vk::Result::NOT_READY) => {
+                    platform::frame_trace::event(
+                        "wsi_unavailable",
+                        format_args!("source={id} reason=NotReady"),
+                    );
+                    return Ok(Acquired::Unavailable(PresentUnavailable::NotReady));
+                }
+                Err(result) => {
+                    eprintln!(
+                        "vk present: acquire_next_image failed: {result:?} ({}), guest_image={id}, swapchain_images={}, extent={}x{}, requested={}x{}",
+                        result.as_raw(),
+                        images,
+                        extent.width,
+                        extent.height,
+                        window_extent.width,
+                        window_extent.height
+                    );
+                    self.lifetime.faulted.store(true, Ordering::Release);
+                    return Err(Error::Present {
+                        stage: "acquire_next_image",
+                        result: result.as_raw(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn ready_image(
+        &mut self,
+        id: u64,
+        index: u32,
+        suboptimal: bool,
+        slot: usize,
+        acquire_start: Instant,
+    ) -> Result<Acquired, Error> {
+        let acquire_ns = nanos(acquire_start);
+        platform::frame_trace::event(
+            "wsi_acquired",
+            format_args!("source={id} index={index} slot={slot} acquire_ns={acquire_ns}"),
+        );
+        Ok(Acquired::Ready(ReadyImage {
+            index,
+            suboptimal,
+            slot,
+            acquire_ns,
+        }))
+    }
+
+    fn image_fence_signaled(&self, fence: vk::Fence, timeout_ns: u64) -> Result<bool, Error> {
+        match unsafe {
+            self.logical
+                .device
+                .wait_for_fences(&[fence], true, timeout_ns)
+        } {
+            Ok(()) => Ok(true),
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(result) => {
+                self.lifetime.faulted.store(true, Ordering::Release);
+                Err(Error::Present {
+                    stage: "wait_acquire_fence",
+                    result: result.as_raw(),
+                })
+            }
+        }
+    }
+
+    fn reset_image_fence(&mut self) -> Result<(), Error> {
+        let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
+        let fence = present.image_fence;
+        if let Err(result) = unsafe { self.logical.device.reset_fences(&[fence]) } {
+            self.lifetime.faulted.store(true, Ordering::Release);
+            return Err(Error::Present {
+                stage: "reset_acquire_fence",
+                result: result.as_raw(),
+            });
+        }
+        self.graphics
+            .present
+            .as_mut()
+            .ok_or(Error::Surface)?
+            .image_pending = false;
+        Ok(())
+    }
+}
+
+pub(in crate::gpu::game) fn release_wsi_fences(
+    device: &ash::Device,
+    fences: &mut Vec<vk::Fence>,
+    teardown: bool,
+) {
+    let mut index = 0;
+    while index < fences.len() {
+        match unsafe { device.get_fence_status(fences[index]) } {
+            Ok(true) => {
+                let fence = fences.swap_remove(index);
+                unsafe { device.destroy_fence(fence, None) };
+            }
+            Ok(false) => index += 1,
+            Err(result) => {
+                eprintln!("vk present: acquire fence status {result:?}; left outstanding");
+                index += 1;
+            }
+        }
+    }
+    if teardown && !fences.is_empty() {
+        eprintln!(
+            "vk present: {} acquire fence(s) still pending at teardown; not destroyed",
+            fences.len()
+        );
+        fences.clear();
+    }
+}
+
+fn note_held() {
+    let count = HELD.fetch_add(1, Ordering::Relaxed);
+    if count < 16 {
+        eprintln!(
+            "vk present: swapchain image was not released within 1 ms (window hidden?); no queue wait, later presents poll this image"
+        );
+    }
+}
+
+fn note_released() {
+    let count = RELEASED.fetch_add(1, Ordering::Relaxed);
+    if count < 16 {
+        eprintln!("vk present: held swapchain image was released; frames are shown again");
+    }
+}
+
+static HELD: AtomicU32 = AtomicU32::new(0);
+static RELEASED: AtomicU32 = AtomicU32::new(0);

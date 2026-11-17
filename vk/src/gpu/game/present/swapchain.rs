@@ -273,6 +273,23 @@ impl GameRenderer {
                 }
             }
         }
+        let image_fence = match unsafe {
+            self.logical
+                .device
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+        } {
+            Ok(fence) => fence,
+            Err(result) => {
+                for semaphore in ready {
+                    unsafe { self.logical.device.destroy_semaphore(semaphore, None) };
+                }
+                unsafe { self.logical.swapchain.destroy_swapchain(handle, None) };
+                return Err(Error::Present {
+                    stage: "create_acquire_fence",
+                    result: result.as_raw(),
+                });
+            }
+        };
         let mut present = Present {
             loader: self.logical.swapchain.clone(),
             handle,
@@ -280,6 +297,9 @@ impl GameRenderer {
             ready,
             slots: Vec::with_capacity(PRESENT_SLOTS),
             next_slot: 0,
+            image_fence,
+            image_pending: false,
+            held: None,
             views: Vec::new(),
             format: format.format,
             images,
@@ -287,23 +307,7 @@ impl GameRenderer {
             requested,
         };
         for _ in 0..2 {
-            match unsafe {
-                self.logical
-                    .device
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            } {
-                Ok(acquire) => present.slots.push(PresentSlot {
-                    acquire,
-                    submitted: None,
-                }),
-                Err(result) => {
-                    present.destroy(&self.logical.device);
-                    return Err(Error::Present {
-                        stage: "create_acquire_semaphore",
-                        result: result.as_raw(),
-                    });
-                }
-            }
+            present.slots.push(PresentSlot { submitted: None });
         }
         eprintln!(
             "vk: guest present storage {:?}, source_srgb={source_srgb}; encoded display values preserved",
@@ -327,7 +331,14 @@ impl GameRenderer {
                 } {
                     Ok(view) => present.views.push(view),
                     Err(result) => {
-                        present.destroy(&self.logical.device);
+                        let mut abandoned = Vec::new();
+                        present.destroy(&self.logical.device, &mut abandoned);
+                        if !abandoned.is_empty() {
+                            eprintln!(
+                                "vk present: {} acquire fence(s) abandoned during swapchain setup",
+                                abandoned.len()
+                            );
+                        }
                         return Err(Error::Present {
                             stage: "create_present_image_view",
                             result: result.as_raw(),

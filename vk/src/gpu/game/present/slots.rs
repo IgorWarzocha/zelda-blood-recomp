@@ -17,20 +17,8 @@ impl GameRenderer {
             }
         }
         if present.slots.len() < MAX_PRESENTS_IN_FLIGHT {
-            let acquire = unsafe {
-                self.logical
-                    .device
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            }
-            .map_err(|result| Error::Present {
-                stage: "grow_acquire_ring",
-                result: result.as_raw(),
-            })?;
             let index = present.slots.len();
-            present.slots.push(PresentSlot {
-                acquire,
-                submitted: None,
-            });
+            present.slots.push(PresentSlot { submitted: None });
             eprintln!(
                 "vk: present ring grew slots={} limit={MAX_PRESENTS_IN_FLIGHT}; physical tickets retained, per-image WSI ready semaphores unchanged",
                 present.slots.len()
@@ -40,13 +28,19 @@ impl GameRenderer {
         // Every slot is busy. Wait for the earliest actual ticket, not the
         // cyclic cursor (reuse can change that order). All tickets belong to
         // this presentation timeline; no unrelated later frontier is needed.
-        let (index, ticket) = present.slots.iter().enumerate()
+        let (index, ticket) = present
+            .slots
+            .iter()
+            .enumerate()
             .filter_map(|(index, slot)| slot.submitted.map(|ticket| (index, ticket)))
             .min_by_key(|(_, ticket)| ticket.value())
             .ok_or(Error::Phase)?;
         let _wait = platform::frame_trace::Span::begin(
             "present_slot_wait",
-            format_args!("slots={} slot={index} ticket={ticket:?}", present.slots.len()),
+            format_args!(
+                "slots={} slot={index} ticket={ticket:?}",
+                present.slots.len()
+            ),
         );
         self.wait_submitted(ticket)?;
         self.graphics.present.as_mut().ok_or(Error::Surface)?.slots[index].submitted = None;
