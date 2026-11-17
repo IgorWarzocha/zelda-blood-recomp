@@ -1,0 +1,617 @@
+{
+  "schema_version": 1,
+  "purpose": "Actual Build42 and normal Run44 evidence for PR221; closure error under investigation",
+  "source_checkpoint": "fbdf5eabe7ab151cc35359891a53e736f8c41c8d",
+  "integration": {
+    "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+    "source_tree": "dffddaeb5171f4b152483eacb5bee395f3e5723b",
+    "host": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "sha256": "7bedcc43f49bdf2dbf124c705e87b3fa0cc293497b92a14cb80975140a8a19ad",
+      "expected_compiler_id": "039024c449d97d3c8ead4df967ed9c1c8e61c60ac6b36ffba2226e5fd729093c",
+      "compiler_id_verified": true
+    },
+    "compiler_id": "039024c449d97d3c8ead4df967ed9c1c8e61c60ac6b36ffba2226e5fd729093c",
+    "build_returncode": 0,
+    "build_duration_seconds": 163.62470154598122,
+    "also_includes_pr220": "3267201599713bcd564d14fe04a243a3b14bc72b"
+  },
+  "run": {
+    "directory": "build/diagnostics/20261117T154242.558432Z-performance",
+    "pid": 3063666,
+    "start_ticks": "19210987",
+    "configuration": {
+      "mode": "performance",
+      "seconds": 900,
+      "build_requested": false,
+      "visual_failure_observation": {
+        "requested_seconds": 0,
+        "diagnostic_only": false,
+        "normal_performance_eligible": null,
+        "boundary": "Observation never clears visual failure or verifies gameplay."
+      },
+      "gpu_metadata_audit": null,
+      "instrumentation": {
+        "gpu_memory_audit": false,
+        "replay_phase_profile": false,
+        "gpu_operation_profile": true,
+        "gpu_operation_causal_profile": true,
+        "cpu_stats": true,
+        "frame_causal_armed": true
+      },
+      "shader_preparation": {
+        "policy": "local",
+        "startup": "desktop",
+        "live_cold": "desktop"
+      },
+      "cpu_budget": {
+        "percent": 75,
+        "available_cpus": 16,
+        "cpu_equivalents": 12.0,
+        "slice": "zelda_cpu-runa7fce87ea584456594e78fec67179c49.slice",
+        "memory_max_bytes": 25172721664,
+        "memory_high_bytes": 22655447040,
+        "memory_swap_max_bytes": 0,
+        "ram_backed_swap": true,
+        "scope": "aggregate build, preparation, transport and game"
+      },
+      "revision": "39090080b86fa59951a4216eb47e2e6333974523",
+      "dirty": "?? tools/__pycache__/\n?? tools/diagnostics/__pycache__/\n",
+      "native_code": {
+        "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+        "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+      },
+      "flags": {
+        "ZELDA_NATIVE_SPIRV_OPTIMIZE": "1",
+        "ZELDA_GPU_MEMORY_AUDIT": "0",
+        "ZELDA_CPU_STATS": "1",
+        "ZELDA_GPU_OPERATION_PROFILE": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "30000",
+        "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+        "ZELDA_REPLAY_PHASE_PROFILE": "0",
+        "ZELDA_REPLAY_PHASE_AFTER_PRESENT": "1",
+        "ZELDA_REPLAY_PHASE_AFTER_MS": "30000",
+        "ZELDA_REPLAY_PHASE_DURATION_MS": "60000",
+        "ZELDA_FRAME_CAUSAL_TRACE": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T154242.558432Z-performance/frame-causal.tsv",
+        "ZELDA_FRAME_CAUSAL_TRIGGER": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T154242.558432Z-performance/frame-causal-now",
+        "ZELDA_NATIVE_PREP_CPU_LIMIT": "75",
+        "ZELDA_EXPERIMENT_RESIDENT_TEXTURE_TRANSFER": "1",
+        "ZELDA_EXPERIMENT_BATCH_CHECKPOINTS": "1",
+        "ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY": "1"
+      },
+      "executable": {
+        "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+        "sha256": "7bedcc43f49bdf2dbf124c705e87b3fa0cc293497b92a14cb80975140a8a19ad",
+        "expected_compiler_id": "039024c449d97d3c8ead4df967ed9c1c8e61c60ac6b36ffba2226e5fd729093c",
+        "compiler_id_verified": true
+      },
+      "preparation_seconds": 1800,
+      "frame_capture": null,
+      "visual_gate": {
+        "movie_fade_seconds": 10.0,
+        "blank_seconds": 5.0,
+        "startup_wall_seconds": 60.0,
+        "frame_trigger": null
+      },
+      "interrupt_at": null,
+      "input_delay": 30,
+      "input_pulses": null,
+      "memory_gib": null,
+      "command": [
+        "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+        "/home/igorw/Documents/zelda_pc/build/oot-update/exefs",
+        "/home/igorw/Documents/zelda_pc/build/oot-update/romfs",
+        "/home/igorw/Documents/zelda_pc/build/fsr411",
+        "--profile",
+        "build/profile-rust",
+        "--native-code",
+        "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so"
+      ],
+      "live_input": null
+    },
+    "normal_environment": {
+      "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T154242.558432Z-performance",
+      "pid": 3063666,
+      "start_ticks": "19210987",
+      "host_sha256": "7bedcc43f49bdf2dbf124c705e87b3fa0cc293497b92a14cb80975140a8a19ad",
+      "exe": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+      "selected_environment": {
+        "ZELDA_GPU_MEMORY_AUDIT": "0",
+        "ZELDA_GPU_OPERATION_PROFILE": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "30000",
+        "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+        "ZELDA_REPLAY_PHASE_PROFILE": "0",
+        "ZELDA_REPLAY_PHASE_AFTER_PRESENT": "1",
+        "ZELDA_REPLAY_PHASE_AFTER_MS": "30000",
+        "ZELDA_REPLAY_PHASE_DURATION_MS": "60000",
+        "ZELDA_FRAME_CAUSAL_TRACE": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T154242.558432Z-performance/frame-causal.tsv",
+        "ZELDA_FRAME_CAUSAL_TRIGGER": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T154242.558432Z-performance/frame-causal-now"
+      },
+      "profiler_preload_absent": true,
+      "causal_marker_and_trace_absent": true
+    },
+    "checkpoints": [
+      {
+        "stage": "runner-started",
+        "elapsed": 0
+      },
+      {
+        "stage": "shader-placement-local",
+        "elapsed": 0,
+        "startup": "desktop",
+        "live_cold": "desktop"
+      },
+      {
+        "stage": "shader-preparation-started",
+        "elapsed": 1.2498120400123298,
+        "source": "game.err",
+        "marker": "pipeline preparation PREPARING"
+      },
+      {
+        "stage": "shader-preparation-complete",
+        "elapsed": 44.08884848598973,
+        "source": "game.err",
+        "marker": "pipeline preparation finished"
+      },
+      {
+        "stage": "first-guest-present",
+        "elapsed": 53.0716236490116,
+        "source": "game.err",
+        "marker": "first guest image successfully presented"
+      },
+      {
+        "stage": "video-delivery-started",
+        "elapsed": 57.525739455013536,
+        "source": "game.err",
+        "marker": "guest-delivered movie progress"
+      },
+      {
+        "stage": "video-nonblank-observed",
+        "elapsed": 58.33669985001325,
+        "image": "window-58.png",
+        "meaning": "pixel content only; scene correctness unverified"
+      },
+      {
+        "stage": "nonblank-video-source-delivered",
+        "elapsed": 60.153029812005116,
+        "source": "game.err",
+        "marker": "video: nonblank picture delivered"
+      }
+    ]
+  },
+  "menus": {
+    "report_sha256": "f7523269183ae2d7083c4b87f986749f72207621216cf12e4fd7d116514bc462",
+    "report_bytes": 82199,
+    "method": {
+      "measurement": "Existing completed-guest-present meter: rolling two-second wall window, rounded to one decimal, logged about once per second.",
+      "clock": "HUD wall milliseconds are joined through bracketing capture wall/monotonic stamps. Offset envelopes and millisecond quantization are retained; this is not an atomic clock observation.",
+      "clock_limits": "Missing brackets, gaps over15s or offset spreads over10ms remain unjoined. The envelope assumes no hidden wall-clock jump between the bracketing stamps.",
+      "window": "Only records wholly inside the explicit bounds whose full nominal two-second lookback is also inside are summarized.",
+      "not_available": "No raw per-present timestamp series or interval frame-count delta is exported in this ordinary path.",
+      "acceptance": "Meter distributions are not exact interval FPS, every-frame stability, scanout, scene acceptance or A/V synchronization. Root scene evidence is carried separately."
+    },
+    "periods": [
+      {
+        "name": "options",
+        "start_monotonic_ns": 192499003029049,
+        "end_monotonic_ns": 192571984288033,
+        "boundary_evidence": [
+          {
+            "image": "window-388.png",
+            "sha256": "da3d96eb2cca7e00b9c40e52e0a45b958ede974c43012fb0e2a3553a69d16b54",
+            "root_observed": true
+          },
+          {
+            "image": "window-462.png",
+            "sha256": "4f8b7c1ed469b62cb27a181ce2ee205853d7079118a5ca3445e1bdabdc20b864",
+            "root_observed": true
+          }
+        ],
+        "scene_interior": "Root issued no intervening input; continuous captures retained. No CPU sampling, causal marker, frame dump or phase profile active.",
+        "duration_seconds": 72.981258984,
+        "timestamp_contained_records": 72,
+        "rolling_boundary_records_excluded": 2,
+        "interior_status_counts": {
+          "rate": 70
+        },
+        "rate_sample_count": 70,
+        "median_meter_fps": 42.6,
+        "minimum_meter_fps": 35.5,
+        "maximum_meter_fps": 45.3,
+        "meter_samples_below_60": 70,
+        "max_inter_sample_gap_seconds": 1.0090003,
+        "stable_60_verified": false,
+        "visual_acceptance_inferred": false,
+        "audio_video_sync_verified": false
+      },
+      {
+        "name": "title",
+        "start_monotonic_ns": 192596924780086,
+        "end_monotonic_ns": 192662209263990,
+        "boundary_evidence": [
+          {
+            "image": "window-486.png",
+            "sha256": "19b82f00be6a651d594f2810d92f866281c688e9a7df7121c6ad84f6c28effa5",
+            "root_observed": true
+          },
+          {
+            "image": "window-552.png",
+            "sha256": "40e846c06e92c826a38c4bf3a7b2735d6e53d1324ddc4fbce5cb3f0dd70ceee7",
+            "root_observed": true
+          }
+        ],
+        "scene_interior": "Root issued no intervening input; continuous captures retained. No CPU sampling, causal marker, frame dump or phase profile active.",
+        "duration_seconds": 65.284483904,
+        "timestamp_contained_records": 65,
+        "rolling_boundary_records_excluded": 2,
+        "interior_status_counts": {
+          "rate": 63
+        },
+        "rate_sample_count": 63,
+        "median_meter_fps": 74.6,
+        "minimum_meter_fps": 71.7,
+        "maximum_meter_fps": 75.6,
+        "meter_samples_below_60": 0,
+        "max_inter_sample_gap_seconds": 1.009000005,
+        "stable_60_verified": false,
+        "visual_acceptance_inferred": false,
+        "audio_video_sync_verified": false
+      }
+    ],
+    "activation_samples": [],
+    "boundary": "No isolated FPS saving, allocation activation, raw per-frame stability, scanout or A/V claim."
+  },
+  "final_scene": {
+    "root_observed": true,
+    "image": "window-764.png",
+    "sha256": "31841fc8fc0e2935336e6f716f1bcd56fa17c6cfb03fe2694875ad1137c23b2b",
+    "scene": "Forest terrain and player visible but world/player washed white; no HUD yet in this observed frame",
+    "correct_forest": false,
+    "normal_performance_eligible": true,
+    "input_after_failure": false,
+    "capture_source": {
+      "started": {
+        "wall_ns": "1794930926883917618",
+        "monotonic_ns_bounds": [
+          "192873956265456",
+          "192873956265656"
+        ]
+      },
+      "finished": {
+        "wall_ns": "1794930927147868301",
+        "monotonic_ns_bounds": [
+          "192874220215799",
+          "192874220216469"
+        ]
+      },
+      "exit_code": 0
+    }
+  },
+  "input_events": [
+    {
+      "monotonic_ns": 192464572210233,
+      "host_pid": 3063666,
+      "buttons": "Down",
+      "context": "Run44 title Continue observed; select New Game",
+      "observed_image": "window-92.png",
+      "observed_image_sha256": "b2cc0bd21311dba88fd781351be82d613d2361d9310b37d35695e01cb2dc68e7"
+    },
+    {
+      "monotonic_ns": 192464755023834,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 title Continue observed; select New Game",
+      "observed_image": "window-92.png",
+      "observed_image_sha256": "b2cc0bd21311dba88fd781351be82d613d2361d9310b37d35695e01cb2dc68e7"
+    },
+    {
+      "monotonic_ns": 192479606353278,
+      "host_pid": 3063666,
+      "buttons": "Down",
+      "context": "Run44 New Game observed; select Options",
+      "observed_image": "window-356.png",
+      "observed_image_sha256": "6c7580d26e586bf621d7bdb5612e30bbd40131cef14fe5217e6da5a214eac3d6"
+    },
+    {
+      "monotonic_ns": 192479788949367,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 New Game observed; select Options",
+      "observed_image": "window-356.png",
+      "observed_image_sha256": "6c7580d26e586bf621d7bdb5612e30bbd40131cef14fe5217e6da5a214eac3d6"
+    },
+    {
+      "monotonic_ns": 192495789738311,
+      "host_pid": 3063666,
+      "buttons": "A",
+      "context": "Run44 Options title row observed; open Options",
+      "observed_image": "window-372.png",
+      "observed_image_sha256": "86cf02b51a9d8e6c12ffb7d6c342b9796d8e7cce7c4ad8ee1f0f1348dec5bfb0"
+    },
+    {
+      "monotonic_ns": 192496191687154,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 Options title row observed; open Options",
+      "observed_image": "window-372.png",
+      "observed_image_sha256": "86cf02b51a9d8e6c12ffb7d6c342b9796d8e7cce7c4ad8ee1f0f1348dec5bfb0"
+    },
+    {
+      "monotonic_ns": 192595335677621,
+      "host_pid": 3063666,
+      "buttons": "B",
+      "context": "Run44 Options endpoint observed; return to title",
+      "observed_image": "window-462.png",
+      "observed_image_sha256": "4f8b7c1ed469b62cb27a181ce2ee205853d7079118a5ca3445e1bdabdc20b864"
+    },
+    {
+      "monotonic_ns": 192595737830430,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 Options endpoint observed; return to title",
+      "observed_image": "window-462.png",
+      "observed_image_sha256": "4f8b7c1ed469b62cb27a181ce2ee205853d7079118a5ca3445e1bdabdc20b864"
+    },
+    {
+      "monotonic_ns": 192689385947221,
+      "host_pid": 3063666,
+      "buttons": "Up",
+      "context": "Run44 title endpoint Options selected observed; select New Game",
+      "observed_image": "window-552.png",
+      "observed_image_sha256": "40e846c06e92c826a38c4bf3a7b2735d6e53d1324ddc4fbce5cb3f0dd70ceee7"
+    },
+    {
+      "monotonic_ns": 192689568624685,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 title endpoint Options selected observed; select New Game",
+      "observed_image": "window-552.png",
+      "observed_image_sha256": "40e846c06e92c826a38c4bf3a7b2735d6e53d1324ddc4fbce5cb3f0dd70ceee7"
+    },
+    {
+      "monotonic_ns": 192714660790028,
+      "host_pid": 3063666,
+      "buttons": "Up",
+      "context": "Run44 New Game observed; select Continue",
+      "observed_image": "window-580.png",
+      "observed_image_sha256": "791606eabbd927e77fdc95e7cdca3153806b937cde7c11d0502e3a372a65e489"
+    },
+    {
+      "monotonic_ns": 192714843511569,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 New Game observed; select Continue",
+      "observed_image": "window-580.png",
+      "observed_image_sha256": "791606eabbd927e77fdc95e7cdca3153806b937cde7c11d0502e3a372a65e489"
+    },
+    {
+      "monotonic_ns": 192731839539408,
+      "host_pid": 3063666,
+      "buttons": "A",
+      "context": "Run44 Continue observed; open saves",
+      "observed_image": "window-606.png",
+      "observed_image_sha256": "5c477d51a3510281972a4e463239701c11a554ac42455390e662ee3a36101ddd"
+    },
+    {
+      "monotonic_ns": 192732241962139,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 Continue observed; open saves",
+      "observed_image": "window-606.png",
+      "observed_image_sha256": "5c477d51a3510281972a4e463239701c11a554ac42455390e662ee3a36101ddd"
+    },
+    {
+      "monotonic_ns": 192758398118241,
+      "host_pid": 3063666,
+      "buttons": "A",
+      "context": "Run44 first Kokiri Forest save observed; open load confirmation",
+      "observed_image": "window-624.png",
+      "observed_image_sha256": "4e88305da919bea59ec8f9cd8b9fdea11111b151bf19429ac74568398ff15b9f"
+    },
+    {
+      "monotonic_ns": 192758800496314,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 first Kokiri Forest save observed; open load confirmation",
+      "observed_image": "window-624.png",
+      "observed_image_sha256": "4e88305da919bea59ec8f9cd8b9fdea11111b151bf19429ac74568398ff15b9f"
+    },
+    {
+      "monotonic_ns": 192779122258966,
+      "host_pid": 3063666,
+      "buttons": "A",
+      "context": "Run44 Load confirmation selected observed; load Kokiri Forest",
+      "observed_image": "window-650.png",
+      "observed_image_sha256": "91e3c1c9b22321e78e80d23e7b3323d566a4c4c38a2578cfd321211d953393a9"
+    },
+    {
+      "monotonic_ns": 192779874093316,
+      "host_pid": 3063666,
+      "buttons": "",
+      "context": "Run44 Load confirmation selected observed; load Kokiri Forest",
+      "observed_image": "window-650.png",
+      "observed_image_sha256": "91e3c1c9b22321e78e80d23e7b3323d566a4c4c38a2578cfd321211d953393a9"
+    }
+  ],
+  "stop": {
+    "pid": 3063666,
+    "start_ticks": "19210987",
+    "host_sha256": "7bedcc43f49bdf2dbf124c705e87b3fa0cc293497b92a14cb80975140a8a19ad",
+    "signal": "SIGTERM",
+    "reason": "Root observed white forest/player failure in normal Run44",
+    "before_monotonic_ns": 192917717890212,
+    "before_unix_ns": 1794930970645542894,
+    "after_signal_monotonic_ns": 192917717900672,
+    "after_signal_unix_ns": 1794930970645552884,
+    "process_path_gone_observed_monotonic_ns": 192920118913033,
+    "process_path_gone_observed_unix_ns": 1794930973046565805,
+    "process_path_exists_after_wait": false
+  },
+  "result": {
+    "status": "process-error",
+    "runner_exit": 1,
+    "signal": null,
+    "outcome": "process-error",
+    "intentional_interrupt": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "closure_incident": {
+    "path": "build/profile-rust/incidents/incident-1794930970729716776-3063666.txt",
+    "bytes": 17893,
+    "sha256": "26a0292b8bec29e8f255c1bf65c3fc2dcfa6f950274d6c442e5d38b7fda265be",
+    "filename_unix_ns": 1794930970729716776,
+    "after_stop_signal_record_ms": 84.163892,
+    "reported_error": "graphics: Argument",
+    "cause_established": false,
+    "boundary": "The error was recorded after the owned stop signal. Ordering alone does not identify its cause or exclude a source regression. Do not label the runner exit clean.",
+    "source_audit": {
+      "commit": "ff82a2f1c3f85f3ede550b85f2b43b0b10eb3991",
+      "receipt_sha256": "b57bc4c4e9b18379815a2d9affcd5b68527b131741fe4f2f29515c408a41c834",
+      "audited_owner_blobs_unchanged": 13,
+      "candidate": "Preparation cancellation drops CpuAccess while already submitted deferred CpuPublication retains only its reservation ID; later completion can return Argument.",
+      "actual_throw_identified": false,
+      "incident_timestamp_limit": "Incident filename time is assigned after all joins; it is not the error occurrence or latch time.",
+      "root_scope_decision": "No direct failure path from this patch is demonstrated. The allocation change is accepted on its ordered source/ownership proof and actual build/run evidence; exit1 and the unresolved failure remain explicit."
+    }
+  },
+  "post_preparation_log_literals": {
+    "startup_finished_line": 7857,
+    "counts": {
+      "required cold": 0,
+      "native compilation suspended": 0,
+      "driver credit wait": 0,
+      "coherence fault": 0,
+      "native_access_missing": 0,
+      "panicked": 0,
+      "host: graphics: Argument": 1
+    },
+    "limit": "Literal log occurrences only; no exhaustive activation or cost attribution."
+  },
+  "run_cgroup_exit": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zelda_cpu.slice/zelda_cpu-runa7fce87ea584456594e78fec67179c49.slice",
+    "values": {
+      "memory.current": 388980736,
+      "memory.peak": 15014232064,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655447040,
+      "memory.max": 25172721664,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 0,
+        "frozen": 0
+      }
+    },
+    "cpu": {
+      "cpu.max": "120000 10000",
+      "cpu.stat": {
+        "usage_usec": 1893855273,
+        "user_usec": 1511466443,
+        "system_usec": 382388829,
+        "nice_usec": 40723,
+        "core_sched.force_idle_usec": 0,
+        "nr_periods": 81367,
+        "nr_throttled": 200,
+        "throttled_usec": 2625360,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 0,
+      "file": 384770048,
+      "kernel": 4210688,
+      "kernel_stack": 0,
+      "pagetables": 0,
+      "sec_pagetables": 0,
+      "percpu": 70848,
+      "sock": 0,
+      "shmem": 4096,
+      "file_mapped": 77824,
+      "file_dirty": 4067328,
+      "file_writeback": 0,
+      "inactive_anon": 0,
+      "active_anon": 4096,
+      "inactive_file": 236761088,
+      "active_file": 147984384,
+      "unevictable": 0,
+      "slab_reclaimable": 4117368,
+      "slab_unreclaimable": 9216
+    },
+    "errors": {}
+  },
+  "acceptance": {
+    "stable_60_options": false,
+    "av_sync_verified": false,
+    "forest_correct": false,
+    "isolated_performance_gain_claimed": false,
+    "closure_error_resolved": false
+  },
+  "private_artifacts": {
+    "result.json": {
+      "bytes": 269,
+      "sha256": "ab4c4f332d42116ec54ba7d50fc595958639ad2b9105a183466c43e6cc48d05e"
+    },
+    "run.json": {
+      "bytes": 3561,
+      "sha256": "c8e9ad2b211dc8f63bb2099cfa42ba81b624c4a2f24e1b35200e1792a1251ac5"
+    },
+    "game.err": {
+      "bytes": 34630083,
+      "sha256": "ba097af93fe657499de462da5d23011228f6832f6f1239f1a87e69bb2e95ef06"
+    },
+    "root-menu-bounds.json": {
+      "bytes": 1520,
+      "sha256": "207f6c827102c34b75037364b89aadba33c7b150717a76410eeb8fedf05c51bd"
+    },
+    "root-stop.json": {
+      "bytes": 575,
+      "sha256": "3f9d5222666b420871b01186e63e810a9bb6d1160b370f93e31d3f2393c14db6"
+    },
+    "root-final-scene.json": {
+      "bytes": 707,
+      "sha256": "ab83c711d158f7f42e6c1a113b92efb4eeb5dca3f4f22b8fea6abe56fa8e38dc"
+    },
+    "root-normal-environment.json": {
+      "bytes": 1336,
+      "sha256": "e95621df2c6dde50cb239fce92fb4bcbea2efddba81edcd3626e2efe8c76eca0"
+    },
+    "root-input-events.jsonl": {
+      "bytes": 4749,
+      "sha256": "64cd003a198c9e1c1769bb5fa940de4e31de33c8a1375d3e5baf6ab27d56c80b"
+    }
+  },
+  "causal_marker_and_trace_absent_after_run": true
+}

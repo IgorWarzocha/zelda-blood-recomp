@@ -55,22 +55,19 @@ impl Binding {
 pub(super) fn coalesced(
     runtime: &Runtime,
     failures: &crate::native::asynchronous::StorageFailures,
-    ranges: Vec<(Range, u32)>,
+    mut ranges: Vec<(Range, u32)>,
 ) -> Result<(Vec<Binding>, u64), Error> {
-    let mut available = Vec::with_capacity(ranges.len());
-    for (range, access) in ranges {
-        if range.address != 0 && range.size != 0 && !failures.unavailable(range) {
-            available.push((range, access));
-        }
-    }
+    ranges.retain(|(range, _)| {
+        range.address != 0 && range.size != 0 && !failures.unavailable(*range)
+    });
     let mut mapped = Vec::new();
     let parts = {
         // Every original start keeps its ambiguity and complete logical-bounds
         // check. The loans and their unions stay inside this catalogue read.
         let catalog = runtime.pool_catalog()?;
         let mut cursor = RangeCursor::new(&catalog);
-        let mut candidates = Vec::with_capacity(available.len());
-        for (range, access) in available {
+        let mut candidates = Vec::with_capacity(ranges.len());
+        for (range, access) in ranges {
             let resolved = cursor
                 .resolve(range.address, range.size)
                 .map_err(|error| mapping_error(error, range.address, range.size));
@@ -103,21 +100,26 @@ pub(super) fn coalesced(
             binding.physical.offset,
         )
     });
-    let mut bindings: Vec<Binding> = Vec::with_capacity(mapped.len());
-    for binding in mapped {
-        if let Some(previous) = bindings.last_mut()
-            && previous.merge(&binding)?
-        {
-            continue;
+    let mut kept = 0;
+    for read in 0..mapped.len() {
+        // The kept prefix is the ordinary merge result so far. Swapping a
+        // rejected slot never changes the still-unread sorted suffix.
+        let merged = {
+            let (prefix, unread) = mapped.split_at_mut(read);
+            kept != 0 && prefix[kept - 1].merge(&unread[0])?
+        };
+        if !merged {
+            mapped.swap(kept, read);
+            kept += 1;
         }
-        bindings.push(binding);
     }
+    mapped.truncate(kept);
     // Retain ordinary guest-address preparation order across independent
     // owners; only identical-permission overlapping windows were combined.
-    bindings.sort_unstable_by_key(|binding| {
+    mapped.sort_unstable_by_key(|binding| {
         (binding.range.address, binding.range.size, binding.access)
     });
-    Ok((bindings, parts))
+    Ok((mapped, parts))
 }
 
 fn map_unions(
