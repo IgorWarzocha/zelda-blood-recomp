@@ -29,6 +29,7 @@ impl Executor {
         runtime: &Runtime,
         state: &Snapshot,
         sources: &[BoundSource],
+        timing: &mut Span,
     ) -> Result<Vec<native_shader::StageImages>, Error> {
         let targets = state
             .targets
@@ -52,6 +53,7 @@ impl Executor {
             runtime,
             sources.iter().map(|bound| bound.source.as_ref()),
             &attachments,
+            timing,
         )
     }
 }

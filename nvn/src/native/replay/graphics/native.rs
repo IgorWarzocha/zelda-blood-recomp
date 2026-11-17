@@ -33,7 +33,8 @@ impl Executor {
         let result = (|| {
             let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
             timing.advance("image-plans");
-            let image_plans = self.prepare_native_graphics_resources(runtime, state, &sources)?;
+            let image_plans =
+                self.prepare_native_graphics_resources(runtime, state, &sources, &mut timing)?;
             timing.advance("targets");
             let attachment_mapping = runtime.pool_catalog()?.mapping_generation();
             let targets = self.graphics_targets(runtime, state)?;
