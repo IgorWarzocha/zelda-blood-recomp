@@ -348,7 +348,7 @@ impl Executor {
         let stable = Generation::read(runtime)? == generation;
         self.native_image_plans
             .journal
-            .built(observed, &plan.dependencies, stable);
+            .built(observed, &plan.dependencies, stable, plan.abi);
         let validation = stable.then(|| Validation::new(&key, generation, admissions.clone()));
         if stable {
             self.native_image_plans.insert(

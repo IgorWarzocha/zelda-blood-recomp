@@ -1,0 +1,743 @@
+{
+  "schema": "image-plan-word-classification-runtime-v1",
+  "source_commit": "45be70d05c2cccaf51b898069f94b4c8bcb747c3",
+  "build": {
+    "source": "f10590d3c7b3e9522d01a905decb4192d0b2d3a4",
+    "tree": "7141ac607623ab67161f7e757408dc140da931b6",
+    "host_sha256": "706036da0361740214e7af288eea7ebccfd93aaea02dda99968c9de3eee22013",
+    "prepare_sha256": "0e312504c6a637017fa137f11b6341fce1631b3817258e300c3390567d71c68e",
+    "compiler_id": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24",
+    "seconds_rounded": 162.722,
+    "exit": 0,
+    "combined_prs": [
+      198,
+      199,
+      200
+    ]
+  },
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T101241.760258Z-performance",
+  "prefix": {
+    "bytes": 5099962,
+    "sha256": "994e3375f6005c63a6943e1de6bbd7165ca275a92148b6ce4f7a984e81b90a0c",
+    "closed_line": 23057
+  },
+  "final_log": {
+    "bytes": 15479214,
+    "lines": 91387,
+    "sha256": "f2da529f5086cb4526ea9436fb3bbb34c5a39552802c35d2e768d59a8fad73c8"
+  },
+  "final_result": {
+    "status": "process-error",
+    "runner_exit": -9,
+    "signal": null,
+    "outcome": "process-error",
+    "intentional_interrupt": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "root_stop": {
+    "host_pid": 1716895,
+    "executable_sha256": "706036da0361740214e7af288eea7ebccfd93aaea02dda99968c9de3eee22013",
+    "reason": "Root completed bounded Options journal and exact HDR operation capture, observed incorrect forest world and HUD; stop this diagnostic run",
+    "signal": "SIGTERM",
+    "before_monotonic_ns": 173088927204372,
+    "host_still_exists": false,
+    "grace_observed_ns": 53464753197,
+    "pre_force_status": [
+      "State:\tI (idle)",
+      "VmRSS:\t16162484 kB",
+      "Threads:\t109"
+    ],
+    "pre_force_wchan": "do_exit",
+    "forced_signal": "SIGKILL",
+    "force_monotonic_ns": 173142392095480,
+    "host_gone_monotonic_ns": 173144393832933
+  },
+  "final_scene_boundary": "Root observed unusable white forest with HUD after HDR capture. SIGTERM did not finish after 53 seconds and root forced the owned host. Runner exit -9 is not a clean exit. The journal closed well before that later forest boundary.",
+  "compiled_blobs": {
+    "nvn/src/native/replay/native_shader/images/cache.rs": {
+      "compiled_source_identical": true,
+      "sha256": "712f576b65a961ebcb98c10be47239fc4dc506783f705ef053f284b34925d1d8",
+      "lines": 436
+    },
+    "nvn/src/native/replay/native_shader/images/cache/journal.rs": {
+      "compiled_source_identical": true,
+      "sha256": "6097993e533b2074b641f3fe078d1749ee8bccf14572fd3d77f5384c11c96378",
+      "lines": 420
+    },
+    "nvn/src/native/replay/native_shader/images/cache/journal/words.rs": {
+      "compiled_source_identical": true,
+      "sha256": "dd239f5fc50c1722a3b19568b9b63078549e38e4b01c1cac63ce1f83268152cd",
+      "lines": 116
+    }
+  },
+  "flags": {
+    "ZELDA_IMAGE_PLAN_CACHE_JOURNAL": "1",
+    "ZELDA_FRAME_DUMP_AT": "1",
+    "ZELDA_FRAME_DUMP_STAGE": "operation",
+    "ZELDA_FRAME_DUMP_INPUTS": "1",
+    "ZELDA_FRAME_DUMP_COUNT": "1",
+    "ZELDA_FRAME_DUMP_PRODUCER": "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9",
+    "ZELDA_FRAME_DUMP_TARGET": "first-operation",
+    "ZELDA_FRAME_DUMP_TRIGGER": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-30/options-hdr-writer/capture/capture-now",
+    "ZELDA_FRAME_DUMP_PATH": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-30/options-hdr-writer/capture/hdr",
+    "ZELDA_NATIVE_SPIRV_OPTIMIZE": "1",
+    "ZELDA_GPU_MEMORY_AUDIT": "0",
+    "ZELDA_CPU_STATS": "1",
+    "ZELDA_GPU_OPERATION_PROFILE": "1",
+    "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "1",
+    "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+    "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "45000",
+    "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+    "ZELDA_REPLAY_PHASE_PROFILE": "1",
+    "ZELDA_REPLAY_PHASE_AFTER_PRESENT": "1",
+    "ZELDA_REPLAY_PHASE_AFTER_MS": "45000",
+    "ZELDA_REPLAY_PHASE_DURATION_MS": "60000",
+    "ZELDA_FRAME_CAUSAL_TRACE": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T101241.760258Z-performance/frame-causal.tsv",
+    "ZELDA_FRAME_CAUSAL_TRIGGER": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T101241.760258Z-performance/frame-causal-now",
+    "ZELDA_NATIVE_PREP_CPU_LIMIT": "75",
+    "ZELDA_EXPERIMENT_RESIDENT_TEXTURE_TRANSFER": "1",
+    "ZELDA_EXPERIMENT_BATCH_CHECKPOINTS": "1",
+    "ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY": "1"
+  },
+  "scene": {
+    "scene": "Options",
+    "root_visually_verified": true,
+    "image": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T101241.760258Z-performance/window-100.png",
+    "sha256": "54657186682df008f2d90370a309923a48f1f25703f09d3688a6386d0620e8ad",
+    "boundary": "Diagnostic run; no normal FPS or AV sync claim."
+  },
+  "hold": {
+    "host_pid": 1716895,
+    "controller_pid": 1716818,
+    "monotonic_ns": 172397699631308,
+    "scene_intent": "Options",
+    "scene_verified": false,
+    "boundary": "Input released; owner must inspect the actual scene."
+  },
+  "global": {
+    "lookups": 65536,
+    "hits": 61194,
+    "returning": 0,
+    "same_proof": 0,
+    "changed_proof": 0,
+    "stable_source_union_builds": 3948,
+    "stable_other_abi_builds": 347,
+    "unstable_builds": 47,
+    "returning_unstable": 0,
+    "incomplete": 0,
+    "returning_incomplete": 0,
+    "journal_absent": 4295,
+    "retained_evictions": 4295,
+    "resident_entries": 1024,
+    "bytes": 464504,
+    "peak_bytes": 464696,
+    "overflow": 2686,
+    "oversized": 0,
+    "other_scope_evictions": 640,
+    "source_omitted": 0,
+    "misses_cold_definitions_mappings_null_race": [
+      4295,
+      0,
+      0,
+      0,
+      47
+    ]
+  },
+  "sources": {
+    "8544eefc62d9d9d2972469bb33008586c5c1617b641cf1af0abe8c9ffc778d96": {
+      "journal_line": 23058,
+      "lookups": 1734,
+      "hits": 0,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 1734,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        1734,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23059,
+        "observations": 1734,
+        "complete": 1734,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 0,
+        "changed_vectors": 1733,
+        "length_changes": 0,
+        "known_value_changes": 1733,
+        "texture_low20_changes": 1733,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 1734,
+        "last_complete_len": 5,
+        "last_complete_known_unavailable_opaque": [
+          5,
+          0,
+          0
+        ]
+      }
+    },
+    "17d2976b3debc230f0492a3634ecec84d88fb99018a68597dc48ce5440cb9aca": {
+      "journal_line": 23060,
+      "lookups": 1734,
+      "hits": 0,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 1734,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        1734,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23061,
+        "observations": 1734,
+        "complete": 1734,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 0,
+        "changed_vectors": 1733,
+        "length_changes": 0,
+        "known_value_changes": 1733,
+        "texture_low20_changes": 1733,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 1734,
+        "last_complete_len": 5,
+        "last_complete_known_unavailable_opaque": [
+          5,
+          0,
+          0
+        ]
+      }
+    },
+    "a6a175f4f8a41f386680a51505a9adf40a30457ef894defe24a10207e75effa7": {
+      "journal_line": 23062,
+      "lookups": 347,
+      "hits": 0,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 347,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        347,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23063,
+        "observations": 347,
+        "complete": 347,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 0,
+        "changed_vectors": 346,
+        "length_changes": 0,
+        "known_value_changes": 346,
+        "texture_low20_changes": 346,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 0,
+        "last_complete_len": 2,
+        "last_complete_known_unavailable_opaque": [
+          2,
+          0,
+          0
+        ]
+      }
+    },
+    "6f8dbe04b6dda96094126de28c16bc0a9996f092e2e1e5a8e789b20e14f87901": {
+      "journal_line": 23064,
+      "lookups": 1039,
+      "hits": 719,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 320,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        320,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23065,
+        "observations": 1039,
+        "complete": 1039,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 0,
+        "changed_vectors": 1038,
+        "length_changes": 0,
+        "known_value_changes": 1038,
+        "texture_low20_changes": 1038,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 1039,
+        "last_complete_len": 1,
+        "last_complete_known_unavailable_opaque": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    "7160a251d2001fa497272c5fd98aaf6f29492c94834d417cc2a12070863a1d8e": {
+      "journal_line": 23066,
+      "lookups": 347,
+      "hits": 187,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 160,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        160,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23067,
+        "observations": 347,
+        "complete": 347,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 186,
+        "changed_vectors": 160,
+        "length_changes": 0,
+        "known_value_changes": 160,
+        "texture_low20_changes": 160,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 347,
+        "last_complete_len": 1,
+        "last_complete_known_unavailable_opaque": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    "aa5ebe6776c6b8790ac4ad34b458e6d6dab5309cb1539f3ce12f44d37eadbe51": {
+      "journal_line": 23068,
+      "lookups": 9012,
+      "hits": 9011,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 1,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "words": {
+        "line": 23069,
+        "observations": 9012,
+        "complete": 9012,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 3119,
+        "changed_vectors": 5892,
+        "length_changes": 0,
+        "known_value_changes": 5892,
+        "texture_low20_changes": 5892,
+        "sampler_high12_changes": 693,
+        "authority_class_changes": 0,
+        "all_one_known": 9012,
+        "last_complete_len": 1,
+        "last_complete_known_unavailable_opaque": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    "83b12fc2bcf20b804b214c8878cabcaf9462fe61b16b0204c86e67753e97ebb1": {
+      "journal_line": 23070,
+      "lookups": 24275,
+      "hits": 24256,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 19,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        19
+      ],
+      "words": {
+        "line": 23071,
+        "observations": 24275,
+        "complete": 24275,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 4504,
+        "changed_vectors": 19770,
+        "length_changes": 0,
+        "known_value_changes": 19770,
+        "texture_low20_changes": 19770,
+        "sampler_high12_changes": 693,
+        "authority_class_changes": 0,
+        "all_one_known": 24275,
+        "last_complete_len": 2,
+        "last_complete_known_unavailable_opaque": [
+          2,
+          0,
+          0
+        ]
+      }
+    },
+    "647bbb74b5ac33ea8444ae17d34c25bf2608be57c91069db1523a684d3c6d52f": {
+      "journal_line": 23072,
+      "lookups": 10752,
+      "hits": 10745,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 7,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        7
+      ],
+      "words": {
+        "line": 23073,
+        "observations": 10752,
+        "complete": 10752,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 5202,
+        "changed_vectors": 5549,
+        "length_changes": 0,
+        "known_value_changes": 5549,
+        "texture_low20_changes": 5549,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 0,
+        "last_complete_len": 4,
+        "last_complete_known_unavailable_opaque": [
+          4,
+          0,
+          0
+        ]
+      }
+    },
+    "2e661fc307a08df554679b3da401641eae05f1b46cf6c6f832372e050283ef84": {
+      "journal_line": 23074,
+      "lookups": 7629,
+      "hits": 7617,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 12,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        12
+      ],
+      "words": {
+        "line": 23075,
+        "observations": 7629,
+        "complete": 7629,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 0,
+        "changed_vectors": 7628,
+        "length_changes": 0,
+        "known_value_changes": 7628,
+        "texture_low20_changes": 7628,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 7629,
+        "last_complete_len": 1,
+        "last_complete_known_unavailable_opaque": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    "75bfa58c7b081e97dfd386fdcd182873cffc685b7049aba78df30bdfa3888b10": {
+      "journal_line": 23076,
+      "lookups": 7629,
+      "hits": 7621,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 8,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        8
+      ],
+      "words": {
+        "line": 23077,
+        "observations": 7629,
+        "complete": 7629,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 0,
+        "changed_vectors": 7628,
+        "length_changes": 0,
+        "known_value_changes": 7628,
+        "texture_low20_changes": 7628,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 7629,
+        "last_complete_len": 1,
+        "last_complete_known_unavailable_opaque": [
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    "9f6f6dfb455026aee9bd0d604c14412e8e5ff5ab1b18e60fd25e5ac049f1891f": {
+      "journal_line": 23078,
+      "lookups": 346,
+      "hits": 346,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23079,
+        "observations": 346,
+        "complete": 346,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 345,
+        "changed_vectors": 0,
+        "length_changes": 0,
+        "known_value_changes": 0,
+        "texture_low20_changes": 0,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 0,
+        "last_complete_len": 2,
+        "last_complete_known_unavailable_opaque": [
+          2,
+          0,
+          0
+        ]
+      }
+    },
+    "3204f716d735cf835e8f33d09adbf0079abc158d92b673068dde067c374bc7a7": {
+      "journal_line": 23080,
+      "lookups": 346,
+      "hits": 346,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23081,
+        "observations": 346,
+        "complete": 346,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 345,
+        "changed_vectors": 0,
+        "length_changes": 0,
+        "known_value_changes": 0,
+        "texture_low20_changes": 0,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 0,
+        "last_complete_len": 3,
+        "last_complete_known_unavailable_opaque": [
+          3,
+          0,
+          0
+        ]
+      }
+    },
+    "8c5af3c33c35d859559c8a1530d7988b846be83a7828c155e41cd37db2d84c66": {
+      "journal_line": 23082,
+      "lookups": 346,
+      "hits": 346,
+      "returning": 0,
+      "same_proof": 0,
+      "changed_proof": 0,
+      "stable_source_union_builds": 0,
+      "stable_other_abi_builds": 0,
+      "unstable_builds": 0,
+      "returning_unstable": 0,
+      "incomplete": 0,
+      "returning_incomplete": 0,
+      "pool_pairs": 1,
+      "pool_pair_overflow_observations": 0,
+      "misses_cold_definitions_mappings_null_race": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": {
+        "line": 23083,
+        "observations": 346,
+        "complete": 346,
+        "oversized": 0,
+        "unpaired": 1,
+        "equal_vectors": 345,
+        "changed_vectors": 0,
+        "length_changes": 0,
+        "known_value_changes": 0,
+        "texture_low20_changes": 0,
+        "sampler_high12_changes": 0,
+        "authority_class_changes": 0,
+        "all_one_known": 0,
+        "last_complete_len": 7,
+        "last_complete_known_unavailable_opaque": [
+          7,
+          0,
+          0
+        ]
+      }
+    }
+  },
+  "checks": {
+    "source_sums_match_global": true,
+    "all_word_rows_account_for_observed_steps": true,
+    "prefix_hash_matches_root": true
+  },
+  "interpretation": [
+    "The two Gaussian sources have 1,734 cold/stable source-union builds each. All five-word vectors contain one repeated Known value; each consecutive observed vector changes only texture low20 bits.",
+    "Color correction has 347 cold/stable other-ABI builds; both Words are Known but are not all one value. Its 346 observed changes affect texture low20 only.",
+    "The other two cold sources contribute 320 and 160 source-union builds. All 4,295 cold builds are stable in this observation.",
+    "No observed Word vector is oversized and no authority-class or vector-length transition occurred. Those branches are source-reviewed but unexercised.",
+    "No returning full key occurred inside bounded retained history. Overflow of 2,686 entries and unobserved shared callers prevent interpreting absent history as first use.",
+    "Frame capture was configured from startup and changes image sharing; phase profiling remained enabled. This is diagnostic activation and ownership evidence, not normal FPS acceptance.",
+    "Raw Word values and guest payloads are absent. Aggregate bit/class changes do not authorize cache reuse; all live descriptor, mapping, permission and dependency checks remain mandatory."
+  ],
+  "claims": {
+    "classifier_activated": true,
+    "cache_policy_changed": false,
+    "fps_gain": false,
+    "audio_video_sync": false,
+    "usable_forest": false
+  }
+}
