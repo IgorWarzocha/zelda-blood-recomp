@@ -11,7 +11,8 @@ pub use cold::ColdRequest;
 pub use graphics_requests::GraphicsRequest;
 pub use image_family::{
     IMAGE_PREPARATION_FAMILY_LIMIT, ImagePreparationCandidate, ImagePreparationFamily,
-    ImagePreparationRejection, image_preparation_family,
+    ImagePreparationProjection, ImagePreparationRejection, image_preparation_family,
+    image_preparation_projection,
 };
 pub use vertex::{
     AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
