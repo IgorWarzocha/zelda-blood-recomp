@@ -86,7 +86,16 @@ impl Executor {
         runtime: &Runtime,
         range: Range,
     ) -> Result<Plan, Error> {
-        let geometry = runtime.input_geometry(range.address, range.size)?;
+        self.queued_input_plan_prepared(runtime, range, None)
+    }
+
+    pub(in crate::native::replay) fn queued_input_plan_prepared(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+        mapped: Option<(u64, crate::native::virtual_pool::Span)>,
+    ) -> Result<Plan, Error> {
+        let geometry = runtime.input_geometry(range.address, range.size, mapped)?;
         let spans = geometry.spans();
         let cut = runtime.queued_native_input_cut()?;
         let mut owners = Vec::new();
