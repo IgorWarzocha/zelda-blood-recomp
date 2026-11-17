@@ -93,6 +93,7 @@ impl Executor {
                     coverage: Default::default(),
                     full_coverage: None,
                     views: HashMap::new(),
+                    recorded_writer: None,
                     resident: None,
                     source: None,
                     gpu_source: None,

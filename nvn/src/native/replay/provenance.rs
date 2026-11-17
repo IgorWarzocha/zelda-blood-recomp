@@ -29,10 +29,18 @@ impl Executor {
         self.textures.iter().find_map(|(&serial, gpu)| {
             let (key, view) = gpu.views.iter().find(|(_, native)| native.id == view)?;
             let texture = runtime.textures.get(&serial)?;
+            let generation = self.gpu.texture_write_generation(gpu.id).ok();
             Some(crate::native::provenance::ImageIdentity {
                 serial,
                 image: gpu.id,
-                write_generation: self.gpu.texture_write_generation(gpu.id).ok(),
+                write_generation: generation,
+                recorded_writer: gpu
+                    .recorded_writer
+                    .as_ref()
+                    .filter(|writer| {
+                        writer.image == gpu.id && Some(writer.write_generation) == generation
+                    })
+                    .cloned(),
                 storage: texture.storage,
                 description: texture.desc,
                 native_format: gpu.native_format,
@@ -60,8 +68,51 @@ impl Executor {
         {
             return;
         }
-        self.producer_native_pipeline =
-            Some(self.native_pipeline_snapshot(runtime, pipeline, stages, images, outputs));
+        let captured = self.native_pipeline_snapshot(runtime, pipeline, stages, images, outputs);
+        self.capture_image_writer_identities(&captured);
+        self.producer_native_pipeline = Some(captured);
+    }
+
+    fn capture_image_writer_identities(
+        &mut self,
+        pipeline: &crate::native::provenance::NativePipeline,
+    ) {
+        // Scene companions may have changed outputs before this boundary.
+        // A post-operation prefix may also include diagnostic readback work.
+        let prefix = (!self.gpu.scene_enabled())
+            .then(|| self.gpu.recorded())
+            .flatten();
+        let command = self.producer_command;
+        for &(serial, image) in &pipeline.outputs {
+            let owner = self.operation_textures.owner(serial);
+            let generation = pipeline
+                .output_generations
+                .iter()
+                .find_map(|&(id, generation)| (id == image).then_some(generation));
+            let current = self.gpu.texture_write_generation(image).ok();
+            let Some(texture) = self.textures.get_mut(&serial) else {
+                continue;
+            };
+            texture.recorded_writer = None;
+            let Some((generation, prefix)) = generation.zip(prefix) else {
+                continue;
+            };
+            if owner != serial || texture.id != image || current != Some(generation) {
+                continue;
+            }
+            texture.recorded_writer = Some(Arc::new(crate::native::provenance::ImageProducer {
+                image,
+                write_generation: generation,
+                command,
+                pipeline: pipeline.pipeline,
+                native_sources: pipeline
+                    .stages
+                    .iter()
+                    .map(|(identity, artifact)| (artifact.stage, *identity))
+                    .collect(),
+                observed_post_operation_prefix: prefix,
+            }));
+        }
     }
 
     pub(super) fn native_pipeline_snapshot(

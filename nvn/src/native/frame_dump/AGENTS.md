@@ -27,3 +27,16 @@
   capture alone may extend that existing Arc through the operation; ordinary
   preparation retains no extra Plan owner. Never reconstruct this join from
   a later global cache, descriptor registration or guest-memory observation.
+
+- A captured native image may retain one flat post-native-operation witness on
+  its Texture owner while frame capture is pending, including the untriggered
+  manual interval. Publish only exact native output image/generation tuples
+  with an unambiguous operation owner; scene-enabled companion coverage is
+  unavailable. Capture exposes the witness only while both native ID and
+  Vulkan recording generation still match. Uploads, transfers, clears and
+  unrecorded output classes cannot inherit an older witness after advancing
+  that generation. Retirement drops the owner; exact native alias transfer
+  may move it. Keep source/pipeline/command IDs and the observed post-operation
+  prefix only, without Producer/Artifact ownership or recursive history. That
+  prefix may include diagnostic work and is neither the operation's exact
+  ticket nor physical completion or per-texel contribution proof.

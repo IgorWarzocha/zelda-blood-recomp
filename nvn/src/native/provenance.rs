@@ -66,11 +66,25 @@ pub(in crate::native) struct ImageInput {
     pub provenance_error: Option<String>,
 }
 
+/// Flat post-native-operation identity. It owns no resource or producer graph.
+/// The observed prefix may include diagnostic work; it is not an exact draw
+/// ticket, completion proof, or proof of a store to any particular texel.
+#[derive(Debug)]
+pub(in crate::native) struct ImageProducer {
+    pub image: u64,
+    pub write_generation: u64,
+    pub command: Option<Command>,
+    pub pipeline: u64,
+    pub native_sources: Vec<(shader::native::Stage, [u8; 32])>,
+    pub observed_post_operation_prefix: vk::Recorded,
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::native) struct ImageIdentity {
     pub serial: u64,
     pub image: u64,
     pub write_generation: Option<u64>,
+    pub recorded_writer: Option<Arc<ImageProducer>>,
     pub storage: u64,
     pub description: super::texture_layout::TexDesc,
     pub native_format: vk::graphics::api::Format,
