@@ -76,7 +76,7 @@ impl CaptureProducer {
                     image: texture.image,
                     level: input.plane.level,
                     layer: input.plane.layer,
-                    // Selection qualified this exact native color or D32 depth view.
+                    // Selection qualified this exact color plane/volume or D32 depth view.
                     aspect: texture.native_view.aspect,
                 })
             })

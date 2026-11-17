@@ -61,3 +61,14 @@
   observations, not accepted-source, executed-access or completion proofs.
   Physical input copies and fault-checked tickets keep their existing authority.
   Never reconstruct a guest UBO address from a native buffer ID or later RAM.
+
+- Only selected-operation sampled inputs may include 3D color volumes. Require
+  guest 3D, native TYPE_3D, single sample, COLOR-only, no conversion/expanded
+  representation, matching guest/native/view format, and base array layer zero
+  with one layer. One selected subresource is the complete absolute mip volume;
+  depth slices are not array layers. Charge checked native row bytes times block
+  rows times mip depth, and report depth, row/slice strides, aspect and full-volume
+  scope. Operation inputs allow 16 image generations; present ancestry stays at
+  8. Both retain the 256-subresource and shared 64 MiB limits with explicit
+  omissions. Preserve existing pre-operation copies, exact generation checks,
+  private ticket lifetime, submitted coverage and physical/fault completion.

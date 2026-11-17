@@ -1,10 +1,11 @@
-//! Exact native mip/layer planes under one shared selected-capture budget.
+//! Exact native planes and full mip volumes under one selected-capture budget.
 use crate::native::{Error, provenance::ImageIdentity, replay::Executor, texture_layout};
 use std::ops::Range;
 use vk::graphics::api as v;
 
 pub(in crate::native) const RAW_BUDGET: u64 = 64 * 1024 * 1024;
 pub(super) const IMAGE_LIMIT: usize = 8;
+const OPERATION_IMAGE_LIMIT: usize = 16;
 pub(super) const PLANE_LIMIT: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
@@ -13,10 +14,20 @@ pub(super) enum InputPolicy {
     OperationSampled,
 }
 
+impl InputPolicy {
+    pub(super) fn image_limit(self) -> usize {
+        match self {
+            Self::ColorOnly => IMAGE_LIMIT,
+            Self::OperationSampled => OPERATION_IMAGE_LIMIT,
+        }
+    }
+}
+
 pub(in crate::native) struct View {
     levels: Range<u32>,
     layers: Range<u32>,
-    extent: [u32; 2],
+    extent: [u32; 3],
+    volume: bool,
     block: texture_layout::Block,
     encoding: &'static str,
 }
@@ -27,6 +38,10 @@ pub(in crate::native) struct Plane {
     pub layer: u32,
     pub width: u32,
     pub height: u32,
+    pub depth: u32,
+    pub volume: bool,
+    pub row_bytes: u64,
+    pub slice_bytes: u64,
     pub block: texture_layout::Block,
     pub encoding: &'static str,
     pub bytes: u64,
@@ -50,12 +65,23 @@ pub(super) fn sampled_view(texture: &ImageIdentity, policy: InputPolicy) -> Resu
         && view.aspect == v::ImageAspectFlags::DEPTH
         && info.depth
         && !info.stencil;
-    if !matches!(desc.target, 1 | 4 | 7)
-        || desc.samples > 1
-        || !matches!(
+    let volume = matches!(policy, InputPolicy::OperationSampled)
+        && desc.target == 2
+        && view.kind == v::ImageViewType::TYPE_3D
+        && color
+        && info.format == texture.native_format
+        && view.format == texture.native_format
+        && !info.expand_rgb
+        && view.base_layer == 0
+        && view.layers == 1
+        && desc.depth != 0;
+    let planar = matches!(desc.target, 1 | 4 | 7)
+        && matches!(
             view.kind,
             v::ImageViewType::TYPE_2D | v::ImageViewType::TYPE_2D_ARRAY
-        )
+        );
+    if !(planar || volume)
+        || desc.samples > 1
         || !(color || depth)
         || info.conversion != texture_layout::Conversion::None
     {
@@ -64,7 +90,7 @@ pub(super) fn sampled_view(texture: &ImageIdentity, policy: InputPolicy) -> Resu
                 "selected view requires single-sample 2D or 2D-array native color planes"
             }
             InputPolicy::OperationSampled => {
-                "operation input requires single-sample 2D or 2D-array native color or exact D32 depth planes"
+                "operation input requires single-sample native color 2D/array planes or exact 3D mip volumes, or exact D32 2D/array depth planes"
             }
         };
         return Err(Error::FrameDump(reason.into()));
@@ -131,7 +157,8 @@ pub(super) fn sampled_view(texture: &ImageIdentity, policy: InputPolicy) -> Resu
     Ok(View {
         levels: view.base_level..end_level,
         layers: view.base_layer..end_layer,
-        extent: [desc.width, desc.height],
+        extent: [desc.width, desc.height, if volume { desc.depth } else { 1 }],
+        volume,
         block,
         encoding,
     })
@@ -159,15 +186,25 @@ impl View {
         }
         let width = self.extent[0].checked_shr(level).unwrap_or(0).max(1);
         let height = self.extent[1].checked_shr(level).unwrap_or(0).max(1);
-        let bytes = u64::from(width.div_ceil(self.block.width))
+        let depth = self.extent[2].checked_shr(level).unwrap_or(0).max(1);
+        let row_bytes = u64::from(width.div_ceil(self.block.width))
+            .checked_mul(u64::from(self.block.bytes))
+            .ok_or(Error::Argument)?;
+        let slice_bytes = row_bytes
             .checked_mul(u64::from(height.div_ceil(self.block.height)))
-            .and_then(|n| n.checked_mul(u64::from(self.block.bytes)))
+            .ok_or(Error::Argument)?;
+        let bytes = slice_bytes
+            .checked_mul(u64::from(depth))
             .ok_or(Error::Argument)?;
         Ok(Plane {
             level,
             layer,
             width,
             height,
+            depth,
+            volume: self.volume,
+            row_bytes,
+            slice_bytes,
             block: self.block,
             encoding: self.encoding,
             bytes,
