@@ -59,7 +59,7 @@
     "fragment": "a6a175f4f8a41f386680a51505a9adf40a30457ef894defe24a10207e75effa7",
     "matching_first_seen_begins": [],
     "absence_scope": "No matching fragment or full pair in this complete audit; execution elsewhere in the run is not excluded.",
-    "asset_identity_source": "Shader-owner observed-candidates.json, postprocess-observed-candidates-20261117: agl_technique_pfx.sharcb program2 color_correction variant0."
+    "asset_identity_source": "Shader-owner observed-candidates.json, postprocess-observed-candidates-20261117: agl_technique_pfx.sharcb program 2 color_correction variant 0."
   },
   "nearby_first_seen_begins": [
     {
@@ -632,7 +632,7 @@
       ],
       "guest_handle": "unavailable in existing capture"
     },
-    "full_hdr_preceding_writer": "Unavailable: retained writers empty with omitted history. Later audit image1500103 does not identify capture image1401915 generation789685.",
+    "full_hdr_preceding_writer": "Unavailable: retained writers empty with omitted history. Later audit image 1500103 does not identify capture image 1401915 generation 789685.",
     "bloom_retained_backing_writer": {
       "queue": "0x134133020",
       "submission": "0x127d4",
@@ -652,7 +652,7 @@
     }
   },
   "limits": [
-    "Exact audit bindings are element0 view1515161 and element1 view1506193. Recorded image-view facts, not size or numerical ID adjacency, provide mapped images.",
+    "Exact audit bindings are element 0 view 1515161 and element 1 view 1506193. Recorded image-view facts, not size or numerical ID adjacency, provide mapped images.",
     "Output views without explicit image-view rows remain unmapped; no adjacent-ID inference.",
     "No additional exposure or luminance asset name assigned to nearby unauthenticated source pairs.",
     "Audit source equality across invocations does not join the earlier capture generation or prove its immediate producer."
