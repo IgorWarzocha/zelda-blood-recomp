@@ -1,0 +1,212 @@
+{
+  "schema": 1,
+  "recorded_utc": "2026-11-17T00:19:46.163472+00:00",
+  "scope": "Actual stopped Run9: final required cold CPU admission and owner-side host reclamation. No generated workload.",
+  "capture": {
+    "directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261116T235908.653834Z-performance",
+    "game_err": {
+      "bytes": 7986990,
+      "lines": 50549,
+      "sha256": "5bbe1897fc58d09f123db74a23e057c105acb712123751b3e1d25b71e48a2a80"
+    },
+    "run_manifest_sha256": "0b342b4352e5a55adf1fa26890a4bac62225ebeed6297dd4d2f75708c2789e26",
+    "root_stop_sha256": "4e488b787d26aa19cf62d886ba862178a6bb73552e28dfb84efa3e2094c76f39"
+  },
+  "runtime": {
+    "source_revision": "6120daffd6e7f94da036e3e5cba6cbd3cc3ba957",
+    "host_sha256": "a762bccc554650352bf2a12a7cd118d6d1d2cd3b75b37f5d30b32a5b4513e3af",
+    "compiler_identity": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+    "compiler_id_verified": true,
+    "guest_code_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "root_stop_signal": "SIGINT",
+    "runner_exit": 0,
+    "forest_verified": false
+  },
+  "required_job": {
+    "token": "4a32470a290857c82c272dacb785563f3e148031454707fe4ced1eff4633155b",
+    "code_bytes": 6400,
+    "anticipated": false,
+    "queue": "0x134133020",
+    "submission": 59993,
+    "cursor": 35346,
+    "operation": "DRAW_IDX",
+    "requested_bytes": 1073741824,
+    "reserve_bytes": 2097726976,
+    "reserved_bytes": 0,
+    "active_permits": 0,
+    "ordered": true,
+    "allocation_limited": false,
+    "observed_wait_elapsed_ms": [
+      46,
+      5057,
+      10070
+    ],
+    "child_started": false,
+    "disposition": "Retained exact request, pending when the run owner stopped the run; no failed shader result was invented."
+  },
+  "reclamation_observation": {
+    "required_headroom_bytes": 3171468800,
+    "available_before_bytes": 0,
+    "canonical_released_accounting_bytes": 3172557952,
+    "buffer_baseline_released_accounting_bytes": 0,
+    "canonical_retained_accounting_bytes": 3812406784,
+    "available_after_bytes": 473120768,
+    "remaining_measured_deficit_bytes": 2698348032,
+    "trim_rss_before_bytes": 11917684736,
+    "trim_rss_after_bytes": 10688741376,
+    "trim_rss_reduction_bytes": 1228943360,
+    "trim_free_arena_after_bytes": 2586437424,
+    "last_compiler_cache_retained_bytes": 50549508
+  },
+  "bounded_log_evidence": [
+    {
+      "line": 43567,
+      "text": "native.artifact_cache retained=256 retained_bytes=50549508 indexed=479 evicted=512; budget is compiler ownership, external product/queue owners remain live"
+    },
+    {
+      "line": 50373,
+      "text": "nvn: required cold host headroom required_bytes=3171468800 available_before=0 available_after=Some(0) canonical_released_bytes=0 buffer_baseline_released_bytes=0 canonical_retained_bytes=6984964736; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+    },
+    {
+      "line": 50374,
+      "text": "nvn: native CPU cold pending token=4a32470a290857c82c272dacb785563f3e148031454707fe4ced1eff4633155b code_bytes=6400 anticipated=false active_supervisors=1 configured_workers=12; compiler owns no renderer or guest bytes, consuming command not issued"
+    },
+    {
+      "line": 50377,
+      "text": "compiler.memory reclaim released=true free_before=1363528592 free_after=1362049392 rss_before=Some(12150345728) rss_after=Some(11976646656) active=0 reserved=0 probe_ms=45; allocator-free pages only, live admission credits unchanged"
+    },
+    {
+      "line": 50378,
+      "text": "nvn: live CPU credit wait token=4a32470a290857c82c272dacb785563f3e148031454707fe4ced1eff4633155b elapsed_ms=46 CompilationWait { available_bytes: 0, requested_bytes: 1073741824, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; retained exact request, no child started, no shader failure cached"
+    },
+    {
+      "line": 50379,
+      "text": "nvn: native compile lookahead cursor=35346 through=35371 commands_total=57914 operations=1 deferred=0 unavailable=1 waiting=0 synchronization_crossed=0 engine_switches=3 stopped=None first_missing=Some(\"Unsupported(\\\"native lookahead needs guest handle inputs\\\")\") elapsed_us=41609; binding shadow only, no event acquire, guest operation or resource readiness"
+    },
+    {
+      "line": 50380,
+      "text": "nvn: native compilation suspended queue=0x134133020 submit=59993 command=35346 operation=Some(\"DRAW_IDX\"); consuming operation not issued, seal real prefix and return renderer for CPU visibility"
+    },
+    {
+      "line": 50383,
+      "text": "nvn: host idle-heap release phase=before-required-cold-compiler elapsed_us=138946 live_before=3247201648 live_after=3247204704 free_arena_before=2586440480 free_arena_after=2586437424 rss_before=Some(11917684736) rss_after=Some(10688741376) released=true; native GPU work and live allocations retained"
+    },
+    {
+      "line": 50384,
+      "text": "nvn: required cold host headroom required_bytes=3171468800 available_before=0 available_after=Some(473120768) canonical_released_bytes=3172557952 buffer_baseline_released_bytes=0 canonical_retained_bytes=3812406784; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained"
+    },
+    {
+      "line": 50387,
+      "text": "vk: native-compute streaming workers=1 pending_capacity=2 result_capacity=2 cache=shared-internally-synchronized order=typed-largest-spirv-first"
+    },
+    {
+      "line": 50388,
+      "text": "nvn: native lookahead driver QUEUED id=1158373 pending=1 configured_workers=12; one required lane reserved, immutable recipe only, future command not issued"
+    },
+    {
+      "line": 50390,
+      "text": "vk: native driver credit wait id=1158373 words=237134 elapsed_ms=0 CompilationWait { available_bytes: 173879296, requested_bytes: 2415919104, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"
+    },
+    {
+      "line": 50433,
+      "text": "nvn: native lookahead driver QUEUED id=1158383 pending=11 configured_workers=12; one required lane reserved, immutable recipe only, future command not issued"
+    },
+    {
+      "line": 50479,
+      "text": "nvn: live CPU credit wait token=4a32470a290857c82c272dacb785563f3e148031454707fe4ced1eff4633155b elapsed_ms=5057 CompilationWait { available_bytes: 0, requested_bytes: 1073741824, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; retained exact request, no child started, no shader failure cached"
+    },
+    {
+      "line": 50502,
+      "text": "nvn: live CPU credit wait token=4a32470a290857c82c272dacb785563f3e148031454707fe4ced1eff4633155b elapsed_ms=10070 CompilationWait { available_bytes: 0, requested_bytes: 1073741824, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; retained exact request, no child started, no shader failure cached"
+    }
+  ],
+  "ownership_findings": [
+    {
+      "owner": "Inactive published canonical Comparison values",
+      "source": [
+        "nvn/src/native/replay/textures/cache/shadows.rs::reclaim_canonical_shadows",
+        "nvn/src/native/replay/comparison.rs::Comparison",
+        "nvn/src/native/replay/comparison.rs::retained_pair"
+      ],
+      "finding": "Comparison clones retain shared Arc allocations. retained_pair deduplicates within one comparison pair, not across every image. Releasing a texture accounting entry need not release a unique resident allocation. Existing inactive/pending/unsnapshotted/current-backing checks remain the eligibility proof."
+    },
+    {
+      "owner": "Unowned pool comparison pages",
+      "source": [
+        "nvn/src/native/replay/pools/shadow/reclaim.rs::reclaim_unowned_pages"
+      ],
+      "finding": "Eligible pages exclude the union of writers, frozen publications, seeded inputs, GPU reconstruction ranges, queued inputs and touched recording ranges. Page capacity release is not measured RSS recovery. The old cold sweep skipped this owner after subtracting logical canonical releases."
+    },
+    {
+      "owner": "Compiler artifact cache and active compiler permits",
+      "source": [
+        "shader/src/native/cache.rs::Artifacts",
+        "platform/src/memory/admission.rs::CompilationPermit"
+      ],
+      "finding": "The last artifact-cache receipt retained 50,549,508 bytes; external products retain independent Arc owners. The final required request had zero active/reserved permits and no child, so there was no active compiler credit to release. Cache/driver policy changes are not supported by this deficit."
+    },
+    {
+      "owner": "Queued optional driver sessions",
+      "source": [
+        "vk/src/gpu/game/native/preparation.rs::begin_native_pipeline_workers",
+        "vk/src/gpu/game/native/preparation/compilation.rs::run"
+      ],
+      "finding": "Eleven optional sessions queued after the required CPU wait. Sessions share the logical device/cache; native creation and cache-shard acquisition follow admission. The later headroom loss cannot be assigned to these sessions from temporal adjacency alone. No optional-priority or session-lifetime change is included."
+    }
+  ],
+  "correction": {
+    "commit": "0763a212234599327be487442f5f2f5817d58560",
+    "branch": "fix/measured-cold-headroom-20261117",
+    "base": "6120daffd6e7f94da036e3e5cba6cbd3cc3ba957",
+    "source_file": "nvn/src/native/replay/textures/cache/shadows.rs",
+    "behavior": "Remeasure kernel headroom after canonical release and trimming. Size buffer-baseline release from the remaining measured deficit. Continue only while eligible owners/pages are removed; stop at sufficient headroom, eligible exhaustion or unavailable observation.",
+    "preserved": [
+      "All canonical and buffer-page eligibility predicates",
+      "Native images and physical retirement",
+      "Dirty/pending/current baselines and continuation pins",
+      "Compiler reserves, limits and whole-call credit lifetime",
+      "Exact retained request and cancellation behavior"
+    ],
+    "finite_progress": "Every continued pass removes existing eligible canonical entries or unowned baseline pages. Canonical accounting is set to zero and pages are removed; the sweep does not invoke the recording prologue that creates replacement entries. Completion can make pre-existing protected owners eligible but cannot replenish deleted entries. A zero-release pass returns even if measured headroom remains insufficient.",
+    "diagnostics": "Each real sweep pass records measured before/after availability, logical release counts and outcome=sufficient|eligible-exhausted|observation-unavailable|continue.",
+    "finite_progress_source_boundaries": [
+      {
+        "source": "nvn/src/native/replay/pools/shadow/reclaim.rs::Executor::reclaim_buffer_baselines",
+        "proof": "requested == 0 returns Ok(0) before iterating pools, acquiring Shadow locks or dropping any owner."
+      },
+      {
+        "source": "nvn/src/native/replay/textures/cache/shadows.rs::reclaim_canonical_shadows",
+        "proof": "Only existing inactive serials are visited. A released shadow is replaced by an empty value and texture.canonical_bytes becomes zero; no texture/index insertion or positive canonical-byte assignment occurs."
+      },
+      {
+        "source": "nvn/src/native/replay/textures/resident/ownership.rs::release_published_texture_owner",
+        "proof": "Pending/unsnapshotted owners are excluded. Under the exclusive Executor loan no new image writer is recorded, so the refresh path cannot materialize a newly pending owner. It retains only source validity metadata after release, not a replacement canonical entry."
+      },
+      {
+        "source": "nvn/src/native/replay/textures/source/captures.rs::Captures::remember",
+        "proof": "Canonical source validation may allocate a temporary read/flatten a shared Comparison; capture metadata holds Weak payloads and cannot reinstall a reclaimed shadow. This is a finite-entry proof, not a claim of allocation-free execution."
+      },
+      {
+        "source": "nvn/src/native/replay/pools/shadow/reclaim.rs::Shadow::reclaim_unowned_pages",
+        "proof": "Under the Shadow lock, pages.retain only removes unprotected entries and then removes their indexes/residency. It does not call input preparation or insert any baseline."
+      },
+      {
+        "source": "nvn/src/native/replay/pools/shadow/publication.rs::prepare_inner",
+        "proof": "The baseline map insertion belongs to the recording prologue, which the exclusive Executor reclaim sweep never invokes. The completion batch uses get/get_mut on protected existing pages rather than inserting replacements."
+      }
+    ]
+  },
+  "validation": {
+    "rustfmt": "Passed for the touched handwritten Rust file.",
+    "git_diff_check": "Passed.",
+    "handwritten_source_lines": 161,
+    "build": "Not performed; integration owner owns the build.",
+    "game_acceptance": "Pending; Run9 proves the old mismatch, not the correction."
+  },
+  "limits": [
+    "The capture does not provide a unique allocation-owner census. It cannot apportion the physical/logical gap among shared retention, already nonresident storage, allocator fragmentation and concurrent host memory use.",
+    "Remaining canonical accounting bytes do not prove that enough eligible physical memory can be recovered. If survivors are protected or shared elsewhere, the exact required request remains pending under unchanged admission.",
+    "A fresh memory sample can change before admission; the permit boundary independently remeasures and enforces its reserve.",
+    "The source fix does not establish forest loading, rendering correctness, frame pacing or 60 FPS."
+  ]
+}
