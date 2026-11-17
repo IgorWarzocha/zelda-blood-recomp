@@ -1,0 +1,101 @@
+{
+  "kind": "source ownership and exact error mapping, runtime pending",
+  "base": "caf14cb00d031f2bdf519c1ea5d08bed3e9fbb72",
+  "source_commit": "f9b67e134083025490a5d52b7d7991ab69b28e63",
+  "profile_evidence": {
+    "head": "9dde57598aba8ab5ee832a32c1ff3470426ea8be",
+    "path": "build/diagnostics/run46-options-cpu-analysis-20261117/receipt.json",
+    "sha256": "dc90fa2413c35d9448747a3e5a1fdb04029efe861b5037fc75b5207808f6dfbe",
+    "relevant_fact": "46 flat process_vm_readv samples on canonical queue capture. Multi-span frequency and removable share unknown."
+  },
+  "api": "AddressSpace::canonical_read_append_parts",
+  "owner": "The existing borrowed AddressSpace/HostMap retains current map identity and permissions. The caller retains all source, history, publication and dependency owners. Batch stores only invocation-local address/length metadata.",
+  "ordering": [
+    "Each nonempty original part keeps is_readable and canonical_address. Zero-length parts do not access memory.",
+    "At most64 remote vectors and one local vector. fits checks total <= isize::MAX and total <= existing spare capacity before any syscall.",
+    "A pending qualified prefix is flushed before a later validation error is returned. An earlier copy failure therefore retains precedence.",
+    "A capacity or ssize_t qualification failure flushes prior work, then performs the unchanged scalar canonical append for that current part.",
+    "The local iovec points to Vec spare capacity. No initialized u8 slice is created over those bytes.",
+    "For a short or negative return, Vec.len includes only wholly completed original parts. The first incomplete part produces Error::Unreadable with its original address and size.",
+    "Failed and partial batches are never retried. Successful batches reset only local metadata.",
+    "No CPU admission, PTE release, completed producer, canonical mutation or atomic snapshot is inferred."
+  ],
+  "error_cases": [
+    {
+      "case": "empty or zero-size span",
+      "result": "ordinary no-read behavior"
+    },
+    {
+      "case": "later mapping/readability failure",
+      "result": "flush earlier qualified parts first, then original span Unreadable unless an earlier copy fails"
+    },
+    {
+      "case": "negative syscall return",
+      "result": "no newly visible prefix, first queued original span Unreadable"
+    },
+    {
+      "case": "short copy at a span boundary",
+      "result": "complete earlier spans visible, next nonempty original span Unreadable"
+    },
+    {
+      "case": "short copy within a span",
+      "result": "complete earlier spans visible, partial current suffix remains outside len, current original span Unreadable"
+    },
+    {
+      "case": "insufficient capacity or ssize_t qualification",
+      "result": "prior batch first, then ordinary scalar append including original allocation and error behavior"
+    }
+  ],
+  "platform": {
+    "module_contract": "memory/src/host/mod.rs documents Linux identity mappings and Linux ABI constants.",
+    "existing_batch_limit": "memory/src/host/cpu_io.rs::READ_BATCH_LIMIT = 64",
+    "getconf_IOV_MAX": 1024,
+    "headers": [
+      {
+        "path": "/usr/include/linux/uio.h",
+        "sha256": "0b481650465ff04ea70f7185810c50b10c15864c36fb7dfb0aed66a3eed81cbd",
+        "defines": "UIO_MAXIOV 1024"
+      },
+      {
+        "path": "/usr/include/bits/uio_lim.h",
+        "sha256": "abdee1164222c9831cd5f9994c89ab736d05444ff9fa4ae9c329098f5e19c1dd",
+        "defines": "__IOV_MAX 1024"
+      }
+    ],
+    "primary_reference": {
+      "url": "https://man7.org/linux/man-pages/man2/process_vm_readv.2.html",
+      "version": "Linux man-pages6.19,2026-05-14",
+      "basis": "Ordered remote vectors and byte-counted short progress, including partial vectors at page boundaries. Transfers are not atomic."
+    }
+  },
+  "source_files": [
+    {
+      "path": "memory/src/host/canonical/append.rs",
+      "sha256": "b9b39d6e10bc14ae3cbb25a2a12b45fb7a3ae779904e839b66470396f95d7d83",
+      "lines": 140
+    },
+    {
+      "path": "memory/src/host/canonical.rs",
+      "sha256": "19cc8c70a3e2eaf8f14dc5226d735f3e4b883a97080555a80a234ab64ae92f0b",
+      "lines": 131
+    },
+    {
+      "path": "memory/src/space/canonical.rs",
+      "sha256": "f9a1c0ff682d7fa8824080b9a80ad97576b39fa6b729c59caba56d459f7e74ab",
+      "lines": 109
+    }
+  ],
+  "validation": {
+    "rustfmt": true,
+    "build": false,
+    "tests": false,
+    "synthetic_inputs": false,
+    "game_run": false,
+    "performance_claim": false,
+    "root_combined_gate_pending": true
+  },
+  "limitations": [
+    "The memory-only source has no consumer yet. The dependent NVN change will retain ordinary geometry/fallback error ordering.",
+    "No saved syscall count, allocation count, FPS gain or audio/video correctness is claimed."
+  ]
+}
