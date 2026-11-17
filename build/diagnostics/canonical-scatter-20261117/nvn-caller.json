@@ -1,0 +1,62 @@
+{
+  "kind": "NVN checked geometry handoff, real runtime pending",
+  "source_commit": "e9f2ee6e5c684d03aa6203c2d05531a11a5f8fd5",
+  "memory_source_dependency": "f9b67e134083025490a5d52b7d7991ab69b28e63",
+  "branch_base": "a172c211113f2b5be966d2e800b33d55d5dc6b92",
+  "primary_source": "nvn/src/native/virtual_pool/access/read.rs::whole",
+  "profile_evidence": {
+    "head": "9dde57598aba8ab5ee832a32c1ff3470426ea8be",
+    "path": "build/diagnostics/run46-options-cpu-analysis-20261117/receipt.json",
+    "sha256": "dc90fa2413c35d9448747a3e5a1fdb04029efe861b5037fc75b5207808f6dfbe",
+    "relevant_fact": "46 flat process_vm_readv samples resolve through canonical queue capture; multi-span frequency and savings are unknown."
+  },
+  "eligibility": [
+    "Original output try_reserve_exact executes before qualification.",
+    "There must be more than one nonempty span, every span must have a CPU address, each u64 size must fit usize, each prefix must fit the requested size and the final sum must equal it.",
+    "Qualification only reads immutable Span geometry and allocates no metadata. It provides no content, mapping or permission verdict.",
+    "Missing CPU addresses or invalid geometry do not return new errors early. They route the entire request through the original ordered loop."
+  ],
+  "authority": [
+    "gpu_storage_read_parts retains its current catalogue resolution and counter dependency.",
+    "storage_access_ranges retains physical backing locks, AddressSpace lock and complete initial permission checks.",
+    "The memory scatter API independently retains ordinary per-span readability and canonical alias checks.",
+    "capture_cpu_source_parts opening and closing CPU stamps and canonical-version checks are unchanged.",
+    "No CPU reservation, native page guard, fault route, publication, source cache or GPU completion authority is created or removed."
+  ],
+  "error_order": [
+    "A failed output allocation remains the original first failure.",
+    "The scalar fallback body is unchanged apart from indentation, including physical bounds and errors after earlier reads.",
+    "The memory API reports the first incomplete original span. Its Unreadable address and size map to the same NVN missing() error as the scalar call.",
+    "Any complete private prefix is discarded with the whole failed Vec before this function returns an error. No partial result escapes.",
+    "The final exact output length check remains after both routes."
+  ],
+  "removed_work": "Multiple already-qualified CPU spans can share one bounded process_vm_readv while retaining every byte transfer and source check. No measured count or speedup is claimed.",
+  "source_files": [
+    {
+      "path": "nvn/src/native/virtual_pool/access/read.rs",
+      "sha256": "567ef41f5d91c177677381ba21d6160a6f979e2b25237d55f7439cf93e066d11",
+      "lines": 75
+    },
+    {
+      "path": "nvn/src/native/virtual_pool/access.rs",
+      "sha256": "e3320092469737c4e5c88f682bbbda207f8a91da70003b49f1ab15b7c8fcc3ac",
+      "lines": 472
+    },
+    {
+      "path": "nvn/src/native/asynchronous/snapshots/storage/capture.rs",
+      "sha256": "248d6abf78221d20ef2ce2438c95e95b32d06aad617955a3f2683279cdbdb827",
+      "lines": 295
+    }
+  ],
+  "validation": {
+    "rustfmt": true,
+    "source_only": true,
+    "build": false,
+    "tests": false,
+    "synthetic_input": false,
+    "game_run": false,
+    "activation_observed": false,
+    "performance_accepted": false,
+    "root_combined_build_and_real_run_pending": true
+  }
+}
