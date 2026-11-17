@@ -1,4 +1,4 @@
-//! Full constant-bank vector admission, retaining scalar fault-order fallback.
+//! Full vector admission falls back to per-word bounds and fault ordering.
 use super::*;
 
 impl Gen {
@@ -21,6 +21,8 @@ impl Gen {
 
     /// The caller publishes the fast vector, branches to done, then emits its
     /// original scalar path at slow. Failed vector qualification never faults.
+    /// A user-uniform boundary preserves each valid word and zeros only the
+    /// out-of-range words; driver/source banks keep scalar executed faults.
     pub(in crate::emit) fn native_cbuf_vector_begin(
         &mut self,
         bank: u32,

@@ -61,6 +61,7 @@ pub(super) struct State {
     pub hi: u32,
     pub resolved: u32,
     pub cb_result: u32,
+    user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 3],
     matrix_loads: [Option<matrix_load::Load>; 2],
     outlined_spans: Option<outlined_spans::Lookup>,
@@ -207,6 +208,14 @@ impl State {
             hi: 0,
             resolved: 0,
             cb_result: 0,
+            // C0/C2 are driver metadata and C1 is immutable source. C17 is
+            // driver data except in Geometry. Compute-layout uniforms use
+            // global pointers and retain ordinary global-access faults.
+            user_cbuf_end: match (guest.info.driver.kind, guest.stage) {
+                (DriverKind::Graphics { .. }, Stage::Geometry) => 18,
+                (DriverKind::Graphics { .. }, _) => 17,
+                _ => 3,
+            },
             constant_loads: [None; 3],
             matrix_loads: [None; 2],
             outlined_spans: (span_strategy == span_policy::Strategy::Outlined)

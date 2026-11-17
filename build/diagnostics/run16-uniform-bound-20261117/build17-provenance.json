@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "source_commit": "b35babe10ca876d3c15ef498e973a385b0b2ee4a",
+  "nvn_companion_commit": "3c93e4a50712d5e22dd2c9fba68ed80a5231fede",
+  "build": {
+    "revision": "8afde239355d24d53bc152f6d5229c5cf83e7bb9",
+    "started_utc": "2026-11-17T03:49:40.404087+00:00",
+    "command": [
+      "systemd-run",
+      "--user",
+      "--scope",
+      "--quiet",
+      "--collect",
+      "--slice=zelda_cpu-forestbuild20261117.slice",
+      "--property=CPUQuota=1200%",
+      "--property=MemoryMax=16G",
+      "--property=MemorySwapMax=0",
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "-p",
+      "host",
+      "--bin",
+      "host",
+      "--bin",
+      "prepare-shaders",
+      "--jobs",
+      "6"
+    ],
+    "returncode": 0,
+    "seconds": 163.99854793399572,
+    "host_sha256": "4922e00b58f1f4426cf5511963144682926a79add6eca6253e3c1e4481fdd893",
+    "prepare-shaders_sha256": "3d16906c1e451057377e76506c1644c0b573866d74b3e65dac0c3337f2dfbab2",
+    "compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c"
+  },
+  "source_freeze": {
+    "revision": "8afde239355d24d53bc152f6d5229c5cf83e7bb9",
+    "tree": "5a55e6f22f12d14e3436d37eae96d4a249b3eb07",
+    "previous_build_source": "06ea9c900ec30d0ee282d36df8e6a0c7b2c57b0e",
+    "tracked_clean": true,
+    "published_remotes": [
+      "origin",
+      "github"
+    ]
+  },
+  "original_files": [
+    {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-17/result.json",
+      "sha256": "96cf87a1ccd347e10f2979572970f65ffacd3d1c457eb3eb2d140ab5c12282fc",
+      "bytes": 863
+    },
+    {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-17/source-freeze.json",
+      "sha256": "84876ecea325ac29a91847d95d273b6d31cb6c9819fbd2a4c64bf2654644f38b",
+      "bytes": 268
+    },
+    {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-17/typed-uniform-validation/result.json",
+      "sha256": "03d86ec7f92a0021e563bf8e8fb4cd8b0768231ce0931441c6abdf7cf1625ac2",
+      "bytes": 2697
+    }
+  ],
+  "validation": "One authentic request; new ordinary compiler identity; fresh empty artifact root; typed worker and spirv-val pass. No GPU loads executed by this validator."
+}

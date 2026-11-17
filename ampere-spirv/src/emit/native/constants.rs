@@ -1,5 +1,6 @@
 //! Executed constant-bank accesses retain per-load alignment and extent guards.
 use super::*;
+mod bounds;
 mod load;
 mod outlined;
 mod vector;
@@ -40,27 +41,12 @@ impl Gen {
         self.module.branch(done);
         self.module.label_id(valid_label);
         let (physical, size) = self.native_cbuf_descriptor(bank);
-        let width = self.uconst(bytes);
-        let size_ok = self.module.with_id(174, self.bool_ty, &[size, width]);
-        let limit = self.module.with_id(130, self.uint_ty, &[size, width]);
-        let offset_ok = self.module.with_id(178, self.bool_ty, &[byte, limit]);
-        let valid = self
-            .module
-            .with_id(167, self.bool_ty, &[size_ok, offset_ok]);
-        let zero64 = self.native_u64(0);
-        let address_ok = self.module.with_id(171, self.bool_ty, &[physical, zero64]);
-        let valid = self.module.with_id(167, self.bool_ty, &[valid, address_ok]);
-        let mask = self.uconst(bytes - 1);
-        let alignment = self.module.with_id(199, self.uint_ty, &[byte, mask]);
-        let aligned = self
-            .module
-            .with_id(170, self.bool_ty, &[alignment, self.zero]);
-        let valid = self.module.with_id(167, self.bool_ty, &[valid, aligned]);
+        let bounds = self.native_cbuf_bounds(physical, size, byte, bytes);
         let load = self.module.id();
         let fault = self.module.id();
         let merged = self.module.id();
         self.module.selection_merge(merged);
-        self.module.branch_cond(valid, load, fault);
+        self.module.branch_cond(bounds.valid, load, fault);
         self.module.label_id(load);
         let offset = self.native_widen(byte);
         let at = self.native_add(physical, offset);
@@ -80,8 +66,16 @@ impl Gen {
         self.store(result, word);
         self.module.branch(merged);
         self.module.label_id(fault);
+        let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
+        let report = self.module.id();
+        let failed = self.module.id();
+        self.module.selection_merge(failed);
+        self.module.branch_cond(zero_bound, failed, report);
+        self.module.label_id(report);
         let address = self.native_pair(byte, bank);
         self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+        self.module.branch(failed);
+        self.module.label_id(failed);
         self.module.branch(merged);
         self.module.label_id(merged);
         self.module.branch(done);
