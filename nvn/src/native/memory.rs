@@ -16,6 +16,34 @@ impl CpuMemory<'_> {
         Ok(bytes)
     }
 
+    // The caller retains the ordinary CPU operand reservation. Keep fresh read
+    // and write authority under one mapping owner; this is not a cached verdict
+    // or an atomic guest RMW. Native guest stores may still race the two copies.
+    pub(super) fn update_scalar(
+        &self,
+        address: u64,
+        size: usize,
+        update: impl FnOnce(u64) -> u64,
+    ) -> Result<(), Error> {
+        self.access("read_modify_write", address, size, |memory| {
+            let mut bytes = [0; 8];
+            memory
+                .read(::memory::GuestAddr::new(address), &mut bytes[..size])
+                .map_err(|detail| {
+                    Error::Memory { address, size }.context(format!("guest CPU read: {detail:?}"))
+                })?;
+            let value = update(u64::from_le_bytes(bytes));
+            memory
+                .write(
+                    ::memory::GuestAddr::new(address),
+                    &value.to_le_bytes()[..size],
+                )
+                .map_err(|detail| {
+                    Error::Memory { address, size }.context(format!("guest CPU write: {detail:?}"))
+                })
+        })
+    }
+
     pub(super) fn write(&self, address: u64, bytes: &[u8]) -> Result<(), Error> {
         let size = bytes.len();
         self.access("write", address, size, |memory| {
