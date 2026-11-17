@@ -1,16 +1,10 @@
 //! Immutable register runs contain no resource admission or guest memory reads.
+use super::{BufferBinding, buffer_binding};
 use crate::record::*;
 mod graphics;
 pub(crate) use graphics::Graphics;
 
 const MAX_COMMANDS: usize = 64;
-
-pub(crate) struct Buffer {
-    pub storage: bool,
-    pub stage: usize,
-    pub slot: usize,
-    pub range: BufferRange,
-}
 
 pub(crate) struct Words<T> {
     pub group: u8,
@@ -21,7 +15,7 @@ pub(crate) struct Words<T> {
 
 #[derive(Default)]
 pub(crate) struct Registers {
-    pub buffers: Box<[Buffer]>,
+    pub buffers: Box<[BufferBinding]>,
     pub roots: Box<[Words<u32>]>,
     pub handles: Box<[Words<u64>]>,
     pub pools: [Option<DescriptorPoolRef>; 2],
@@ -35,7 +29,7 @@ pub(super) struct Run {
 }
 
 struct Builder {
-    buffers: Vec<Buffer>,
+    buffers: Vec<BufferBinding>,
     buffer_slots: [usize; 8 * 34],
     roots: [Vec<Option<u32>>; 16],
     handles: [Vec<Option<u64>>; 24],
@@ -54,14 +48,6 @@ impl Default for Builder {
             graphics: None,
         }
     }
-}
-
-pub(crate) fn buffer_slot(binding: &BindBuffer, storage: bool) -> Option<(usize, usize)> {
-    let stage = usize::try_from(binding.stage).ok().filter(|&s| s < 8)?;
-    let slot = usize::try_from(binding.index)
-        .ok()
-        .filter(|&s| s < if storage { 16 } else { 18 })?;
-    Some((stage, slot))
 }
 
 pub(crate) fn handle_range(
@@ -85,23 +71,19 @@ impl Builder {
         match body {
             Body::BindUbo(binding) | Body::BindSsbo(binding) => {
                 let storage = matches!(body, Body::BindSsbo(_));
-                let (stage, slot) = buffer_slot(binding, storage)?;
-                let range = BufferRange {
-                    address: binding.address,
-                    size: binding.size,
-                };
-                let destination = stage * 34 + if storage { 18 + slot } else { slot };
+                let binding = buffer_binding(binding, storage)?;
+                let destination = binding.stage * 34
+                    + if storage {
+                        18 + binding.slot
+                    } else {
+                        binding.slot
+                    };
                 let index = self.buffer_slots[destination];
                 if index == usize::MAX {
                     self.buffer_slots[destination] = self.buffers.len();
-                    self.buffers.push(Buffer {
-                        storage,
-                        stage,
-                        slot,
-                        range,
-                    });
+                    self.buffers.push(binding);
                 } else {
-                    self.buffers[index].range = range;
+                    self.buffers[index].range = binding.range;
                 }
             }
             Body::PushConst(push) => {

@@ -69,22 +69,18 @@ impl Runtime {
                     *serial,
                     stages.ok_or(Error::Argument)?,
                 )?,
-                Action::Buffer {
-                    storage: is_storage,
-                    slot,
-                    range,
-                } => {
-                    let (stage, slot) = slot.ok_or(Error::Argument)?;
+                Action::Buffer(binding) => {
+                    let binding = binding.ok_or(Error::Argument)?;
                     let range = Range {
-                        address: range.address.value(),
-                        size: range.size,
+                        address: binding.range.address.value(),
+                        size: binding.range.size,
                     };
-                    if *is_storage {
-                        storage[stage][slot] = range;
-                        storage_selection.bind(stage, slot);
+                    if binding.storage {
+                        storage[binding.stage][binding.slot] = range;
+                        storage_selection.bind(binding.stage, binding.slot);
                     } else {
-                        bindings[stage][slot] = range;
-                        uniforms.bind(stage, slot, range);
+                        bindings[binding.stage][binding.slot] = range;
+                        uniforms.bind(binding.stage, binding.slot, range);
                     }
                 }
                 Action::Root { cursor, target } => {

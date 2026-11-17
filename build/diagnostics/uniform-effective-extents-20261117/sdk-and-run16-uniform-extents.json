@@ -1,0 +1,279 @@
+{
+  "schema": 1,
+  "title": "Original SDK effective uniform extents and the Run16 constant-bank boundary",
+  "source_commit": "3c93e4a50712d5e22dd2c9fba68ed80a5231fede",
+  "base": "6e04f319856c1c89944c117b86b71f9f2ad4503e",
+  "branch": "fix/uniform-effective-extents-20261117",
+  "original_sdk": {
+    "path": "/home/igorw/Documents/zelda_pc/build/oot-update/exefs/sdk",
+    "bytes": 15436484,
+    "sha256": "3256a316e02a1d7e9349172de7ece03b3771948e85f5a09a6f81651f73e9e9fc",
+    "format": "Prepared original NSO SDK module, read-only",
+    "nso_flags": "0x38",
+    "text_file_offset": 256,
+    "text_virtual_offset": 0,
+    "text_bytes": 8906832,
+    "verification": "Read-only AArch64 disassembly with llvm-mc and pauth enabled. Every four-byte word in the bounded inspected spans decoded. No compiler or game execution.",
+    "bounded_instruction_evidence": [
+      {
+        "boundary": "stage 5 compute selection",
+        "instructions": [
+          {
+            "sdk_relative_address": "0x67bca4",
+            "instruction": "cmp\tw1, #5"
+          },
+          {
+            "sdk_relative_address": "0x67bca8",
+            "instruction": "b.eq\t#36"
+          }
+        ]
+      },
+      {
+        "boundary": "single compute size rounding and command write",
+        "instructions": [
+          {
+            "sdk_relative_address": "0x67bd04",
+            "instruction": "add\tx8, x21, #255"
+          },
+          {
+            "sdk_relative_address": "0x67bd0c",
+            "instruction": "and\tx21, x8, #0xffffffffffffff00"
+          },
+          {
+            "sdk_relative_address": "0x67bd20",
+            "instruction": "str\tw21, [x1, #16]"
+          }
+        ]
+      },
+      {
+        "boundary": "single graphics size field and method",
+        "instructions": [
+          {
+            "sdk_relative_address": "0x67bdb0",
+            "instruction": "lsl\tw10, w21, #12"
+          },
+          {
+            "sdk_relative_address": "0x67bdb8",
+            "instruction": "add\tw10, w10, #255, lsl #12         // =1044480"
+          },
+          {
+            "sdk_relative_address": "0x67bdbc",
+            "instruction": "and\tw10, w10, #0xfff00000"
+          },
+          {
+            "sdk_relative_address": "0x67bdc0",
+            "instruction": "orr\tw9, w10, w9"
+          },
+          {
+            "sdk_relative_address": "0x67bdc4",
+            "instruction": "stp\tw20, w9, [x1, #12]"
+          },
+          {
+            "sdk_relative_address": "0x67bdc8",
+            "instruction": "mov\tw9, #3586                       // =0xe02"
+          }
+        ]
+      },
+      {
+        "boundary": "adjacent helper stage 5 selection",
+        "instructions": [
+          {
+            "sdk_relative_address": "0x67be40",
+            "instruction": "cmp\tw1, #5"
+          },
+          {
+            "sdk_relative_address": "0x67be44",
+            "instruction": "b.eq\t#100"
+          }
+        ]
+      },
+      {
+        "boundary": "adjacent helper graphics size rounding",
+        "instructions": [
+          {
+            "sdk_relative_address": "0x67c030",
+            "instruction": "lsl\tw16, w16, #12"
+          },
+          {
+            "sdk_relative_address": "0x67c03c",
+            "instruction": "add\tw16, w16, #255, lsl #12         // =1044480"
+          },
+          {
+            "sdk_relative_address": "0x67c040",
+            "instruction": "and\tw16, w16, #0xfff00000"
+          }
+        ]
+      },
+      {
+        "boundary": "adjacent helper scalar compute rounding",
+        "instructions": [
+          {
+            "sdk_relative_address": "0x67c22c",
+            "instruction": "ldr\tw14, [x13, #8]"
+          },
+          {
+            "sdk_relative_address": "0x67c238",
+            "instruction": "add\tw14, w14, #255"
+          },
+          {
+            "sdk_relative_address": "0x67c240",
+            "instruction": "and\tw14, w14, #0xffffff00"
+          },
+          {
+            "sdk_relative_address": "0x67c248",
+            "instruction": "stp\tw15, w14, [x8, #4]"
+          }
+        ]
+      },
+      {
+        "boundary": "adjacent helper vector compute rounding",
+        "instructions": [
+          {
+            "sdk_relative_address": "0x67c1f8",
+            "instruction": "add\tv7.4s, v5.4s, v0.4s"
+          },
+          {
+            "sdk_relative_address": "0x67c1fc",
+            "instruction": "bic\tv7.4s, #255"
+          },
+          {
+            "sdk_relative_address": "0x67c208",
+            "instruction": "st3\t{ v5.4s, v6.4s, v7.4s }, [x8], #48"
+          }
+        ]
+      }
+    ],
+    "interpretation": [
+      "The single binding routine selects compute with stage 5. Its hardware path adds 255 to the 64-bit size and masks the low 8 bits before storing the rounded command size.",
+      "The graphics path encodes the same ceiling in method 0xe02's 256-byte size units.",
+      "The adjacent multi-entry helper has the same stage 5 branch and both scalar/vector compute rounding plus graphics size-field rounding.",
+      "The helper's adjacent address is observed directly. This receipt does not independently authenticate its exported API name from a symbol table.",
+      "These instructions establish binding extents. They do not establish the hardware result of a constant read beyond that effective extent."
+    ]
+  },
+  "actual_run16": {
+    "run_directory": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T031611.630115Z-performance",
+    "source": "06ea9c900ec30d0ee282d36df8e6a0c7b2c57b0e",
+    "log_bytes": 18750937,
+    "log_lines": 115903,
+    "log_sha256": "fa72c9a4b574a0979542697f7e8676b1fb896cc71c829fc3f29de1db2ed7a229",
+    "fault_source": "0768a44f04180f18907961b7b459822029b16613487cd092b91e7c141d115727",
+    "fault_site": "+0x30",
+    "access": "READ | ACCESS_CONSTANT",
+    "bank": 6,
+    "uniform_slot": 3,
+    "actual_bound_bytes": 192,
+    "sdk_effective_bytes": 256,
+    "executed_access_byte": 680,
+    "access_bytes": 4,
+    "scope": "The faulting word remains beyond the effective 256-byte extent. The NVN correction supplies the proper bound and real rounded tail. Shader zero-outside-bound behavior is a separate change.",
+    "direct_bank_sizes_from_actual_fault": [
+      {
+        "uniform_slot": 0,
+        "constant_bank": 3,
+        "guest_start": "0x26ae86500",
+        "actual_prepatch_size": 13568,
+        "sdk_effective_size": 13568
+      },
+      {
+        "uniform_slot": 1,
+        "constant_bank": 4,
+        "guest_start": "0x1714aaf00",
+        "actual_prepatch_size": 256,
+        "sdk_effective_size": 256
+      },
+      {
+        "uniform_slot": 2,
+        "constant_bank": 5,
+        "guest_start": "0x1714af500",
+        "actual_prepatch_size": 976,
+        "sdk_effective_size": 1024
+      },
+      {
+        "uniform_slot": 3,
+        "constant_bank": 6,
+        "guest_start": "0x172352a00",
+        "actual_prepatch_size": 192,
+        "sdk_effective_size": 256
+      }
+    ],
+    "prior_receipt_commit": "9510dec9f78a2552712e61e6ba629703454fe0a9",
+    "prior_receipt": "build/diagnostics/pool-finalize-admission-20261117/run16-admission-and-terminal-fault.json"
+  },
+  "shared_owner_contract": {
+    "helper": "nvn/src/recording/buffers.rs::buffer_binding",
+    "raw_record_owners": [
+      "nvn/src/native/record_immediate.rs",
+      "nvn/src/native/record_multi.rs"
+    ],
+    "effective_consumers": [
+      "nvn/src/recording/actions.rs",
+      "nvn/src/recording/registers.rs",
+      "nvn/src/native/replay/bindings.rs"
+    ],
+    "capture_apply": "nvn/src/native/asynchronous/prepare/state.rs",
+    "rules": [
+      "Original BindBuffer records retain raw API stage, slot, address and size for scalar, multi-bind and Deferred entrypoints.",
+      "One checked decoder validates the existing stage/slot bounds and computes uniform ceil(size/256)*256.",
+      "Zero remains zero. Addition and end-address overflow are rejected rather than wrapped.",
+      "Uniform extents remain within the advertised 64KiB maximum from nvnDeviceGetInteger selector 3. The limit is validation, never clipping or zero-padding.",
+      "Storage extents remain exact and preserve their existing validation path.",
+      "Preparation actions retain an invalid result without raising during publication. The existing apply boundary reports Error::Argument.",
+      "An invalid binding stops register aggregation so ordinary replay still reports the original command error.",
+      "The effective range is installed before source-dependent uniform selection and snapshot construction. Current mapping, CPU/GPU publication, alias, fault, and actual-completion lifetime checks remain in their ordinary owners.",
+      "Native roots, C0 address/size tables and direct constant banks consume that same range. The tail is real queued or GPU-produced storage, never manufactured zeros."
+    ]
+  },
+  "unchanged_admission_boundaries": {
+    "uniform_geometry": "nvn/src/native/asynchronous/snapshots/uniforms/geometry.rs",
+    "native_range_admission": "nvn/src/native/replay/native_shader/admission.rs",
+    "root_construction": "nvn/src/native/replay/native_shader.rs",
+    "statement": "None of these files changed. Larger effective tails must pass their current real span, authority, dependency, use and lifetime checks."
+  },
+  "source_files": [
+    {
+      "path": "nvn/src/native/asynchronous/prepare/state.rs",
+      "bytes": 6780,
+      "sha256": "8b774574b845ee4e6c404ee730124ea053e0b16c879f9e168d475d289fe21acf"
+    },
+    {
+      "path": "nvn/src/native/replay/bindings.rs",
+      "bytes": 899,
+      "sha256": "4872b12c82ac9129abfd1f25cfaf7bf0cb15bf4ce23b29e066f17d51194f7818"
+    },
+    {
+      "path": "nvn/src/recording/AGENTS.md",
+      "bytes": 2596,
+      "sha256": "d78ae4873aed588411c16eaffc1f87cf167da5360c0e2f052e7661802617bce8"
+    },
+    {
+      "path": "nvn/src/recording/actions.rs",
+      "bytes": 6511,
+      "sha256": "1dec4351cc3d07410d6abdd2c18fa4ebdcfd7ec66d62706ea8497ed5dc4e0895"
+    },
+    {
+      "path": "nvn/src/recording/buffers.rs",
+      "bytes": 1383,
+      "sha256": "8c6fcf6e3d59053e344e74141d87b67f17eaf6904d6688acce0253f830655c2b"
+    },
+    {
+      "path": "nvn/src/recording/mod.rs",
+      "bytes": 772,
+      "sha256": "7baaef037d942e91006400563acf5c14abaad0aeabd59e585783f125c78af970"
+    },
+    {
+      "path": "nvn/src/recording/registers.rs",
+      "bytes": 7350,
+      "sha256": "eaebac4ec1cbedb5fc890a86aef59cb5f888f2e590e00e85441ebb68e3743fb4"
+    }
+  ],
+  "validation": {
+    "rustfmt": "passed",
+    "git_diff_check": "passed",
+    "build": "not run by agent",
+    "compiler": "not run by agent",
+    "game": "not run by agent",
+    "synthetic_inputs_or_tests": "none",
+    "runtime_acceptance": "pending root-owned combined validation"
+  }
+}
