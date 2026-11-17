@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "source_commit": "fbdf5eabe7ab151cc35359891a53e736f8c41c8d",
+  "base": "f45e72dda687ce5c3493acf61aba5ea674579d0e",
+  "branch": "perf/inplace-global-binding-plan-20261117",
+  "scope": "NVN invocation-local global binding-plan construction; no resource or proof cache.",
+  "source_file": {
+    "path": "nvn/src/native/replay/native_shader/memory/bindings.rs",
+    "sha256": "6cce47d5294f918afbfd732a63f3d3327adc351b802f62f7d51cf56bf774518d",
+    "lines": 228
+  },
+  "measurement": {
+    "receipt": "build/diagnostics/run37-phase-20261117/options-cpu-phase-receipt.json",
+    "receipt_branch": "diagnostics/options-phase-run37-20261117",
+    "receipt_commit": "cf496ed9743762a4c575e5a45efe451326fdf81c",
+    "receipt_sha256": "f0362e6cd5e692b1d3808986fa892919f8348f06eb0c0757954040d2ea26b2f7",
+    "scene": "Eight complete five-second buckets inside retrospectively image-verified held Options; Admissions bookkeeping disabled, existing CPU phases enabled, causal marker absent.",
+    "native_global_calls": 404275,
+    "logical_plan_wall_us": 1330820,
+    "global_binding_admission_wall_us": 2395914,
+    "native_stage_global_admission_wall_us": 4370733,
+    "limits": "Nested inclusive wall spans and nonidentical populations are not additive. The1.330820s logical-plan owner is only an upper bound on this candidate, not predicted savings. Existing records do not count the nonempty vectors or allocations removed. No normal FPS, A/V or forest claim."
+  },
+  "source_equivalence": {
+    "nvn/src/native/replay/native_shader/memory/plan.rs": {
+      "f6da48994b7d34788ea701ddb8793e828656b28b": {
+        "returncode": 0,
+        "blob": "c0b91a130d9fb9423d80c1c2fad5a5794feeb747",
+        "error": ""
+      },
+      "HEAD": {
+        "returncode": 0,
+        "blob": "c0b91a130d9fb9423d80c1c2fad5a5794feeb747",
+        "error": ""
+      }
+    },
+    "nvn/src/native/replay/native_shader/memory/bindings.rs": {
+      "f6da48994b7d34788ea701ddb8793e828656b28b": {
+        "returncode": 0,
+        "blob": "1d8f4c7738ed1b6ac990e2579e454581c0e7acb3",
+        "error": ""
+      },
+      "HEAD": {
+        "returncode": 0,
+        "blob": "1d8f4c7738ed1b6ac990e2579e454581c0e7acb3",
+        "error": ""
+      }
+    }
+  },
+  "call_chain": [
+    "native_stage \u2192 native_global_spans",
+    "direct_global_plan or build_global_plan \u2192 Plan::finish",
+    "Plan::finish sorts/deduplicates original logical windows \u2192 bindings::coalesced",
+    "coalesced resolves current logical/physical mappings \u2192 Admission::range_prepared retains ordinary current source and physical-consumer checks"
+  ],
+  "transform": [
+    {
+      "owner": "Already-owned sorted/deduplicated ranges Vec",
+      "change": "Vec::retain replaces the second available Vec and full retained-element move.",
+      "proof": "The address, size and original unavailable-witness predicate is byte-for-byte equivalent apart from dereferencing the borrowed Range. retain visits elements once in original order with identical short-circuit order. StorageFailures contains immutable Arc-owned packet witnesses; unavailable only reads them. No catalogue or source gate moves."
+    },
+    {
+      "owner": "Already-owned mapped Vec after its existing physical sort",
+      "change": "Read/kept prefix compaction replaces the second bindings Vec and full retained-binding move.",
+      "proof": "At the start of read i, mapped[0..kept] equals the original algorithm's output after the first i inputs, kept<=i, and mapped[i..] is the untouched original sorted suffix. If kept is nonzero, the same last output receives the same merge input; a successful merge changes only that output. Otherwise swapping positions kept and i installs the current input and changes no index greater than i. No discarded slot is read again. Truncation drops only the discarded tail, then the original final guest-address sort runs."
+    }
+  ],
+  "errors_and_lifetime": [
+    "Binding::merge is unchanged. Its access/logical owner/physical serial/pool/storage, affine offset/CPU alias and checked-size rules execute in the same order for the same operands. An error returns at the same merge call; all changed values are local metadata and no physical admission has occurred here.",
+    "RangeCursor::resolve, candidate sorting, union.spans, unavailable union fallback, member_parts, checked append offsets, mapping generation and start_checked semantics remain unchanged.",
+    "Every later source, permission, CPU, counter, image/alias, residency, fault, write and physical-completion check remains on its existing path.",
+    "No Binding clone, dummy value, unsafe access, new retained generation or cross-command state is introduced. The existing mapped allocation is returned; its capacity may differ from the former exact-length second allocation, but no resource payload is retained by these plain metadata values."
+  ],
+  "removed_work": "Two extra Vec containers and their retained-element transfer passes per call; an actual allocation is removed only when the former requested capacity was nonzero. In-place compaction can still move elements; it does not remove mapping or merge work.",
+  "negative_followups": [
+    "The single-chunk immutable-input path already returns a borrowed clipping iterator and reuses window capacity, so no specialized helper was added.",
+    "Complete/mixed input admissions, checked mapping handoff and the landed complete CPU Plan constructor remain intact. No cached current authority was proposed."
+  ],
+  "validation": {
+    "rustfmt": "passed",
+    "git_diff_check": "passed",
+    "source_files_below_500": true,
+    "tests": "not run, per task",
+    "build": "not run by this agent; root owns next frozen build",
+    "runtime": "pending root execution and acceptance"
+  },
+  "pull_request": "https://github.com/IgorWarzocha/zelda-rust-recomp/pull/221"
+}
