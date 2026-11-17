@@ -3,65 +3,128 @@ use super::*;
 
 type Rebuilt = (Job, native_shader::pipeline::Key, Option<families::Fetch>);
 
+#[derive(Clone, Copy)]
+pub(super) enum Alternative<'a> {
+    Fetch(&'a families::Fetch),
+    Image {
+        index: usize,
+        stage: &'a image_projection::Stage,
+    },
+}
+
 impl Executor {
+    pub(super) fn retained_stage_specialization(
+        &self,
+        root: &Path,
+        key: [u8; 32],
+    ) -> Result<Option<(n::Source, n::Specialization)>, Error> {
+        let request = n::GraphicsRequest::load(root, key).map_err(Error::Unsupported)?;
+        let source = request.load_source(root).map_err(Error::Unsupported)?;
+        let stage = source
+            .info()
+            .map_err(|e| Error::Unsupported(e.to_string()))?
+            .stage;
+        let caps = self.gpu.native_capabilities();
+        let flags = native_shader::flags(stage);
+        if stage == n::Stage::Compute
+            || !caps.shader_stages.contains(flags)
+            || self.native_fault_source == Some(source.identity())
+        {
+            eprintln!(
+                "nvn: retained graphics PSO unavailable stage={stage:?} diagnostic_or_unsupported=true; ordinary live dependency retained"
+            );
+            return Ok(None);
+        }
+        let subgroup = if caps.subgroup32_stages.contains(flags) {
+            32
+        } else {
+            caps.subgroup_size
+        };
+        let mut spec = request.for_device(
+            subgroup,
+            caps.dynamic_texture_offsets,
+            caps.cooperative_matrix,
+            caps.preserved_float16,
+            caps.denorm_flush_32,
+        );
+        native_shader::images::graphics_image_counts(
+            stage,
+            &mut spec,
+            self.gpu.native_sampled_capacity_limit(true),
+        );
+        Ok(Some((source, spec)))
+    }
+
     pub(super) fn rebuild_graphics_recipe(
         &mut self,
         root: &Path,
         mut record: Record,
-        alternative: Option<&families::Fetch>,
+        alternative: Option<Alternative<'_>>,
     ) -> Result<Option<Rebuilt>, Error> {
         let caps = self.gpu.native_capabilities();
         let mut products = Vec::new();
-        for key in &record.requests {
-            let request = n::GraphicsRequest::load(root, *key).map_err(Error::Unsupported)?;
-            let source = request.load_source(root).map_err(Error::Unsupported)?;
+        if let Some(Alternative::Image { index, stage }) = alternative {
+            if record.requests.get(index) != Some(&stage.request) {
+                eprintln!("nvn: image pipeline projection unavailable reason=stage-link-changed");
+                return Ok(None);
+            }
+        }
+        for (index, key) in record.requests.iter().enumerate() {
+            let Some((source, mut spec)) = self.retained_stage_specialization(root, *key)? else {
+                return Ok(None);
+            };
             let stage = source
                 .info()
                 .map_err(|e| Error::Unsupported(e.to_string()))?
                 .stage;
-            let flags = native_shader::flags(stage);
-            if stage == n::Stage::Compute
-                || !caps.shader_stages.contains(flags)
-                || self.native_fault_source == Some(source.identity())
+            let mut projected = false;
+            if let Some(Alternative::Image {
+                index: selected,
+                stage: expected,
+            }) = alternative
             {
-                eprintln!(
-                    "nvn: retained graphics PSO unavailable stage={stage:?} diagnostic_or_unsupported=true; ordinary live dependency retained"
-                );
-                return Ok(None);
+                if selected == index {
+                    let projection = n::image_preparation_projection(&source, &spec);
+                    let Ok(Some(projection)) = projection else {
+                        eprintln!(
+                            "nvn: image pipeline projection unavailable reason=current-interface-declined"
+                        );
+                        return Ok(None);
+                    };
+                    if source.identity() != expected.source
+                        || projection.candidate.identity != expected.identity
+                        || projection.retained_groups != expected.retained_groups
+                    {
+                        eprintln!(
+                            "nvn: image pipeline projection unavailable reason=current-interface-changed"
+                        );
+                        return Ok(None);
+                    }
+                    spec = projection.candidate.specialization;
+                    projected = true;
+                }
             }
-            let subgroup = if caps.subgroup32_stages.contains(flags) {
-                32
-            } else {
-                caps.subgroup_size
-            };
-            let mut spec = request.for_device(
-                subgroup,
-                caps.dynamic_texture_offsets,
-                caps.cooperative_matrix,
-                caps.preserved_float16,
-                caps.denorm_flush_32,
-            );
-            native_shader::images::graphics_image_counts(
-                stage,
-                &mut spec,
-                self.gpu.native_sampled_capacity_limit(true),
-            );
             let artifact = self
                 .native_compiler
                 .load_prepared(&source, &spec)
                 .map_err(|e| Error::Unsupported(e.to_string()))?;
             let Some(artifact) = artifact else {
                 eprintln!(
-                    "nvn: retained graphics PSO current product unavailable request={key:02x?}; ordinary live dependency retained"
+                    "nvn: retained graphics PSO current product unavailable request={key:02x?} projected={projected}; ordinary live dependency retained"
                 );
                 return Ok(None);
             };
             // A count-independent product can later serve different live
             // occupancies. Its representative request must already exist for
             // retained whole-draw keys, even before that first live consumer.
-            self.native_compiler
-                .remember_live_request(&source, &spec)
-                .map_err(|error| Error::Unsupported(error.to_string()))?;
+            if alternative.is_none() {
+                self.native_compiler
+                    .remember_live_request(&source, &spec)
+                    .map_err(|error| Error::Unsupported(error.to_string()))?;
+            }
+            // Hypotheses never create observed requests, including unchanged
+            // stages. Their first actual consumer records its real plan and
+            // representative before a whole-draw recipe names the executable.
             let declarations = native_shader::images::declarations(
                 stage,
                 &spec.images,
@@ -93,7 +156,7 @@ impl Executor {
             }
         }
         let mut fetch = families::Fetch::observed(&record, &recipe);
-        if let Some(alternative) = alternative {
+        if let Some(Alternative::Fetch(alternative)) = alternative {
             if !fetch
                 .as_ref()
                 .is_some_and(|current| current.compatible(alternative))
