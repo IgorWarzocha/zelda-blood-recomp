@@ -1,14 +1,9 @@
 //! Optional bounded image products, after every observed graphics request joins.
+use super::image_candidates::{self, Batch, Input, Job, Progress, hex, rejection};
 use super::*;
 use std::collections::BTreeMap;
 
 const POLICY: &[u8] = b"NVN-UNIFORM-D2-ARRAY-FAMILY-1";
-
-#[derive(Default)]
-pub(super) struct Progress {
-    pub total: AtomicUsize,
-    pub completed: AtomicUsize,
-}
 
 struct Family {
     prior: [u8; 32],
@@ -26,13 +21,6 @@ struct State {
 
 #[derive(Default)]
 pub(super) struct Catalog(Mutex<State>);
-
-struct Job {
-    source: [u8; 32],
-    prior: [u8; 32],
-    identity: [u8; 32],
-    spec: n::Specialization,
-}
 
 impl Catalog {
     pub(super) fn consider(&self, prior: [u8; 32], source: &n::Source, spec: &n::Specialization) {
@@ -93,10 +81,11 @@ impl Catalog {
                     family.origins,
                 );
                 jobs.push(Job {
+                    rank: jobs.len() + 1,
                     source,
                     prior: family.prior,
                     identity: candidate.identity,
-                    spec: candidate.specialization,
+                    input: Input::Specialization(candidate.specialization),
                 });
             }
         }
@@ -123,127 +112,22 @@ impl Catalog {
         workers: usize,
     ) -> Vec<n::Compiler> {
         let (work, jobs) = self.jobs();
-        let total = jobs.len();
-        progress.total.store(total, Ordering::Release);
-        if total == 0 || cancel.load(Ordering::Acquire) {
-            return Vec::new();
-        }
-        let next = AtomicUsize::new(0);
-        let workers = workers.min(total);
-        let (tx, rx) = mpsc::sync_channel(workers.max(1) * 2);
-        let started = Instant::now();
-        std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for _ in 0..workers {
-                let (next, jobs) = (&next, &jobs);
-                let tx = tx.clone();
-                let mut compiler = template.fork_worker();
-                handles.push(scope.spawn(move || {
-                    while !cancel.load(Ordering::Acquire) {
-                        let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else {
-                            break;
-                        };
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            product(root, job, target, &mut compiler, cancel)
-                        }))
-                        .unwrap_or_else(|_| Err("image candidate worker panicked".into()));
-                        if tx.send((job, result)).is_err() {
-                            break;
-                        }
-                    }
-                    compiler
-                }));
-            }
-            drop(tx);
-            let (mut warm, mut compiled, mut unavailable) = (0, 0, 0);
-            for (job, result) in rx {
-                match result {
-                    Ok((rebuilt, fingerprint)) => {
-                        compiled += usize::from(rebuilt);
-                        warm += usize::from(!rebuilt);
-                        eprintln!(
-                            "nvn: image family artifact source={} prior={} canonical={} fingerprint={} rebuilt={rebuilt} checked=true installed=false",
-                            hex(&job.source),
-                            hex(&job.prior),
-                            hex(&job.identity),
-                            hex(&fingerprint),
-                        );
-                    }
-                    Err(detail) => {
-                        unavailable += 1;
-                        let detail: String = detail.chars().take(512).collect();
-                        eprintln!(
-                            "nvn: image family unavailable source={} canonical={} detail={detail:?}; exact live fallback retained",
-                            hex(&job.source),
-                            hex(&job.identity),
-                        );
-                    }
-                }
-                progress.completed.fetch_add(1, Ordering::Release);
-            }
-            let mut compilers = Vec::new();
-            for handle in handles {
-                match handle.join() {
-                    Ok(compiler) => compilers.push(compiler),
-                    Err(_) => eprintln!(
-                        "nvn: image family supervisor panicked; exact live fallback retained"
-                    ),
-                }
-            }
-            let completed = progress.completed.load(Ordering::Acquire);
-            eprintln!(
-                "nvn: image family preparation complete work={work} generated={total} checked_warm={warm} compiled={compiled} unavailable={unavailable} unattempted={} installed=0 elapsed_ms={}; CPU artifacts only, ordinary live key and resource validation retained",
-                total.saturating_sub(completed),
-                started.elapsed().as_millis(),
-            );
-            compilers
-        })
+        let generated = jobs.len();
+        image_candidates::prepare(
+            Batch {
+                label: "image family",
+                work,
+                jobs,
+                generated,
+                quota_declined: 0,
+                budget: None,
+            },
+            root,
+            target,
+            template,
+            cancel,
+            progress,
+            workers,
+        )
     }
-}
-
-fn product(
-    root: &Path,
-    job: &Job,
-    target: CpuPreparationTarget,
-    compiler: &mut n::Compiler,
-    cancel: &AtomicBool,
-) -> Result<(bool, [u8; 32]), String> {
-    let source = n::Source::load_native(root, &job.source)?;
-    if n::compilation_identity(&source, &job.spec).map_err(|error| error.to_string())?
-        != job.identity
-    {
-        return Err("image candidate canonical identity changed".into());
-    }
-    // The existing candidate route persists only native-candidate-requests and
-    // uses the same cancellation-aware admission, child and checked store.
-    let outcome = isolated::asset_candidate(source, &job.spec, target, compiler, cancel)?;
-    let source = n::Source::load_native(root, &job.source)?;
-    let artifact = compiler
-        .load_prepared(&source, &job.spec)
-        .map_err(|error| error.to_string())?
-        .ok_or("image candidate returned without checked artifact")?;
-    Ok((
-        matches!(outcome, isolated::GraphicsOutcome::Rebuilt),
-        artifact.fingerprint,
-    ))
-}
-
-fn rejection(error: &n::ImagePreparationRejection) -> &'static str {
-    use n::ImagePreparationRejection::*;
-    match error {
-        Source(_) => "source",
-        UnsupportedStage => "stage",
-        MutableSource => "mutable-source",
-        ImageUses => "image-uses",
-        IncompleteOrigins => "incomplete-origins",
-        UnboundedOrigins => "unbounded-origins",
-        TypedGroups => "typed-groups",
-        SamplerPolicy => "sampler-policy",
-        RuntimeArrayUnavailable => "runtime-array-unavailable",
-        CanonicalIdentity(_) => "canonical-identity",
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
