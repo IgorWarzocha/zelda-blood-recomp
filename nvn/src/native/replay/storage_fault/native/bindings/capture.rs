@@ -177,10 +177,13 @@ fn append_facts(output: &mut String, facts: &RangeFacts, omitted_invalidations: 
             .omitted_writers
             .saturating_add(facts.writers.len().saturating_sub(ROWS) as u64)
     );
-    for (start, end, cpu, native) in facts.invalidations.iter().take(ROWS) {
-        let _ = writeln!(output, "invalidation_interval start={start} end={end}");
-        append_invalidation(output, "cpu", cpu.as_ref());
-        append_invalidation(output, "native", native.as_ref());
+    for (serial, offset, last, first_full) in facts.invalidations.iter().take(ROWS) {
+        let _ = writeln!(
+            output,
+            "invalidation_snapshot serial={serial} offset={offset}"
+        );
+        append_invalidation(output, "last_invalidation", last.as_ref());
+        append_invalidation(output, "first_full_invalidation", first_full.as_ref());
     }
     for writer in facts.writers.iter().take(ROWS) {
         let _ = writeln!(
