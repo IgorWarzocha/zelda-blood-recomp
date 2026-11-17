@@ -1,0 +1,249 @@
+{
+  "analysis": {
+    "data": {
+      "binary_sha256": "afd52176999c588bacf6974db3afcc76bea4a290943d70ea805633124cb347fd",
+      "build_seconds": 15.839765063021332,
+      "command": [
+        "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/ampere-spirv",
+        "inspect",
+        "/home/igorw/Documents/zelda-worktrees/forest-bounded-lea-20261117/build/private/bounded-unsigned-lea-20261117/fragment.control",
+        "/home/igorw/Documents/zelda-worktrees/forest-bounded-lea-20261117/build/private/bounded-unsigned-lea-20261117/fragment.code"
+      ],
+      "compiler_id": "6ae4a7bda83433853420a3c6e24d6f147590cc158b2f95f069a6aa2ae845f6b7",
+      "inputs": {
+        "fragment.code": "8ecaf709bc0c9a4e122fa4ea029db096f658c74605abca21f145f73bcbc8bc7c",
+        "fragment.control": "1cd8da9332ba5b9c644c08541e7802baddf7a1b5d06d68a44152c023754656e5"
+      },
+      "inspect_returncode": 0,
+      "output_sha256": "d98b0b75406cbf4ea6e8187e14d9de146196171c69a105c5b2cbe5bd4a1f9c3d",
+      "revision": "40073e575784360a329c9c013561f5122682418c"
+    },
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-22/analysis/result.json",
+    "sha256": "52b2650a9f92c1db8fe06b053a855b85e933f0e4f7e1ba6227cf2ec8919db3b6"
+  },
+  "artifact_reader": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-bounded-lea-20261117/build/diagnostics/run17b-final-pipeline-20261117/join_pipeline.py",
+    "sha256": "1b9c896681b2a5da3dca0a87dc856ae78c3da224d88af999c54978d20bb5b977"
+  },
+  "build": {
+    "data": {
+      "command": [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        "--slice=zelda_cpu-forestbuild20261117.slice",
+        "--property=CPUQuota=1200%",
+        "--property=MemoryMax=16G",
+        "--property=MemorySwapMax=0",
+        "cargo",
+        "build",
+        "--release",
+        "--locked",
+        "--offline",
+        "-p",
+        "host",
+        "--bin",
+        "host",
+        "--bin",
+        "prepare-shaders",
+        "--jobs",
+        "6"
+      ],
+      "compiler_id": "6ae4a7bda83433853420a3c6e24d6f147590cc158b2f95f069a6aa2ae845f6b7",
+      "host_sha256": "4f646464f9c373ba753c695facb757b259a7aaed949170c40c6ed04d6a83eefc",
+      "prepare-shaders_sha256": "de251dc9180bed3f83fbc3967ccc259a86e51c35e99e4c4222c23c8f7c670cc1",
+      "returncode": 0,
+      "revision": "40073e575784360a329c9c013561f5122682418c",
+      "seconds": 165.86453053102014,
+      "started_utc": "2026-11-17T06:06:16.195831+00:00"
+    },
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-22/result.json",
+    "sha256": "c7f045ddf80d90ee6f68c9b77d30c983f300519ad42fe8f7faf580e9753a0f17"
+  },
+  "compiler": "6ae4a7bda83433853420a3c6e24d6f147590cc158b2f95f069a6aa2ae845f6b7",
+  "exact_log_rows": {
+    "12293": "nvn: retained graphics preparation QUEUED id=595 recipe=3bcf8c64103d7a666ccfb7cad6e88a60c0b14a6659184a8690f4718abaa898fe words=7924 interface_pending=false; ordinary exact key awaits owner installation",
+    "12328": "vk: native-compute streaming compiler worker=5 job=355 id=595 typed=true spirv_words=7924 start_ms=4541 elapsed_ms=101 success=true compile_required=false",
+    "13479": "nvn: retained graphics preparation QUEUED id=1145 recipe=7fcd19cd1ddcce4c7fdedb798c57a969ef5372007da16c0238f0424c21bb6ecf words=9306 interface_pending=false; ordinary exact key awaits owner installation",
+    "13498": "vk: native-compute streaming compiler worker=0 job=636 id=1145 typed=true spirv_words=9306 start_ms=10240 elapsed_ms=100 success=true compile_required=false",
+    "14561": "nvn: retained graphics recipes=2072 owner_installed=898 unavailable_current_products=0; unforeseen variants remain live dependencies, not gameplay acceptance",
+    "1516": "nvn: native CPU isolated begin kind=exact token=bb9ba79e83392735508c77792deaa8b0f7b8781d30fe17dab2180f37a4e7faa2 attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak",
+    "1525": "native.artifact_compile begin job=1558978639167488 source=ab343f95687f12cf370aef27bf20a28490ae733b54d2297d7ac05eea393cc412 key=51b1366fa39c8dd09b450834c8d8324aad950c6d6fe44c19d381c326dcbac347 stage=Fragment",
+    "1550": "nvn: native CPU isolated end kind=exact token=bb9ba79e83392735508c77792deaa8b0f7b8781d30fe17dab2180f37a4e7faa2 attempt=0 status=exit status: 0 elapsed_ms=83 credits=1073741824 address_limit=939524096",
+    "1563": "nvn: native CPU isolated begin kind=exact token=7cee940988b3458f535224c9782972afd7a4b41c5f8f56d5f7a931e4a0b679aa attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak",
+    "1578": "native.artifact_compile begin job=1559128963022848 source=ab343f95687f12cf370aef27bf20a28490ae733b54d2297d7ac05eea393cc412 key=9d8efedbf19392aedf1a8c276d1d36d6e1a27d0e0ed4a0c35c57ea7742f012d0 stage=Fragment",
+    "1594": "nvn: native CPU isolated end kind=exact token=7cee940988b3458f535224c9782972afd7a4b41c5f8f56d5f7a931e4a0b679aa attempt=0 status=exit status: 0 elapsed_ms=80 credits=1073741824 address_limit=939524096",
+    "64886": "nvn.root_extent_rejected source=ab343f95687f12cf370aef27bf20a28490ae733b54d2297d7ac05eea393cc412 instruction=0x2b0 access=0x3 bank=0 byte=1296 pointer=0x25e90d000 allocation_start=0x25e90d000 allocation_bytes=23360 offset_min=0 offset_max=4294967292 width=4 groups=None cursor=Some((5168640032, 70802, 22208)); exact first failed consumer per source/access, no executed-store claim"
+  },
+  "installation_owner": {
+    "later_draw_limit": "The root_extent row proves live source analysis activation; it does not identify that draw's exact fixed-state recipe.",
+    "path": "nvn/src/native/replay/graphics/native/retained.rs",
+    "proof": "Both exact queued IDs returned successfully. The completed retained phase drains every pending ID through native_pipelines insertion before its owner_installed summary. No per-ID installation log is claimed.",
+    "sha256": "57c9e22fb18853e83e253dd00f40e32beb389cd3b1b3c5af7ecd1f5fe8e43508"
+  },
+  "log_prefix": {
+    "bytes": 11320528,
+    "final_log_hash": false,
+    "logical_lines": 64886,
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T061002.055198Z-performance/game.err",
+    "sha256": "d1caa78ae3a38e8d3301ca4721a4be2bd1b1cf21f6c1fea7558ded5467c1e0f4"
+  },
+  "method": "Read authentic saved analyzer results and retained request/artifact/recipe files; no compiler or GPU invocation.",
+  "observed_analysis": {
+    "access": 3,
+    "bank": 0,
+    "byte": 1296,
+    "earlier_unresolved_3": "Source-derived expectation; no freshly executed before-inspector comparison.",
+    "independent_range_max": 4294967292,
+    "independent_range_min": 0,
+    "instruction": 688,
+    "unresolved_global": false,
+    "unresolved_global_access": 0,
+    "width": 4
+  },
+  "products": [
+    {
+      "current_graphics_request": "fbf314cb5321059d4c35d917a8c32379aca2511abbfa4ff18f1de11d54cdd280",
+      "identical_full_fingerprint": true,
+      "new_request": "7cee940988b3458f535224c9782972afd7a4b41c5f8f56d5f7a931e4a0b679aa",
+      "old_request": "3a4510dc14a0215acfccaf6943ad5659f8e739440a86d51a43d0a46eb41cc453",
+      "products": [
+        {
+          "artifact": {
+            "abi": 1,
+            "blocks": 77,
+            "control_flow": "Structured",
+            "file_sha256": "54e0120078f8faf1353b2a1936d2996c3ee6ef3412a4a6244bd846adfb839c07",
+            "fingerprint": "0c3d1774814f2437730fac52dbde7c2ebd428714731b118ad54bf7ff80c045f2",
+            "key": "b0dfaeffadd0a2373a53c5fa78a971a519e35f40aec99d1a69ec6ec97aec4c59",
+            "loops": 1,
+            "mtime_ns": 1794887593641621431,
+            "phis": 42,
+            "stage": 4,
+            "switches": [],
+            "words": 6296
+          },
+          "compiler": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c"
+        },
+        {
+          "artifact": {
+            "abi": 1,
+            "blocks": 77,
+            "control_flow": "Structured",
+            "file_sha256": "efd227ef1d4db986a053813dbfcb2b4a9931a1949bdd530a1096ce6a8ba1659c",
+            "fingerprint": "0c3d1774814f2437730fac52dbde7c2ebd428714731b118ad54bf7ff80c045f2",
+            "key": "9d8efedbf19392aedf1a8c276d1d36d6e1a27d0e0ed4a0c35c57ea7742f012d0",
+            "loops": 1,
+            "mtime_ns": 1794895810113731524,
+            "phis": 42,
+            "stage": 4,
+            "switches": [],
+            "words": 6296
+          },
+          "compiler": "6ae4a7bda83433853420a3c6e24d6f147590cc158b2f95f069a6aa2ae845f6b7"
+        }
+      ],
+      "request_bytes": 290,
+      "specialization_equal": true
+    },
+    {
+      "current_graphics_request": "0681d74297e13cde08161383d53e965bba153e14571ae13d49c6bbf4a9536347",
+      "identical_full_fingerprint": true,
+      "new_request": "bb9ba79e83392735508c77792deaa8b0f7b8781d30fe17dab2180f37a4e7faa2",
+      "old_request": "a2eecf44aef692939c86ff3faf4786af76bd8862c694028af4dd9248d2cf1081",
+      "products": [
+        {
+          "artifact": {
+            "abi": 1,
+            "blocks": 47,
+            "control_flow": "Structured",
+            "file_sha256": "b04a8b9b0864e6016f242bbfcf693fa2ff931ef29f7a54a89621aa67582456e8",
+            "fingerprint": "c90fe914d690c2a04ff1696259a0dd1c5a31ecdc5a374c87c9e0e29d4f98eda8",
+            "key": "9919bcb1ed83a331ca574ac320949cb44cd9953f578c20493e84a3271d108bf5",
+            "loops": 1,
+            "mtime_ns": 1794887589280576932,
+            "phis": 22,
+            "stage": 4,
+            "switches": [],
+            "words": 4914
+          },
+          "compiler": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c"
+        },
+        {
+          "artifact": {
+            "abi": 1,
+            "blocks": 47,
+            "control_flow": "Structured",
+            "file_sha256": "2acc9ce8200e06bbe2156063767da766f3ff865abf729d29431087ecf1835788",
+            "fingerprint": "c90fe914d690c2a04ff1696259a0dd1c5a31ecdc5a374c87c9e0e29d4f98eda8",
+            "key": "51b1366fa39c8dd09b450834c8d8324aad950c6d6fe44c19d381c326dcbac347",
+            "loops": 1,
+            "mtime_ns": 1794895809940729195,
+            "phis": 22,
+            "stage": 4,
+            "switches": [],
+            "words": 4914
+          },
+          "compiler": "6ae4a7bda83433853420a3c6e24d6f147590cc158b2f95f069a6aa2ae845f6b7"
+        }
+      ],
+      "request_bytes": 191,
+      "specialization_equal": true
+    }
+  ],
+  "recipes": [
+    {
+      "bytes": 424,
+      "file_sha256": "bb5c6fb64b32e54b8f5547516ee74f9cd0ab7497c958093ad67e8482b2ed1273",
+      "key": "3bcf8c64103d7a666ccfb7cad6e88a60c0b14a6659184a8690f4718abaa898fe",
+      "mtime_ns": 1794744417206796878,
+      "queued_id": 595,
+      "stage_requests": [
+        "52b3691163bb8f547699c27dc96a69f23780006d69cd97e32a0e5988897cf7d8",
+        "1e0c4581109a7103e0636b6ae9cda0f8335880c1a25cabd4402f4e8e610b2e5d"
+      ],
+      "total_words": 7924
+    },
+    {
+      "bytes": 424,
+      "file_sha256": "5a569f53ae64b01ecbc3fe224af9020dc6c654689046e251a7837dc5bce45968",
+      "key": "7fcd19cd1ddcce4c7fdedb798c57a969ef5372007da16c0238f0424c21bb6ecf",
+      "mtime_ns": 1794868197476953450,
+      "queued_id": 1145,
+      "stage_requests": [
+        "58cb1377e54202ca0317a27bbe0219c11aa805f1ba511477637a48d12453e581",
+        "fbf314cb5321059d4c35d917a8c32379aca2511abbfa4ff18f1de11d54cdd280"
+      ],
+      "total_words": 9306
+    }
+  ],
+  "revision": "40073e575784360a329c9c013561f5122682418c",
+  "runtime_bound": {
+    "access_width": 4,
+    "base": "0x25e90d000",
+    "command": [
+      5168640032,
+      70802,
+      22208
+    ],
+    "earlier_table": "0x1af9b6580",
+    "exclusive_end": "0x35e90d000",
+    "offset_max": 4294967292,
+    "offset_min": 0,
+    "original_allocation_bytes": 23360,
+    "qualification": "This observed nonwrapping window excludes the earlier low table address. Run20d's writer base was not retained; no retrospective table exclusion or executed-store claim."
+  },
+  "schema": 1,
+  "source": "ab343f95687f12cf370aef27bf20a28490ae733b54d2297d7ac05eea393cc412",
+  "source_change": "702505967cd4419db6a8a7159c4767be683b04c2",
+  "validation_boundary": {
+    "emitted_code": "Both cached products retain the old compiler's full SPIR-V/ABI/stage fingerprint.",
+    "forest_acceptance": false,
+    "frame_dump_fault_resolved": false,
+    "normal_white_world_cause_established": false,
+    "runtime_cpu_products": "Both ordinary isolated exact jobs exited successfully under the genuine new compiler.",
+    "standalone_validator_executed": false
+  }
+}
