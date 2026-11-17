@@ -81,6 +81,9 @@ impl Admission {
                 self.ranges.clear();
                 self.direct.clear();
             }
+            if self.command != executor.command_cursor {
+                self.direct.begin_operation();
+            }
             self.cut = cut;
             self.body = body;
             self.command = executor.command_cursor;
