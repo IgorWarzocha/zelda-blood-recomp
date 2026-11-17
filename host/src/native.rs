@@ -36,10 +36,21 @@ pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, 
             );
         }
         match error {
-            RunError::Stopped(code) => BootFault::Stopped {
-                pc: cpu.pc,
-                stop: kernel::Stop::Process(code),
-            },
+            RunError::Stopped(code) => {
+                // Callback stop/error codes were returned from rest.error above.
+                // shutdown's sole request_stop(0) becomes the native flag 1.
+                let code = if code == 1
+                    && active::with_rest(|rest| rest.workers.native_stop_requested())
+                {
+                    0
+                } else {
+                    code
+                };
+                BootFault::Stopped {
+                    pc: cpu.pc,
+                    stop: kernel::Stop::Process(code),
+                }
+            }
             error => BootFault::Native {
                 detail: error.to_string(),
             },
