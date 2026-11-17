@@ -133,3 +133,34 @@ baseline came from authenticated stored artifacts, so these are not a
 before/after compiler timing ratio. This comparison establishes the intended
 control-flow activation and smaller optimized representation. GPU driver cost,
 visible rendering, forest progression and FPS remain game acceptance work.
+
+## Normal Run13 activation and stop
+
+The same frozen source and compiler ran normally in
+`20261117T014922.807625Z-performance`. Startup rebuilt its old-identity CPU
+inventory, completed at 175.3486 seconds, and first presented a guest image at
+184.739 seconds. The integrating owner visually verified title and Options.
+The observed Options HUD was 40.9 FPS, so this run does not meet the 60 FPS goal.
+
+| Exact retained recipe | Driver job | Old words | Current words | Driver return |
+| --- | ---: | ---: | ---: | --- |
+| Run11 `fcbfb4a0...` | 1339 | 297659 | 156944 | Success, 5371 ms |
+| Run12 `7c2bf1ef...` | 688 | 312980 | 165432 | Success, 2472 ms |
+| Legacy `196fba70...` | 217 | 312980 | 165432 | Success, 1644 ms |
+
+The logged recipe identities join these jobs directly. Their current word
+counts exactly equal the unchanged task/mesh contributions plus the smaller
+validated fragments. These are driver-return observations, not inferred
+program-index joins or a before/after timing ratio.
+
+Forest loading later waited on a different required graphics request,
+job 1800385 with 159093 words. It remained outside the driver through the last
+145319 ms admission-wait record. The owner sent SIGINT at monotonic
+142704209629566 after progress stopped. The runner exited zero. The final
+worker failure line followed that owned interruption and does not show an
+entered Vulkan compile failure. The forest and gameplay remain unverified.
+
+`run13-runtime.json` contains the complete final log hash, exact selected
+startup rows, bounded final-wait rows, stop record, verifier metadata and the
+integrating owner's scene observations. This is a measured shader-shape
+improvement with normal startup activation, not a forest-success claim.
