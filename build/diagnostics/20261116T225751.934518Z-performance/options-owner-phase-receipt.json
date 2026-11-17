@@ -1,0 +1,531 @@
+{
+  "run": "20261116T225751.934518Z-performance",
+  "private_run_root": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics",
+  "source_revision": "6949a14a68e968d120d189a3c73ef3daeb6ea419",
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+    "sha256": "0393df1600b70b75385dafef7f0b3153153061a8d461399d88e9a181906a1502",
+    "expected_compiler_id": "ed6564ef0e149ff9e37d9a61bae1759e27ae78c3ca215ac9232b1d494b0a7924",
+    "compiler_id_verified": true
+  },
+  "native_code": {
+    "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+    "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+  },
+  "purpose": "Separate unchanged Options input binding and texture source admission owners using bounded built-in replay timings.",
+  "timing_acceptance": false,
+  "cpu_stack_join": false,
+  "first_present_elapsed": 16.32061900399276,
+  "instrumentation": {
+    "replay_phase_profile": true,
+    "after_first_present_ms": 30000,
+    "duration_ms": 60000,
+    "gpu_operation_causal_profile": true,
+    "actual_causal_trigger": false,
+    "memory_audit": false,
+    "selected_fault_source": null
+  },
+  "verified_scene": {
+    "file": "window-54.png",
+    "sha256": "244e062af6adbce4fe8a961a2a6c3dc47a995ca1b33d943500fc1b90f655202f",
+    "elapsed": 54.02126022599987,
+    "after_present_seconds": 37.70064122200711,
+    "actual_scene": "Title Options menu",
+    "verification": "Assistant visually inspected the captured screenshot.",
+    "hud_fps": 37
+  },
+  "hud_windows": [
+    {
+      "after_present_seconds": [
+        25,
+        30
+      ],
+      "median_fps": 73.2,
+      "samples": [
+        [
+          25.237,
+          75.6
+        ],
+        [
+          26.245,
+          75.5
+        ],
+        [
+          27.255,
+          72.7
+        ],
+        [
+          28.263,
+          73
+        ],
+        [
+          29.272,
+          73.2
+        ]
+      ]
+    },
+    {
+      "after_present_seconds": [
+        35,
+        40
+      ],
+      "median_fps": 36.6,
+      "samples": [
+        [
+          35.323,
+          34.2
+        ],
+        [
+          36.331,
+          36.6
+        ],
+        [
+          37.339,
+          36.8
+        ],
+        [
+          38.348,
+          36.7
+        ],
+        [
+          39.356,
+          36.4
+        ]
+      ]
+    },
+    {
+      "after_present_seconds": [
+        40,
+        45
+      ],
+      "median_fps": 36.1,
+      "samples": [
+        [
+          40.365,
+          36.3
+        ],
+        [
+          41.373,
+          36.6
+        ],
+        [
+          42.382,
+          36.1
+        ],
+        [
+          43.39,
+          36.1
+        ],
+        [
+          44.399,
+          35.9
+        ]
+      ]
+    }
+  ],
+  "phase_windows": [
+    {
+      "kind": "texture-view",
+      "first_elapsed_ms": 35004,
+      "last_elapsed_ms": 39999,
+      "calls": 75348,
+      "total_wall_us": 543780,
+      "phases_wall_us": {
+        "alias-residency": 240541,
+        "buffer-materialization": 142,
+        "buffer-owner-import": 119653,
+        "canonical-read": 27,
+        "cpu-owner-refresh": 15327,
+        "description": 7442,
+        "source-proof": 10048,
+        "source-reuse-validation": 1952,
+        "source-upload": 634,
+        "stage-residency": 565,
+        "view-resolution": 21222
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "immutable-input-binding",
+      "first_elapsed_ms": 35008,
+      "last_elapsed_ms": 39999,
+      "calls": 263571,
+      "total_wall_us": 38119,
+      "phases_wall_us": {
+        "attachment-proof": 2329,
+        "immutable-chunks": 19825,
+        "operation-proof": 74,
+        "physical-alignment": 758
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "immutable-input-reuse",
+      "first_elapsed_ms": 35011,
+      "last_elapsed_ms": 39999,
+      "calls": 85015,
+      "total_wall_us": 113819,
+      "phases_wall_us": {
+        "immutable-binding": 49397,
+        "live-source-gates": 2951,
+        "source-revalidation": 87,
+        "source-revision": 96
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "native-input-admission",
+      "first_elapsed_ms": 35005,
+      "last_elapsed_ms": 39999,
+      "calls": 245445,
+      "total_wall_us": 470322,
+      "phases_wall_us": {
+        "fresh-range": 4721,
+        "immutable-selection": 39804,
+        "lookup-reuse-gates": 161460,
+        "pool-protection": 220,
+        "queued-plan": 47779,
+        "queued-revision": 203,
+        "retain-proof": 37,
+        "retain-selector": 1446,
+        "seeding": 16633
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "native-global",
+      "first_elapsed_ms": 35006,
+      "last_elapsed_ms": 39999,
+      "calls": 47986,
+      "total_wall_us": 648760,
+      "phases_wall_us": {
+        "binding-input-admission": 376617,
+        "diagnostics-hints": 262,
+        "logical-plan": 155300,
+        "original-roots": 127,
+        "physical-use": 552
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "native-stage",
+      "first_elapsed_ms": 35005,
+      "last_elapsed_ms": 39999,
+      "calls": 72097,
+      "total_wall_us": 1931449,
+      "phases_wall_us": {
+        "analysis-capabilities": 2221,
+        "constant-banks": 286403,
+        "fault-context": 116864,
+        "global-span-admission": 678387,
+        "image-map": 3734,
+        "image-resources": 561108,
+        "root-arena-allocation": 48656,
+        "root-map-serialization": 123,
+        "root-use-fault-metadata": 12038,
+        "span-map-normalization": 206
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "texture-owner-admission",
+      "first_elapsed_ms": 35005,
+      "last_elapsed_ms": 39999,
+      "calls": 37919,
+      "total_wall_us": 159370,
+      "phases_wall_us": {
+        "alias-search": 39,
+        "counter-health": 240,
+        "existing-owner": 35,
+        "mapping": 190,
+        "source-proof": 147798
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "native-image-resources",
+      "first_elapsed_ms": 35005,
+      "last_elapsed_ms": 39999,
+      "calls": 35513,
+      "total_wall_us": 541654,
+      "phases_wall_us": {
+        "canonical-consumers": 32099,
+        "samplers": 71,
+        "source-visibility": 1857,
+        "texture-views": 478604,
+        "view-groups": 13
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "native-draw",
+      "first_elapsed_ms": 35008,
+      "last_elapsed_ms": 39999,
+      "calls": 34755,
+      "total_wall_us": 3282088,
+      "phases_wall_us": {
+        "bound-sources": 102,
+        "draw-record": 486710,
+        "image-plans": 120032,
+        "operation-bindings": 805,
+        "ownership-fault-tickets": 129156,
+        "pipeline-key-create": 10572,
+        "prepare-stages": 1854699,
+        "render-state": 85,
+        "target-geometry": 80,
+        "targets": 338145,
+        "transient-retirement": 4804,
+        "vertex-index": 165837
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "image-alias-admission",
+      "first_elapsed_ms": 35004,
+      "last_elapsed_ms": 39999,
+      "calls": 48748,
+      "total_wall_us": 197358,
+      "phases_wall_us": {
+        "alias-adoption": 5,
+        "alias-overlap": 23,
+        "backing-validation": 374,
+        "counter-dependency": 381,
+        "cut-owner-handoff": 29031,
+        "cut-owner-selection": 28216,
+        "image-to-buffer": 129033,
+        "mapping": 69,
+        "owner-selection": 109
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "replay-loan",
+      "first_elapsed_ms": 35002,
+      "last_elapsed_ms": 39999,
+      "calls": 4138,
+      "total_wall_us": 4781010,
+      "phases_wall_us": {
+        "bind-receipts": 7648,
+        "completion-metadata": 1,
+        "continuation-bookkeeping": 1165,
+        "counter-scope": 3599,
+        "execute-job": 4477100,
+        "finish-write-ownership": 4,
+        "flush-staged": 102652,
+        "job-admission": 133,
+        "packet-adoption": 3550,
+        "packet-release": 12,
+        "prefix-staging": 170855
+      },
+      "contended_samples_cumulative": 6677
+    },
+    {
+      "kind": "replay-loan",
+      "first_elapsed_ms": 40002,
+      "last_elapsed_ms": 44999,
+      "calls": 4089,
+      "total_wall_us": 4765250,
+      "phases_wall_us": {
+        "bind-receipts": 7746,
+        "completion-metadata": 5,
+        "continuation-bookkeeping": 1220,
+        "counter-scope": 3542,
+        "execute-job": 4454747,
+        "finish-write-ownership": 7,
+        "flush-staged": 102265,
+        "job-admission": 142,
+        "packet-adoption": 3338,
+        "packet-release": 31,
+        "prefix-staging": 178130
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "image-alias-admission",
+      "first_elapsed_ms": 40001,
+      "last_elapsed_ms": 44999,
+      "calls": 47853,
+      "total_wall_us": 191085,
+      "phases_wall_us": {
+        "alias-adoption": 10,
+        "alias-overlap": 10,
+        "backing-validation": 305,
+        "counter-dependency": 538,
+        "cut-owner-handoff": 30662,
+        "cut-owner-selection": 26781,
+        "image-to-buffer": 123116,
+        "mapping": 76,
+        "owner-selection": 115
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "texture-view",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44999,
+      "calls": 74402,
+      "total_wall_us": 530496,
+      "phases_wall_us": {
+        "alias-residency": 233968,
+        "buffer-materialization": 138,
+        "buffer-owner-import": 119318,
+        "canonical-read": 10,
+        "cpu-owner-refresh": 14070,
+        "description": 7369,
+        "source-proof": 7874,
+        "source-reuse-validation": 1851,
+        "source-upload": 2104,
+        "stage-residency": 441,
+        "view-resolution": 20404
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "texture-owner-admission",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 37623,
+      "total_wall_us": 164138,
+      "phases_wall_us": {
+        "alias-search": 25,
+        "counter-health": 71,
+        "existing-owner": 112,
+        "mapping": 167,
+        "source-proof": 151980
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "native-image-resources",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 34932,
+      "total_wall_us": 537534,
+      "phases_wall_us": {
+        "canonical-consumers": 33138,
+        "samplers": 122,
+        "source-visibility": 1753,
+        "texture-views": 474725,
+        "view-groups": 13
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "native-stage",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 70913,
+      "total_wall_us": 1936430,
+      "phases_wall_us": {
+        "analysis-capabilities": 2131,
+        "constant-banks": 282994,
+        "fault-context": 114866,
+        "global-span-admission": 697472,
+        "image-map": 3653,
+        "image-resources": 556272,
+        "root-arena-allocation": 45517,
+        "root-map-serialization": 156,
+        "root-use-fault-metadata": 12612,
+        "span-map-normalization": 181
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "native-input-admission",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 241783,
+      "total_wall_us": 492577,
+      "phases_wall_us": {
+        "fresh-range": 4731,
+        "immutable-selection": 44101,
+        "lookup-reuse-gates": 158472,
+        "pool-protection": 232,
+        "queued-plan": 48535,
+        "queued-revision": 241,
+        "retain-proof": 84,
+        "retain-selector": 1426,
+        "seeding": 37001
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "native-global",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 47348,
+      "total_wall_us": 667791,
+      "phases_wall_us": {
+        "binding-input-admission": 399077,
+        "diagnostics-hints": 2904,
+        "logical-plan": 150244,
+        "original-roots": 136,
+        "physical-use": 604
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "immutable-input-binding",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 258417,
+      "total_wall_us": 42701,
+      "phases_wall_us": {
+        "attachment-proof": 2322,
+        "immutable-chunks": 24314,
+        "operation-proof": 151,
+        "physical-alignment": 731
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "native-draw",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 34193,
+      "total_wall_us": 3285402,
+      "phases_wall_us": {
+        "bound-sources": 122,
+        "draw-record": 486964,
+        "image-plans": 118615,
+        "operation-bindings": 885,
+        "ownership-fault-tickets": 127723,
+        "pipeline-key-create": 10970,
+        "prepare-stages": 1872215,
+        "render-state": 73,
+        "target-geometry": 58,
+        "targets": 330216,
+        "transient-retirement": 4755,
+        "vertex-index": 163537
+      },
+      "contended_samples_cumulative": 10705
+    },
+    {
+      "kind": "immutable-input-reuse",
+      "first_elapsed_ms": 40000,
+      "last_elapsed_ms": 44993,
+      "calls": 82377,
+      "total_wall_us": 111432,
+      "phases_wall_us": {
+        "immutable-binding": 49892,
+        "live-source-gates": 2563,
+        "source-revalidation": 113,
+        "source-revision": 98
+      },
+      "contended_samples_cumulative": 10705
+    }
+  ],
+  "interpretation": {
+    "measurement_boundary": "Nested wall durations include waits and diagnostic overhead. They are not additive CPU busy time. Per-call microsecond truncation undercounts short subphases. Contended aggregate observations are missing, not zero-cost operations.",
+    "comparison_boundary": "This build adds hot owner spans and changes forest retirement. The displayed FPS cannot isolate a semantic regression or improvement. Throughput acceptance requires the normal path after removing the extra hot spans.",
+    "input_binding": "Immutable binding itself reports 38.1 and 42.7 ms over the two five-second windows. Physical-use subphase reports 0.55 and 0.60 ms after per-call truncation. These results do not support another large chunk or physical-binding cache.",
+    "texture_source": "Texture owner admission reports 159.4 and 164.1 ms. The source-proof subphase reports 147.8 and 152.0 ms. Existing image/view/content retention remains effective; current source validation is the repeated operation.",
+    "next_change": "Use the existing Registry owner invariant to visit a single span's physical pool and distinct CPU aliases without constructing overlap lists. Retain current CPU stamp, writer, mapping, lock, failure and completion checks.",
+    "not_established": [
+      "Stable 60 FPS Options",
+      "Audio/video synchronization acceptance",
+      "A single owner accounting for the full frame gap",
+      "CPU stack attribution"
+    ]
+  }
+}

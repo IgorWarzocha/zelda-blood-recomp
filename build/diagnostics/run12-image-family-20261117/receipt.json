@@ -1,0 +1,74 @@
+{
+  "run": "20261117T012255.522331Z-performance",
+  "source": "731f8dc208fa1407098132602cad4ef07592b0ec",
+  "host_sha256": "982db60a238f0be19f0c401aa1a7c920c11b011d1b2f8473ede41ee5483af0c7",
+  "compiler": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+  "log_prefix": {
+    "bytes": 2719757,
+    "lines": 15359,
+    "sha256": "837c0962b72d88c4b3685688c53c7cccb0b855a3beb6a597f2c371a8bc89d7fe"
+  },
+  "examined": 2712,
+  "eligible_requests": 211,
+  "sources": 17,
+  "generated": 102,
+  "maximum_per_source": 6,
+  "checked_warm": 11,
+  "compiled": 91,
+  "unavailable": 0,
+  "unattempted": 0,
+  "installed": 0,
+  "elapsed_ms": 2644,
+  "hypothesis_receipts": 102,
+  "artifact_receipts": 102,
+  "rejected": {
+    "image-uses": 1417,
+    "mutable-source": 14,
+    "runtime-array-unavailable": 926,
+    "stage": 133,
+    "typed-groups": 11
+  },
+  "work_digest": "b66793e032c0ebe752c932f988ed335e522ae3318a160b0e37736dce54c426d0",
+  "selected_lines": [
+    {
+      "line": 727,
+      "text": "nvn: image family hypothesis source=1aad881fb7bdb945d673ef6a77f10020068e7db0145e1711e860bec6e0a5883c prior=01d1747d2c8d592c3395feb4bddd888128133db6f9d28074f93f3dcf28e5d24d canonical=6746d676658d13a4c998646aebaa66e21ae3922b1c3a9da962ced8be0a8e6a03 uniform_origins=2 generated=true compiled=false installed=false"
+    },
+    {
+      "line": 811,
+      "text": "nvn: image family inventory policy=uniform-d2-array-1 work=b66793e032c0ebe752c932f988ed335e522ae3318a160b0e37736dce54c426d0 examined=2712 eligible_requests=211 sources=17 generated=102 max_per_source=6 rejected={\"image-uses\": 1417, \"mutable-source\": 14, \"runtime-array-unavailable\": 926, \"stage\": 133, \"typed-groups\": 11}; one deterministic retained constructor per source, exact live keys remain authoritative"
+    },
+    {
+      "line": 898,
+      "text": "nvn: image family artifact source=1aad881fb7bdb945d673ef6a77f10020068e7db0145e1711e860bec6e0a5883c prior=01d1747d2c8d592c3395feb4bddd888128133db6f9d28074f93f3dcf28e5d24d canonical=6746d676658d13a4c998646aebaa66e21ae3922b1c3a9da962ced8be0a8e6a03 fingerprint=415d8e8fc0f4fefe98cd2b8bb7a20a9b455c36b04720686393e6703ff9f9ae38 rebuilt=false checked=true installed=false"
+    },
+    {
+      "line": 1725,
+      "text": "nvn: image family preparation complete work=b66793e032c0ebe752c932f988ed335e522ae3318a160b0e37736dce54c426d0 generated=102 checked_warm=11 compiled=91 unavailable=0 unattempted=0 installed=0 elapsed_ms=2644; CPU artifacts only, ordinary live key and resource validation retained"
+    }
+  ],
+  "limits": [
+    "Concurrent child stderr interleaves some per-artifact lines; complete owner aggregate is authoritative.",
+    "The target 6746 artifact was already warm; this is production derivation/preparation activation, not evidence of new live consumption or a forest load."
+  ],
+  "final_log": {
+    "bytes": 10249306,
+    "lines": 62454,
+    "sha256": "c6f3b51e2707f69ac53a772de8363ecea5ebf1928e3c6eace68151e405ee4e01"
+  },
+  "exit_code": 0,
+  "owned_stop": {
+    "monotonic_ns": 140938371979338,
+    "reason": "Required native graphics id1575656 at submit77557 DRAW_MESH cursor34237 remained outside driver after eligible CPU reclamation exhausted; no guest progress.",
+    "signal": "SIGINT",
+    "source": "731f8dc208fa1407098132602cad4ef07592b0ec"
+  },
+  "forest_verified": false,
+  "gameplay_verified": false,
+  "options_visual": {
+    "file": "window-98.png",
+    "sha256": "19f7244dbbb8fa3302376f34df614044c76bfbf7e4ae2b03e59f69f1af01eb35",
+    "elapsed_seconds": 98.18426080301288,
+    "review": "Integrating agent visually confirmed Options; no frame-rate measurement inferred from this image."
+  }
+}

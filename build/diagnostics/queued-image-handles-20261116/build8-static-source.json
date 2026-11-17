@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "validation": "authenticated real-source handle producer retention",
+  "integration_commit": "6c9dbb867a933f672eb2ca10df8e5adeb737ee76",
+  "compiler_identity": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+  "pull_requests": [
+    142,
+    143
+  ],
+  "inspector_result": {
+    "schema": 1,
+    "runtime_source": "6c9dbb867a933f672eb2ca10df8e5adeb737ee76",
+    "analyzer_sha256": "5a86edf3553197e128a217d0ee37dad85cccdb64378fe89cf30e3e749b18fc89",
+    "source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+    "original": "82c7b6a87fed223bc5d79854cb098440a3ecb63df966491301b808e8c610c113",
+    "original_file_sha256": "7fbcf363fdab1852b99db2a2f38a1e3a03687fe63869298090a94609981bf281",
+    "exit_code": 0,
+    "failure": null,
+    "elapsed_ms": 50.683,
+    "inspection_sha256": "5af3c7fbc670b58583627acd1df4d8eb187021cc1d7ffcf7a0da2e02a4d18897",
+    "expected_consumer_to_load": {
+      "1968": 1312,
+      "1984": 1280,
+      "2000": 1296,
+      "2144": 1280,
+      "2160": 1312,
+      "5536": 1312,
+      "5552": 1280
+    },
+    "observed_consumer_to_load": {
+      "1968": 1312,
+      "1984": 1280,
+      "2000": 1296,
+      "2144": 1280,
+      "2160": 1312,
+      "5536": 1312,
+      "5552": 1280
+    },
+    "passed": true,
+    "limits": {
+      "seconds": 55,
+      "address_space_bytes": 1073741824,
+      "output_file_bytes": 16777216
+    },
+    "scope": "Actual immutable source dataflow only; queued values, GPU activation and forest progress unvalidated."
+  },
+  "inspector_result_sha256": "5eeeb16cf893970f2abd6a6812cfd0d008372d7a44dc0b86b9091d3a3e56a39e",
+  "private_inspection_bytes": 177804,
+  "published_payload": "metadata only; no raw captured guest bytes or full analyzer output",
+  "interpretation": {
+    "demonstrated": "All seven original image instructions retain the exact expected global-load producer in one authenticated real fragment.",
+    "not_demonstrated": [
+      "Actual queued handle values",
+      "Runtime authority acceptance",
+      "Unique physical image working set reduction",
+      "GPU correctness or forest progress"
+    ]
+  }
+}

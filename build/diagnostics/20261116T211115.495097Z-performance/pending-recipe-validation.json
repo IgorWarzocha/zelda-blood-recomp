@@ -1,0 +1,29 @@
+{
+  "source_revision": "4b3e36e6718347621f19ac8bb72f403891290665",
+  "host_sha256": "101997e22fe96cfc6325960850cef2d0f6e1639b7d7839ef4a001b23b485455e",
+  "game_err_sha256": "d360c9868f0c51a3fba9d5c1843f3ad5f6136be6660e2ac0488ab08fdd623927",
+  "records": [
+    {
+      "record": "4707c8739e138018b3e500d8b0c47d532f99192db82d458f0b4d3c8165603f04.pipeline",
+      "sha256": "13f51fa8d033e7f60d2438390fa1a0b5da5d7fe2ab3927ea62d2f77fe62ca83d",
+      "bytes": 740,
+      "predates_startup": true,
+      "payload_and_name_checked": true
+    },
+    {
+      "record": "28fa5100c53079be89f6460263f2ebd02553ea98a41fe7b0217829118f69638a.pipeline",
+      "sha256": "bbbd5757ce8a3396e2d7e6b9e459d7aa5aea7d34ea4dc440f535d8a201299c46",
+      "bytes": 740,
+      "predates_startup": true,
+      "payload_and_name_checked": true
+    }
+  ],
+  "recipes_examined": 735,
+  "graphics_owner_installed": 578,
+  "unavailable": 0,
+  "log_lines": [
+    "nvn: retained graphics recipes=735 owner_installed=578 unavailable_current_products=0; unforeseen variants remain live dependencies, not gameplay acceptance",
+    "nvn: pipeline preparation finished original_ampere=672 elapsed_ms=4244; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness"
+  ],
+  "meaning": "Every record reconstructs before key deduplication. Startup completed with no unavailable products. No per-envelope installed driver ID is logged. Forest remains unverified."
+}
