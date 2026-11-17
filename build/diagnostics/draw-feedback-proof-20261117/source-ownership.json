@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "base": "f45e72dda687ce5c3493acf61aba5ea674579d0e",
+  "change": "Move the one fresh feedback-image Vec from draw preflight into its caller instead of recomputing it immediately after preflight.",
+  "owner": "ResolvedDraw, private to the same synchronous draw_packet call. No retained cache or shared verdict.",
+  "source_proof": [
+    "Before the change, preflight_bindings called feedback_images, then successful draw_packet called it again immediately after preflight_draw returned.",
+    "feedback_images depends on the same packet, enabled logical attachment-feedback capability, immutable pipeline binding declarations, and current graphics view geometry.",
+    "preflight_draw and all intervening validation take &self; none mutates the pipeline or view catalogues used by feedback_images. No callback/queue handoff/GPU recording occurs between the two original scans.",
+    "The first scan now runs at the same preflight point just before preflight_bindings. The validator receives the same slice; successful ResolvedDraw moves the Vec to existing descriptor layout, rendering-scope and feedback-transition consumers.",
+    "Every descriptor, view, resource, overlap, usage, sampler and current dynamic-state validation remains. Unknown/missing pipeline still produces original validation failure; disabled feedback still yields empty Vec.",
+    "Error preflight never publishes ResolvedDraw. Success carries no resource validity or completion authority across operations. Driver heap writes, actual accesses, draw, write tracking and retirement remain unchanged."
+  ],
+  "evidence_context": {
+    "run37_receipt_commit": "cf496ed9743762a4c575e5a45efe451326fdf81c",
+    "run37_receipt_path": "build/diagnostics/run37-phase-20261117/options-cpu-phase-receipt.json",
+    "native_draw_inclusive_record_us": 4061660,
+    "profile_seconds": 40,
+    "limit": "Nested wait-inclusive draw-record owner includes other work. No isolated feedback time, input cardinality, activation count or predicted FPS improvement."
+  },
+  "files": {
+    "vk/src/gpu/game/graphics/draw.rs": {
+      "lines": 253,
+      "sha256": "73699205eb924a5913aa36252428a22c9e7b69e7d2fce39b13f0f9b89e186d0c"
+    },
+    "vk/src/gpu/game/graphics/draw/preflight.rs": {
+      "lines": 119,
+      "sha256": "0719abc2cac5171418c58e8bf9711323c03911fcea03b1d2037ce75be29ff75f"
+    },
+    "vk/src/gpu/game/graphics/draw/preflight/bindings.rs": {
+      "lines": 84,
+      "sha256": "a9e687a712fe0d37327ddab0200c546485c287adc3df871f6b2d81ed48ec3a92"
+    }
+  },
+  "validation": {
+    "root_source_review": "complete",
+    "scoped_rustfmt": "passed",
+    "git_diff_check": "passed",
+    "synthetic_tests": "none",
+    "build": "pending root combined desktop build",
+    "runtime": "pending root real run"
+  }
+}

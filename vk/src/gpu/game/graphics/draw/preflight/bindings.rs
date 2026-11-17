@@ -7,12 +7,12 @@ impl GameRenderer {
         packet: &DrawPacket<'_>,
         pipeline: Option<&Pipeline>,
         limits: &vk::PhysicalDeviceLimits,
+        feedback: &[u64],
         validation: &mut Validation,
     ) -> Option<ResolvedDescriptors> {
         // Disjoint mip/layer ranges are ordinary simultaneous image use. For
         // overlapping ranges, use the native feedback contract, not an LOD guess.
         if let Some(pipeline) = pipeline {
-            let feedback = self.feedback_images(packet);
             for bound in packet.images {
                 let kind = pipeline
                     .bindings

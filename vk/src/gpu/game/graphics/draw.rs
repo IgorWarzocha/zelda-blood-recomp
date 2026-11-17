@@ -83,9 +83,9 @@ impl GameRenderer {
             written,
             mut descriptors,
             set_layout,
+            feedback,
             mut validation,
         } = self.preflight_draw(packet, mesh)?;
-        let feedback = self.feedback_images(packet);
         let feedback_views: Vec<_> = if feedback.is_empty() {
             Vec::new()
         } else {
