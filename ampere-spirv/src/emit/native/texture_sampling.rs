@@ -86,7 +86,7 @@ impl Gen {
             .into_iter()
             .map(|sampler| {
                 let element = self.native_image_element(sampler.lookup, sampler_handle);
-                let count = self.uconst(sampler.binding.count);
+                let count = self.uconst(sampler.descriptor_count);
                 let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
                 let policy = self.native_sampler_policy(
                     &sampler.binding,
@@ -146,13 +146,13 @@ impl Gen {
                     sampler.pointer,
                     sampler.ty,
                     sampler_element,
-                    sampler.binding.count,
+                    sampler.descriptor_count,
                 );
                 let sampled_type = self.module.type_sampled_image(image.image);
                 let sampled = self
                     .module
                     .with_id(86, sampled_type, &[image_id, sampler_id]);
-                if image.binding.count != 1 || sampler.binding.count != 1 {
+                if image.binding.count != 1 || sampler.descriptor_count != 1 {
                     self.module.decorate(sampled, 5300, &[]);
                 }
                 match word.opcode() {

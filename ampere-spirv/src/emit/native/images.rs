@@ -19,6 +19,9 @@ pub(in crate::emit::native) struct Declaration {
 #[derive(Clone)]
 pub(super) struct Sampler {
     pub binding: SamplerBinding,
+    /// Runtime headers already bound each element by the real live count.
+    /// MAX only rejects the absent sentinel and retains nonuniform indexing.
+    pub descriptor_count: u32,
     pub variable: u32,
     pub ty: u32,
     pub pointer: u32,
@@ -118,11 +121,18 @@ pub(super) fn declare(
         });
     }
     let mut samplers = Vec::new();
+    let directory = spec.runtime_image_directory();
     for binding in &spec.samplers {
         module.capability_raw(5307);
         let ty = module.type_sampler();
-        let count = module.constant(uint, binding.count);
-        let array = module.type_array(ty, count);
+        let runtime = binding.runtime_array(directory);
+        let array = if runtime {
+            module.capability_raw(5302); // RuntimeDescriptorArray
+            module.type_runtime_array(ty)
+        } else {
+            let count = module.constant(uint, binding.count);
+            module.type_array(ty, count)
+        };
         let array_pointer = module.type_pointer(0, array);
         let variable = module.variable(array_pointer, 0);
         module.decorate(variable, 34, &[0]);
@@ -130,6 +140,7 @@ pub(super) fn declare(
         let pointer = module.type_pointer(0, ty);
         samplers.push(Sampler {
             binding: binding.clone(),
+            descriptor_count: if runtime { u32::MAX } else { binding.count },
             variable,
             ty,
             pointer,

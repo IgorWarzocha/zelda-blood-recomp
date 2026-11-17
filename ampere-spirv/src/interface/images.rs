@@ -6,7 +6,7 @@ pub use generic::{GenericImageRejection, SingleSampledImage};
 mod handles;
 pub use handles::{ImageHandleSource, ImageHandleValue};
 mod runtime;
-pub use runtime::{ImageMapGroup, RUNTIME_SAMPLED_COUNT};
+pub use runtime::{ImageMapGroup, MAX_RUNTIME_SAMPLER_COUNT, RUNTIME_SAMPLED_COUNT};
 
 /// Compatible extension of the 16-byte handle-map record. Exact sampler
 /// tables ignore this word; runtime-map policy is explicit in the compiled
