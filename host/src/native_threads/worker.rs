@@ -1,6 +1,5 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use cpu::Cpu;
 use kernel::{GuestThread, Registers, Stop, SvcStep, ThreadId};
@@ -78,17 +77,22 @@ pub(super) fn run(workers: Arc<Workers>, mut boot: Boot, start: Start) {
         | Err(BootFault::Stopped {
             stop: Stop::Thread, ..
         }) => {}
+        Err(BootFault::Stopped {
+            stop: Stop::Process(0),
+            ..
+        }) => {
+            // Native continuations can still need the page broker while joining.
+            // A normal stop must not poison its shared failure owner.
+            workers.shutdown();
+        }
         Err(error) => {
-            // Shutdown-induced returns are not a new process fault. The first
-            // real failure remains authoritative for every guest continuation.
-            if !workers.stopping.load(Ordering::Acquire) {
-                if let Ok(mut failure) = failure.lock() {
-                    if failure.is_none() {
-                        *failure = Some(error);
-                    }
+            // A racing normal stop must not hide an actual worker failure.
+            if let Ok(mut failure) = failure.lock() {
+                if failure.is_none() {
+                    *failure = Some(error);
                 }
-                workers.shutdown();
             }
+            workers.shutdown();
         }
     }
 }
