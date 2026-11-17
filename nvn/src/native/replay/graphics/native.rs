@@ -1,5 +1,6 @@
 //! Direct original-Ampere graphics with original compiler resource ownership.
 use super::super::native_shader::{self, Prepared};
+use super::super::phase_profile::Span;
 use super::{Error, Executor, Runtime, draw::Draw, shading_rate, state::Snapshot, vertex};
 use shader::native as n;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ impl Executor {
         indirect: Option<g::IndirectBuffer>,
         mesh: Option<MeshLaunch>,
     ) -> Result<(), Error> {
-        let mut timing = super::super::phase_profile::Span::begin("native-draw", "bound-sources");
+        let mut timing = Span::begin("native-draw", "bound-sources");
         let mut transients = Vec::new();
         self.begin_immutable_input_operation()?;
         let result = (|| {
@@ -71,6 +72,7 @@ impl Executor {
                 7
             };
             timing.advance("prepare-stages");
+            let mut preparation = Span::begin("native-graphics-preparation", "compiler-products");
             let products = self.native_graphics_products(
                 runtime,
                 state,
@@ -79,6 +81,7 @@ impl Executor {
                 &targets.color_formats,
                 image_plans,
             )?;
+            preparation.advance("pipeline-preflight");
             let (mut plan, layout) = self.preflight_native_graphics_pipeline(
                 runtime,
                 state,
@@ -90,6 +93,7 @@ impl Executor {
                 mesh.is_some(),
                 samples,
             )?;
+            preparation.advance("live-stage-resources");
             let (stages, readonly) = self.prepare_native_graphics_stages(
                 runtime,
                 &sources,
@@ -98,6 +102,7 @@ impl Executor {
                 attachment_mapping,
                 &mut transients,
             )?;
+            drop(preparation);
             timing.advance("vertex-index");
             let recipe = if plan
                 .recipe
@@ -488,11 +493,4 @@ impl Executor {
     }
 }
 
-fn portable_scalar(scalar: n::Scalar) -> shader::ScalarType {
-    match scalar {
-        n::Scalar::Float => shader::ScalarType::Float,
-        n::Scalar::Sint => shader::ScalarType::Sint,
-        n::Scalar::Uint => shader::ScalarType::Uint,
-    }
-}
 mod retained;

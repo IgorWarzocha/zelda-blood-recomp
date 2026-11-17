@@ -201,6 +201,8 @@ impl Drop for Span {
         let aggregate = matches!(
             self.kind,
             "native-draw"
+                | "native-graphics-preparation"
+                | "native-product-selection"
                 | "draw"
                 | "native-stage"
                 | "native-image-resources"

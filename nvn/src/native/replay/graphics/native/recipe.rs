@@ -5,6 +5,14 @@ use std::collections::{HashMap, VecDeque};
 
 const LIMIT: usize = 4096;
 
+fn portable_scalar(scalar: n::Scalar) -> shader::ScalarType {
+    match scalar {
+        n::Scalar::Float => shader::ScalarType::Float,
+        n::Scalar::Sint => shader::ScalarType::Sint,
+        n::Scalar::Uint => shader::ScalarType::Uint,
+    }
+}
+
 pub(super) struct Recipe {
     pub products: Vec<Arc<metadata::Product>>,
     pub stages: Arc<[p::Stage]>,
