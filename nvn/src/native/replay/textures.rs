@@ -112,6 +112,7 @@ impl Executor {
         write: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let guest_serial = attached.serial.value();
+        let probe = self.probe_attachment_alias(runtime, attached, attachment && !overwrite);
         let mut source_reusable = false;
         if !overwrite
             && (!attachment || self.operation_textures.owner(guest_serial) != guest_serial)
@@ -138,6 +139,7 @@ impl Executor {
             source_reusable,
         );
         self.preparing_image_consumer = previous;
+        self.observe_attachment_alias(probe, &result);
         self.observe_view_admitted(
             runtime,
             (guest_serial, attached.serial.value()),
