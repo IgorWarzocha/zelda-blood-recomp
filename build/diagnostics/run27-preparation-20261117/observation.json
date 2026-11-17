@@ -1,0 +1,505 @@
+{
+  "boundaries": [
+    "Only explicit exact job events establish CPU completion or per-job owner installation.",
+    "A completed retained owner pass is separate aggregate evidence, never a per-key READY receipt.",
+    "Historical last memory waits are not proof of a current wait; later return/READY resolves that job.",
+    "Process outcome and an explicit root visual judgment are separate; neither is synthesized from the other.",
+    "Cache files are a current snapshot; modification times do not prove startup ingestion.",
+    "A candidate request or complete PSO recipe is an input, not a ready artifact or executable.",
+    "typed=true means descriptor bindings are present; native-compute streaming also carries graphics.",
+    "Worker elapsed_ms includes admission and scheduling; it is not isolated driver compile time.",
+    "Same-source CPU jobs can have different specializations; no join is made from source alone.",
+    "Executed fault headers exclude pending-source payloads; same-source/stage installation is not an exact executable join.",
+    "Absent unmodified-request artifact keys do not exclude normalized code-equivalent products.",
+    "Graphics envelopes join exact payload bytes across recorded schemas; no migration or normalization is inferred.",
+    "Compute requests need not have retained graphics envelopes; isolated startup workers are not runtime misses.",
+    "No scene is inferred; area/gameplay readiness remains unverified."
+  ],
+  "compiler": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24",
+  "conclusions": {
+    "all_logged_memory_waits_before_startup_finished": true,
+    "latest_memory_wait_line": 4934,
+    "observation_limit": "Absence of these logged compile dependencies does not identify the long-frame owner or establish rendering correctness.",
+    "observed_sustained_compile_blocker_in_final_scene": false,
+    "observed_unresolved_required_driver_jobs": [],
+    "required_compile_suspensions_in_final_log": 1,
+    "source_change": "none; no proven reusable preparation omission",
+    "startup_finished_line": 7562
+  },
+  "cpu_artifact_jobs": [],
+  "cpu_requests": [],
+  "event_counts": {
+    "compilation_suspend": 1,
+    "complete_recipe_publications": 18,
+    "driver_memory_wait_events": 236,
+    "event_wait": 61045,
+    "executed_native_coherence_fault": 0,
+    "generated_pipeline_candidates_not_readiness": 745,
+    "hud": 817,
+    "lookahead": 11,
+    "pending_interface_publications": 0
+  },
+  "executable": {
+    "compiler_id_verified": true,
+    "expected_compiler_id": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24",
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+    "sha256": "825a644c598fef3bed5b111c633640ff7c8e9e3dc2e8fa7c8cd07df88ea376ea"
+  },
+  "frame_capture": null,
+  "gpu_metadata_audit": null,
+  "historical_memory_waits": {
+    "driver": {
+      "boundary": "Historical latest wait in this prefix; no current-wait or source attribution inferred.",
+      "line": 4934,
+      "values": {
+        "active": 1,
+        "allocation_limited": true,
+        "available_bytes": 15494098944,
+        "elapsed_ms": 0,
+        "id": 2101,
+        "ordered": false,
+        "requested_bytes": 805306368,
+        "reserve_bytes": 2097726976,
+        "reserved_bytes": 1073741824,
+        "words": 48537
+      }
+    }
+  },
+  "instrumentation": {
+    "cpu_stats": true,
+    "frame_causal_armed": true,
+    "gpu_memory_audit": false,
+    "gpu_operation_causal_profile": true,
+    "gpu_operation_profile": true,
+    "replay_phase_profile": false
+  },
+  "last_progress": {
+    "compilation_suspend": {
+      "line": 82763,
+      "text": "nvn: native compilation suspended queue=0x134133020 submit=109040 command=2786 operation=Some(\"DRAW_IDX\"); consuming operation not issued, seal real prefix and return renderer for CPU visibility",
+      "values": {
+        "command": 2786,
+        "operation": "Some(\"DRAW_IDX\")",
+        "queue": "0x134133020",
+        "submit": 109040
+      }
+    },
+    "event_wait": {
+      "line": 82922,
+      "text": "nvn: async queue 0x134133020, submit 109082 suspended at command 1, event 0x136e38004, mode Equal, target 1, current 0 (asynchronous CPU submission)",
+      "values": {}
+    },
+    "hud": {
+      "line": 82945,
+      "text": "hud.live: unix_ms=1794906434133 Guest presents: Stalled, age 6.7s",
+      "values": {
+        "unix_ms": 1794906434133
+      }
+    },
+    "lookahead": {
+      "line": 82773,
+      "text": "nvn: native compile lookahead cursor=2786 through=6883 commands_total=39875 operations=25 deferred=0 unavailable=0 waiting=0 synchronization_crossed=0 engine_switches=37 stopped=None first_missing=None elapsed_us=81; binding shadow only, no event acquire, guest operation or resource readiness",
+      "values": {
+        "commands_total": 39875,
+        "cursor": 2786,
+        "deferred": 0,
+        "elapsed_us": 81,
+        "engine_switches": 37,
+        "first_missing": "None",
+        "operations": 25,
+        "stopped": "None",
+        "synchronization_crossed": 0,
+        "through": 6883,
+        "unavailable": 0,
+        "waiting": 0
+      }
+    }
+  },
+  "log": {
+    "boundary": "Hash covers exactly the bytes consumed, bounded by the initial file size; later appended bytes are excluded.",
+    "bytes": 13688557,
+    "changed_during_read": false,
+    "file_size_after_read": 13688557,
+    "initial_mtime_ns": "1794906434133086399",
+    "initial_size_bytes": 13688557,
+    "lines": 82945,
+    "mtime_ns": "1794906434133086399",
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance/game.err",
+    "prefix_complete": true,
+    "sha256": "f19119e904b77f2d6c8c68d35ee6722ef9cde013cf98125c5ad250a92e6eec24"
+  },
+  "report_tool": {
+    "command": [
+      "python3",
+      "-B",
+      "tools/area_loading_report.py",
+      "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance",
+      "--profile",
+      "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/profile-rust",
+      "--json"
+    ],
+    "files": {
+      "tools/area_loading_records.py": "62a3aef8508b073f80d753f689f7d3c443d1f76a1f2bd51716f51cadd9c7395f",
+      "tools/area_loading_report.py": "903649dc24f636bfe6f2e9b4e9f5b242f44ce70fcbb538d0d17b2ed1b6003250"
+    },
+    "private_report_bytes": 2995916,
+    "private_report_sha256": "c8179b781869e6acfc6533b5a4834380994e9409a4d62f6d315536d4a9288ab6",
+    "revision": "4f924aed44f28d8e3a7b63e998a72c65422dfff1"
+  },
+  "required_driver_jobs": [
+    {
+      "id": 2948414,
+      "kind": "graphics",
+      "lane": "required",
+      "queued": {
+        "line": 82760,
+        "values": {
+          "id": 2948414,
+          "pending": 1
+        }
+      },
+      "ready": {
+        "line": 82777,
+        "values": {
+          "id": 2948414,
+          "pending": 0
+        }
+      },
+      "status": "owner_installed",
+      "worker_return": {
+        "line": 82776,
+        "values": {
+          "compile_required": false,
+          "elapsed_ms": 244,
+          "id": 2948414,
+          "job": 0,
+          "spirv_words": 56420,
+          "start_ms": 3,
+          "success": true,
+          "typed": true,
+          "worker": 0
+        }
+      }
+    }
+  ],
+  "retained_recipe_association": {
+    "enclosing_hud_window": {
+      "after_line": 82778,
+      "after_unix_ms": 1794906393822,
+      "before_line": 82750,
+      "before_unix_ms": 1794906392815
+    },
+    "explicit_startup_jobs_for_exact_pair": [],
+    "recipe": {
+      "bytes": 488,
+      "key": "6891d0a3de680cdbdcb293b33655ec8cb2bdc312378d7e6922f4c4fbb118fc76",
+      "mtime_ns": "1794906393425607887",
+      "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-graphics-pipelines/6891d0a3de680cdbdcb293b33655ec8cb2bdc312378d7e6922f4c4fbb118fc76.pipeline",
+      "sha256": "f8db2344d8e266da17bab946ecd35a684a67d6d4ed77dac25fe81362707f1fe1",
+      "stages": [
+        "d4f95bc300049daf6432e72be249fcd9fdbd8f694fa68d6ecb3860e613d862c8",
+        "07c08a464ca4a7f4897ad48d1081a985e1897bcebbf9ad416c8c1b8b20301edf"
+      ],
+      "valid_envelope": true
+    },
+    "request_records": [
+      {
+        "abi": 1,
+        "bytes": 1222,
+        "filename_hash_matches": true,
+        "key": "d4f95bc300049daf6432e72be249fcd9fdbd8f694fa68d6ecb3860e613d862c8",
+        "magic": "TKNGFX04",
+        "mtime_ns": "1794867882207570062",
+        "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-graphics-requests/d4f95bc300049daf6432e72be249fcd9fdbd8f694fa68d6ecb3860e613d862c8.request",
+        "sha256": "d4f95bc300049daf6432e72be249fcd9fdbd8f694fa68d6ecb3860e613d862c8",
+        "source": "0fec0cfedb8e0ca19180db1b8b4cff36b28b66d1932498eabdf7c1bdde45bb7a"
+      },
+      {
+        "abi": 1,
+        "bytes": 238,
+        "filename_hash_matches": true,
+        "key": "07c08a464ca4a7f4897ad48d1081a985e1897bcebbf9ad416c8c1b8b20301edf",
+        "magic": "TKNGFX04",
+        "mtime_ns": "1794873734991802365",
+        "path": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source/native-graphics-requests/07c08a464ca4a7f4897ad48d1081a985e1897bcebbf9ad416c8c1b8b20301edf.request",
+        "sha256": "07c08a464ca4a7f4897ad48d1081a985e1897bcebbf9ad416c8c1b8b20301edf",
+        "source": "ced1976f4b92e0dcfe2bcf0bd93b4208184cfb177ce0017a52e3489e9dada39e"
+      }
+    ],
+    "rows": [
+      {
+        "line": 82750,
+        "text": "hud.live: unix_ms=1794906392815 Guest presents: 0.2 fps, age 0.1s"
+      },
+      {
+        "line": 82756,
+        "text": "nvn: complete native graphics recipe retained stages=2 bytes=488 interface_pending=false; next startup prepares real PSO, no guest resources"
+      },
+      {
+        "line": 82757,
+        "text": "nvn: live shader allocation ceiling=12 cpu_unfinished_limit=12 driver_required=1 driver_prediction_capacity=11 driver_admission=adaptive-cohorts-start-one memory=whole-call-envelopes cpu=existing-aggregate-envelope; explicit ZELDA_LIVE_SHADER_WORKERS=4/8/16 selects a ceiling, not proven busy jobs"
+      },
+      {
+        "line": 82758,
+        "text": "vk: native-compute streaming workers=1 pending_capacity=2 result_capacity=2 cache=shared-internally-synchronized order=typed-largest-spirv-first"
+      },
+      {
+        "line": 82759,
+        "text": "vk.native_compile returned id=1805 kind=graphics pipelines=1 thread=nvn-replay elapsed_ms=0 success=Some(false); native object creation only, not execution or presentation"
+      },
+      {
+        "line": 82760,
+        "text": "nvn: required native graphics QUEUED id=2948414 pending=1; consuming command not issued"
+      },
+      {
+        "line": 82761,
+        "text": "compiler.driver admitted kind=Graphics class=9 words=56420 required=true active=1 members=1 limit=1 ceiling=12 whole_call_credits=805306368 cohort_credits=805306368 trained=true"
+      },
+      {
+        "line": 82762,
+        "text": "nvn: native compile lookahead cursor=2786 through=3273 commands_total=39875 operations=32 deferred=0 unavailable=11 waiting=0 synchronization_crossed=0 engine_switches=53 stopped=None first_missing=Some(\"Unsupported(\\\"native lookahead needs guest handle inputs\\\")\") elapsed_us=275; binding shadow only, no event acquire, guest operation or resource readiness"
+      },
+      {
+        "line": 82763,
+        "text": "nvn: native compilation suspended queue=0x134133020 submit=109040 command=2786 operation=Some(\"DRAW_IDX\"); consuming operation not issued, seal real prefix and return renderer for CPU visibility"
+      },
+      {
+        "line": 82773,
+        "text": "nvn: native compile lookahead cursor=2786 through=6883 commands_total=39875 operations=25 deferred=0 unavailable=0 waiting=0 synchronization_crossed=0 engine_switches=37 stopped=None first_missing=None elapsed_us=81; binding shadow only, no event acquire, guest operation or resource readiness"
+      },
+      {
+        "line": 82774,
+        "text": "nvn: live driver activity running=0 peak_running=1 returned=1 failed=0 credit_wait_jobs=0 elapsed_ms=243 rss_bytes=Some(15501266944); admitted host calls only, not installed PSOs or GPU progress"
+      },
+      {
+        "line": 82775,
+        "text": "compiler.driver cohort complete class=9 members=1 limit=1 credits=805306368 observed_charge_growth=38666240 measured=true successful=true window=2 ceiling=12 pressure=false underestimated=false single_call_envelope=268435456 parallel_envelope=268435456 next_headroom=2149894656; aggregate growth controls concurrency, credits live until actual return"
+      },
+      {
+        "line": 82776,
+        "text": "vk: native-compute streaming compiler worker=0 job=0 id=2948414 typed=true spirv_words=56420 start_ms=3 elapsed_ms=244 success=true compile_required=false"
+      },
+      {
+        "line": 82777,
+        "text": "nvn: required native graphics READY id=2948414 pending=0; owner-installed executable, not gameplay acceptance"
+      },
+      {
+        "line": 82778,
+        "text": "hud.live: unix_ms=1794906393822 Guest presents: 0.1 fps, age 1.1s"
+      }
+    ],
+    "same_exact_requests_recipes": [
+      {
+        "bytes": 488,
+        "different_offsets": [],
+        "different_payload_bytes": 0,
+        "key": "6891d0a3de680cdbdcb293b33655ec8cb2bdc312378d7e6922f4c4fbb118fc76",
+        "magic": "NVNGPS01",
+        "mtime_ns": "1794906393425607887",
+        "sha256": "f8db2344d8e266da17bab946ecd35a684a67d6d4ed77dac25fe81362707f1fe1"
+      }
+    ],
+    "same_source_recipe_count": 9,
+    "source_equivalence": {
+      "nvn/src/native/replay/graphics/native/pipeline.rs": {
+        "checkout_sha256": "f403f2afc313bf11cd46d9fca8e1a500bf70e5040bd59c823ec83bdd7885244f",
+        "identical": true,
+        "run_sha256": "f403f2afc313bf11cd46d9fca8e1a500bf70e5040bd59c823ec83bdd7885244f"
+      },
+      "nvn/src/native/replay/graphics/native/retained.rs": {
+        "checkout_sha256": "57c9e22fb18853e83e253dd00f40e32beb389cd3b1b3c5af7ecd1f5fe8e43508",
+        "identical": true,
+        "run_sha256": "57c9e22fb18853e83e253dd00f40e32beb389cd3b1b3c5af7ecd1f5fe8e43508"
+      },
+      "nvn/src/native/replay/graphics/native/retained/codec.rs": {
+        "checkout_sha256": "8a8cdc23580dbb40b6a18227b9a147d86399db896150289625a9c6818f809a4a",
+        "identical": true,
+        "run_sha256": "8a8cdc23580dbb40b6a18227b9a147d86399db896150289625a9c6818f809a4a"
+      },
+      "nvn/src/native/replay/graphics/native/retained/rebuild.rs": {
+        "checkout_sha256": "8a2ba8d3d850085d39499d7791fb33c8350fec55b25dd42b3537f5eec7bbefb1",
+        "identical": true,
+        "run_sha256": "8a2ba8d3d850085d39499d7791fb33c8350fec55b25dd42b3537f5eec7bbefb1"
+      },
+      "vk/src/gpu/game/native/preparation.rs": {
+        "checkout_sha256": "47cfdc8535399e5a6b61a7e6ae55347a1f6c95066bfb66603947010ab27b09e9",
+        "identical": true,
+        "run_sha256": "47cfdc8535399e5a6b61a7e6ae55347a1f6c95066bfb66603947010ab27b09e9"
+      }
+    },
+    "source_limits": {
+      "artifact_keys": "Current canonical artifact identities for these two typed requests were not independently reconstructed; same-source products are not substituted.",
+      "compile_required_field": "The worker prints matches!(result, Err(PipelineCompileRequired)); false after success is not a cache-hit flag.",
+      "policy": "No repeated required miss or demonstrated omission of an already-observed exact preparation product. No preparation/cache/admission policy change is justified by this run.",
+      "record_to_job": "Qualified association only: one matching-size newly published record in the enclosing HUD wall-time window and source retention precedes live creation. Live job log does not contain the recipe hash; no explicit per-key job link is invented.",
+      "record_to_requests": "Exact serialized stage keys, envelope digest and each request filename digest authenticated.",
+      "timestamps": "Older request mtimes and absence of an exact startup queue log do not independently prove startup ingestion or canonical-equivalent installation."
+    }
+  },
+  "root_final_scene": {
+    "data": {
+      "audio_video_sync_verified": false,
+      "diagnostic_trigger_created": false,
+      "host_pid": 1280262,
+      "image": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance/window-788.png",
+      "image_sha256": "7f5e6154be2c0574513620e86f9fe7ee4f0f8f50a89c652c66ccf48fd44c7db2",
+      "monotonic_ns": 168378605081999,
+      "root_observed": true,
+      "scene": "Kokiri Forest HUD present; hearts, Talk, minimap and speech bubble visible; character and most geometry washed out white",
+      "schema": "root-scene-observation-v1",
+      "stable_60_fps": false,
+      "usable_forest": false
+    },
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance/root-final-scene.json",
+    "sha256": "df15b1e28f470ae02545ed618f8f42aad4ad6ee9fc675847f4124933689cc20b"
+  },
+  "root_stop": {
+    "after_monotonic_ns": 168382857908190,
+    "before_monotonic_ns": 168378606430286,
+    "host_gone": true,
+    "host_pid": 1280262,
+    "reason": "Root observed unusable washed-out forest with HUD; preserve completed Options observation and build next scoped changes",
+    "signal": "SIGTERM"
+  },
+  "run_result": {
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay",
+    "forest_verified": false,
+    "gameplay_verified": false,
+    "intentional_interrupt": false,
+    "outcome": "ended",
+    "runner_exit": 0,
+    "signal": null,
+    "status": "ended"
+  },
+  "schema": "run27-preparation-observation-v1",
+  "sidecar_evidence": {
+    "result.json": {
+      "bytes": 253,
+      "data": {
+        "boundary": "Process, counters and nonblank pixels do not verify gameplay",
+        "forest_verified": false,
+        "gameplay_verified": false,
+        "intentional_interrupt": false,
+        "outcome": "ended",
+        "runner_exit": 0,
+        "signal": null,
+        "status": "ended"
+      },
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance/result.json",
+      "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc",
+      "status": "read"
+    },
+    "root-stop.json": {
+      "bytes": 288,
+      "data": {
+        "after_monotonic_ns": 168382857908190,
+        "before_monotonic_ns": 168378606430286,
+        "host_gone": true,
+        "host_pid": 1280262,
+        "reason": "Root observed unusable washed-out forest with HUD; preserve completed Options observation and build next scoped changes",
+        "signal": "SIGTERM"
+      },
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance/root-stop.json",
+      "sha256": "506f4b3fee0e0e538a1ec9388286502d8fb195e68a49dcd190c75d6a22458135",
+      "status": "read"
+    },
+    "verification.json": {
+      "bytes": 1289,
+      "data": {
+        "acceptance": "unverified",
+        "artifacts": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance",
+        "build": "not-run",
+        "dpm_restore": "not-run",
+        "executable": {
+          "compiler_id_verified": true,
+          "expected_compiler_id": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24",
+          "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+          "sha256": "825a644c598fef3bed5b111c633640ff7c8e9e3dc2e8fa7c8cd07df88ea376ea"
+        },
+        "first_present": {
+          "elapsed": 50.63071270898217,
+          "marker": "first guest image successfully presented",
+          "source": "game.err",
+          "stage": "first-guest-present"
+        },
+        "forest": "unverified",
+        "gameplay": "unverified",
+        "native_code": {
+          "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+          "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+        },
+        "nonblank_window": {
+          "elapsed": 56.202892475004774,
+          "image": "window-56.png",
+          "meaning": "pixel content only; scene correctness unverified",
+          "stage": "video-nonblank-observed"
+        },
+        "process": "ended",
+        "revision": "8ba41b699f72f065f97ae37a66cf53e5c1dba5bf"
+      },
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance/verification.json",
+      "sha256": "d0310c75d2700c5cd17cb925b908cbe8d111f02b3823c039ebf0dcd34826e0e2",
+      "status": "read"
+    },
+    "visual-failure-observation.json": {
+      "data": {},
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T085330.703634Z-performance/visual-failure-observation.json",
+      "status": "not_recorded"
+    }
+  },
+  "source_revision": "8ba41b699f72f065f97ae37a66cf53e5c1dba5bf",
+  "startup": {
+    "compute": {
+      "line": 57,
+      "text": "nvn: startup request plan compute=122 warm=122 cold=0 archive_sources=not-enumerated; exact current compiler/device/fault artifacts checked, unseen requests compile at live use",
+      "values": {
+        "archive_sources": "not-enumerated",
+        "cold": 0,
+        "compute": 122,
+        "warm": 122
+      }
+    },
+    "finished": {
+      "line": 7562,
+      "text": "nvn: pipeline preparation finished original_ampere=1263 elapsed_ms=40354; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness",
+      "values": {
+        "elapsed_ms": 40354,
+        "original_ampere": 1263
+      }
+    },
+    "graphics_artifacts": {
+      "line": 848,
+      "text": "nvn: graphics artifact preparation complete ready=3996 rebuilt=0 coalesced=0 warm=3996 elapsed_ms=4358 driver_jobs=0; exact compiler store products only, live resources and unforeseen variants remain live",
+      "values": {
+        "coalesced": 0,
+        "driver_jobs": 0,
+        "elapsed_ms": 4358,
+        "ready": 3996,
+        "rebuilt": 0,
+        "warm": 3996
+      }
+    },
+    "graphics_pipelines": {
+      "line": 5084,
+      "text": "nvn: retained graphics recipes=2297 owner_installed=904 unavailable_current_products=0; unforeseen variants remain live dependencies, not gameplay acceptance",
+      "values": {
+        "owner_installed": 904,
+        "recipes": 2297,
+        "unavailable_current_products": 0
+      }
+    }
+  },
+  "summary": {
+    "cpu_compile_begins": 0,
+    "cpu_compile_successes": 0,
+    "cpu_request_scopes": {},
+    "cpu_request_statuses": {},
+    "driver_statuses": {
+      "owner_installed": 1,
+      "worker_returned_success_without_install_receipt": 920
+    },
+    "exact_candidate_request_matches": 0,
+    "executed_native_coherence_faults": 0,
+    "omitted_coherence_fault_headers": 0
+  }
+}
