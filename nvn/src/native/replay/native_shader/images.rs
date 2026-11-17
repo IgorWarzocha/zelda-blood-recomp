@@ -64,12 +64,12 @@ impl Executor {
             > = Default::default();
             let mut static_sampler = None;
             let mut dynamic = false;
-            let handles: Vec<(u32, Option<AttachedTexture>)> = match word {
+            let (single, directory): (_, &[(u32, Value)]) = match word {
                 handles::Word::Known(handle) => {
                     static_sampler = Some(handle >> 20);
                     let id = handle & 0xfffff;
                     if id >= pool.count {
-                        Vec::new()
+                        (None, &[])
                     } else {
                         let attached = if let Some(&attached) = direct_handles.get(&id) {
                             attached
@@ -81,10 +81,10 @@ impl Executor {
                             direct_handles.insert(id, attached);
                             attached
                         };
-                        vec![(id, attached)]
+                        (Some((id, attached)), &[])
                     }
                 }
-                handles::Word::Unavailable => Vec::new(),
+                handles::Word::Unavailable => (None, &[]),
                 handles::Word::Opaque => {
                     dynamic = true;
                     if texture_directory.is_none() {
@@ -94,17 +94,17 @@ impl Executor {
                             &mut plan.dependencies,
                         )?);
                     }
-                    texture_directory
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .filter_map(|&(id, value)| match value {
-                            Value::Texture(attached) => Some((id, Some(attached))),
-                            _ => None,
-                        })
-                        .collect()
+                    (None, texture_directory.as_ref().unwrap().as_slice())
                 }
             };
+            // This build already owns the immutable directory. Borrow its
+            // entries in the same order instead of copying it for every use.
+            let handles = single
+                .into_iter()
+                .chain(directory.iter().filter_map(|&(id, value)| match value {
+                    Value::Texture(attached) => Some((id, Some(attached))),
+                    _ => None,
+                }));
             for (handle, attached) in handles {
                 if handle >= pool.count {
                     continue;
