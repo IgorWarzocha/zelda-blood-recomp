@@ -1,0 +1,22 @@
+{
+  "comparison": "Two captured exact fragment specializations, each freshly compiled once. Existing authenticated old artifacts supply structural baselines, not old cold compiler timings.",
+  "comparison_helper_sha256": "11990f85ccbca8b9d8dbe77d2357a12864de6d9cc3f2276db04052cba03b6954",
+  "compiler": "b9a48736df767781e1aae94a44317f3e125b7161dcbc8658d3029ff78432fcb7",
+  "game_acceptance": "Owned separately by integrating agent; not established by this receipt.",
+  "gpu_or_game_invoked_by_comparison": false,
+  "host_sha256": "aceb9f660a55b09083cadb7b24d93726288d38e31413b9e04a960cc996538942",
+  "original_result_path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/forest-build-13/typed-noinc-comparison/result.json",
+  "original_result_sha256": "6f3fe1a3e3113332af75b2736fe155a038d8278a836c70911aa375d608067dd9",
+  "prepare_shaders_sha256": "eacb8a0748efadd9bfeb4e07d86e2fda3ea79c8e49039c1ce241b9b9ef797a19",
+  "resource_envelope": {
+    "child_seconds": 30,
+    "combined_seconds": 60,
+    "compiler_tool_budget_bytes": 1073741824,
+    "systemd_aggregate_max_bytes": 2147483648,
+    "systemd_aggregate_provenance": "Integrating owner executed the reviewed helper in its 2 GiB systemd scope.",
+    "worker_address_max_bytes": 1073741824
+  },
+  "runtime_change": "5add6c4f4358fb2cf677a6b1501e8d41e3b6f080",
+  "source_commit": "a00a3700f32512c358dca7fc0d767904cbf3833d",
+  "static_receipt_commit": "8c9594be3e307bedf107650b57001c4d441866ac"
+}
