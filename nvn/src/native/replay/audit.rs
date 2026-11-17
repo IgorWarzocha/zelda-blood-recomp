@@ -40,9 +40,9 @@ impl Audit {
     pub(super) fn from_env() -> Result<Self, Error> {
         let after_ms = unsigned_env("ZELDA_GPU_AUDIT_AFTER_MS", 0)?;
         let limit = unsigned_env("ZELDA_GPU_AUDIT_MAX_RECORDS", LIMIT as u64)?;
-        if !(1..=8192).contains(&limit) {
+        if !(1..=65536).contains(&limit) {
             return Err(Error::Unsupported(
-                "GPU audit record limit must be 1..=8192".into(),
+                "GPU audit record limit must be 1..=65536".into(),
             ));
         }
         let limit = limit as usize;
