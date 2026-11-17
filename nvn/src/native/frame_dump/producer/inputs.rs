@@ -1,5 +1,5 @@
 //! Bound view planes, not guesses about the executed descriptor or LOD/layer.
-use super::super::input::{self, IMAGE_LIMIT, PLANE_LIMIT, RAW_BUDGET};
+use super::super::input::{self, PLANE_LIMIT, RAW_BUDGET};
 use super::*;
 use crate::native::provenance::NativePipeline;
 
@@ -20,6 +20,7 @@ impl CaptureProducer {
             .map(|i| (i.identity.image, i.identity.write_generation))
             .collect();
         let mut plane_attempts = 0;
+        let image_limit = policy.image_limit();
         for binding in &draw.images {
             let Some(texture) = &binding.texture else {
                 continue;
@@ -37,15 +38,15 @@ impl CaptureProducer {
                     .any(|&(_, image)| image == texture.image)
             {
                 Some("OUTPUT_ALIAS_NOT_CAPTURED_AS_SAMPLED_INPUT")
-            } else if images.len() == IMAGE_LIMIT && !images.contains(&image_key) {
-                Some("IMAGE_GENERATION_LIMIT_8")
+            } else if images.len() >= image_limit && !images.contains(&image_key) {
+                Some("IMAGE_GENERATION_LIMIT")
             } else {
                 None
             };
             if let Some(reason) = omission {
                 let _ = writeln!(
                     self.text,
-                    "input_omitted binding={} element={} view={:?} image={} reason={reason}",
+                    "input_omitted binding={} element={} view={:?} image={} reason={reason} max_image_generations={image_limit}",
                     binding.binding, binding.element, binding.view, texture.image
                 );
                 continue;
@@ -117,7 +118,7 @@ impl CaptureProducer {
             if considered < view.count() {
                 let _ = writeln!(
                     self.text,
-                    "input_view_incomplete binding={} element={} view={:?} total_planes={} considered_prefix_planes={considered} omitted_tail_planes={} reason=PLANE_LIMIT_256 order=absolute_mip_then_absolute_layer executed_subresource_unknown=true",
+                    "input_view_incomplete binding={} element={} view={:?} total_planes={} considered_prefix_planes={considered} omitted_tail_planes={} reason=PLANE_LIMIT_256 order=absolute_mip_then_absolute_layer plane_count_unit=complete_native_subresource executed_subresource_unknown=true",
                     binding.binding,
                     binding.element,
                     binding.view,
@@ -128,7 +129,7 @@ impl CaptureProducer {
         }
         let _ = writeln!(
             self.text,
-            "input_selection sampled_policy={policy:?} image_generations={} planes={} raw_bytes={raw_bytes} max_image_generations={IMAGE_LIMIT} max_planes={PLANE_LIMIT} max_considered_planes_per_selection={PLANE_LIMIT} shared_raw_budget={RAW_BUDGET} omitted_binding_metadata={} executed_descriptor_lod_layer_unknown=true",
+            "input_selection sampled_policy={policy:?} image_generations={} planes={} raw_bytes={raw_bytes} max_image_generations={image_limit} max_planes={PLANE_LIMIT} plane_count_unit=complete_native_subresource max_considered_planes_per_selection={PLANE_LIMIT} shared_raw_budget={RAW_BUDGET} omitted_binding_metadata={} executed_descriptor_lod_layer_unknown=true",
             images.len(),
             self.inputs.len(),
             draw.omitted_images

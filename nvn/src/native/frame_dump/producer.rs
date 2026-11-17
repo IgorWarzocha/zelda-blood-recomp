@@ -39,7 +39,7 @@ impl CaptureInput {
     fn describe_readback(&self, text: &mut String, status: &str) {
         let _ = writeln!(
             text,
-            "input_readback={status} pipeline={} binding={} element={} view={:?} gpu_image={} generation={:?} guest_format={:#x} native_format={:?} native_view={:?} absolute_mip={} absolute_layer={} width={} height={} block={:?} encoding={} byte_len={} file_suffix={} raw_native_bytes=true sampled_swizzle_filtering_not_applied=true executed_descriptor_lod_layer_unknown=true",
+            "input_readback={status} pipeline={} binding={} element={} view={:?} gpu_image={} generation={:?} guest_format={:#x} native_format={:?} native_view={:?} absolute_mip={} absolute_layer={} width={} height={} block={:?} encoding={} byte_len={} file_suffix={} raw_native_bytes=true sampled_swizzle_filtering_not_applied=true executed_descriptor_lod_layer_unknown=true depth={} row_bytes={} slice_bytes={} aspect={:?} subresource_scope={} storage_layout=tightly_packed_native_blocks_xyz",
             self.pipeline,
             self.binding,
             self.element,
@@ -56,7 +56,16 @@ impl CaptureInput {
             self.plane.block,
             self.plane.encoding,
             self.plane.bytes,
-            self.suffix()
+            self.suffix(),
+            self.plane.depth,
+            self.plane.row_bytes,
+            self.plane.slice_bytes,
+            self.identity.native_view.aspect,
+            if self.plane.volume {
+                "full_native_3d_mip_volume"
+            } else {
+                "native_mip_layer_plane"
+            }
         );
     }
 }

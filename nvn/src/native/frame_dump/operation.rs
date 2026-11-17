@@ -81,7 +81,7 @@ impl FrameDump {
                 .open(PathBuf::from(manifest))?;
             writeln!(
                 file,
-                "{{\"schema_version\":2,\"selection_basis\":\"actual_operation\",\"target_selection\":\"{}\",\"producer_selection\":\"exact_source_identity_not_proven_glyph_or_frame_contribution\",\"min_direct_instances\":{},\"capture_index\":{},\"capture_elapsed_ms\":{},\"target_image\":{},\"target_view\":{},\"native_format\":{},\"view_format\":{},\"mip_level\":{},\"array_layer\":{},\"native_plane_extent\":[{},{}],\"render_area\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\"persistent_exact_owner_image_sharing_disabled_from_startup\":true,\"normal_alias_or_performance_reproduction_proven\":false,\"physical_and_fault_validation\":true,\"present_observation\":false,\"pixel_contribution_proven\":false}}",
+                "{{\"schema_version\":2,\"selection_basis\":\"actual_operation\",\"target_selection\":\"{}\",\"producer_selection\":\"exact_source_identity_not_proven_glyph_or_frame_contribution\",\"min_direct_instances\":{},\"capture_index\":{},\"capture_elapsed_ms\":{},\"target_image\":{},\"target_view\":{},\"native_format\":{},\"view_format\":{},\"mip_level\":{},\"array_layer\":{},\"native_plane_extent\":[{},{}],\"render_area\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\"sampled_input_policy\":\"OperationSampled\",\"sampled_input_copy_scope\":\"2d_mip_layer_planes_or_complete_3d_mip_volumes\",\"sampled_input_image_generation_limit\":{},\"sampled_input_subresource_limit\":{},\"shared_raw_byte_budget\":{},\"persistent_exact_owner_image_sharing_disabled_from_startup\":true,\"normal_alias_or_performance_reproduction_proven\":false,\"physical_and_fault_validation\":true,\"present_observation\":false,\"pixel_contribution_proven\":false}}",
                 self.operation_target_selection(),
                 self.min_instances
                     .map_or_else(|| "null".to_owned(), |n| n.to_string()),
@@ -98,7 +98,10 @@ impl FrameDump {
                 target.area.offset.x,
                 target.area.offset.y,
                 target.area.extent.width,
-                target.area.extent.height
+                target.area.extent.height,
+                input::InputPolicy::OperationSampled.image_limit(),
+                input::PLANE_LIMIT,
+                input::RAW_BUDGET
             )?;
             file.sync_all()
         })();
