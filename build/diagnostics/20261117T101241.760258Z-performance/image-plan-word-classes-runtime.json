@@ -54,7 +54,7 @@
     "force_monotonic_ns": 173142392095480,
     "host_gone_monotonic_ns": 173144393832933
   },
-  "final_scene_boundary": "Root observed unusable white forest with HUD after HDR capture; SIGTERM did not finish after53s and root forced the owned host. Runner exit-9 is not a clean exit. Journal closed well before that later forest boundary.",
+  "final_scene_boundary": "Root observed unusable white forest with HUD after HDR capture. SIGTERM did not finish after 53 seconds and root forced the owned host. Runner exit -9 is not a clean exit. The journal closed well before that later forest boundary.",
   "compiled_blobs": {
     "nvn/src/native/replay/native_shader/images/cache.rs": {
       "compiled_source_identical": true,
@@ -725,11 +725,11 @@
     "prefix_hash_matches_root": true
   },
   "interpretation": [
-    "The two Gaussian sources have1734 cold/stable source-union builds each. All five-word vectors contain one repeated Known value; each consecutive observed vector changes only texture low20 bits.",
-    "Color correction has347 cold/stable other-ABI builds; both Words are Known but are not all one value. Its346 observed changes affect texture low20 only.",
-    "The other two cold sources contribute320 and160 source-union builds. All4295 cold builds are stable in this observation.",
+    "The two Gaussian sources have 1,734 cold/stable source-union builds each. All five-word vectors contain one repeated Known value; each consecutive observed vector changes only texture low20 bits.",
+    "Color correction has 347 cold/stable other-ABI builds; both Words are Known but are not all one value. Its 346 observed changes affect texture low20 only.",
+    "The other two cold sources contribute 320 and 160 source-union builds. All 4,295 cold builds are stable in this observation.",
     "No observed Word vector is oversized and no authority-class or vector-length transition occurred. Those branches are source-reviewed but unexercised.",
-    "No returning full key occurred inside bounded retained history. Overflow2686 and unobserved shared callers prevent interpreting absent history as first use.",
+    "No returning full key occurred inside bounded retained history. Overflow of 2,686 entries and unobserved shared callers prevent interpreting absent history as first use.",
     "Frame capture was configured from startup and changes image sharing; phase profiling remained enabled. This is diagnostic activation and ownership evidence, not normal FPS acceptance.",
     "Raw Word values and guest payloads are absent. Aggregate bit/class changes do not authorize cache reuse; all live descriptor, mapping, permission and dependency checks remain mandatory."
   ],
