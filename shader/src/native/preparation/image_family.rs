@@ -172,6 +172,9 @@ pub fn image_preparation_projection(
     prior: &Specialization,
 ) -> Result<Option<ImagePreparationProjection>, ImagePreparationRejection> {
     use ImagePreparationRejection::*;
+    if prior.fault_capture {
+        return Err(MutableSource);
+    }
     if !(2..=MAX_PROJECTION_GROUPS).contains(&prior.images.len()) {
         return Err(TypedGroups);
     }
