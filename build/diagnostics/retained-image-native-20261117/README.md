@@ -137,3 +137,35 @@ beyond the deadline remain explicitly unprepared by this phase.
 `capture_preparation.py` can regenerate this bounded receipt from the completed
 startup prefix and existing authenticated source store. It performs no compiler
 or GPU invocation and emits no raw original code or SPIR-V.
+
+## Run19 required work and unresolved lookahead roles
+
+The stopped-run dependency receipt is `run19-live-dependencies.json`, generated
+by `capture_live_dependencies.py`. All 18 explicitly queued required graphics
+jobs in this run reached owner-installed READY. Selected late required job
+3331902, 98,465 words, served `DRAW_IDX` queue `0x134133020`, submission 131650,
+command 20443. It returned successfully after 645 ms and reached READY.
+
+Jobs 3073968 and 3073969 (131,508 and 133,454 words) were originally queued by
+optional live lookahead while required job 3073965 served submission 131424,
+command 31113. Their later worker failures occur during the bounded run teardown,
+with no successful return or READY recorded for them. They are separate from
+the required jobs above.
+
+**Optional origin does not prove that a job remained unclaimed.**
+`require_anticipated` can silently match a later exact consumer, set `claimed`
+and promote its atomic priority. `CompilationWait.ordered` describes admission
+ordering and does not expose that required bit. The queue/wait records cannot
+establish whether either job was later adopted or was a current dependency.
+
+These two IDs have no recorded stage, source, recipe or full native key, and
+this run did not enable the private lifecycle recorder. Their word totals
+cannot establish an exact prepared-inventory match. The queue construction does
+require checked CPU stage products and an exact native key absent from the
+owner cache at reservation; it supplies no more specific coverage claim here.
+
+Run19 retained `visual-failure`, with runner exit 0 and no forest/gameplay
+verification. The integrating owner visually observed region title, minimap,
+hearts and Talk UI over the still-white world during its bounded continuation.
+That observation establishes later scene progress, without attributing the
+white world to exposure, these waiting jobs or a particular shader.

@@ -1,0 +1,206 @@
+{
+  "conclusions": [
+    "3073968 and 3073969 have explicit optional live-lookahead origins.",
+    "require_anticipated can silently claim an exact future consumer and promote priority.",
+    "CompilationWait.ordered describes admission order, not the required priority flag.",
+    "Queue/wait records alone do not establish whether either lookahead was later claimed.",
+    "No exact stage, source, recipe or native key is logged for these lookahead IDs; word counts do not supply that identity.",
+    "Queue construction requires checked CPU stage products and an exact native key absent from the current owner cache.",
+    "The selected required graphics jobs separately returned and reached owner-installed READY.",
+    "No attribution of the white world, current frame blockage or GPU execution is made."
+  ],
+  "host": {
+    "compiler_id_verified": true,
+    "expected_compiler_id": "83efc967a97a79c94878897a27ab3b5841a551d2d6b669d1d854ea87e503630c",
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/target/release/host",
+    "sha256": "c9b4a278c6176daca8c9b294485d3b6f8a7eacb1986815e043fc79646078bf61"
+  },
+  "jobs": {
+    "3073965": {
+      "first": [
+        {
+          "line": 135065,
+          "text": "nvn: required native graphics QUEUED id=3073965 pending=1; consuming command not issued"
+        },
+        {
+          "line": 135111,
+          "text": "vk: native-compute streaming compiler worker=0 job=1 id=3073965 typed=true spirv_words=78926 start_ms=71922 elapsed_ms=768 success=true compile_required=false"
+        }
+      ],
+      "last": [
+        {
+          "line": 135111,
+          "text": "vk: native-compute streaming compiler worker=0 job=1 id=3073965 typed=true spirv_words=78926 start_ms=71922 elapsed_ms=768 success=true compile_required=false"
+        },
+        {
+          "line": 135117,
+          "text": "nvn: required native graphics READY id=3073965 pending=0; owner-installed executable, not gameplay acceptance"
+        }
+      ],
+      "matches": 3,
+      "transitions": [
+        {
+          "line": 135065,
+          "text": "nvn: required native graphics QUEUED id=3073965 pending=1; consuming command not issued"
+        },
+        {
+          "line": 135111,
+          "text": "vk: native-compute streaming compiler worker=0 job=1 id=3073965 typed=true spirv_words=78926 start_ms=71922 elapsed_ms=768 success=true compile_required=false"
+        },
+        {
+          "line": 135117,
+          "text": "nvn: required native graphics READY id=3073965 pending=0; owner-installed executable, not gameplay acceptance"
+        }
+      ]
+    },
+    "3073968": {
+      "first": [
+        {
+          "line": 135076,
+          "text": "nvn: native lookahead driver QUEUED id=3073968 pending=7 configured_workers=12; one required lane reserved, immutable recipe only, future command not issued"
+        },
+        {
+          "line": 135077,
+          "text": "vk: native driver credit wait id=3073968 words=131508 elapsed_ms=0 CompilationWait { available_bytes: 4102074368, requested_bytes: 1610612736, reserve_bytes: 2097726976, reserved_bytes: 1073741824, active: 1, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"
+        }
+      ],
+      "last": [
+        {
+          "line": 316276,
+          "text": "vk: native driver credit wait id=3073968 words=131508 elapsed_ms=426664 CompilationWait { available_bytes: 3373940736, requested_bytes: 1610612736, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"
+        },
+        {
+          "line": 316296,
+          "text": "vk: native-compute streaming compiler worker=0 job=0 id=3073968 typed=true spirv_words=131508 start_ms=0 elapsed_ms=428870 success=false compile_required=false"
+        }
+      ],
+      "matches": 88,
+      "transitions": [
+        {
+          "line": 135076,
+          "text": "nvn: native lookahead driver QUEUED id=3073968 pending=7 configured_workers=12; one required lane reserved, immutable recipe only, future command not issued"
+        },
+        {
+          "line": 316296,
+          "text": "vk: native-compute streaming compiler worker=0 job=0 id=3073968 typed=true spirv_words=131508 start_ms=0 elapsed_ms=428870 success=false compile_required=false"
+        }
+      ]
+    },
+    "3073969": {
+      "first": [
+        {
+          "line": 135079,
+          "text": "nvn: native lookahead driver QUEUED id=3073969 pending=8 configured_workers=12; one required lane reserved, immutable recipe only, future command not issued"
+        },
+        {
+          "line": 135081,
+          "text": "vk: native driver credit wait id=3073969 words=133454 elapsed_ms=0 CompilationWait { available_bytes: 4102721536, requested_bytes: 1610612736, reserve_bytes: 2097726976, reserved_bytes: 1073741824, active: 1, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"
+        }
+      ],
+      "last": [
+        {
+          "line": 316278,
+          "text": "vk: native driver credit wait id=3073969 words=133454 elapsed_ms=426676 CompilationWait { available_bytes: 3373940736, requested_bytes: 1610612736, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"
+        },
+        {
+          "line": 316294,
+          "text": "vk: native-compute streaming compiler worker=0 job=0 id=3073969 typed=true spirv_words=133454 start_ms=0 elapsed_ms=428781 success=false compile_required=false"
+        }
+      ],
+      "matches": 88,
+      "transitions": [
+        {
+          "line": 135079,
+          "text": "nvn: native lookahead driver QUEUED id=3073969 pending=8 configured_workers=12; one required lane reserved, immutable recipe only, future command not issued"
+        },
+        {
+          "line": 316294,
+          "text": "vk: native-compute streaming compiler worker=0 job=0 id=3073969 typed=true spirv_words=133454 start_ms=0 elapsed_ms=428781 success=false compile_required=false"
+        }
+      ]
+    },
+    "3331902": {
+      "first": [
+        {
+          "line": 246980,
+          "text": "nvn: required native graphics QUEUED id=3331902 pending=1; consuming command not issued"
+        },
+        {
+          "line": 246999,
+          "text": "vk: native-compute streaming compiler worker=0 job=16 id=3331902 typed=true spirv_words=98465 start_ms=340267 elapsed_ms=645 success=true compile_required=false"
+        }
+      ],
+      "last": [
+        {
+          "line": 246999,
+          "text": "vk: native-compute streaming compiler worker=0 job=16 id=3331902 typed=true spirv_words=98465 start_ms=340267 elapsed_ms=645 success=true compile_required=false"
+        },
+        {
+          "line": 247007,
+          "text": "nvn: required native graphics READY id=3331902 pending=0; owner-installed executable, not gameplay acceptance"
+        }
+      ],
+      "matches": 3,
+      "transitions": [
+        {
+          "line": 246980,
+          "text": "nvn: required native graphics QUEUED id=3331902 pending=1; consuming command not issued"
+        },
+        {
+          "line": 246999,
+          "text": "vk: native-compute streaming compiler worker=0 job=16 id=3331902 typed=true spirv_words=98465 start_ms=340267 elapsed_ms=645 success=true compile_required=false"
+        },
+        {
+          "line": 247007,
+          "text": "nvn: required native graphics READY id=3331902 pending=0; owner-installed executable, not gameplay acceptance"
+        }
+      ]
+    }
+  },
+  "log_prefix": {
+    "bytes": 53610793,
+    "ends_with_newline": true,
+    "logical_lines": 316311,
+    "matches_file_size_at_end": true,
+    "sha256": "32a403ae0f18238e3b517c6c2ced86c9e2f3826c99bb63d5581deafc5af130bb"
+  },
+  "required_progress": {
+    "queued": 18,
+    "queued_without_ready": [],
+    "ready": 18
+  },
+  "revision": "7f414ce0d39e9f7890719fd392ea6f7b856f5388",
+  "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T044052.798783Z-performance",
+  "run_json_sha256": "fbd26e1bee9dedd0621ba1f3d2eb6f4305e51a5d75ce2d2c4003567969b8b9c9",
+  "run_result": {
+    "result": {
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay",
+      "forest_verified": false,
+      "gameplay_verified": false,
+      "intentional_interrupt": false,
+      "outcome": "white transition exceeded 10s; current source visibility unverified",
+      "runner_exit": 0,
+      "signal": null,
+      "status": "visual-failure"
+    },
+    "sha256": "354f2309ffdda53bb4e87612e879bd1cee4ba892b46f8f3b9097f7e691bd78f1"
+  },
+  "schema": 1,
+  "selected_consumers": [
+    {
+      "line": 135072,
+      "text": "nvn: native compilation suspended queue=0x134133020 submit=131424 command=31113 operation=Some(\"DRAW_IDX\"); consuming operation not issued, seal real prefix and return renderer for CPU visibility"
+    },
+    {
+      "line": 246983,
+      "text": "nvn: native compilation suspended queue=0x134133020 submit=131650 command=20443 operation=Some(\"DRAW_IDX\"); consuming operation not issued, seal real prefix and return renderer for CPU visibility"
+    }
+  ],
+  "source_sha256": {
+    "nvn/src/native/replay/graphics/native/lookahead.rs": "fce5277d2af792dfa8b78d5de3886971c3395a75330a0c614e0317cacbd16b5a",
+    "nvn/src/native/replay/native_shader/pipeline/anticipated.rs": "75829a28714054a7944d8e714f75831c1f346d3f0d836a2a87f698761a4e6b61",
+    "nvn/src/native/replay/native_shader/pipeline/required.rs": "6a1547a01a2c3076175446afddd475174a1067d9f995dde75f326f994d28ceef",
+    "platform/src/memory/admission.rs": "546201339e798121acd9e0712c506e4b73847f5f7e64b0fff61e55174c3b9f4e",
+    "vk/src/gpu/game/native/preparation/compilation.rs": "bc1b4747de34f92d04df81117ae690d246ddc8aaaaaec7a4723e9502df3b5a92"
+  }
+}
