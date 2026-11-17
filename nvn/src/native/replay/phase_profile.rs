@@ -135,6 +135,7 @@ pub(super) fn initialize() {
 pub(in crate::native) struct Span {
     causal: Option<causal::Phase>,
     capture: Option<&'static Capture>,
+    collecting: bool,
     kind: &'static str,
     phase: &'static str,
     started: Option<Instant>,
@@ -150,6 +151,7 @@ impl Span {
         Self {
             causal: causal::Phase::begin(kind, phase),
             capture,
+            collecting: capture.is_some(),
             kind,
             phase,
             started,
@@ -157,6 +159,11 @@ impl Span {
             parts: Vec::new(),
             resource: None,
         }
+    }
+
+    /// The last existing phase gate decision; no extra clock or atomic read.
+    pub(in crate::native) fn collecting(&self) -> bool {
+        self.collecting
     }
 
     pub(in crate::native) fn resource(&mut self, serial: u64, bytes: u64) {
@@ -167,7 +174,8 @@ impl Span {
         if let Some(causal) = &mut self.causal {
             causal.advance(phase, self.resource);
         }
-        if !self.capture.is_some_and(Capture::active) {
+        self.collecting = self.capture.is_some_and(Capture::active);
+        if !self.collecting {
             return;
         }
         if let Some(last) = &mut self.last {
