@@ -41,7 +41,13 @@ impl Runtime {
         self.asynchronous.in_flight.is_some()
     }
 
+    /// Frontend admission also waits for the named renderer owner to return.
+    /// A deferred visibility follow-up can borrow an already-published epoch.
     pub fn replay_epoch_done(&self, epoch: ReplayEpoch) -> bool {
+        self.replay_publication_done(epoch) && self.asynchronous.in_flight != Some(epoch)
+    }
+
+    pub(super) fn replay_publication_done(&self, epoch: ReplayEpoch) -> bool {
         self.asynchronous.completed_replay_epoch >= epoch.0
     }
 
@@ -97,10 +103,21 @@ impl Runtime {
             FALLBACK.call_once(|| eprintln!("nvn: mapped invalidate retains renderer visibility barrier: native CPU access guarding unavailable"));
         }
         let latest = self.latest_replay_epoch()?;
-        Ok(
-            ((Self::needs_renderer_barrier(name) || unguarded_invalidate)
-                && latest.0 > self.asynchronous.completed_replay_epoch)
-                .then_some(latest),
-        )
+        let needs_renderer = Self::needs_renderer_barrier(name) || unguarded_invalidate;
+        if needs_renderer {
+            if let Some(owner) = self.asynchronous.in_flight {
+                // Publication can precede deferred texture/PTE retirement. The
+                // frontend still needs the executor held by that real owner.
+                if self.replay_publication_done(latest) {
+                    static NOTICE: std::sync::Once = std::sync::Once::new();
+                    NOTICE.call_once(|| eprintln!(
+                        "nvn: frontend renderer admission waits for published-epoch owner name={name} owner_epoch={} latest_epoch={} completed_epoch={}; real loan must return before the API is invoked",
+                        owner.0, latest.0, self.asynchronous.completed_replay_epoch
+                    ));
+                }
+                return Ok(Some(owner));
+            }
+        }
+        Ok((needs_renderer && !self.replay_publication_done(latest)).then_some(latest))
     }
 }

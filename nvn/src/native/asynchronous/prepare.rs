@@ -132,7 +132,7 @@ impl Runtime {
         let access = self.asynchronous.preparing[&id].access.as_ref().unwrap();
         Ok(access
             .replay_epoch()
-            .filter(|&epoch| !self.replay_epoch_done(epoch)))
+            .filter(|&epoch| !self.replay_publication_done(epoch)))
     }
     fn read_prepared_operands(
         &self,
