@@ -1,0 +1,1507 @@
+{
+  "schema": "zelda.options-phase-comparison-receipt.v1",
+  "run_directory": "build/diagnostics/20261117T012255.522331Z-performance",
+  "conclusion": "Run12 activated both experimental reuse mechanisms but showed no reduction in complete Options admission or stage-preparation wall time versus Run10. The attachment candidate predicate exposed no reuse opportunity in the Options window. Retire PR148 and PR154, keep attachment routing unchanged, and investigate CPU-source proof admission.",
+  "experiment": {
+    "source": "731f8dc208fa1407098132602cad4ef07592b0ec",
+    "host_sha256": "982db60a238f0be19f0c401aa1a7c920c11b011d1b2f8473ede41ee5483af0c7",
+    "compiler_id": "3e11663cc18f06fa7eec3abea78d7e0deefa54b30906cf325cfc2f7921d4df93",
+    "native_code_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "instrumentation": {
+      "gpu_memory_audit": false,
+      "replay_phase_profile": true,
+      "gpu_operation_profile": true,
+      "gpu_operation_causal_profile": true,
+      "cpu_stats": true,
+      "frame_causal_armed": true
+    },
+    "cpu_budget": {
+      "percent": 75,
+      "available_cpus": 16,
+      "cpu_equivalents": 12,
+      "slice": "zelda_cpu-run5ddd4933906f40a2a1e7fd283ae328cc.slice",
+      "memory_max_bytes": 25172721664,
+      "memory_high_bytes": 22655447040,
+      "memory_swap_max_bytes": 0,
+      "ram_backed_swap": true,
+      "scope": "aggregate build, preparation, transport and game"
+    },
+    "replay_phase_window_ms": [
+      30000,
+      90000
+    ],
+    "first_guest_present_elapsed_seconds": 59.54724760400131,
+    "causal": {
+      "trigger_exists": false,
+      "trace_exists": false
+    },
+    "source_delta": "Run12 adds contained-input reuse, original PR155 candidate probe, CPU image preparation families and driver families to the earlier phase baseline. It is not an isolated per-change comparison."
+  },
+  "scene": {
+    "verified_by": "root integrating agent",
+    "options_image": "window-98.png",
+    "options_image_sha256": "19f7244dbbb8fa3302376f34df614044c76bfbf7e4ae2b03e59f69f1af01eb35",
+    "options_elapsed_after_first_present_seconds": 38.45275239599869,
+    "hud_fps": 38.2,
+    "hud_replay_ms": 22.3,
+    "load_menu_after_phase_image": "window-150.png",
+    "load_menu_image_sha256": "c3e967606848b1abd22940b2bea4e6ba68c9cb46c2c3aa235bce62ace6c97fc3"
+  },
+  "boundaries": [
+    "All phase durations are nested, wait-inclusive host wall spans. They are not additive CPU busy time.",
+    "Call-normalized means divide each phase total by its own enclosing summary's admitted call count. Counts differ between runs and subwindows.",
+    "Regular phase instrumentation was enabled. No manual causal trigger, GPU operation query window or CPU perf join was active. These HUD values do not establish normal FPS acceptance.",
+    "Summary sampling can omit contended observations and microsecond quantization affects short spans. Reported contention is cumulative, not a count owned by the individual phase.",
+    "Same scene timing and compiler identity help comparison, but combined source changes and new input-phase scopes prevent an isolated gain or regression claim.",
+    "Observed GPU-derived readonly image source creation begins during later loading, so Options texture-owner source-proof cost belongs to the CPU-source validation branch.",
+    "No audio recording or audio/video synchronization acceptance was performed."
+  ],
+  "hud_context": [
+    {
+      "window_after_first_present_seconds": [
+        25,
+        30
+      ],
+      "samples": [
+        {
+          "elapsed_seconds": 25.453421,
+          "fps": 75.8
+        },
+        {
+          "elapsed_seconds": 26.461421,
+          "fps": 74.3
+        },
+        {
+          "elapsed_seconds": 27.469421,
+          "fps": 73.8
+        },
+        {
+          "elapsed_seconds": 28.477421,
+          "fps": 74.5
+        },
+        {
+          "elapsed_seconds": 29.484421,
+          "fps": 75
+        }
+      ],
+      "median": 74.5,
+      "min": 73.8,
+      "max": 75.8
+    },
+    {
+      "window_after_first_present_seconds": [
+        35,
+        45
+      ],
+      "samples": [
+        {
+          "elapsed_seconds": 35.532421,
+          "fps": 38.3
+        },
+        {
+          "elapsed_seconds": 36.540421,
+          "fps": 38.4
+        },
+        {
+          "elapsed_seconds": 37.547421,
+          "fps": 38.5
+        },
+        {
+          "elapsed_seconds": 38.555421,
+          "fps": 38.5
+        },
+        {
+          "elapsed_seconds": 39.563421,
+          "fps": 38.2
+        },
+        {
+          "elapsed_seconds": 40.571421,
+          "fps": 38.2
+        },
+        {
+          "elapsed_seconds": 41.579421,
+          "fps": 37.8
+        },
+        {
+          "elapsed_seconds": 42.590421,
+          "fps": 29.9
+        },
+        {
+          "elapsed_seconds": 43.601421,
+          "fps": 27.2
+        },
+        {
+          "elapsed_seconds": 44.609421,
+          "fps": 33.2
+        }
+      ],
+      "median": 38.2,
+      "min": 27.2,
+      "max": 38.5
+    },
+    {
+      "window_after_first_present_seconds": [
+        52,
+        55
+      ],
+      "samples": [
+        {
+          "elapsed_seconds": 52.670421,
+          "fps": 74.9
+        },
+        {
+          "elapsed_seconds": 53.678421,
+          "fps": 74.3
+        },
+        {
+          "elapsed_seconds": 54.686421,
+          "fps": 74.5
+        }
+      ],
+      "median": 74.5,
+      "min": 74.3,
+      "max": 74.9
+    }
+  ],
+  "phase_comparison_to_run10": [
+    {
+      "kind": "native-global",
+      "phase": "binding-input-admission",
+      "run10_calls": 96333,
+      "run12_calls": 93543,
+      "run10_ms": 650.138,
+      "run12_ms": 663,
+      "run10_us_per_call": 6.748860722701463,
+      "run12_us_per_call": 7.087649530162599,
+      "ratio": 1.0501994071860954
+    },
+    {
+      "kind": "native-global",
+      "phase": "logical-plan",
+      "run10_calls": 96333,
+      "run12_calls": 93543,
+      "run10_ms": 355.877,
+      "run12_ms": 349.994,
+      "run10_us_per_call": 3.6942376963242087,
+      "run12_us_per_call": 3.741530632970933,
+      "ratio": 1.0128018120473896
+    },
+    {
+      "kind": "native-stage",
+      "phase": "global-span-admission",
+      "run10_calls": 144451,
+      "run12_calls": 140289,
+      "run10_ms": 1184.956,
+      "run12_ms": 1187.668,
+      "run10_us_per_call": 8.20316924078061,
+      "run12_us_per_call": 8.465866889064717,
+      "ratio": 1.0320239215568237
+    },
+    {
+      "kind": "native-stage",
+      "phase": "image-resources",
+      "run10_calls": 144451,
+      "run12_calls": 140289,
+      "run10_ms": 1230.807,
+      "run12_ms": 1263.455,
+      "run10_us_per_call": 8.520584834995951,
+      "run12_us_per_call": 9.006087433797376,
+      "ratio": 1.0569799618457358
+    },
+    {
+      "kind": "native-graphics-preparation",
+      "phase": "live-stage-resources",
+      "run10_calls": 69661,
+      "run12_calls": 67640,
+      "run10_ms": 3132.703,
+      "run12_ms": 3144.57,
+      "run10_us_per_call": 44.970686610872654,
+      "run12_us_per_call": 46.4897989355411,
+      "ratio": 1.0337800562800652
+    },
+    {
+      "kind": "native-graphics-preparation",
+      "phase": "compiler-products",
+      "run10_calls": 69661,
+      "run12_calls": 67640,
+      "run10_ms": 217.001,
+      "run12_ms": 217.315,
+      "run10_us_per_call": 3.1151002713139344,
+      "run12_us_per_call": 3.2128178592548786,
+      "ratio": 1.031369002417289
+    },
+    {
+      "kind": "native-draw",
+      "phase": "prepare-stages",
+      "run10_calls": 69649,
+      "run12_calls": 67633,
+      "run10_ms": 3581.636,
+      "run12_ms": 3592.045,
+      "run10_us_per_call": 51.42408361929102,
+      "run12_us_per_call": 53.11083346886875,
+      "ratio": 1.0328007760345381
+    },
+    {
+      "kind": "native-draw",
+      "phase": "draw-record",
+      "run10_calls": 69649,
+      "run12_calls": 67633,
+      "run10_ms": 999.09,
+      "run12_ms": 990.261,
+      "run10_us_per_call": 14.344642421283867,
+      "run12_us_per_call": 14.641683793414458,
+      "ratio": 1.0207074783328065
+    },
+    {
+      "kind": "native-image-resources",
+      "phase": "texture-views",
+      "run10_calls": 71140,
+      "run12_calls": 69073,
+      "run10_ms": 1055.119,
+      "run12_ms": 1088.979,
+      "run10_us_per_call": 14.831585605847625,
+      "run12_us_per_call": 15.765624773790048,
+      "ratio": 1.0629763528165297
+    },
+    {
+      "kind": "texture-view",
+      "phase": "alias-residency",
+      "run10_calls": 151006,
+      "run12_calls": 146780,
+      "run10_ms": 494.2,
+      "run12_ms": 491.28,
+      "run10_us_per_call": 3.2727176403586613,
+      "run12_us_per_call": 3.347050006812917,
+      "ratio": 1.0227127343763485
+    },
+    {
+      "kind": "texture-view",
+      "phase": "buffer-owner-import",
+      "run10_calls": 151006,
+      "run12_calls": 146780,
+      "run10_ms": 255.186,
+      "run12_ms": 251.838,
+      "run10_us_per_call": 1.6899063613366356,
+      "run12_us_per_call": 1.7157514647772176,
+      "ratio": 1.0152938080072909
+    },
+    {
+      "kind": "texture-owner-admission",
+      "phase": "source-proof",
+      "run10_calls": 76283,
+      "run12_calls": 74047,
+      "run10_ms": 384.49,
+      "run12_ms": 422.964,
+      "run10_us_per_call": 5.040310423030033,
+      "run12_us_per_call": 5.712101773198104,
+      "ratio": 1.133283725363133
+    },
+    {
+      "kind": "native-stage",
+      "phase": "constant-banks",
+      "run10_calls": 144451,
+      "run12_calls": 140289,
+      "run10_ms": 405.975,
+      "run12_ms": 406.517,
+      "run10_us_per_call": 2.8104686018096103,
+      "run12_us_per_call": 2.8977111534047575,
+      "ratio": 1.0310419947545306
+    },
+    {
+      "kind": "native-stage",
+      "phase": "fault-context",
+      "run10_calls": 144451,
+      "run12_calls": 140289,
+      "run10_ms": 248.284,
+      "run12_ms": 243.017,
+      "run10_us_per_call": 1.7188112231829478,
+      "run12_us_per_call": 1.7322598350547798,
+      "ratio": 1.0078243681972983
+    }
+  ],
+  "phase_windows": [
+    {
+      "after_first_present_ms": [
+        35000,
+        40000
+      ],
+      "summaries": [
+        {
+          "kind": "native-product-selection",
+          "calls": 75373,
+          "total_wall_us": 34480,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256324164",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "image-plan-validation": 9519,
+            "ordinary-product-lookup": 2149,
+            "retained-constructor": 122,
+            "source-capabilities": 143
+          }
+        },
+        {
+          "kind": "native-input-admission",
+          "calls": 256922,
+          "total_wall_us": 311904,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256392005",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "fresh-range": 5280,
+            "lookup-reuse-gates": 72478,
+            "queued-plan": 118100,
+            "retain-proof": 65,
+            "seeding": 17895
+          }
+        },
+        {
+          "kind": "completion-admission",
+          "calls": 7613,
+          "total_wall_us": 8193,
+          "first_elapsed_ms": 35008,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256436085",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "completion-owner": 9,
+            "facade-construction": 6599,
+            "select-prefix": 49
+          }
+        },
+        {
+          "kind": "native-global",
+          "calls": 50217,
+          "total_wall_us": 538404,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256455176",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "binding-input-admission": 306391,
+            "diagnostics-hints": 288,
+            "logical-plan": 172266,
+            "original-roots": 125
+          }
+        },
+        {
+          "kind": "native-stage",
+          "calls": 75379,
+          "total_wall_us": 1838890,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256564457",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "analysis-capabilities": 2594,
+            "constant-banks": 202768,
+            "fault-context": 122719,
+            "global-span-admission": 568811,
+            "image-map": 4029,
+            "image-resources": 636343,
+            "root-arena-allocation": 51236,
+            "root-map-serialization": 179,
+            "root-use-fault-metadata": 16437,
+            "span-map-normalization": 287
+          }
+        },
+        {
+          "kind": "image-consumer-batch",
+          "calls": 37094,
+          "total_wall_us": 4369,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256701379",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "exact-alias-dependencies": 2203,
+            "snapshot-submit-publish": 403
+          }
+        },
+        {
+          "kind": "texture-owner-admission",
+          "calls": 39622,
+          "total_wall_us": 215344,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256759839",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "alias-search": 48,
+            "owner-mapping-gates": 201,
+            "source-proof": 207739
+          }
+        },
+        {
+          "kind": "texture-view",
+          "calls": 78738,
+          "total_wall_us": 562848,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256811210",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "alias-residency": 252080,
+            "buffer-materialization": 156,
+            "buffer-owner-import": 123368,
+            "canonical-read": 43,
+            "cpu-owner-refresh": 15475,
+            "description": 8088,
+            "source-proof": 10602,
+            "source-reuse-validation": 1903,
+            "source-upload": 698,
+            "stage-residency": 482,
+            "view-resolution": 20284
+          }
+        },
+        {
+          "kind": "native-image-resources",
+          "calls": 37115,
+          "total_wall_us": 615243,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675256920841",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "canonical-consumers": 37150,
+            "samplers": 116,
+            "source-visibility": 2037,
+            "texture-views": 546878,
+            "view-groups": 27
+          }
+        },
+        {
+          "kind": "native-graphics-preparation",
+          "calls": 36343,
+          "total_wall_us": 1783514,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675257027992",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "compiler-products": 110383,
+            "live-stage-resources": 1566604,
+            "pipeline-preflight": 75775
+          }
+        },
+        {
+          "kind": "native-draw",
+          "calls": 36336,
+          "total_wall_us": 3160826,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675257144654",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "bound-sources": 107,
+            "draw-record": 505939,
+            "image-plans": 133012,
+            "operation-bindings": 1024,
+            "ownership-fault-tickets": 133377,
+            "pipeline-key-create": 9574,
+            "prepare-stages": 1797332,
+            "render-state": 111,
+            "target-geometry": 27,
+            "targets": 236063,
+            "transient-retirement": 5366,
+            "vertex-index": 161461
+          }
+        },
+        {
+          "kind": "draw",
+          "calls": 36336,
+          "total_wall_us": 3188992,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675257252465",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "decode-draw": 3191151
+          }
+        },
+        {
+          "kind": "replay-command",
+          "calls": 161164,
+          "total_wall_us": 4085100,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675257338546",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "BARRIER": 1695,
+            "BIND_PROGRAM": 15657,
+            "BIND_STATE": 11338,
+            "CLEAR_COLOR": 67787,
+            "CLEAR_TEX": 44920,
+            "COPY_B2T": 156409,
+            "COPY_T2T": 5507,
+            "DISPATCH": 420897,
+            "DRAW_IDX": 3240833,
+            "REPORT_COUNTER": 22623,
+            "SET_RT": 1148,
+            "SIGNAL_EVENT": 0,
+            "UPDATE_UB": 50810,
+            "WAIT_EVENT": 53773,
+            "register-run": 1319
+          }
+        },
+        {
+          "kind": "image-alias-admission",
+          "calls": 50953,
+          "total_wall_us": 206934,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675257732981",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "alias-adoption": 11,
+            "alias-overlap": 36,
+            "backing-validation": 375,
+            "counter-dependency": 384,
+            "cut-owner-handoff": 28763,
+            "cut-owner-selection": 29329,
+            "image-to-buffer": 137323,
+            "mapping": 68,
+            "owner-selection": 100
+          }
+        },
+        {
+          "kind": "replay-job",
+          "calls": 4208,
+          "total_wall_us": 4301815,
+          "first_elapsed_ms": 35003,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675257976354",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "resume-submission": 4302114
+          }
+        },
+        {
+          "kind": "buffer-prologue",
+          "calls": 5209,
+          "total_wall_us": 135660,
+          "first_elapsed_ms": 35003,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675258103695",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "CPU-page-observation": 11,
+            "CPU-page-read-and-upload-diff": 117302,
+            "input-baselines-and-ownership": 7419,
+            "owned-page-selection": 8487
+          }
+        },
+        {
+          "kind": "replay-loan",
+          "calls": 4213,
+          "total_wall_us": 4723760,
+          "first_elapsed_ms": 35003,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675258279277",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "bind-receipts": 7708,
+            "completion-metadata": 21,
+            "continuation-bookkeeping": 1225,
+            "counter-scope": 3748,
+            "execute-job": 4402592,
+            "finish-write-ownership": 36,
+            "flush-staged": 105477,
+            "job-admission": 41,
+            "packet-adoption": 3543,
+            "packet-release": 6,
+            "prefix-staging": 184732
+          }
+        },
+        {
+          "kind": "replay-commit",
+          "calls": 4218,
+          "total_wall_us": 9860,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675258373468",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "register-prefix": 2713,
+            "retain-submitted": 2786,
+            "return-renderer": 7,
+            "return-unused-jobs": 100,
+            "validate-finished": 1
+          }
+        },
+        {
+          "kind": "runtime-facade",
+          "calls": 9840,
+          "total_wall_us": 9520,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675258444939",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "default-owners": 1305,
+            "share-existing-owners": 3590
+          }
+        },
+        {
+          "kind": "replay-admission",
+          "calls": 4739,
+          "total_wall_us": 39941,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675258515830",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "batch-selection": 5060,
+            "facade-construction": 7059,
+            "readiness": 12,
+            "ready-head-selection": 9726,
+            "renderer-handoff": 11,
+            "retire-candidates": 4,
+            "writer-admission": 10208
+          }
+        },
+        {
+          "kind": "completion-prefix",
+          "calls": 4543,
+          "total_wall_us": 3033124,
+          "first_elapsed_ms": 35008,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675258522430",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "GPU-fault-verdicts": 11591,
+            "canonical-validation": 5,
+            "counter-events": 37715,
+            "hardware-proof": 2975351,
+            "ordered-canonical-publication": 130,
+            "presentation": 3281
+          }
+        },
+        {
+          "kind": "pool-retirement",
+          "calls": 4185,
+          "total_wall_us": 15,
+          "first_elapsed_ms": 35000,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675258619341",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "catalog-generation": 15
+          }
+        },
+        {
+          "kind": "native-input-reuse",
+          "calls": 12777,
+          "total_wall_us": 20271,
+          "first_elapsed_ms": 35001,
+          "last_elapsed_ms": 39998,
+          "emit_wall_ns": "1794878675259211698",
+          "contended_samples": 5544,
+          "phases_wall_us": {
+            "alias": 1,
+            "copy-protection": 40,
+            "dependencies": 116,
+            "image-bridge": 0,
+            "input-revision": 4,
+            "mixed-owner-admission": 9079,
+            "residency": 1
+          }
+        },
+        {
+          "kind": "canonical-access",
+          "calls": 19688,
+          "total_wall_us": 149530,
+          "first_elapsed_ms": 35008,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675262168793",
+          "contended_samples": 5545,
+          "phases_wall_us": {
+            "canonical-compare": 1584,
+            "canonical-read": 130388,
+            "masked-canonical-store": 1298,
+            "mutation-metadata": 3891,
+            "validate-and-lock": 7045
+          }
+        },
+        {
+          "kind": "cpu-input-acquire",
+          "calls": 192,
+          "total_wall_us": 16164,
+          "first_elapsed_ms": 35016,
+          "last_elapsed_ms": 39977,
+          "emit_wall_ns": "1794878675263896873",
+          "contended_samples": 5545,
+          "phases_wall_us": {
+            "source-proof": 16197
+          }
+        },
+        {
+          "kind": "image-buffer-producer",
+          "calls": 1313,
+          "total_wall_us": 3030,
+          "first_elapsed_ms": 35009,
+          "last_elapsed_ms": 39997,
+          "emit_wall_ns": "1794878675265423721",
+          "contended_samples": 5545,
+          "phases_wall_us": {
+            "buffer-owner": 0,
+            "eligibility": 6,
+            "mapping": 1580,
+            "texel-coverage": 54,
+            "unpublished-writers": 537
+          }
+        },
+        {
+          "kind": "image-buffer-import",
+          "calls": 1316,
+          "total_wall_us": 103435,
+          "first_elapsed_ms": 35009,
+          "last_elapsed_ms": 39997,
+          "emit_wall_ns": "1794878675265632923",
+          "contended_samples": 5545,
+          "phases_wall_us": {
+            "conflict-capture": 29653,
+            "conflict-inheritance": 25266,
+            "cpu-proof": 0,
+            "cpu-proof-recheck": 0,
+            "dependencies": 42,
+            "gpu-conversion": 15775,
+            "owner-selection": 0,
+            "ownership-transfer": 26502,
+            "producer-selection": 4115,
+            "write-metadata": 6,
+            "writer-coverage": 15
+          }
+        },
+        {
+          "kind": "cpu-input-capture",
+          "calls": 18052,
+          "total_wall_us": 288125,
+          "first_elapsed_ms": 35008,
+          "last_elapsed_ms": 39999,
+          "emit_wall_ns": "1794878675282247987",
+          "contended_samples": 5548,
+          "phases_wall_us": {
+            "fresh-canonical-source": 138616,
+            "source-proof": 69326,
+            "source-validation-and-delta": 63920
+          }
+        }
+      ]
+    },
+    {
+      "after_first_present_ms": [
+        40000,
+        45000
+      ],
+      "summaries": [
+        {
+          "kind": "native-graphics-preparation",
+          "calls": 31297,
+          "total_wall_us": 1781923,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680256323177",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "compiler-products": 106932,
+            "live-stage-resources": 1577966,
+            "pipeline-preflight": 70010
+          }
+        },
+        {
+          "kind": "native-draw",
+          "calls": 31297,
+          "total_wall_us": 3088425,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680256476678",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "bound-sources": 137,
+            "draw-record": 484322,
+            "image-plans": 134522,
+            "operation-bindings": 1423,
+            "ownership-fault-tickets": 124815,
+            "pipeline-key-create": 12942,
+            "prepare-stages": 1794713,
+            "render-state": 117,
+            "target-geometry": 70,
+            "targets": 222506,
+            "transient-retirement": 7265,
+            "vertex-index": 153250
+          }
+        },
+        {
+          "kind": "draw",
+          "calls": 31274,
+          "total_wall_us": 3113219,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680256611850",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "decode-draw": 3115141
+          }
+        },
+        {
+          "kind": "replay-command",
+          "calls": 138383,
+          "total_wall_us": 4016105,
+          "first_elapsed_ms": 40001,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680256745282",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "BARRIER": 1983,
+            "BIND_PROGRAM": 16108,
+            "BIND_STATE": 12718,
+            "CLEAR_COLOR": 60652,
+            "CLEAR_TEX": 47618,
+            "COPY_B2T": 169833,
+            "COPY_T2T": 5241,
+            "DISPATCH": 419829,
+            "DRAW_IDX": 3162960,
+            "REPORT_COUNTER": 22083,
+            "SET_RT": 1260,
+            "SIGNAL_EVENT": 0,
+            "UPDATE_UB": 46671,
+            "WAIT_EVENT": 53851,
+            "register-run": 3280
+          }
+        },
+        {
+          "kind": "image-alias-admission",
+          "calls": 43832,
+          "total_wall_us": 203930,
+          "first_elapsed_ms": 40001,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257074665",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "alias-adoption": 4,
+            "alias-overlap": 41,
+            "backing-validation": 462,
+            "counter-dependency": 400,
+            "cut-owner-handoff": 26056,
+            "cut-owner-selection": 27084,
+            "image-to-buffer": 135970,
+            "mapping": 67,
+            "owner-selection": 311
+          }
+        },
+        {
+          "kind": "texture-view",
+          "calls": 68042,
+          "total_wall_us": 547016,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257185187",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "alias-residency": 239200,
+            "buffer-materialization": 211,
+            "buffer-owner-import": 128470,
+            "canonical-read": 27,
+            "cpu-owner-refresh": 14554,
+            "description": 7627,
+            "source-proof": 9836,
+            "source-reuse-validation": 1907,
+            "source-upload": 2455,
+            "stage-residency": 593,
+            "view-resolution": 27185
+          }
+        },
+        {
+          "kind": "native-product-selection",
+          "calls": 64889,
+          "total_wall_us": 39746,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257293918",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "image-plan-validation": 13186,
+            "ordinary-product-lookup": 3857,
+            "retained-constructor": 113,
+            "source-capabilities": 1864
+          }
+        },
+        {
+          "kind": "native-input-admission",
+          "calls": 221448,
+          "total_wall_us": 369535,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257393419",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "fresh-range": 4997,
+            "lookup-reuse-gates": 72912,
+            "queued-plan": 140438,
+            "retain-proof": 301,
+            "seeding": 74683
+          }
+        },
+        {
+          "kind": "native-input-reuse",
+          "calls": 12556,
+          "total_wall_us": 20259,
+          "first_elapsed_ms": 40002,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680257514011",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "alias": 10,
+            "copy-protection": 165,
+            "dependencies": 66,
+            "image-bridge": 9,
+            "input-revision": 27,
+            "mixed-owner-admission": 8335,
+            "residency": 42
+          }
+        },
+        {
+          "kind": "native-global",
+          "calls": 43326,
+          "total_wall_us": 591214,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257598332",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "binding-input-admission": 356609,
+            "diagnostics-hints": 2851,
+            "logical-plan": 177728,
+            "original-roots": 154
+          }
+        },
+        {
+          "kind": "native-stage",
+          "calls": 64910,
+          "total_wall_us": 1852127,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257718543",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "analysis-capabilities": 3647,
+            "constant-banks": 203749,
+            "fault-context": 120298,
+            "global-span-admission": 618857,
+            "image-map": 4361,
+            "image-resources": 627112,
+            "root-arena-allocation": 47338,
+            "root-map-serialization": 225,
+            "root-use-fault-metadata": 22258,
+            "span-map-normalization": 265
+          }
+        },
+        {
+          "kind": "image-consumer-batch",
+          "calls": 31952,
+          "total_wall_us": 6957,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257832634",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "exact-alias-dependencies": 3971,
+            "snapshot-submit-publish": 474
+          }
+        },
+        {
+          "kind": "texture-owner-admission",
+          "calls": 34425,
+          "total_wall_us": 223134,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257884735",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "alias-search": 77,
+            "owner-mapping-gates": 255,
+            "source-proof": 215225
+          }
+        },
+        {
+          "kind": "native-image-resources",
+          "calls": 31958,
+          "total_wall_us": 608785,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44999,
+          "emit_wall_ns": "1794878680257989476",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "canonical-consumers": 34802,
+            "samplers": 1185,
+            "source-visibility": 1935,
+            "texture-views": 542101,
+            "view-groups": 12
+          }
+        },
+        {
+          "kind": "replay-job",
+          "calls": 3783,
+          "total_wall_us": 4227641,
+          "first_elapsed_ms": 40001,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680258115548",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "resume-submission": 4227884
+          }
+        },
+        {
+          "kind": "buffer-prologue",
+          "calls": 5506,
+          "total_wall_us": 176004,
+          "first_elapsed_ms": 40001,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680258219239",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "CPU-page-observation": 329,
+            "CPU-page-read-and-upload-diff": 142900,
+            "input-baselines-and-ownership": 21814,
+            "owned-page-selection": 8400
+          }
+        },
+        {
+          "kind": "replay-loan",
+          "calls": 3787,
+          "total_wall_us": 4712801,
+          "first_elapsed_ms": 40001,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680258364521",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "bind-receipts": 7630,
+            "completion-metadata": 23,
+            "continuation-bookkeeping": 1428,
+            "counter-scope": 3463,
+            "execute-job": 4348473,
+            "finish-write-ownership": 3,
+            "flush-staged": 106892,
+            "job-admission": 96,
+            "packet-adoption": 3196,
+            "packet-release": 27,
+            "prefix-staging": 228015
+          }
+        },
+        {
+          "kind": "replay-commit",
+          "calls": 3781,
+          "total_wall_us": 9649,
+          "first_elapsed_ms": 40002,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680258465262",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "register-prefix": 2647,
+            "retain-submitted": 2781,
+            "return-renderer": 1,
+            "return-unused-jobs": 142,
+            "validate-finished": 4
+          }
+        },
+        {
+          "kind": "runtime-facade",
+          "calls": 8762,
+          "total_wall_us": 10484,
+          "first_elapsed_ms": 40002,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680258537223",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "default-owners": 2340,
+            "share-existing-owners": 4311
+          }
+        },
+        {
+          "kind": "replay-admission",
+          "calls": 4189,
+          "total_wall_us": 41152,
+          "first_elapsed_ms": 40002,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680258585663",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "batch-selection": 4959,
+            "facade-construction": 6898,
+            "readiness": 15,
+            "ready-head-selection": 11584,
+            "renderer-handoff": 24,
+            "retire-candidates": 15,
+            "writer-admission": 10320
+          }
+        },
+        {
+          "kind": "pool-retirement",
+          "calls": 3758,
+          "total_wall_us": 5,
+          "first_elapsed_ms": 40002,
+          "last_elapsed_ms": 44998,
+          "emit_wall_ns": "1794878680258696084",
+          "contended_samples": 8361,
+          "phases_wall_us": {
+            "catalog-generation": 5
+          }
+        },
+        {
+          "kind": "completion-prefix",
+          "calls": 4047,
+          "total_wall_us": 2825247,
+          "first_elapsed_ms": 40002,
+          "last_elapsed_ms": 44988,
+          "emit_wall_ns": "1794878680258872076",
+          "contended_samples": 8362,
+          "phases_wall_us": {
+            "GPU-fault-verdicts": 11862,
+            "canonical-validation": 5,
+            "counter-events": 39793,
+            "hardware-proof": 2764875,
+            "ordered-canonical-publication": 19,
+            "presentation": 3792
+          }
+        },
+        {
+          "kind": "completion-admission",
+          "calls": 6869,
+          "total_wall_us": 8954,
+          "first_elapsed_ms": 40000,
+          "last_elapsed_ms": 44992,
+          "emit_wall_ns": "1794878680259063719",
+          "contended_samples": 8362,
+          "phases_wall_us": {
+            "completion-owner": 490,
+            "facade-construction": 7617,
+            "select-prefix": 48
+          }
+        },
+        {
+          "kind": "canonical-access",
+          "calls": 16742,
+          "total_wall_us": 178213,
+          "first_elapsed_ms": 40005,
+          "last_elapsed_ms": 44995,
+          "emit_wall_ns": "1794878680259809957",
+          "contended_samples": 8363,
+          "phases_wall_us": {
+            "canonical-compare": 2741,
+            "canonical-read": 150257,
+            "masked-canonical-store": 1534,
+            "mutation-metadata": 3906,
+            "validate-and-lock": 13853
+          }
+        },
+        {
+          "kind": "cpu-input-capture",
+          "calls": 15273,
+          "total_wall_us": 358507,
+          "first_elapsed_ms": 40025,
+          "last_elapsed_ms": 44984,
+          "emit_wall_ns": "1794878680265641226",
+          "contended_samples": 8367,
+          "phases_wall_us": {
+            "fresh-canonical-source": 160085,
+            "source-proof": 94598,
+            "source-validation-and-delta": 89937
+          }
+        },
+        {
+          "kind": "image-buffer-producer",
+          "calls": 1166,
+          "total_wall_us": 4242,
+          "first_elapsed_ms": 40009,
+          "last_elapsed_ms": 44995,
+          "emit_wall_ns": "1794878680266492526",
+          "contended_samples": 8372,
+          "phases_wall_us": {
+            "buffer-owner": 0,
+            "eligibility": 0,
+            "mapping": 2809,
+            "texel-coverage": 12,
+            "unpublished-writers": 584
+          }
+        },
+        {
+          "kind": "image-buffer-import",
+          "calls": 1168,
+          "total_wall_us": 109142,
+          "first_elapsed_ms": 40009,
+          "last_elapsed_ms": 44995,
+          "emit_wall_ns": "1794878680266604497",
+          "contended_samples": 8372,
+          "phases_wall_us": {
+            "conflict-capture": 37515,
+            "conflict-inheritance": 24650,
+            "cpu-proof": 0,
+            "cpu-proof-recheck": 0,
+            "dependencies": 16,
+            "gpu-conversion": 15142,
+            "owner-selection": 0,
+            "ownership-transfer": 24720,
+            "producer-selection": 5210,
+            "write-metadata": 29,
+            "writer-coverage": 11
+          }
+        },
+        {
+          "kind": "cpu-input-acquire",
+          "calls": 164,
+          "total_wall_us": 20507,
+          "first_elapsed_ms": 40007,
+          "last_elapsed_ms": 44987,
+          "emit_wall_ns": "1794878680273531458",
+          "contended_samples": 8379,
+          "phases_wall_us": {
+            "fresh-canonical-source": 379,
+            "source-proof": 20138
+          }
+        },
+        {
+          "kind": "cpu-input-renewal-source",
+          "calls": 15,
+          "total_wall_us": 364,
+          "first_elapsed_ms": 42201,
+          "last_elapsed_ms": 42201,
+          "emit_wall_ns": "1794878700259239373",
+          "contended_samples": 15475,
+          "phases_wall_us": {
+            "fresh-canonical-source": 201,
+            "source-proof": 92,
+            "source-validation-and-delta": 56
+          }
+        }
+      ]
+    }
+  ],
+  "phase_lines_sha256": "0cbf96d5fc01c607fd1f10134744597c15843fbc1e36fe19176a83cf88f1d1b3",
+  "comparison_receipt": "build/diagnostics/20261117T002527.442313Z-performance/options-stage-owner-receipt.json",
+  "activation": {
+    "cumulative_counters": [
+      {
+        "raw": "nvn: immutable native stage products requests=65536 reused=64956 built=580 retained=580 evicted=0 constructions_reused=23733; execution resources and fault tickets remain live",
+        "last_hud_elapsed_seconds": 30.493421,
+        "line_number": 18498
+      },
+      {
+        "raw": "nvn: immutable native stage products requests=131072 reused=130490 built=582 retained=582 evicted=0 constructions_reused=69219; execution resources and fault tickets remain live",
+        "last_hud_elapsed_seconds": 35.532421,
+        "line_number": 19836
+      },
+      {
+        "raw": "nvn: immutable native stage products requests=262144 reused=261562 built=582 retained=582 evicted=0 constructions_reused=162168; execution resources and fault tickets remain live",
+        "last_hud_elapsed_seconds": 44.609421,
+        "line_number": 21479
+      }
+    ],
+    "boundary": "Counter lines are located after the named HUD update and before the next. Their positive activation is not pure-window work accounting or an FPS claim."
+  },
+  "attachment_candidates": {
+    "in_options_35000_45000": 0,
+    "first_elapsed_ms": 50213,
+    "total_logged": 6,
+    "all_unprepared_unprotected_unpinned": true,
+    "all_already_adopt_same_native_image": true,
+    "decision": "Do not implement attachment sharing. The first six qualifying probes occur after+50s near return and already adopt the existing image. This does not exclude aliases outside this exact resident predicate.",
+    "observations": [
+      {
+        "counter": 1,
+        "elapsed_ms": 50213,
+        "owner": 12442,
+        "image": 376074,
+        "prepared": false,
+        "protected": false,
+        "pinned": false,
+        "same_native_image": true,
+        "definition_format": 1,
+        "width": 1920,
+        "height": 1080,
+        "command": [
+          5168640032,
+          21470,
+          315
+        ],
+        "result_ok": true
+      },
+      {
+        "counter": 2,
+        "elapsed_ms": 50214,
+        "owner": 12443,
+        "image": 376078,
+        "prepared": false,
+        "protected": false,
+        "pinned": false,
+        "same_native_image": true,
+        "definition_format": 13,
+        "width": 960,
+        "height": 540,
+        "command": [
+          5168640032,
+          21470,
+          316
+        ],
+        "result_ok": true
+      },
+      {
+        "counter": 3,
+        "elapsed_ms": 50397,
+        "owner": 12449,
+        "image": 376074,
+        "prepared": false,
+        "protected": false,
+        "pinned": false,
+        "same_native_image": true,
+        "definition_format": 1,
+        "width": 1920,
+        "height": 1080,
+        "command": [
+          5168640032,
+          21491,
+          315
+        ],
+        "result_ok": true
+      },
+      {
+        "counter": 4,
+        "elapsed_ms": 50398,
+        "owner": 12450,
+        "image": 376078,
+        "prepared": false,
+        "protected": false,
+        "pinned": false,
+        "same_native_image": true,
+        "definition_format": 13,
+        "width": 960,
+        "height": 540,
+        "command": [
+          5168640032,
+          21491,
+          316
+        ],
+        "result_ok": true
+      },
+      {
+        "counter": 5,
+        "elapsed_ms": 50470,
+        "owner": 12452,
+        "image": 376074,
+        "prepared": false,
+        "protected": false,
+        "pinned": false,
+        "same_native_image": true,
+        "definition_format": 1,
+        "width": 1920,
+        "height": 1080,
+        "command": [
+          5168640032,
+          21533,
+          315
+        ],
+        "result_ok": true
+      },
+      {
+        "counter": 6,
+        "elapsed_ms": 50471,
+        "owner": 12453,
+        "image": 376078,
+        "prepared": false,
+        "protected": false,
+        "pinned": false,
+        "same_native_image": true,
+        "definition_format": 13,
+        "width": 960,
+        "height": 540,
+        "command": [
+          5168640032,
+          21533,
+          316
+        ],
+        "result_ok": true
+      }
+    ]
+  },
+  "next_owner": {
+    "kind": "texture-owner-admission",
+    "phase": "source-proof",
+    "wall_us": 422964,
+    "calls": 74047,
+    "mean_us_per_call": 5.712101773198104,
+    "source_path": "nvn/src/native/replay/textures/source.rs",
+    "decision": "Trace fresh writer/pool/resident gates, exact texture range version and CpuWriteStamp observation lifetime; preserve every source/CPU authority and mapping gate.",
+    "gpu_derived_source_boundary": {
+      "first_creation_last_preceding_hud_elapsed_seconds": 180.689421,
+      "first_creation_counter": 1,
+      "first_creation_texture": 34607,
+      "first_creation_bytes": 23347200,
+      "boundary": "The first GPU-derived cached image was created during loading. CPU image-source validation remains the source-proof branch exercised in the earlier Options window."
+    }
+  },
+  "process_result": {
+    "status": "ended",
+    "runner_exit": 0,
+    "signal": null,
+    "outcome": "ended",
+    "intentional_interrupt": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "root_stop": {
+    "monotonic_ns": 140938371979338,
+    "signal": "SIGINT",
+    "host_pid": 2968999,
+    "source": "731f8dc208fa1407098132602cad4ef07592b0ec",
+    "reason": "Required native graphics id1575656 at submit77557 DRAW_MESH cursor34237 remained outside driver after eligible CPU reclamation exhausted; no guest progress.",
+    "last_driver_wait": "vk: native driver credit wait id=1575656 words=312980 elapsed_ms=120438 CompilationWait { available_bytes: 0, requested_bytes: 2952790016, reserve_bytes: 2097726976, reserved_bytes: 0, active: 0, ordered: true, allocation_limited: false }; owner reclamation requested, driver not entered",
+    "available_memory": [
+      "MemAvailable:          0 kB",
+      "SwapFree:        6455732 kB"
+    ]
+  },
+  "stop_boundary": "Root sent SIGINT after a later required graphics driver-memory admission stall. Preserve the runner's intentional_interrupt=false field alongside the explicit stop receipt. Exit0 and later loading imagery do not verify forest gameplay.",
+  "source_file_receipts": {
+    "run.json": {
+      "bytes": 3311,
+      "sha256": "a2fa9ef361b404850f0c66c72eecc6a1e789c4efcecbcf7f30fd3e33c170bf03"
+    },
+    "checkpoints.jsonl": {
+      "bytes": 982,
+      "sha256": "21829bd3409c61745ae36353cf0b3036c81cab10c33fe62a1e909bf75facd22f"
+    },
+    "menu-route.json": {
+      "bytes": 325,
+      "sha256": "1067ea4a168be8e2f878b33bf26d860591aacc2f5a033c25c3a4b1d7c45b3eaa"
+    },
+    "root-stop.json": {
+      "bytes": 722,
+      "sha256": "1a5c82ea0e2ff60cf3e1c5662066d6ded779e47eb975df40e8013a80028cec39"
+    },
+    "result.json": {
+      "bytes": 253,
+      "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc"
+    },
+    "game.err": {
+      "bytes": 10249306,
+      "sha256": "c6f3b51e2707f69ac53a772de8363ecea5ebf1928e3c6eace68151e405ee4e01"
+    },
+    "window-98.png": {
+      "bytes": 1914790,
+      "sha256": "19f7244dbbb8fa3302376f34df614044c76bfbf7e4ae2b03e59f69f1af01eb35"
+    },
+    "window-150.png": {
+      "bytes": 1855525,
+      "sha256": "c3e967606848b1abd22940b2bea4e6ba68c9cb46c2c3aa235bce62ace6c97fc3"
+    }
+  },
+  "removal_checkpoint": {
+    "source_commit": "85cf218a736c2722afc20ad1abdbf7f10b2061fc",
+    "parent": "731f8dc208fa1407098132602cad4ef07592b0ec",
+    "scope": "One NVN commit removes PR148 constructor cache and PR154 contained-selection search while preserving existing exact reuse and PR152 phase owners."
+  }
+}
