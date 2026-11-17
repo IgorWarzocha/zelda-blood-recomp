@@ -42,3 +42,5 @@
   the later dirty-owner guard must inspect the current owner after residency
   and CPU-source admission. A genuinely dirty owner without its baseline still
   fails; never capture current post-write bytes to invent the missing witness.
+
+- Image-to-buffer handoff owns one immutable description and pending-write selection per invocation. Reuse that checked subresource map for coverage and transfer routing. Validate all destination offsets and residency before either route can write; lazy scatter construction must use the same checked ranges and cannot defer required validation. This metadata reuse carries no content, mapping, permission or completion authority.
