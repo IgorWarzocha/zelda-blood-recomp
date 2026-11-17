@@ -10,7 +10,10 @@ fn same_storage(a: &Span, b: &Span) -> bool {
                 .is_some_and(|(a, b)| a == b))
 }
 
-fn same_layout(a: &layout::TexDesc, b: &layout::TexDesc) -> Result<bool, Error> {
+pub(in crate::native::replay::textures) fn same_layout(
+    a: &layout::TexDesc,
+    b: &layout::TexDesc,
+) -> Result<bool, Error> {
     // Compare every address/layout input, not just dimensions or byte count.
     if (
         a.target, a.flags, a.samples, a.width, a.height, a.depth, a.levels, a.stride, a.packaged,
@@ -45,7 +48,11 @@ fn same_layout(a: &layout::TexDesc, b: &layout::TexDesc) -> Result<bool, Error> 
 }
 
 impl Executor {
-    fn texture_alias_blocked(&self, runtime: &Runtime, serial: u64) -> bool {
+    pub(in crate::native::replay::textures) fn texture_alias_blocked(
+        &self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> bool {
         self.audit.enabled()
             || runtime.frame_dump.is_some()
             || self.operation_textures.view_prepared(serial)
