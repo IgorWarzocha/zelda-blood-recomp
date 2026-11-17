@@ -204,6 +204,7 @@ def main():
                           gpu_memory_audit=args.gpu_memory_audit,
                           replay_phase_profile=not args.no_replay_phase_profile,
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
+        metadata_audit = run_capture.audit_environment(args, env, out)
     except ValueError as error:
         parser.error(str(error))
     causal_trigger = run_capture.causal_environment(args, env, out)
@@ -216,6 +217,7 @@ def main():
     env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
                     visual_failure_observation=observation.metadata(),
+                    gpu_metadata_audit=metadata_audit,
                     instrumentation=dict(
                         gpu_memory_audit=env.get("ZELDA_GPU_MEMORY_AUDIT") == "1",
                         replay_phase_profile=env.get("ZELDA_REPLAY_PHASE_PROFILE") == "1",
