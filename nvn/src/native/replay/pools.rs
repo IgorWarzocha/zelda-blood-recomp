@@ -11,9 +11,9 @@ mod storage;
 mod visibility;
 mod writeback;
 mod writes;
-pub(in crate::native) use shadow::GpuGeneration;
 pub(super) use shadow::InputScope;
 pub(super) use shadow::Shadow;
+pub(in crate::native) use shadow::{GpuGeneration, GpuGenerationFacts};
 pub(super) use shadow::{InputCopy, InputCopyReuse};
 pub(in crate::native) use writeback::{BufferWriteback, RecordedBufferWriteback};
 
