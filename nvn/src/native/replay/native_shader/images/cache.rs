@@ -3,6 +3,12 @@ use super::*;
 use crate::native::replay::phase_profile::Span;
 use std::collections::HashMap;
 
+fn advance_plan_phase(timing: &mut Option<&mut Span>, phase: &'static str) {
+    if let Some(timing) = timing.as_deref_mut() {
+        timing.advance(phase);
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Generation {
     definitions: u64,
@@ -215,8 +221,14 @@ impl Executor {
             })?;
             let mut banks = Banks::new(analysis.program);
             banks.handle_inputs = inputs.clone();
-            let (image_plan, validation) =
-                self.native_image_plan_validated(runtime, source, &analysis, &mut banks, true)?;
+            let (image_plan, validation) = self.native_image_plan_validated(
+                runtime,
+                source,
+                &analysis,
+                &mut banks,
+                true,
+                Some(&mut *timing),
+            )?;
             plans.push(StageImages {
                 source: source.identity(),
                 image_plan,
@@ -252,7 +264,7 @@ impl Executor {
         banks: &mut Banks,
         protect: bool,
     ) -> Result<Arc<Plan>, Error> {
-        self.native_image_plan_validated(runtime, source, analysis, banks, protect)
+        self.native_image_plan_validated(runtime, source, analysis, banks, protect, None)
             .map(|(plan, _)| plan)
     }
 
@@ -263,13 +275,16 @@ impl Executor {
         analysis: &n::Analysis,
         banks: &mut Banks,
         protect: bool,
+        mut timing: Option<&mut Span>,
     ) -> Result<(Arc<Plan>, Option<Validation>), Error> {
         if analysis.images.is_empty() || self.images.texture_pool.is_none() {
             return Ok((self.native_image_plans.empty.clone(), None));
         }
         // These words are resolved afresh from authoritative queued inputs.
         // GPU-owned words remain opaque, not later CPU-value guesses.
+        advance_plan_phase(&mut timing, "image-plan-handles");
         let words = self.native_image_handle_words(runtime, source, analysis, banks)?;
+        advance_plan_phase(&mut timing, "image-plan-cache");
         let generation = Generation::read(runtime)?;
         let key = Key::new(self, source, words);
         let mut miss = Miss::Cold;
@@ -292,15 +307,18 @@ impl Executor {
                     self.native_image_plans.outside_changes_reused +=
                         u64::from(definitions || mappings);
                     self.native_image_plans.record(None, &plan);
+                    advance_plan_phase(&mut timing, "image-plan-protection");
                     if protect {
                         diagnostics::record(source.identity(), &admissions);
                         self.protect_image_plan(&plan);
                     }
+                    advance_plan_phase(&mut timing, "image-stage-plans");
                     let validation = Validation::new(&key, generation, admissions);
                     return Ok((plan, Some(validation)));
                 }
             };
         }
+        advance_plan_phase(&mut timing, "image-plan-build");
         let (mut plan, admissions) =
             self.build_native_image_plan(runtime, analysis, key.words())?;
         let sampled_capacity = self
@@ -325,10 +343,12 @@ impl Executor {
             self.native_image_plans.raced_builds += 1;
         }
         self.native_image_plans.record(Some(miss), &plan);
+        advance_plan_phase(&mut timing, "image-plan-protection");
         if protect {
             diagnostics::record(source.identity(), &admissions);
             self.protect_image_plan(&plan);
         }
+        advance_plan_phase(&mut timing, "image-stage-plans");
         Ok((plan, validation))
     }
 
@@ -369,7 +389,7 @@ impl Executor {
         // A changed observation is never refreshed without the full ordinary
         // queued-word lookup and typed-plan reconstruction/validation.
         observe_operation_plan(false);
-        self.native_image_plan_validated(runtime, source, analysis, banks, true)
+        self.native_image_plan_validated(runtime, source, analysis, banks, true, None)
     }
 
     fn protect_image_plan(&mut self, plan: &Plan) {
