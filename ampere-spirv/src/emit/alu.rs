@@ -78,9 +78,11 @@ impl Gen {
                 if sat {
                     let zero = self.fconst(0);
                     let one = self.fconst(0x3f80_0000);
+                    // Scalar .SAT maps NaN to +0; FClamp leaves NaN unspecified.
                     value = self
                         .module
-                        .ext(self.float_ty, self.glsl, 43, &[value, zero, one]);
+                        .ext(self.float_ty, self.glsl, 80, &[value, zero]);
+                    value = self.module.ext(self.float_ty, self.glsl, 79, &[value, one]);
                 }
                 self.bitcast(self.uint_ty, value)
             }
