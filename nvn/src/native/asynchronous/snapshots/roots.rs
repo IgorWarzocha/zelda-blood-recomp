@@ -1,7 +1,10 @@
 //! Immutable consumer membership, separate from fresh replay root proofs.
 use super::*;
 use std::{collections::HashMap, ops::Range, sync::Arc};
+mod operands;
 mod selection;
+pub(in crate::native) use operands::{NativeRootFallback, cpu_owned_root_bank};
+use selection::Membership;
 pub(in crate::native) use selection::{NativeRootSelection, NativeRootSnapshot};
 
 type Consumer = (u64, usize, usize);
@@ -9,7 +12,7 @@ type Consumer = (u64, usize, usize);
 #[derive(Default)]
 pub(super) struct Roots {
     entries: Arc<Vec<NativeRoot>>,
-    consumers: HashMap<Consumer, Arc<[Range<usize>]>>,
+    consumers: HashMap<Consumer, Arc<Membership>>,
     retained_bytes: usize,
     deferred_targets: bool,
 }
@@ -32,18 +35,15 @@ impl Roots {
             consumers.entry(consumer).or_default().push(start..end);
             start = end;
         }
-        let consumers: HashMap<_, Arc<[Range<usize>]>> = consumers
+        let consumers: HashMap<_, Arc<Membership>> = consumers
             .into_iter()
-            .map(|(consumer, ranges)| (consumer, ranges.into()))
+            .map(|(consumer, ranges)| (consumer, Arc::new(Membership::new(&entries, ranges))))
             .collect();
         let retained_bytes = entries.capacity() * std::mem::size_of::<NativeRoot>()
-            + consumers.capacity() * std::mem::size_of::<(Consumer, Arc<[Range<usize>]>)>()
+            + consumers.capacity() * std::mem::size_of::<(Consumer, Arc<Membership>)>()
             + consumers
                 .values()
-                .map(|ranges| {
-                    ranges.len() * std::mem::size_of::<Range<usize>>()
-                        + 2 * std::mem::size_of::<usize>()
-                })
+                .map(|membership| membership.retained_bytes())
                 .sum::<usize>();
         // A captured leaf can be redirected by an earlier GPU operation.
         // Its recipe still needs the original generation of the new object.
@@ -57,7 +57,7 @@ impl Roots {
     }
 
     fn select(&self, program: u64, stage: usize, cursor: Option<usize>) -> NativeRootSelection {
-        let ranges = if let Some(cursor) = cursor {
+        let membership = if let Some(cursor) = cursor {
             self.consumers
                 .get(&(program, stage, cursor))
                 .cloned()
@@ -77,9 +77,9 @@ impl Roots {
                     ranges.push(at..at + 1);
                 }
             }
-            ranges.into()
+            Arc::new(Membership::new(&self.entries, ranges))
         };
-        NativeRootSelection::new(self.entries.clone(), ranges)
+        NativeRootSelection::new(self.entries.clone(), membership)
     }
 
     pub(super) fn retained_len(&self) -> usize {

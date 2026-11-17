@@ -2,12 +2,7 @@
 use super::*;
 
 pub(super) fn owned(info: n::ProgramInfo, bank: u8) -> bool {
-    match bank {
-        0 | 1 => true,
-        2 => info.stage != n::Stage::Compute,
-        17 => info.stage != n::Stage::Geometry,
-        _ => false,
-    }
+    crate::native::asynchronous::cpu_owned_root_bank(info.stage.nvn_index(), bank)
 }
 
 pub(super) fn pointer(

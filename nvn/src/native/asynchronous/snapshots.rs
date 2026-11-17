@@ -12,7 +12,8 @@ mod provenance;
 mod renewal;
 mod roots;
 pub(in crate::native) use roots::{
-    NativeRoot, NativeRootProof, NativeRootSelection, NativeRootSnapshot,
+    NativeRoot, NativeRootFallback, NativeRootProof, NativeRootSelection, NativeRootSnapshot,
+    cpu_owned_root_bank,
 };
 pub(in crate::native) mod root_receipt;
 mod source;
