@@ -1,0 +1,951 @@
+{
+  "schema": "zelda-image-plan-leaf-runtime-v1",
+  "purpose": "Actual compiled diagnostic activation and same-population loading build-leaf attribution",
+  "source": {
+    "runtime_commit": "4da05ba2f75f8800127bfc0a52728a6776022da8",
+    "compiled_revision": "404d9a5d903ae22d2c3e34675f7db230eb515e3c",
+    "file": "nvn/src/native/replay/native_shader/images/cache.rs",
+    "proof": {
+      "candidate_equals_build": true,
+      "sha256": "2f24d82ddcd2501cc3ae865a8e991056799e02748755196b80171a55e7e6d20c",
+      "lines": 417
+    }
+  },
+  "build": {
+    "source-freeze.json": {
+      "sha256": "87c2a72cd1a8427948b1393c51b42c961056fa9c3819eac2c1f19a9e57f11fc2",
+      "data": {
+        "revision": "404d9a5d903ae22d2c3e34675f7db230eb515e3c",
+        "tree": "5305d00a2e6f3a650c22a44629dff76c75469b87",
+        "previous_build_source": "d23deb709a56d2e14ca67d28081d7e497b9088cb",
+        "tracked_clean": true,
+        "published_remotes": [
+          "origin",
+          "github"
+        ]
+      }
+    },
+    "result.json": {
+      "sha256": "9272836e154c6e578186ed8b4e43bbaca9c6243de9a5ba2f9adeb5ea7914063e",
+      "data": {
+        "revision": "404d9a5d903ae22d2c3e34675f7db230eb515e3c",
+        "started_utc": "2026-11-17T08:21:34.997316+00:00",
+        "command": [
+          "systemd-run",
+          "--user",
+          "--scope",
+          "--quiet",
+          "--collect",
+          "--slice=zelda_cpu-forestbuild20261117.slice",
+          "--property=CPUQuota=1200%",
+          "--property=MemoryMax=16G",
+          "--property=MemorySwapMax=0",
+          "cargo",
+          "build",
+          "--release",
+          "--locked",
+          "--offline",
+          "-p",
+          "host",
+          "--bin",
+          "host",
+          "--bin",
+          "prepare-shaders",
+          "--jobs",
+          "6"
+        ],
+        "returncode": 0,
+        "seconds": 162.48465272798785,
+        "host_sha256": "4cecd205965c8f1c5c0ad2c44510f993babcd298f9768ac317825fd376288897",
+        "prepare-shaders_sha256": "52edbd2c0282fbb9e8701a9e846a9e7b16260f4eda8804f39740a789b0b41530",
+        "compiler_id": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24"
+      }
+    }
+  },
+  "run": {
+    "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T082942.005237Z-performance",
+    "first_present_elapsed_seconds": 47.364406175,
+    "preparation_elapsed_seconds": 38.384987125,
+    "phase_after_first_present_ms": [
+      150000,
+      210000
+    ],
+    "planned_runner_elapsed_seconds": [
+      197.364406175,
+      257.364406175
+    ],
+    "ordinary_image_routing": true,
+    "frame_dump": false,
+    "metadata_audit": false,
+    "causal_triggered": false,
+    "normal_fps_acceptance": false,
+    "admission_bookkeeping_enabled_from_startup": true,
+    "first_run26_not_used": "Root missed the earlier manual loading route; this receipt selects Run26b only."
+  },
+  "scene_evidence": {
+    "reviewer": "Root actual archived images",
+    "load": {
+      "confirmation_image": "window-116.png",
+      "press_monotonic_ns": "166261241793486"
+    },
+    "during_phase": {
+      "image": "window-204.png",
+      "sha256": "7a48ca0c00df9d77b79b28b9a3ce85206061faa1d759d7a0138198d5211e12b8",
+      "scene": "Black loading"
+    },
+    "after_phase": {
+      "image": "window-268.png",
+      "sha256": "96638f83606170cecfe39b0a54f654171452034b8bfabb72945ac4cac6fc7c72",
+      "scene": "Pale geometry and Link silhouette, no HUD; not a correct forest load",
+      "applies_to_entire_phase": false
+    }
+  },
+  "phase_capture": {
+    "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T082942.005237Z-performance",
+    "observation_wall_ns": "1794904496031248625",
+    "read_monotonic_ns": [
+      "166443103596093",
+      "166443150435349"
+    ],
+    "game_err_prefix": {
+      "bytes": 8796450,
+      "sha256": "e71494b77ec01e6f700c161728f5c788de2b800e29403f4930de1b77c2a84003"
+    },
+    "requested_elapsed_ms": [
+      150000,
+      210000
+    ],
+    "kind": "native-draw",
+    "armed": [
+      "nvn.replay_cpu armed after_ms=150000 duration_ms=60000 epoch=first-displayed-present windows_per_kind=64 window_ms=5000 min_us=1000 selection=peak_per_kind_window selected_kind_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true"
+    ],
+    "all_native_summary_rows": 11,
+    "selected_summary_rows": 11,
+    "calls": 33758,
+    "total_wall_us": 35995195,
+    "phases_wall_us": {
+      "bound-sources": 362,
+      "draw-record": 701667,
+      "image-handle-inputs": 9174,
+      "image-plan-build": 23446199,
+      "image-plan-cache": 17868,
+      "image-plan-handles": 202585,
+      "image-plan-protection": 200150,
+      "image-plans": 15963,
+      "image-source-visibility": 984687,
+      "image-stage-plans": 1922,
+      "operation-bindings": 7230,
+      "ownership-fault-tickets": 258518,
+      "pipeline-key-create": 22239,
+      "prepare-stages": 6750817,
+      "render-state": 152160,
+      "target-geometry": 36,
+      "targets": 2537472,
+      "transient-retirement": 21328,
+      "vertex-index": 431206
+    },
+    "image_planning_labels": {
+      "image-plans": 15963,
+      "image-handle-inputs": 9174,
+      "image-stage-plans": 1922,
+      "image-plan-handles": 202585,
+      "image-plan-cache": 17868,
+      "image-plan-build": 23446199,
+      "image-plan-protection": 200150,
+      "image-source-visibility": 984687
+    },
+    "reconstructed_old_image_plans_us": 24878548,
+    "summaries": [
+      {
+        "line": 47568,
+        "summary": 1,
+        "calls": 3654,
+        "total_wall_us": 2545883,
+        "first_elapsed_ms": 150307,
+        "last_elapsed_ms": 154926,
+        "emit_wall_ns": "1794904384544005678",
+        "contended_samples": 195,
+        "phases_wall_us": {
+          "bound-sources": 42,
+          "draw-record": 97322,
+          "image-handle-inputs": 2878,
+          "image-plan-build": 613802,
+          "image-plan-cache": 2837,
+          "image-plan-handles": 37761,
+          "image-plan-protection": 35036,
+          "image-plans": 2728,
+          "image-source-visibility": 191580,
+          "image-stage-plans": 176,
+          "operation-bindings": 495,
+          "ownership-fault-tickets": 72719,
+          "pipeline-key-create": 3418,
+          "prepare-stages": 1309123,
+          "render-state": 20891,
+          "target-geometry": 1,
+          "targets": 64738,
+          "transient-retirement": 2892,
+          "vertex-index": 59288
+        }
+      },
+      {
+        "line": 47744,
+        "summary": 2,
+        "calls": 2829,
+        "total_wall_us": 3436894,
+        "first_elapsed_ms": 155079,
+        "last_elapsed_ms": 159999,
+        "emit_wall_ns": "1794904389472775888",
+        "contended_samples": 375,
+        "phases_wall_us": {
+          "bound-sources": 33,
+          "draw-record": 59311,
+          "image-handle-inputs": 756,
+          "image-plan-build": 2716294,
+          "image-plan-cache": 290,
+          "image-plan-handles": 13906,
+          "image-plan-protection": 7341,
+          "image-plans": 1564,
+          "image-source-visibility": 51557,
+          "image-stage-plans": 102,
+          "operation-bindings": 872,
+          "ownership-fault-tickets": 27448,
+          "pipeline-key-create": 2294,
+          "prepare-stages": 423208,
+          "render-state": 1442,
+          "target-geometry": 2,
+          "targets": 69777,
+          "transient-retirement": 2427,
+          "vertex-index": 36957
+        }
+      },
+      {
+        "line": 47848,
+        "summary": 3,
+        "calls": 864,
+        "total_wall_us": 4073600,
+        "first_elapsed_ms": 160008,
+        "last_elapsed_ms": 164831,
+        "emit_wall_ns": "1794904395220504212",
+        "contended_samples": 445,
+        "phases_wall_us": {
+          "bound-sources": 31,
+          "draw-record": 41987,
+          "image-handle-inputs": 847,
+          "image-plan-build": 3227444,
+          "image-plan-cache": 1081,
+          "image-plan-handles": 18929,
+          "image-plan-protection": 25564,
+          "image-plans": 947,
+          "image-source-visibility": 144060,
+          "image-stage-plans": 54,
+          "operation-bindings": 314,
+          "ownership-fault-tickets": 6155,
+          "pipeline-key-create": 1240,
+          "prepare-stages": 516585,
+          "render-state": 19566,
+          "target-geometry": 2,
+          "targets": 43652,
+          "transient-retirement": 587,
+          "vertex-index": 17086
+        }
+      },
+      {
+        "line": 47946,
+        "summary": 4,
+        "calls": 7779,
+        "total_wall_us": 1887753,
+        "first_elapsed_ms": 165756,
+        "last_elapsed_ms": 169999,
+        "emit_wall_ns": "1794904399467674224",
+        "contended_samples": 574,
+        "phases_wall_us": {
+          "bound-sources": 39,
+          "draw-record": 76565,
+          "image-handle-inputs": 189,
+          "image-plan-build": 5261,
+          "image-plan-cache": 3762,
+          "image-plan-handles": 2907,
+          "image-plan-protection": 1013,
+          "image-plans": 1419,
+          "image-source-visibility": 3941,
+          "image-stage-plans": 148,
+          "operation-bindings": 225,
+          "ownership-fault-tickets": 31163,
+          "pipeline-key-create": 2551,
+          "prepare-stages": 308944,
+          "render-state": 24,
+          "target-geometry": 3,
+          "targets": 1337494,
+          "transient-retirement": 2851,
+          "vertex-index": 62978
+        }
+      },
+      {
+        "line": 48036,
+        "summary": 5,
+        "calls": 5833,
+        "total_wall_us": 3033603,
+        "first_elapsed_ms": 170003,
+        "last_elapsed_ms": 174982,
+        "emit_wall_ns": "1794904404600826336",
+        "contended_samples": 710,
+        "phases_wall_us": {
+          "bound-sources": 34,
+          "draw-record": 87322,
+          "image-handle-inputs": 658,
+          "image-plan-build": 1397326,
+          "image-plan-cache": 775,
+          "image-plan-handles": 23869,
+          "image-plan-protection": 21766,
+          "image-plans": 1502,
+          "image-source-visibility": 96179,
+          "image-stage-plans": 229,
+          "operation-bindings": 387,
+          "ownership-fault-tickets": 26591,
+          "pipeline-key-create": 2184,
+          "prepare-stages": 563233,
+          "render-state": 24008,
+          "target-geometry": 1,
+          "targets": 700987,
+          "transient-retirement": 1919,
+          "vertex-index": 49510
+        }
+      },
+      {
+        "line": 48171,
+        "summary": 6,
+        "calls": 2172,
+        "total_wall_us": 3622464,
+        "first_elapsed_ms": 175136,
+        "last_elapsed_ms": 179940,
+        "emit_wall_ns": "1794904409466341601",
+        "contended_samples": 800,
+        "phases_wall_us": {
+          "bound-sources": 34,
+          "draw-record": 51371,
+          "image-handle-inputs": 492,
+          "image-plan-build": 2603353,
+          "image-plan-cache": 1529,
+          "image-plan-handles": 17595,
+          "image-plan-protection": 20131,
+          "image-plans": 1128,
+          "image-source-visibility": 97428,
+          "image-stage-plans": 248,
+          "operation-bindings": 1196,
+          "ownership-fault-tickets": 12687,
+          "pipeline-key-create": 1875,
+          "prepare-stages": 708982,
+          "render-state": 8298,
+          "target-geometry": 10,
+          "targets": 49090,
+          "transient-retirement": 1710,
+          "vertex-index": 29745
+        }
+      },
+      {
+        "line": 48260,
+        "summary": 7,
+        "calls": 754,
+        "total_wall_us": 3773871,
+        "first_elapsed_ms": 180001,
+        "last_elapsed_ms": 184997,
+        "emit_wall_ns": "1794904414466308779",
+        "contended_samples": 852,
+        "phases_wall_us": {
+          "bound-sources": 31,
+          "draw-record": 35221,
+          "image-handle-inputs": 443,
+          "image-plan-build": 3118934,
+          "image-plan-cache": 2453,
+          "image-plan-handles": 12323,
+          "image-plan-protection": 11480,
+          "image-plans": 746,
+          "image-source-visibility": 46367,
+          "image-stage-plans": 113,
+          "operation-bindings": 517,
+          "ownership-fault-tickets": 4580,
+          "pipeline-key-create": 973,
+          "prepare-stages": 469131,
+          "render-state": 12017,
+          "target-geometry": 5,
+          "targets": 36167,
+          "transient-retirement": 1706,
+          "vertex-index": 14291
+        }
+      },
+      {
+        "line": 48349,
+        "summary": 8,
+        "calls": 2302,
+        "total_wall_us": 3815838,
+        "first_elapsed_ms": 185001,
+        "last_elapsed_ms": 189892,
+        "emit_wall_ns": "1794904419510893950",
+        "contended_samples": 1021,
+        "phases_wall_us": {
+          "bound-sources": 22,
+          "draw-record": 61857,
+          "image-handle-inputs": 644,
+          "image-plan-build": 2801664,
+          "image-plan-cache": 1734,
+          "image-plan-handles": 18617,
+          "image-plan-protection": 23692,
+          "image-plans": 1468,
+          "image-source-visibility": 106947,
+          "image-stage-plans": 185,
+          "operation-bindings": 845,
+          "ownership-fault-tickets": 16233,
+          "pipeline-key-create": 1712,
+          "prepare-stages": 639251,
+          "render-state": 24848,
+          "target-geometry": 2,
+          "targets": 54734,
+          "transient-retirement": 922,
+          "vertex-index": 43456
+        }
+      },
+      {
+        "line": 48459,
+        "summary": 9,
+        "calls": 2394,
+        "total_wall_us": 3406555,
+        "first_elapsed_ms": 190046,
+        "last_elapsed_ms": 194991,
+        "emit_wall_ns": "1794904424610877819",
+        "contended_samples": 1227,
+        "phases_wall_us": {
+          "bound-sources": 29,
+          "draw-record": 63842,
+          "image-handle-inputs": 639,
+          "image-plan-build": 2452955,
+          "image-plan-cache": 2033,
+          "image-plan-handles": 16287,
+          "image-plan-protection": 20302,
+          "image-plans": 1380,
+          "image-source-visibility": 99384,
+          "image-stage-plans": 233,
+          "operation-bindings": 817,
+          "ownership-fault-tickets": 21231,
+          "pipeline-key-create": 1949,
+          "prepare-stages": 587939,
+          "render-state": 20459,
+          "target-geometry": 9,
+          "targets": 55768,
+          "transient-retirement": 2077,
+          "vertex-index": 41585
+        }
+      },
+      {
+        "line": 48584,
+        "summary": 10,
+        "calls": 3297,
+        "total_wall_us": 2589619,
+        "first_elapsed_ms": 195146,
+        "last_elapsed_ms": 199979,
+        "emit_wall_ns": "1794904429483161770",
+        "contended_samples": 1415,
+        "phases_wall_us": {
+          "bound-sources": 27,
+          "draw-record": 83362,
+          "image-handle-inputs": 1359,
+          "image-plan-build": 1342245,
+          "image-plan-cache": 1115,
+          "image-plan-handles": 30268,
+          "image-plan-protection": 19921,
+          "image-plans": 2204,
+          "image-source-visibility": 90527,
+          "image-stage-plans": 310,
+          "operation-bindings": 869,
+          "ownership-fault-tickets": 23911,
+          "pipeline-key-create": 2937,
+          "prepare-stages": 827344,
+          "render-state": 15906,
+          "target-geometry": 1,
+          "targets": 72888,
+          "transient-retirement": 2571,
+          "vertex-index": 46455
+        }
+      },
+      {
+        "line": 48673,
+        "summary": 11,
+        "calls": 1880,
+        "total_wall_us": 3809115,
+        "first_elapsed_ms": 200018,
+        "last_elapsed_ms": 204999,
+        "emit_wall_ns": "1794904434466838840",
+        "contended_samples": 1541,
+        "phases_wall_us": {
+          "bound-sources": 40,
+          "draw-record": 43507,
+          "image-handle-inputs": 269,
+          "image-plan-build": 3166921,
+          "image-plan-cache": 259,
+          "image-plan-handles": 10123,
+          "image-plan-protection": 13904,
+          "image-plans": 877,
+          "image-source-visibility": 56717,
+          "image-stage-plans": 124,
+          "operation-bindings": 693,
+          "ownership-fault-tickets": 15800,
+          "pipeline-key-create": 1106,
+          "prepare-stages": 397077,
+          "render-state": 4701,
+          "target-geometry": 0,
+          "targets": 52177,
+          "transient-retirement": 1666,
+          "vertex-index": 29855
+        }
+      }
+    ],
+    "peaks": [
+      {
+        "line": 48172,
+        "sample": 6,
+        "elapsed_ms": 176678,
+        "wall_ns": "1794904406142503296",
+        "total_us": 326486,
+        "resource_pair": [
+          1085,
+          78
+        ],
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 0,
+          "image-stage-plans": 0,
+          "image-plan-handles": 2,
+          "image-plan-cache": 3,
+          "image-plan-build": 156895,
+          "image-plan-protection": 71,
+          "image-source-visibility": 254,
+          "targets": 1207,
+          "target-geometry": 0,
+          "prepare-stages": 167644,
+          "vertex-index": 23,
+          "pipeline-key-create": 2,
+          "operation-bindings": 75,
+          "render-state": 1,
+          "draw-record": 285,
+          "ownership-fault-tickets": 10,
+          "transient-retirement": 2
+        }
+      },
+      {
+        "line": 48261,
+        "sample": 7,
+        "elapsed_ms": 183122,
+        "wall_ns": "1794904412586555981",
+        "total_us": 160152,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 1,
+          "image-stage-plans": 0,
+          "image-plan-handles": 2,
+          "image-plan-cache": 0,
+          "image-plan-build": 159029,
+          "image-plan-protection": 104,
+          "image-source-visibility": 312,
+          "targets": 258,
+          "target-geometry": 0,
+          "prepare-stages": 434,
+          "transient-retirement": 3
+        }
+      },
+      {
+        "line": 48674,
+        "sample": 11,
+        "elapsed_ms": 200969,
+        "wall_ns": "1794904430433567698",
+        "total_us": 157419,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 0,
+          "image-stage-plans": 1,
+          "image-plan-handles": 2,
+          "image-plan-cache": 0,
+          "image-plan-build": 155438,
+          "image-plan-protection": 145,
+          "image-source-visibility": 300,
+          "targets": 281,
+          "target-geometry": 0,
+          "prepare-stages": 1242,
+          "transient-retirement": 2
+        }
+      },
+      {
+        "line": 48350,
+        "sample": 8,
+        "elapsed_ms": 189197,
+        "wall_ns": "1794904418661715690",
+        "total_us": 156546,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 0,
+          "image-stage-plans": 1,
+          "image-plan-handles": 2,
+          "image-plan-cache": 0,
+          "image-plan-build": 155773,
+          "image-plan-protection": 97,
+          "image-source-visibility": 280,
+          "targets": 17,
+          "target-geometry": 0,
+          "prepare-stages": 367,
+          "transient-retirement": 1
+        }
+      },
+      {
+        "line": 48037,
+        "sample": 5,
+        "elapsed_ms": 174972,
+        "wall_ns": "1794904404436597000",
+        "total_us": 156531,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 0,
+          "image-stage-plans": 1,
+          "image-plan-handles": 2,
+          "image-plan-cache": 1,
+          "image-plan-build": 154926,
+          "image-plan-protection": 83,
+          "image-source-visibility": 259,
+          "targets": 17,
+          "target-geometry": 0,
+          "prepare-stages": 1235,
+          "transient-retirement": 1
+        }
+      },
+      {
+        "line": 48460,
+        "sample": 9,
+        "elapsed_ms": 193421,
+        "wall_ns": "1794904422885658222",
+        "total_us": 155796,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 1,
+          "image-stage-plans": 0,
+          "image-plan-handles": 3,
+          "image-plan-cache": 1,
+          "image-plan-build": 154100,
+          "image-plan-protection": 97,
+          "image-source-visibility": 277,
+          "targets": 13,
+          "target-geometry": 0,
+          "prepare-stages": 1291,
+          "transient-retirement": 7
+        }
+      },
+      {
+        "line": 47569,
+        "sample": 1,
+        "elapsed_ms": 154607,
+        "wall_ns": "1794904384071473687",
+        "total_us": 155502,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 0,
+          "image-stage-plans": 0,
+          "image-plan-handles": 1,
+          "image-plan-cache": 0,
+          "image-plan-build": 152077,
+          "image-plan-protection": 62,
+          "image-source-visibility": 525,
+          "targets": 16,
+          "target-geometry": 0,
+          "prepare-stages": 2812,
+          "transient-retirement": 1
+        }
+      },
+      {
+        "line": 48585,
+        "sample": 10,
+        "elapsed_ms": 195146,
+        "wall_ns": "1794904424610877819",
+        "total_us": 155294,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 0,
+          "image-stage-plans": 0,
+          "image-plan-handles": 2,
+          "image-plan-cache": 0,
+          "image-plan-build": 153527,
+          "image-plan-protection": 91,
+          "image-source-visibility": 275,
+          "targets": 253,
+          "target-geometry": 0,
+          "prepare-stages": 1137,
+          "transient-retirement": 1
+        }
+      },
+      {
+        "line": 47849,
+        "sample": 3,
+        "elapsed_ms": 162913,
+        "wall_ns": "1794904392377806022",
+        "total_us": 154906,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 2,
+          "image-stage-plans": 1,
+          "image-plan-handles": 42,
+          "image-plan-cache": 0,
+          "image-plan-build": 153675,
+          "image-plan-protection": 112,
+          "image-source-visibility": 614,
+          "targets": 18,
+          "target-geometry": 0,
+          "prepare-stages": 429,
+          "transient-retirement": 3
+        }
+      },
+      {
+        "line": 47745,
+        "sample": 2,
+        "elapsed_ms": 155079,
+        "wall_ns": "1794904384544005678",
+        "total_us": 153233,
+        "resource_pair": null,
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 1,
+          "image-stage-plans": 1,
+          "image-plan-handles": 3,
+          "image-plan-cache": 1,
+          "image-plan-build": 150291,
+          "image-plan-protection": 58,
+          "image-source-visibility": 573,
+          "targets": 252,
+          "target-geometry": 0,
+          "prepare-stages": 2046,
+          "transient-retirement": 1
+        }
+      },
+      {
+        "line": 47947,
+        "sample": 4,
+        "elapsed_ms": 167004,
+        "wall_ns": "1794904396468774217",
+        "total_us": 39297,
+        "resource_pair": [
+          318,
+          1
+        ],
+        "phases_us": {
+          "bound-sources": 0,
+          "image-plans": 1,
+          "image-handle-inputs": 0,
+          "image-stage-plans": 0,
+          "image-plan-handles": 1,
+          "image-plan-cache": 0,
+          "image-plan-build": 20,
+          "image-plan-protection": 3,
+          "image-source-visibility": 7,
+          "targets": 23,
+          "target-geometry": 0,
+          "prepare-stages": 38496,
+          "vertex-index": 0,
+          "pipeline-key-create": 6,
+          "operation-bindings": 2,
+          "render-state": 1,
+          "draw-record": 75,
+          "ownership-fault-tickets": 16,
+          "transient-retirement": 636
+        }
+      }
+    ],
+    "phase_populations_are_identical": true,
+    "limits": [
+      "Only emitted completed native-draw summary buckets are included; no final partial-bucket extrapolation.",
+      "Nested wall spans include waits and diagnostic overhead; no exclusive CPU or cross-build FPS inference.",
+      "The same span may describe a suspended or failed attempt, not an accepted draw.",
+      "Root scene review is required to identify the actual loading/forest population."
+    ],
+    "whole_prefix_marker_counts": {
+      "operation_profile_samples": 0,
+      "causal_related_log_lines": 2,
+      "audit_related_log_lines": 0
+    },
+    "relevant_files": [
+      "run.json",
+      "result.json",
+      "report-exit-frame_causal.txt"
+    ],
+    "checkpoints": [
+      {
+        "stage": "shader-preparation-started",
+        "elapsed": 1.2489906699920539,
+        "source": "game.err",
+        "marker": "pipeline preparation PREPARING"
+      },
+      {
+        "stage": "shader-preparation-complete",
+        "elapsed": 38.38498712499859,
+        "source": "game.err",
+        "marker": "pipeline preparation finished"
+      },
+      {
+        "stage": "first-guest-present",
+        "elapsed": 47.36440617500921,
+        "source": "game.err",
+        "marker": "first guest image successfully presented"
+      }
+    ],
+    "result": {
+      "status": "ended",
+      "runner_exit": 0,
+      "signal": null,
+      "outcome": "ended",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    },
+    "build": {
+      "source-freeze.json": {
+        "sha256": "87c2a72cd1a8427948b1393c51b42c961056fa9c3819eac2c1f19a9e57f11fc2",
+        "data": {
+          "revision": "404d9a5d903ae22d2c3e34675f7db230eb515e3c",
+          "tree": "5305d00a2e6f3a650c22a44629dff76c75469b87",
+          "previous_build_source": "d23deb709a56d2e14ca67d28081d7e497b9088cb",
+          "tracked_clean": true,
+          "published_remotes": [
+            "origin",
+            "github"
+          ]
+        }
+      },
+      "result.json": {
+        "sha256": "9272836e154c6e578186ed8b4e43bbaca9c6243de9a5ba2f9adeb5ea7914063e",
+        "data": {
+          "revision": "404d9a5d903ae22d2c3e34675f7db230eb515e3c",
+          "started_utc": "2026-11-17T08:21:34.997316+00:00",
+          "command": [
+            "systemd-run",
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--slice=zelda_cpu-forestbuild20261117.slice",
+            "--property=CPUQuota=1200%",
+            "--property=MemoryMax=16G",
+            "--property=MemorySwapMax=0",
+            "cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--offline",
+            "-p",
+            "host",
+            "--bin",
+            "host",
+            "--bin",
+            "prepare-shaders",
+            "--jobs",
+            "6"
+          ],
+          "returncode": 0,
+          "seconds": 162.48465272798785,
+          "host_sha256": "4cecd205965c8f1c5c0ad2c44510f993babcd298f9768ac317825fd376288897",
+          "prepare-shaders_sha256": "52edbd2c0282fbb9e8701a9e846a9e7b16260f4eda8804f39740a789b0b41530",
+          "compiler_id": "f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24"
+        }
+      }
+    },
+    "reconstructed_stage_plan_loop_us": 23868724
+  },
+  "findings": {
+    "native_draw_calls": 33758,
+    "native_draw_wall_us": 35995195,
+    "dominant_label": "image-plan-build",
+    "dominant_wall_us": 23446199,
+    "fraction_of_native_draw": 0.6513702453896971,
+    "reconstructed_stage_loop_wall_us": 23868724,
+    "fraction_of_stage_loop": 0.9822979644827264,
+    "competing_leaf_us": {
+      "fresh_handles": 202585,
+      "live_cache_validation": 17868,
+      "full_protection": 200150,
+      "stage_metadata": 1922
+    },
+    "cleanup_us": 21328,
+    "peak_handling": "Per-stage duplicate labels were summed before reporting peaks, matching the existing summary aggregation.",
+    "production_attribution_limit": "The build label includes production candidate traversal/plan construction/finalization/insertion and optional per-instruction admission collection. No exclusive production cost is claimed until those source owners are separated.",
+    "cache_limit": "Sparse plan-cache reports end before the selected phase; no phase hit/miss ratio or cache-capacity recommendation follows.",
+    "safe_next_step": "Inspect actual directory construction, per-instruction candidate traversal and exact immutable owners. No handle-value cache or proof weakening is justified by this result."
+  },
+  "outcome": {
+    "root_stop": {
+      "data": {
+        "host_pid": 1146769,
+        "monotonic_ns": 166438648679553,
+        "reason": "Loading leaf phase complete; root observed washed-out pale geometry and Link silhouette, no HUD yet. Not a correct forest load. Stop to inspect selected model producer.",
+        "observed_image": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T082942.005237Z-performance/window-268.png",
+        "observed_image_sha256": "96638f83606170cecfe39b0a54f654171452034b8bfabb72945ac4cac6fc7c72",
+        "signal": "SIGTERM",
+        "visual_success": false
+      },
+      "sha256": "a22673ae5475bb9c088ba7b04cf3e4dda321dabf0289608c1ff1787c3cead57f"
+    },
+    "runner_result": {
+      "data": {
+        "status": "ended",
+        "runner_exit": 0,
+        "signal": null,
+        "outcome": "ended",
+        "intentional_interrupt": false,
+        "gameplay_verified": false,
+        "forest_verified": false,
+        "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+      },
+      "sha256": "9912a17d3b0bcee185b6c2be2669e2df28e75d95786844b0051efbc9775137fc"
+    },
+    "final_game_err": {
+      "bytes": 8796450,
+      "sha256": "e71494b77ec01e6f700c161728f5c788de2b800e29403f4930de1b77c2a84003"
+    },
+    "final_log_is_selected_prefix": true,
+    "root_reported_host_gone_monotonic_ns": "166442553402594",
+    "exit_status": 0,
+    "usable_forest": false,
+    "automatic_result_is_not_visual_acceptance": true
+  },
+  "validation": {
+    "phase_rows": 11,
+    "first_elapsed_ms": 150307,
+    "last_elapsed_ms": 204999,
+    "final_partial_205_to_210_bucket_not_extrapolated": true,
+    "contended_cumulative_first": 195,
+    "contended_cumulative_last": 1541,
+    "source_match": true,
+    "new_leaf_labels_observed": true,
+    "builds_by_agent": 0,
+    "tests": 0,
+    "game_controls": 0,
+    "profile_triggers": 0,
+    "runtime_edits": 0
+  },
+  "claims": {
+    "fps_gain": false,
+    "stable_60fps": false,
+    "usable_forest": false,
+    "audio_video_sync": false
+  }
+}
