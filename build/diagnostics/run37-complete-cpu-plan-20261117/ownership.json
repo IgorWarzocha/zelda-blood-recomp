@@ -1,0 +1,1061 @@
+{
+  "scope": "Source-qualified call-local construction removal. This receipt does not validate runtime activation or performance.",
+  "source": {
+    "base": "518518a969e37f0ed03fd97e42b1256c3eb3500e",
+    "executed_reference": "f6da48994b7d34788ea701ddb8793e828656b28b",
+    "checkpoint": "39d55819ea7a7bb0812e61be8419b48532adcb96",
+    "branch": "perf/complete-cpu-input-plan-20261117",
+    "worktree": "/home/igorw/Documents/zelda-worktrees/options-complete-cpu-plan-20261117",
+    "modified_constructor_identical_before_patch": true,
+    "constructor_before_sha256": "d99d6f60b1b9fe695635e11600df5056c6863d3f1e84d23993d3f8162d33cb70",
+    "other_plan_difference": "Executed Run37 also has PR206's earlier missing_cpu_ranges helper. Main does not yet have that extraction. The modified queued_input_plan_prepared constructor is byte-identical before this patch and is independent of the helper."
+  },
+  "measurement": {
+    "run": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T124125.068698Z-performance",
+    "raw_records": {
+      "path": "/home/igorw/Documents/zelda-worktrees/options-phase-run37-20261117/build/diagnostics/run37-phase-20261117/phase-records.json",
+      "bytes": 336208,
+      "sha256": "696521c550744302b105413367e3cc20b9cc04f7fdc8ae1ddcd5630a8d41abb6"
+    },
+    "interior_records": {
+      "path": "/home/igorw/Documents/zelda-worktrees/options-phase-run37-20261117/build/diagnostics/run37-phase-20261117/options-interior-phases.json",
+      "bytes": 246461,
+      "sha256": "cb1ac8c9bed4eeb935ee5c6a085093d0749f728578634552ec97f1c675868204"
+    },
+    "log": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T124125.068698Z-performance/game.err",
+      "bytes": 8806887,
+      "lines": 49691,
+      "sha256": "9e1fb468c856a7b2128f4be9dc92f82ce5be6334dd850ed9e0fcd1a3c95edda6",
+      "boundary": "Final closed log, matching peer receipt."
+    },
+    "scene_receipt": {
+      "path": "/home/igorw/Documents/zelda-worktrees/forest-runtime-image-integration-20261116/build/diagnostics/20261117T124125.068698Z-performance/root-retrospective-options-scenes.json",
+      "bytes": 2653,
+      "sha256": "d3e81e2ddce42484fe5e8039973153ed0985b4481bc81fc240590ad5f1aadda5"
+    },
+    "scene_bounds_monotonic_ns": [
+      "181327146607985",
+      "181372558045454"
+    ],
+    "selected_phase_elapsed_ms": [
+      45000,
+      85000
+    ],
+    "nominal_window_seconds": 40,
+    "route": {
+      "hold_options": true,
+      "continue_after_return": false,
+      "recorded_nonempty_buttons": [
+        "Down",
+        "Down",
+        "A"
+      ],
+      "later_nonempty_recorded_edges": 0
+    },
+    "kinds": {
+      "native-stage": {
+        "calls": 607285,
+        "total_wall_us": 14530246,
+        "phases_wall_us": {
+          "analysis-capabilities": 13795,
+          "constant-banks": 1633461,
+          "fault-context": 987257,
+          "global-span-admission": 4370733,
+          "image-map": 32168,
+          "image-resources": 5065397,
+          "root-arena-allocation": 408749,
+          "root-map-serialization": 1224,
+          "root-use-fault-metadata": 130158,
+          "span-map-normalization": 2278
+        },
+        "buckets": [
+          {
+            "line": 24964,
+            "first_elapsed_ms": 45000,
+            "last_elapsed_ms": 49999,
+            "calls": 74469,
+            "total_wall_us": 1804031
+          },
+          {
+            "line": 25805,
+            "first_elapsed_ms": 50002,
+            "last_elapsed_ms": 54999,
+            "calls": 75996,
+            "total_wall_us": 1809225
+          },
+          {
+            "line": 26709,
+            "first_elapsed_ms": 55000,
+            "last_elapsed_ms": 59999,
+            "calls": 75379,
+            "total_wall_us": 1815563
+          },
+          {
+            "line": 27576,
+            "first_elapsed_ms": 60001,
+            "last_elapsed_ms": 64999,
+            "calls": 76164,
+            "total_wall_us": 1843670
+          },
+          {
+            "line": 28457,
+            "first_elapsed_ms": 65000,
+            "last_elapsed_ms": 69997,
+            "calls": 75319,
+            "total_wall_us": 1805684
+          },
+          {
+            "line": 29317,
+            "first_elapsed_ms": 70000,
+            "last_elapsed_ms": 74999,
+            "calls": 76328,
+            "total_wall_us": 1831999
+          },
+          {
+            "line": 30186,
+            "first_elapsed_ms": 75001,
+            "last_elapsed_ms": 79999,
+            "calls": 76975,
+            "total_wall_us": 1807495
+          },
+          {
+            "line": 31018,
+            "first_elapsed_ms": 80001,
+            "last_elapsed_ms": 84999,
+            "calls": 76655,
+            "total_wall_us": 1812579
+          }
+        ],
+        "mean_wall_us_per_call": 23.926568250491943,
+        "phase_sum_us": 12645220,
+        "contended_samples_range": [
+          12983,
+          38210
+        ]
+      },
+      "native-global": {
+        "calls": 404275,
+        "total_wall_us": 4158560,
+        "phases_wall_us": {
+          "binding-input-admission": 2395914,
+          "diagnostics-hints": 1684,
+          "logical-plan": 1330820,
+          "original-roots": 869
+        },
+        "buckets": [
+          {
+            "line": 24963,
+            "first_elapsed_ms": 45003,
+            "last_elapsed_ms": 49999,
+            "calls": 49582,
+            "total_wall_us": 516820
+          },
+          {
+            "line": 25803,
+            "first_elapsed_ms": 50002,
+            "last_elapsed_ms": 54999,
+            "calls": 50590,
+            "total_wall_us": 518590
+          },
+          {
+            "line": 26708,
+            "first_elapsed_ms": 55000,
+            "last_elapsed_ms": 59999,
+            "calls": 50184,
+            "total_wall_us": 519906
+          },
+          {
+            "line": 27579,
+            "first_elapsed_ms": 60001,
+            "last_elapsed_ms": 64999,
+            "calls": 50692,
+            "total_wall_us": 525467
+          },
+          {
+            "line": 28465,
+            "first_elapsed_ms": 65000,
+            "last_elapsed_ms": 69996,
+            "calls": 50155,
+            "total_wall_us": 517497
+          },
+          {
+            "line": 29316,
+            "first_elapsed_ms": 70001,
+            "last_elapsed_ms": 74999,
+            "calls": 50800,
+            "total_wall_us": 524310
+          },
+          {
+            "line": 30185,
+            "first_elapsed_ms": 75001,
+            "last_elapsed_ms": 79999,
+            "calls": 51243,
+            "total_wall_us": 518424
+          },
+          {
+            "line": 31017,
+            "first_elapsed_ms": 80001,
+            "last_elapsed_ms": 84999,
+            "calls": 51029,
+            "total_wall_us": 517546
+          }
+        ],
+        "mean_wall_us_per_call": 10.2864634221755,
+        "phase_sum_us": 3729287,
+        "contended_samples_range": [
+          12983,
+          38210
+        ]
+      },
+      "native-input-admission": {
+        "calls": 2021136,
+        "total_wall_us": 2418573,
+        "phases_wall_us": {
+          "fresh-range": 45215,
+          "lookup-reuse-gates": 561192,
+          "queued-plan": 890926,
+          "retain-proof": 365,
+          "seeding": 149005
+        },
+        "buckets": [
+          {
+            "line": 24962,
+            "first_elapsed_ms": 45000,
+            "last_elapsed_ms": 49999,
+            "calls": 247836,
+            "total_wall_us": 301356
+          },
+          {
+            "line": 25800,
+            "first_elapsed_ms": 50002,
+            "last_elapsed_ms": 54999,
+            "calls": 252947,
+            "total_wall_us": 301598
+          },
+          {
+            "line": 26706,
+            "first_elapsed_ms": 55000,
+            "last_elapsed_ms": 59999,
+            "calls": 250871,
+            "total_wall_us": 303188
+          },
+          {
+            "line": 27578,
+            "first_elapsed_ms": 60001,
+            "last_elapsed_ms": 64999,
+            "calls": 253444,
+            "total_wall_us": 306494
+          },
+          {
+            "line": 28463,
+            "first_elapsed_ms": 65000,
+            "last_elapsed_ms": 69996,
+            "calls": 250739,
+            "total_wall_us": 301889
+          },
+          {
+            "line": 29315,
+            "first_elapsed_ms": 70000,
+            "last_elapsed_ms": 74999,
+            "calls": 254025,
+            "total_wall_us": 306332
+          },
+          {
+            "line": 30184,
+            "first_elapsed_ms": 75001,
+            "last_elapsed_ms": 79999,
+            "calls": 256186,
+            "total_wall_us": 299380
+          },
+          {
+            "line": 31016,
+            "first_elapsed_ms": 80001,
+            "last_elapsed_ms": 84999,
+            "calls": 255088,
+            "total_wall_us": 298336
+          }
+        ],
+        "mean_wall_us_per_call": 1.1966404042083265,
+        "phase_sum_us": 1646703,
+        "contended_samples_range": [
+          12983,
+          38210
+        ]
+      },
+      "native-input-reuse": {
+        "calls": 104602,
+        "total_wall_us": 160096,
+        "phases_wall_us": {
+          "alias": 14,
+          "copy-protection": 414,
+          "dependencies": 856,
+          "image-bridge": 18,
+          "input-revision": 127,
+          "mixed-owner-admission": 71313,
+          "residency": 37
+        },
+        "buckets": [
+          {
+            "line": 24977,
+            "first_elapsed_ms": 45000,
+            "last_elapsed_ms": 49999,
+            "calls": 12829,
+            "total_wall_us": 19997
+          },
+          {
+            "line": 25835,
+            "first_elapsed_ms": 50004,
+            "last_elapsed_ms": 54999,
+            "calls": 13089,
+            "total_wall_us": 20132
+          },
+          {
+            "line": 26707,
+            "first_elapsed_ms": 55002,
+            "last_elapsed_ms": 59999,
+            "calls": 12972,
+            "total_wall_us": 20011
+          },
+          {
+            "line": 27615,
+            "first_elapsed_ms": 60001,
+            "last_elapsed_ms": 64999,
+            "calls": 13124,
+            "total_wall_us": 20205
+          },
+          {
+            "line": 28464,
+            "first_elapsed_ms": 65002,
+            "last_elapsed_ms": 69996,
+            "calls": 12961,
+            "total_wall_us": 19614
+          },
+          {
+            "line": 29326,
+            "first_elapsed_ms": 70001,
+            "last_elapsed_ms": 74998,
+            "calls": 13146,
+            "total_wall_us": 20096
+          },
+          {
+            "line": 30195,
+            "first_elapsed_ms": 75002,
+            "last_elapsed_ms": 79999,
+            "calls": 13277,
+            "total_wall_us": 20018
+          },
+          {
+            "line": 31043,
+            "first_elapsed_ms": 80002,
+            "last_elapsed_ms": 84999,
+            "calls": 13204,
+            "total_wall_us": 20023
+          }
+        ],
+        "mean_wall_us_per_call": 1.5305252289631173,
+        "phase_sum_us": 72779,
+        "contended_samples_range": [
+          12984,
+          38210
+        ]
+      }
+    },
+    "summary_lines": [
+      {
+        "kind": "native-input-admission",
+        "line": 24962,
+        "first_elapsed_ms": 45000,
+        "last_elapsed_ms": 49999,
+        "calls": 247836,
+        "total_wall_us": 301356
+      },
+      {
+        "kind": "native-global",
+        "line": 24963,
+        "first_elapsed_ms": 45003,
+        "last_elapsed_ms": 49999,
+        "calls": 49582,
+        "total_wall_us": 516820
+      },
+      {
+        "kind": "native-stage",
+        "line": 24964,
+        "first_elapsed_ms": 45000,
+        "last_elapsed_ms": 49999,
+        "calls": 74469,
+        "total_wall_us": 1804031
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 24977,
+        "first_elapsed_ms": 45000,
+        "last_elapsed_ms": 49999,
+        "calls": 12829,
+        "total_wall_us": 19997
+      },
+      {
+        "kind": "native-input-admission",
+        "line": 25800,
+        "first_elapsed_ms": 50002,
+        "last_elapsed_ms": 54999,
+        "calls": 252947,
+        "total_wall_us": 301598
+      },
+      {
+        "kind": "native-global",
+        "line": 25803,
+        "first_elapsed_ms": 50002,
+        "last_elapsed_ms": 54999,
+        "calls": 50590,
+        "total_wall_us": 518590
+      },
+      {
+        "kind": "native-stage",
+        "line": 25805,
+        "first_elapsed_ms": 50002,
+        "last_elapsed_ms": 54999,
+        "calls": 75996,
+        "total_wall_us": 1809225
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 25835,
+        "first_elapsed_ms": 50004,
+        "last_elapsed_ms": 54999,
+        "calls": 13089,
+        "total_wall_us": 20132
+      },
+      {
+        "kind": "native-input-admission",
+        "line": 26706,
+        "first_elapsed_ms": 55000,
+        "last_elapsed_ms": 59999,
+        "calls": 250871,
+        "total_wall_us": 303188
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 26707,
+        "first_elapsed_ms": 55002,
+        "last_elapsed_ms": 59999,
+        "calls": 12972,
+        "total_wall_us": 20011
+      },
+      {
+        "kind": "native-global",
+        "line": 26708,
+        "first_elapsed_ms": 55000,
+        "last_elapsed_ms": 59999,
+        "calls": 50184,
+        "total_wall_us": 519906
+      },
+      {
+        "kind": "native-stage",
+        "line": 26709,
+        "first_elapsed_ms": 55000,
+        "last_elapsed_ms": 59999,
+        "calls": 75379,
+        "total_wall_us": 1815563
+      },
+      {
+        "kind": "native-stage",
+        "line": 27576,
+        "first_elapsed_ms": 60001,
+        "last_elapsed_ms": 64999,
+        "calls": 76164,
+        "total_wall_us": 1843670
+      },
+      {
+        "kind": "native-input-admission",
+        "line": 27578,
+        "first_elapsed_ms": 60001,
+        "last_elapsed_ms": 64999,
+        "calls": 253444,
+        "total_wall_us": 306494
+      },
+      {
+        "kind": "native-global",
+        "line": 27579,
+        "first_elapsed_ms": 60001,
+        "last_elapsed_ms": 64999,
+        "calls": 50692,
+        "total_wall_us": 525467
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 27615,
+        "first_elapsed_ms": 60001,
+        "last_elapsed_ms": 64999,
+        "calls": 13124,
+        "total_wall_us": 20205
+      },
+      {
+        "kind": "native-stage",
+        "line": 28457,
+        "first_elapsed_ms": 65000,
+        "last_elapsed_ms": 69997,
+        "calls": 75319,
+        "total_wall_us": 1805684
+      },
+      {
+        "kind": "native-input-admission",
+        "line": 28463,
+        "first_elapsed_ms": 65000,
+        "last_elapsed_ms": 69996,
+        "calls": 250739,
+        "total_wall_us": 301889
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 28464,
+        "first_elapsed_ms": 65002,
+        "last_elapsed_ms": 69996,
+        "calls": 12961,
+        "total_wall_us": 19614
+      },
+      {
+        "kind": "native-global",
+        "line": 28465,
+        "first_elapsed_ms": 65000,
+        "last_elapsed_ms": 69996,
+        "calls": 50155,
+        "total_wall_us": 517497
+      },
+      {
+        "kind": "native-input-admission",
+        "line": 29315,
+        "first_elapsed_ms": 70000,
+        "last_elapsed_ms": 74999,
+        "calls": 254025,
+        "total_wall_us": 306332
+      },
+      {
+        "kind": "native-global",
+        "line": 29316,
+        "first_elapsed_ms": 70001,
+        "last_elapsed_ms": 74999,
+        "calls": 50800,
+        "total_wall_us": 524310
+      },
+      {
+        "kind": "native-stage",
+        "line": 29317,
+        "first_elapsed_ms": 70000,
+        "last_elapsed_ms": 74999,
+        "calls": 76328,
+        "total_wall_us": 1831999
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 29326,
+        "first_elapsed_ms": 70001,
+        "last_elapsed_ms": 74998,
+        "calls": 13146,
+        "total_wall_us": 20096
+      },
+      {
+        "kind": "native-input-admission",
+        "line": 30184,
+        "first_elapsed_ms": 75001,
+        "last_elapsed_ms": 79999,
+        "calls": 256186,
+        "total_wall_us": 299380
+      },
+      {
+        "kind": "native-global",
+        "line": 30185,
+        "first_elapsed_ms": 75001,
+        "last_elapsed_ms": 79999,
+        "calls": 51243,
+        "total_wall_us": 518424
+      },
+      {
+        "kind": "native-stage",
+        "line": 30186,
+        "first_elapsed_ms": 75001,
+        "last_elapsed_ms": 79999,
+        "calls": 76975,
+        "total_wall_us": 1807495
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 30195,
+        "first_elapsed_ms": 75002,
+        "last_elapsed_ms": 79999,
+        "calls": 13277,
+        "total_wall_us": 20018
+      },
+      {
+        "kind": "native-input-admission",
+        "line": 31016,
+        "first_elapsed_ms": 80001,
+        "last_elapsed_ms": 84999,
+        "calls": 255088,
+        "total_wall_us": 298336
+      },
+      {
+        "kind": "native-global",
+        "line": 31017,
+        "first_elapsed_ms": 80001,
+        "last_elapsed_ms": 84999,
+        "calls": 51029,
+        "total_wall_us": 517546
+      },
+      {
+        "kind": "native-stage",
+        "line": 31018,
+        "first_elapsed_ms": 80001,
+        "last_elapsed_ms": 84999,
+        "calls": 76655,
+        "total_wall_us": 1812579
+      },
+      {
+        "kind": "native-input-reuse",
+        "line": 31043,
+        "first_elapsed_ms": 80002,
+        "last_elapsed_ms": 84999,
+        "calls": 13204,
+        "total_wall_us": 20023
+      }
+    ],
+    "limits": [
+      "Kinds are nested and not additive. Durations include waits and instrumentation.",
+      "Buckets assign whole calls by completion time, rather than clipping duration at boundaries.",
+      "Parts have microsecond truncation and final-clock overhead, so their sum need not equal reported total exactly.",
+      "Per-kind try_lock contention can omit samples. Progress observations also use try_lock and are observations rather than guaranteed totals.",
+      "Phase counters are not normal FPS. The final run later reached an unexplained forest scene outside these bounds.",
+      "Input-admission kinds include constant and other binding populations, so they are not exact exclusive subsets of native-global.",
+      "The queued-plan 890926 us is the inclusive measured context for logged calls. Matching-case count and removable allocation fraction were not measured.",
+      "Phase instrumentation affects this run. No normal FPS, A/V, whole-frame saving or 60 FPS claim follows.",
+      "The later forest result is outside this selected Options interval."
+    ]
+  },
+  "existing_route_observations": {
+    "rows": [
+      {
+        "line": 25174,
+        "text": "nvn: immutable CPU input selections requests=1048576 reused=346228 absent=702348 mapping_changed=0 source_changed=0 expired=0 operation_fallbacks=0 retained=227 requested_bytes_reused=121035376; original weak CPU source and exact revision, fresh range/readonly/chunk admission; queued plans avoided, no pool or packet-source grant"
+      },
+      {
+        "line": 27767,
+        "text": "nvn: complete queued input admission reused=131072 across_commands=124366 retained=32 across_bodies=43899 changed_layout=0 layout_only=0 baseline_hole_fallbacks=0 baseline_reclaim_fallbacks=0; exact queued source, copy and original G lineage, current consumer protection, dependencies and fault guards retained"
+      },
+      {
+        "line": 28115,
+        "text": "nvn: direct immutable inputs kind=global attempts=1048576 selected=1039264 selected_bytes=208091600 seed_calls_bypassed=1039264 authority_fallbacks=9311 mapping_fallbacks=1 attachment_fallbacks=0 scalar_fallbacks=0 chunk_fallbacks=0 alignment_fallbacks=0; selected bindings, not measured copy commands or completion; no pool or packet-source grant"
+      },
+      {
+        "line": 28259,
+        "text": "nvn: mixed queued input admission reused=131072 request_bytes=821341473088 retained=49009 cached_entries=32 native_coverage_misses=0 complement_changed_reused=120642 copied_source_rejections=0; complete original coverage, unchanged copied sources and queued layout/copy lineage, current native-complement coverage, exact copied-subrange protection, no source payload retention"
+      },
+      {
+        "line": 28922,
+        "text": "nvn: immutable CPU input selections requests=2097152 reused=706444 absent=1390708 mapping_changed=0 source_changed=0 expired=0 operation_fallbacks=0 retained=117 requested_bytes_reused=249789696; original weak CPU source and exact revision, fresh range/readonly/chunk admission; queued plans avoided, no pool or packet-source grant"
+      },
+      {
+        "line": 30646,
+        "text": "nvn: direct immutable inputs kind=constant attempts=1048576 selected=1044142 selected_bytes=267301120 seed_calls_bypassed=1044142 authority_fallbacks=4433 mapping_fallbacks=1 attachment_fallbacks=0 scalar_fallbacks=0 chunk_fallbacks=0 alignment_fallbacks=0; selected bindings, not measured copy commands or completion; no pool or packet-source grant"
+      },
+      {
+        "line": 34514,
+        "text": "nvn: direct immutable inputs kind=global attempts=2097152 selected=2078044 selected_bytes=427348384 seed_calls_bypassed=2078044 authority_fallbacks=19107 mapping_fallbacks=1 attachment_fallbacks=0 scalar_fallbacks=0 chunk_fallbacks=0 alignment_fallbacks=0; selected bindings, not measured copy commands or completion; no pool or packet-source grant"
+      },
+      {
+        "line": 35976,
+        "text": "nvn: complete queued input admission reused=262144 across_commands=250964 retained=22 across_bodies=108032 changed_layout=0 layout_only=0 baseline_hole_fallbacks=0 baseline_reclaim_fallbacks=0; exact queued source, copy and original G lineage, current consumer protection, dependencies and fault guards retained"
+      },
+      {
+        "line": 36056,
+        "text": "nvn: immutable CPU input selections requests=4194304 reused=1424842 absent=2769462 mapping_changed=0 source_changed=0 expired=0 operation_fallbacks=0 retained=686 requested_bytes_reused=506536928; original weak CPU source and exact revision, fresh range/readonly/chunk admission; queued plans avoided, no pool or packet-source grant"
+      },
+      {
+        "line": 37337,
+        "text": "nvn: mixed queued input admission reused=262144 request_bytes=1326573206816 retained=78619 cached_entries=26 native_coverage_misses=0 complement_changed_reused=245373 copied_source_rejections=0; complete original coverage, unchanged copied sources and queued layout/copy lineage, current native-complement coverage, exact copied-subrange protection, no source payload retention"
+      }
+    ],
+    "limit": "Power-of-two cumulative meters from the whole final log. They establish exercised complete/mixed CPU routes, not phase-local frequency or this new fast-path count. Direct immutable selection includes reuse hits."
+  },
+  "predicate": [
+    "owners.is_empty()",
+    "range.size != 0",
+    "captured contains exactly one part",
+    "part.completed_gpu == false",
+    "part.output == 0..range.size"
+  ],
+  "qualification_order": [
+    "Resolve checked input_geometry, retaining the same-generation prepared span only at exact size.",
+    "Obtain the current queued native input cut.",
+    "Run pools.ensure_healthy.",
+    "Query current overlapping pools, obtain exact owned_capture_ranges and remember the packet capture.",
+    "Union live owner intervals.",
+    "Select current captured_input_parts_mapped, including its fresh mapping-generation check and ordinary fresh-resolution fallback.",
+    "Only then match the complete one-part CPU case."
+  ],
+  "equivalence": {
+    "owner": "The freshly selected captured Vec and its original immutable Arc are moved into Plan. Output interval, offset, cpu_changed and completed_gpu are preserved exactly.",
+    "prior_matching_path": "No owner intersects the single full CPU part. The old path moved a CPU delta or rebuilt the same part with an Arc clone, allocated a separate cpu Vec and covered Vec, and produced no GPU complement.",
+    "fallback": "Full coverage already skips completed-GPU fallback. Exact geometry spans sum to range.size, so the full interval leaves no Gaps projection or overlapping fallback pool. No resident or packet fallback source operation can run in this matching case.",
+    "error_order": "Checked geometry, current cut, pool health, owner capture and current CPU capture remain before the predicate. Positive exact coverage also satisfies the old final overlap/end checks. For checked exact geometry, Gaps base additions are bounded by range.size and add no reachable overflow error in this case.",
+    "mapping": "InputGeometry uses a prepared span only when its generation matches the current catalogue and its size matches the request. Otherwise ResolvedRange checks logical bounds/end and resolves all bytes. Captured input selection checks the catalogue generation again before using those spans.",
+    "concurrency": "Owner observation still precedes packet validity. Completion publishes invalidation under the shadow state before retiring the writer, and no other thread records new GPU writers during this renderer loan. Frontend, catalogue and completion observations are unchanged. No absence-of-owner result is cached.",
+    "downstream": "Readonly permission, attachment aliases, original guard/fetch length, physical alignment, chunk lifetime, pool seeding, copy lineage and final consumer protection stay in their existing callers.",
+    "nonmatching": "Empty ranges, fragmented/multiple captures, live owners, incomplete coverage and completed-GPU parts execute the original algebra unchanged.",
+    "removed_work": "Two small intermediate Vec constructions/allocations on the matching path, one Arc clone/drop when cpu_changed is false, and no-op interval/fallback construction. No guest payload copy was removed or claimed.",
+    "lifetime": "Plan owns the same immutable bytes for the same existing lifetime. No new persistent owner, cache, counter or retained permission is introduced."
+  },
+  "remaining_global_work": [
+    {
+      "owner": "native-global/binding-input-admission",
+      "wall_us": 2395914,
+      "contract": "Fresh counter/canonical/image/source/health admission, complete or mixed retained lookup, immutable chunk or pool seeding and final physical use. This patch changes only one qualifying Plan-construction case.",
+      "already_retained": "Admission complete/mixed proofs have a weak queued cut, exact mapping and source-range/copy revisions. Direct selections keep weak immutable identity and repeat fresh source checks before and after use."
+    },
+    {
+      "owner": "native-global/logical-plan",
+      "wall_us": 1330820,
+      "contract": "Read current CPU-owned pointer values and compare queued authority, preserve static window bounds and unresolved alternatives, normalize access intervals, resolve the current catalogue and coalesce only checked logical/physical coverage.",
+      "source_structure": "Plan::finish and bindings::coalesced construct and sort temporary range/binding vectors. Cardinalities and exclusive allocation/sort share were not measured, so no persistent permission or pointer cache is proposed."
+    },
+    {
+      "owner": "native-input-admission/lookup-reuse-gates",
+      "wall_us": 561192,
+      "contract": "Existing retained selectors still validate current source/mapping/alias/protection authority. This timing population is not global-only."
+    },
+    {
+      "owner": "native-input-admission/seeding",
+      "wall_us": 149005,
+      "contract": "Actual immutable chunks or stable pool inputs retain their original producer, copy and consumer ownership. No seed removal without equivalent owner proof."
+    }
+  ],
+  "negative_findings": [
+    "queued_input_range_revision clones a persistent Arc-backed Versions tree root rather than the complete range tree.",
+    "Registry::overlapping uses indexed physical and CPU overlap queries, not a complete registry scan.",
+    "Registry::pending_epoch already has a single-span physical-serial and try_visit_cpu route without the general overlap Vec.",
+    "Complete and mixed input reuse already exists. A new cross-command cache would duplicate those owners and still need their invalidators.",
+    "Pool retirement already gates catalogue membership reconstruction on mapping generation."
+  ],
+  "next_boundary": "Keep the existing real-run comparison within the same observed scene and diagnostic mode. The remaining logical-plan normalization and current source/owner admission need their own equivalent lifetime proof before any further retention or work removal. No additional instrumentation is added here.",
+  "validation": {
+    "source_only": [
+      "rustfmt on the sole Rust file",
+      "git diff --check",
+      "direct constructor/main-versus-executed source comparison",
+      "caller, range, capture, error-order and ownership audit"
+    ],
+    "not_performed": [
+      "tests",
+      "build",
+      "compiler",
+      "game",
+      "profiler"
+    ],
+    "runtime_activation": "unmeasured",
+    "performance_gain": "unmeasured"
+  },
+  "source_anchors": [
+    {
+      "path": "nvn/src/native/replay/readonly_storage/plan.rs",
+      "current_sha256": "0babf4cb06cffffc9a5c028ddbb6c19379fa2e45799d7c53a575d1c757fa0125",
+      "executed_sha256": "3f9e3ac7a264b47a3faafc0fd988980233952c6fa2224702823bdfccac533bbf",
+      "same_as_executed": false,
+      "lines": 248,
+      "anchors": [
+        {
+          "line": 28,
+          "text": "pub(in crate::native::replay) fn single_cpu_input("
+        },
+        {
+          "line": 92,
+          "text": "pub(in crate::native::replay) fn queued_input_plan_prepared("
+        },
+        {
+          "line": 119,
+          "text": "let captured = runtime.captured_input_parts_mapped(&geometry)?;"
+        },
+        {
+          "line": 120,
+          "text": "if owners.is_empty()"
+        },
+        {
+          "line": 214,
+          "text": "let gaps = gaps::Gaps::new(spans, &covered)?;"
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/readonly_storage/plan/gaps.rs",
+      "current_sha256": "78b0fadd788e32d95c3f0f5304b345074920e6ecaa81fdb8aa1d350d5c849b66",
+      "executed_sha256": "78b0fadd788e32d95c3f0f5304b345074920e6ecaa81fdb8aa1d350d5c849b66",
+      "same_as_executed": true,
+      "lines": 91,
+      "anchors": [
+        {
+          "line": 17,
+          "text": "pub(super) fn new(spans: &[Span], covered: &[Interval<u64>]) -> Result<Self, Error> {"
+        },
+        {
+          "line": 45,
+          "text": "fn push(&mut self, span: Span, base: u64, range: Interval<u64>) -> Result<(), Error> {"
+        },
+        {
+          "line": 66,
+          "text": "pub(super) fn append_original("
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/asynchronous/snapshots/uniforms/mapped.rs",
+      "current_sha256": "b652865efcba270dc90e948f771605dabd0b09a76144a5f4126f5380faf02655",
+      "executed_sha256": "b652865efcba270dc90e948f771605dabd0b09a76144a5f4126f5380faf02655",
+      "same_as_executed": true,
+      "lines": 71,
+      "anchors": [
+        {
+          "line": 5,
+          "text": "pub(in crate::native) struct InputGeometry {"
+        },
+        {
+          "line": 21,
+          "text": "pub(in crate::native) fn input_geometry("
+        },
+        {
+          "line": 50,
+          "text": "pub(in crate::native) fn captured_input_parts_mapped("
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/asynchronous/snapshots/uniforms.rs",
+      "current_sha256": "d2e44f333b3f4a1c43906a7eac3713adc902e1c376490ba266902397eff97e22",
+      "executed_sha256": "d2e44f333b3f4a1c43906a7eac3713adc902e1c376490ba266902397eff97e22",
+      "same_as_executed": true,
+      "lines": 190,
+      "anchors": [
+        {
+          "line": 119,
+          "text": "fn captured_input_parts_in_spans("
+        },
+        {
+          "line": 160,
+          "text": "completed_gpu: false,"
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/asynchronous/snapshots.rs",
+      "current_sha256": "d03a3cf54289a470d0c6cc052b534fcf100eee93a624d4658b7a74671b760878",
+      "executed_sha256": "d03a3cf54289a470d0c6cc052b534fcf100eee93a624d4658b7a74671b760878",
+      "same_as_executed": true,
+      "lines": 424,
+      "anchors": [
+        {
+          "line": 98,
+          "text": "pub(in crate::native) struct CapturedInputPart {"
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/virtual_pool/mapping.rs",
+      "current_sha256": "66fb1baa143fa3190a07088b1ab2942dae842b013526e5763007363dd5ab89cc",
+      "executed_sha256": "66fb1baa143fa3190a07088b1ab2942dae842b013526e5763007363dd5ab89cc",
+      "same_as_executed": true,
+      "lines": 290,
+      "anchors": [
+        {
+          "line": 23,
+          "text": "fn at(self, address: u64, size: u64) -> Result<Self, Error> {"
+        },
+        {
+          "line": 58,
+          "text": "pub(in crate::native) fn spans(&self) -> Result<Vec<Span>, Error> {"
+        },
+        {
+          "line": 262,
+          "text": "pub(in crate::native) fn spans(&self, address: u64, size: u64) -> Result<Vec<Span>, Error> {"
+        },
+        {
+          "line": 266,
+          "text": "pub(in crate::native) fn spans_with_pool("
+        },
+        {
+          "line": 275,
+          "text": "pub(in crate::native) fn resolve_range("
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/memory.rs",
+      "current_sha256": "fac29a48a5882105941a47edc83c88f8c17751d3a0b81369c83cfaaa0bbc36b5",
+      "executed_sha256": "fac29a48a5882105941a47edc83c88f8c17751d3a0b81369c83cfaaa0bbc36b5",
+      "same_as_executed": true,
+      "lines": 178,
+      "anchors": [
+        {
+          "line": 54,
+          "text": "timing.advance(\"logical-plan\");"
+        },
+        {
+          "line": 71,
+          "text": "timing.advance(\"logical-plan\");"
+        },
+        {
+          "line": 87,
+          "text": "timing.advance(\"binding-input-admission\");"
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/memory/plan.rs",
+      "current_sha256": "ac5a0c0bc793680ff5f96bf6c748e86a08b9bc4b9b32e9f722b79b8bbd359791",
+      "executed_sha256": "ac5a0c0bc793680ff5f96bf6c748e86a08b9bc4b9b32e9f722b79b8bbd359791",
+      "same_as_executed": true,
+      "lines": 85,
+      "anchors": [
+        {
+          "line": 21,
+          "text": "pub(super) fn finish("
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/memory/bindings.rs",
+      "current_sha256": "76592e273c57b09790beac24fed629b95e4a9da12dd4f46484ed25f7aff13756",
+      "executed_sha256": "76592e273c57b09790beac24fed629b95e4a9da12dd4f46484ed25f7aff13756",
+      "same_as_executed": true,
+      "lines": 226,
+      "anchors": [
+        {
+          "line": 55,
+          "text": "pub(super) fn coalesced("
+        },
+        {
+          "line": 84,
+          "text": "candidates.sort_unstable_by_key(|candidate| {"
+        },
+        {
+          "line": 96,
+          "text": "mapped.sort_unstable_by_key(|binding| {"
+        },
+        {
+          "line": 117,
+          "text": "bindings.sort_unstable_by_key(|binding| {"
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/admission.rs",
+      "current_sha256": "290190c66b29a2d9f7672379be9ac572200d798c6694253b09c71ae098e9905d",
+      "executed_sha256": "290190c66b29a2d9f7672379be9ac572200d798c6694253b09c71ae098e9905d",
+      "same_as_executed": true,
+      "lines": 367,
+      "anchors": [
+        {
+          "line": 202,
+          "text": "\"lookup-reuse-gates\","
+        },
+        {
+          "line": 205,
+          "text": "timing.advance(\"fresh-range\");"
+        },
+        {
+          "line": 242,
+          "text": "timing.advance(\"fresh-range\");"
+        },
+        {
+          "line": 260,
+          "text": "timing.advance(\"queued-plan\");"
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/admission/direct.rs",
+      "current_sha256": "0cae7d70bb1de561c05dd0c7a6145f57e77e547ca38003d1e0974ffd9e41fc2b",
+      "executed_sha256": "0cae7d70bb1de561c05dd0c7a6145f57e77e547ca38003d1e0974ffd9e41fc2b",
+      "same_as_executed": true,
+      "lines": 180,
+      "anchors": [
+        {
+          "line": 85,
+          "text": "pub(super) fn retain("
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/admission/reuse.rs",
+      "current_sha256": "141fed266a81f3b18c74dcd3c87bf4d0285dd5fcd3391bdb779454c6ec18d535",
+      "executed_sha256": "141fed266a81f3b18c74dcd3c87bf4d0285dd5fcd3391bdb779454c6ec18d535",
+      "same_as_executed": true,
+      "lines": 138,
+      "anchors": [
+        {
+          "line": 5,
+          "text": "pub(super) fn reuse("
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/native_shader/admission/inputs.rs",
+      "current_sha256": "7ca9da435634d471ad92da05aaeb50bc593e19db263f1990a99f3170bcc2882d",
+      "executed_sha256": "7ca9da435634d471ad92da05aaeb50bc593e19db263f1990a99f3170bcc2882d",
+      "same_as_executed": true,
+      "lines": 84,
+      "anchors": []
+    },
+    {
+      "path": "nvn/src/native/range_versions.rs",
+      "current_sha256": "4e5930c59fc396f6bb0aae6e9aedd8981ee8240e8dbd54540ef66ca9769e668b",
+      "executed_sha256": "4e5930c59fc396f6bb0aae6e9aedd8981ee8240e8dbd54540ef66ca9769e668b",
+      "same_as_executed": true,
+      "lines": 117,
+      "anchors": [
+        {
+          "line": 7,
+          "text": "pub(in crate::native) struct Versions(tree::Link);"
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/pools/registry.rs",
+      "current_sha256": "f39786fd3b0d948e8eac53f297faa706c1db8c6b1def4cd1b8fe8b35f4cc038c",
+      "executed_sha256": "f39786fd3b0d948e8eac53f297faa706c1db8c6b1def4cd1b8fe8b35f4cc038c",
+      "same_as_executed": true,
+      "lines": 180,
+      "anchors": [
+        {
+          "line": 70,
+          "text": "pub(in crate::native::replay) fn overlapping("
+        },
+        {
+          "line": 79,
+          "text": "pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> impl Iterator<Item = &Pool> {"
+        },
+        {
+          "line": 85,
+          "text": "pub(in crate::native::replay) fn pending_epoch("
+        }
+      ]
+    },
+    {
+      "path": "nvn/src/native/replay/backing_index.rs",
+      "current_sha256": "83f85ba3a6a5440ccaff3f977b75b07745c0bc317e0190505c34925cd1d7b96a",
+      "executed_sha256": "83f85ba3a6a5440ccaff3f977b75b07745c0bc317e0190505c34925cd1d7b96a",
+      "same_as_executed": true,
+      "lines": 170,
+      "anchors": [
+        {
+          "line": 142,
+          "text": "pub(super) fn try_visit_cpu<E>("
+        },
+        {
+          "line": 151,
+          "text": "pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> Vec<u64> {"
+        },
+        {
+          "line": 158,
+          "text": "pub(super) fn overlapping(&self, spans: &[Span]) -> Vec<u64> {"
+        }
+      ]
+    }
+  ]
+}
