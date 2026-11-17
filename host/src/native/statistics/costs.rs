@@ -8,6 +8,8 @@ use std::{
     time::Instant,
 };
 
+mod nvn_report;
+
 const NAMES: [&str; 8] = [
     "host",
     "svc",
@@ -365,4 +367,7 @@ pub(super) fn report(elapsed_ms: u64, final_report: bool) {
             s.reentrant_samples
         );
     }
+    let nvns = nvn_report::snapshot(&totals);
+    drop(totals);
+    nvn_report::report(elapsed_ms, final_report, nvns);
 }
