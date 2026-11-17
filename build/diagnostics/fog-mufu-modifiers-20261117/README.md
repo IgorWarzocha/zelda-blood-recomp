@@ -26,3 +26,36 @@ The shared Inst list feeds direct compile, DecodedSource::compile and the transl
 ## Validation
 
 Scoped rustfmt and git diff --check passed. The touched Rust files contain 386 and 238 lines. No build, compiler invocation, synthetic test, game run or profiling was performed by this owner. Root owns the combined build and the actual fog/forest acceptance.
+
+## Build25 / Run25 actual checkpoint
+
+The root-owned Build25 passed in 165.731889 seconds from integration
+`d23deb709a56d2e14ca67d28081d7e497b9088cb`, producing compiler
+`f5845364c17275cb4d379e8459870fed2b6d0168c2c9436450d24357c4550a24`.
+The independent immutable-artifact receipt at commit
+`b4350d6ed671c8b7a0b3736a5a06e76a8b012fe7`,
+`build/diagnostics/run25-fog-production-20261117/production.json`,
+authenticates the exact current requests and five restored modifier sites. This
+checkpoint references that receipt and its SHA256; it does not repeat disassembly.
+
+Run25 prepared all 3,808 observed graphics requests. The exact retained fog recipe
+`006a0245…889e` queued pipeline 122 with 26,625 SPIR-V words, and its native job
+returned successfully. The 16,632 ms reported job elapsed time includes admission
+waiting and is not an isolated driver-call duration. The retained pass completed
+with 903 owner installations and zero unavailable current products, then startup
+finished with 1,176 retained native pipelines.
+
+The actual scene remained heavily washed out, with faint geometry and forest HUD.
+Root observed `window-874.png`, SHA256
+`15e24f4e4ec192152193f562d36ab2801bbeb88aacb66835a4b8666fdba7d34e`,
+and recorded an owned SIGTERM after the visual observation. The runner reported
+`process-error/-6`; this was not a clean exit, and there was no automatic
+visual-failure flag. Root's stop receipt preserves the unusable scene independently
+of that runner classification. No forest fix or performance improvement is claimed.
+
+`run25-observation.json` joins the build/run identities, immutable artifact receipt,
+native job and owner-pass evidence, final stable log hash, root scene observation,
+and termination boundary. `run25-selected-log.jsonl` contains only eight bounded
+metadata rows. The run used a bounded replay phase window, so it is not normal
+performance acceptance. It did not capture the corrected fog operation's pixels or
+the missing volume inputs.
