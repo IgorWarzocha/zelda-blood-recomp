@@ -27,6 +27,13 @@ impl Intervals {
         }
         let ranges = self.epochs.entry(epoch).or_default();
         let first = ranges.partition_point(|&(_, hi)| hi < start);
+        let contained = ranges
+            .get(first)
+            .is_some_and(|&(lo, hi)| lo <= start && end <= hi);
+        observe_insert(contained);
+        if contained {
+            return;
+        }
         let mut last = first;
         let mut lo = start;
         let mut hi = end;
@@ -111,5 +118,21 @@ impl Intervals {
                 ranges.splice(first..last, remaining);
             }
         }
+    }
+}
+
+fn observe_insert(contained: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static INSERTS: AtomicU64 = AtomicU64::new(0);
+    static CONTAINED: AtomicU64 = AtomicU64::new(0);
+    if contained {
+        CONTAINED.fetch_add(1, Relaxed);
+    }
+    let inserts = INSERTS.fetch_add(1, Relaxed) + 1;
+    if inserts >= 4096 && inserts.is_power_of_two() {
+        eprintln!(
+            "nvn: pending interval insertions={inserts} already_contained={}",
+            CONTAINED.load(Relaxed),
+        );
     }
 }
