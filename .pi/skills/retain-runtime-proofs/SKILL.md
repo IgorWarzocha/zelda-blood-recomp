@@ -16,6 +16,18 @@ Make readers pay for changes:
 - Query uncovered gaps first. Coalesce compatible regions before expensive admission, preserving holes, permissions, generations, physical identity and offset interpretation.
 - Consume an immediately adjacent admission only when no relevant execution or mutation intervenes.
 
+Keep a plan with the logical operation that owns it. If replay pauses, index the
+plan by command cursor and lend the remaining slice on resume. Include the
+suspended command until it retires. Copying the suffix on each hit still makes
+every resume pay for all remaining work. Rebuild when a dependency changes.
+Keep the original fault order and run live writer-conflict checks on every loan.
+
+When two planning passes straddle a capture, ask which part the capture can
+change. The second pass may reuse mapping geometry for the same owner and exact
+range if its mapping generation still matches. Recompute source coverage and
+authority even on a match. Count actual second-pass uses separately from
+eligible pairs. For resumed plans, distinguish nonempty reuse from empty hits.
+
 When a hot path stops reusing a result, distinguish a changed dependency from a policy cutoff. Trace a recurring rejected request through its fallback to see which checks or rebuilds it repeats. A first-come cache can keep cold startup entries while rejecting the gameplay working set. Change capacity, replacement policy or proof lifetime to address the observed loss. Keep hard API limits and real invalidations intact.
 
 Separate reusable immutable layout or source selection from live authority.

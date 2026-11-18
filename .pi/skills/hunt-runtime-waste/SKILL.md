@@ -7,20 +7,28 @@ Trace one delayed user-visible result from producer to observer. Name its real c
 
 Find the first unexplained delay. Join request or frame identities across preparation, enqueue, execution and publication. Separate CPU service, waiting and runnable delay. Low GPU utilisation does not identify the missing producer. Nested wall spans cannot be added as CPU time.
 
-Look for architectural multipliers before tuning instructions:
+At that delay, look for work the runtime has already done. Trace one recurring
+call: what fact does its caller need, who last established it, and what changed
+since then? Count preparations per logical operation. A command list seen only
+once can still have its remaining writes resolved hundreds of times as replay
+yields and resumes. Prefer carrying the existing result to making the rebuild
+faster or adding a cache keyed on the whole list.
 
-- Repeated validation, full-population scans or cache hits that still rebuild their inputs.
+Trace hits and expected misses from the operation's entry. A hit can still
+walk every binding to reconstruct its key. A speculative miss can scan the
+catalogue to format an error the caller discards. Use a checked optional lookup
+when absence is an ordinary outcome. Keep ambiguity and actual faults distinct
+from absence, and keep detailed errors on required accesses.
+
+Then look for other multipliers:
+
 - Precise access information widened downstream into whole-resource work.
 - General policies forcing CPU materialisation, fallback or global waits without asking what this consumer needs.
 - Immutable data copied through ownership boundaries, including large inline wrappers.
 - Workers starved by serial discovery or locks retained during slow work.
 - Generated code expanding facts the compiler already knows.
 
-Trace a cache hit from the operation's entry, not only inside the cache. Root
-discovery, range normalization, copies and resource seeding may already have
-repeated before the hit. Move reuse above the expensive work when its exact
-dependencies can be retained; keep current per-operation checks below it.
-Also trace work performed for bound but unconsumed inputs: select the binding
+Trace work performed for bound but unconsumed inputs: select the binding
 versions required by actual consumers, retaining all alternatives when analysis
 is incomplete. Binding alone is not proof of use.
 
