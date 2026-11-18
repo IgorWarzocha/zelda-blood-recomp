@@ -1,29 +1,48 @@
 //! Evaluate guest render eligibility before acquiring target write ownership.
 use super::{Error, Executor, Runtime};
+use crate::native::virtual_pool::RangeCursor;
 use crate::record::{CounterCompare, RenderCondition};
 
 impl Executor {
-    fn admit_render_predicate(
+    fn read_mapped_render_predicate(
         &mut self,
         runtime: &Runtime,
         first: u64,
         second: u64,
-    ) -> Result<bool, Error> {
-        if !self.replay_can_retry(runtime)
-            || !runtime.native_gpu_guard_active()
-            || runtime.frame_dump.is_some()
-        {
-            self.materialize_texture_address(runtime, first, 24)?;
-            return Ok(false);
-        }
+    ) -> Result<Option<[u64; 2]>, Error> {
+        let (spans, generation) = {
+            let catalog = runtime.pool_catalog()?;
+            let mut cursor = RangeCursor::new(&catalog);
+            let mut mapped_word = |address| {
+                cursor
+                    .resolve(address, 8)
+                    .ok()?
+                    .single_span()
+                    .filter(|span| span.cpu_address.is_some())
+            };
+            let (Some(a), Some(b)) = (mapped_word(first), mapped_word(second)) else {
+                return Ok(None);
+            };
+            ([a, b], catalog.mapping_generation())
+        };
 
-        let mut operands = runtime.gpu_spans(first, 8)?;
-        operands.extend(runtime.gpu_spans(second, 8)?);
         // The renderer loan excludes new GPU writers across this admission
         // and the operand reads. Concurrent completion already owns registered
         // publications; those dependencies outlive their actual canonical stores.
-        self.canonical_texture_words(runtime, &operands)?;
-        Ok(true)
+        self.canonical_texture_words(runtime, &spans)?;
+        // Two sequential reads, not a pair snapshot. Retain live AddressSpace
+        // permissions but discard all values or read faults on a catalogue
+        // change, including a newly installed competing logical owner.
+        let words = (|| -> Result<[u64; 2], Error> {
+            Ok([
+                runtime.canonical_read_mapped_word(spans[0])?,
+                runtime.canonical_read_mapped_word(spans[1])?,
+            ])
+        })();
+        if runtime.pool_catalog()?.mapping_generation() != generation {
+            return Ok(None);
+        }
+        words.map(Some)
     }
 
     pub(super) fn graphics_render_gate(
@@ -35,16 +54,32 @@ impl Executor {
         if let Some(condition) = condition.filter(|_| enabled) {
             let address = condition.address.value();
             let second = address.checked_add(16).ok_or(Error::Argument)?;
-            let exact = self.admit_render_predicate(runtime, address, second)?;
-            let read = |address| -> Result<u64, Error> {
-                let bytes = runtime.gpu_read(address, 8)?;
-                Ok(u64::from_le_bytes(
-                    bytes.try_into().map_err(|_| Error::Argument)?,
-                ))
+            let exact = self.replay_can_retry(runtime)
+                && runtime.native_gpu_guard_active()
+                && runtime.frame_dump.is_none();
+            let mapped = if exact {
+                self.read_mapped_render_predicate(runtime, address, second)?
+            } else {
+                None
             };
-            // These are ordered reads, not a single atomic counter-pair
-            // snapshot against unrelated native CPU stores.
-            let (a, b) = (read(address)?, read(second)?);
+            let [a, b] = if let Some(words) = mapped {
+                words
+            } else {
+                if exact {
+                    let mut operands = runtime.gpu_spans(address, 8)?;
+                    operands.extend(runtime.gpu_spans(second, 8)?);
+                    self.canonical_texture_words(runtime, &operands)?;
+                } else {
+                    self.materialize_texture_address(runtime, address, 24)?;
+                }
+                let read = |address| -> Result<u64, Error> {
+                    let bytes = runtime.gpu_read(address, 8)?;
+                    Ok(u64::from_le_bytes(
+                        bytes.try_into().map_err(|_| Error::Argument)?,
+                    ))
+                };
+                [read(address)?, read(second)?]
+            };
             let admitted = match condition.compare {
                 CounterCompare::Equal => a == b,
                 CounterCompare::NotEqual => a != b,
@@ -55,8 +90,9 @@ impl Executor {
                 let count = RESULTS[usize::from(admitted)].fetch_add(1, Relaxed) + 1;
                 if count.is_power_of_two() {
                     eprintln!(
-                        "nvn: exact render predicate command={:?} admitted={admitted} count={count}; two canonical words consumed, no PTE release",
+                        "nvn: exact render predicate command={:?} admitted={admitted} count={count} mapped_stack={}; two canonical words consumed, no PTE release",
                         self.command_cursor,
+                        mapped.is_some(),
                     );
                 }
             }

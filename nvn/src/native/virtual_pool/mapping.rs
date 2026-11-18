@@ -56,6 +56,19 @@ impl ResolvedRange<'_> {
         true
     }
 
+    /// The entire logical range fits in one backing extent.
+    pub(in crate::native) fn single_span(&self) -> Option<Span> {
+        let size = self.end - self.start;
+        self.catalog
+            .span_at(
+                self.object,
+                self.pool,
+                self.start - self.pool.info.base,
+                size,
+            )
+            .filter(|span| span.size == size && size != 0)
+    }
+
     pub(in crate::native) fn spans(&self) -> Result<Vec<Span>, Error> {
         let mut offset = self.start - self.pool.info.base;
         let mut left = self.end - self.start;
