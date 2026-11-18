@@ -132,11 +132,12 @@ def main():
     run = args.run.resolve(strict=True)
     manifest = json.loads((run / "run.json").read_text())
     flags = manifest["flags"]
+    whole_at_load = (flags.get("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER") == "1"
+                     and flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"))
     if load_mode and (manifest["mode"] != "performance" or manifest["input_pulses"] != 3
                       or manifest["frame_capture"] is not None
-                      or flags.get("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER") != "1"
-                      or not flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS")):
-        parser.error("--after-load needs performance --input-pulses 3 and manual whole-on-trigger without frame dumps")
+                      or (flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS") and not whole_at_load)):
+        parser.error("--after-load needs performance --input-pulses 3, manual capture and no frame dumps; whole captures must start on trigger")
     if args.whole_run and not flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"):
         parser.error("--whole-run requires a configured whole-run frame trace")
     trigger = Path(flags.get("ZELDA_FRAME_CAUSAL_TRIGGER", ""))
@@ -174,8 +175,8 @@ def main():
                     perf_stack_bytes=stack)
     duration = 4
     if load_mode:
-        duration = args.sample_seconds or min(
-            120, int(flags["ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"]) + 8)
+        duration = args.sample_seconds or (min(120, int(whole_at_load) + 8)
+                                           if whole_at_load else duration)
         evidence.update(host_sha256=host_sha256, after_load_seconds=args.after_load,
                         sample_seconds=duration)
 
