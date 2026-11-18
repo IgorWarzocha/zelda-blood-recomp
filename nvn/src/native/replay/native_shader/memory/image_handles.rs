@@ -1,4 +1,4 @@
-//! Handle discovery reads only exact readonly words, without issuing GPU work.
+//! Resolve exact handle words before admitting an entire opaque directory.
 use super::*;
 use crate::native::replay::image_receipt::Reason;
 use std::collections::BTreeMap;
@@ -106,6 +106,42 @@ fn recover(
         }
         Ok((result, reason))
     })();
+    let missing = values.take_missing();
     executor.native_scalar_bounds = values.into_bounds();
-    outcome
+    let (mut result, mut reason) = outcome?;
+    if reason != Reason::RevisionChanged && !missing.is_empty() {
+        // Each missing word passed the operation's readonly/attachment gate.
+        // The ordinary scalar continuation records exact ordered sources and
+        // parks this command before any of its guest GPU operations execute.
+        // Resumption rereads the proof and consumes only fault-checked bytes.
+        request_missing(executor, runtime, source.identity(), missing)?;
+        if !inputs.current(executor, runtime)?
+            || runtime
+                .queued_input_revision()?
+                .map(|(ticket, cpu, writes, _)| (ticket, cpu, writes))
+                != revision
+        {
+            result.clear();
+            reason = Reason::RevisionChanged;
+        }
+    }
+    Ok((result, reason))
+}
+
+fn request_missing(
+    executor: &mut Executor,
+    runtime: &Runtime,
+    source: [u8; 32],
+    missing: Vec<Range>,
+) -> Result<(), Error> {
+    let mut transients = Vec::new();
+    let result = executor.request_native_pointer_reads(runtime, source, missing, &mut transients);
+    if !result.as_ref().is_err_and(|error| error.renderer_failure()) {
+        // Sealed copies/readbacks retain their physical owners through actual
+        // completion, including when the unchanged consumer is suspended.
+        for id in transients {
+            executor.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
+        }
+    }
+    result
 }
