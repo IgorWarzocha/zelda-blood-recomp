@@ -1,0 +1,17 @@
+{
+  "source": "fd1f899e59964612b1e0b42ade9fd1facd994809",
+  "build": "20261118T142117.228516504Z-explorer-hunt-build",
+  "baseline": "20261118T135847.226442Z-performance",
+  "comparison": "Same first Kokiri save, compiler and native module. Times from third A input. Figures below give baseline then candidate.",
+  "median_displayed_forest_interval_ms": [1785, 1524],
+  "forest_window": "67 to 78.1 seconds after Load, six intervals per build. Not a sustained FPS comparison.",
+  "full_trace_guest_intervals": [14, 16],
+  "full_trace_median_guest_interval_ms": [1806, 1606],
+  "last_black_first_forest_after_load_s": [[64.913, 67.034], [61.886, 64.004]],
+  "median_of_largest_24_packet_captures_ms": [97.28, 89.00],
+  "candidate_nonempty_replay_write_plan_reuses_in_trace": 7560,
+  "candidate_paired_input_geometry": {"pairs": 32768, "matched": 32760, "remapped": 8},
+  "trace_records_dropped": [0, 0],
+  "gpu_results_missing": [0, 0],
+  "decision": "Retain the exercised cuts. No individual speedup attributed. Candidate forest still washed out, HUD 0.5 FPS, last frame 1448.2 ms including 932.5 ms replay. Clean controlled stop, no gameplay acceptance."
+}
