@@ -71,7 +71,7 @@ pub(super) fn encode(r: &Record) -> Vec<u8> {
         }
         w.put(s.shading_rate.bound as u32);
         w.put(s.shading_rate.viewport as u32);
-        for palette in s.shading_rate.palettes {
+        for &palette in s.shading_rate.palette_words() {
             w.long(palette);
         }
     }
@@ -161,9 +161,11 @@ pub(super) fn decode(bytes: &[u8], interface_pending: bool) -> Result<Record, Er
         }
         state.shading_rate.bound = r.boolean()?;
         state.shading_rate.viewport = r.boolean()?;
-        for palette in &mut state.shading_rate.palettes {
+        let mut palettes = [0; 16];
+        for palette in &mut palettes {
             *palette = r.long()?;
         }
+        state.shading_rate.set_palette_words(palettes);
     }
     if !r.0.is_empty() {
         return Err(Error::Argument);

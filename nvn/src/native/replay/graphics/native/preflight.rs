@@ -23,7 +23,7 @@ impl Executor {
         stencil: v::Format,
         mesh: bool,
         samples: u32,
-    ) -> Result<(Plan, vertex::Layout), Error> {
+    ) -> Result<(Plan, vertex::Layout, shading_rate::Selected), Error> {
         let recipe = self
             .native_draw_recipes
             .get(products.iter().map(|stage| &stage.product));
@@ -33,7 +33,8 @@ impl Executor {
         } else {
             draw.primitive
         };
-        let shading = state.shading_rate.native(recipe.selector)?.0;
+        let selected = state.shading_rate.select(recipe.selector)?;
+        let shading = selected.native;
         let mut plan = self.native_graphics_plan(
             state,
             primitive,
@@ -75,7 +76,7 @@ impl Executor {
             None,
         )?;
         plan.ready = Some(id);
-        Ok((plan, layout))
+        Ok((plan, layout, selected))
     }
 
     #[allow(clippy::too_many_arguments)]

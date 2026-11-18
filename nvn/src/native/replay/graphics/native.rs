@@ -83,7 +83,7 @@ impl Executor {
                 image_plans,
             )?;
             preparation.advance("pipeline-preflight");
-            let (mut plan, layout) = self.preflight_native_graphics_pipeline(
+            let (mut plan, layout, palette) = self.preflight_native_graphics_pipeline(
                 runtime,
                 state,
                 draw,
@@ -136,8 +136,8 @@ impl Executor {
                 &mut transients,
                 readonly.as_ref(),
             )?;
-            let selected = recipe.selector;
-            let shading = state.shading_rate.native(selected)?.0;
+            let palette = palette.for_selector(&state.shading_rate, recipe.selector)?;
+            let shading = palette.native;
             let masks = recipe.masks;
             if recipe.has_fragment {
                 if !self.window_origin_upper {
@@ -295,7 +295,7 @@ impl Executor {
             self.refresh_gpu_texture_sources(runtime)?;
             timing.advance("render-state");
             let scissor = self.device_scissor(state, targets.area)?;
-            let shading_rate = self.graphics_shading_rate_selected(runtime, state, selected)?;
+            let shading_rate = self.graphics_shading_rate_selected(runtime, state, palette)?;
             let packet = g::DrawPacket {
                 shading_rate,
                 pipeline,

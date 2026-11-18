@@ -67,11 +67,7 @@ impl Executor {
         if let Some(scissor) = patch.scissor {
             state.scissor = Some(scissor);
         }
-        for (field, value) in state.shading_rate.palettes.iter_mut().zip(&patch.palettes) {
-            if let Some(value) = value {
-                *field = *value;
-            }
-        }
+        state.shading_rate.patch_palettes(&patch.palettes);
         if let Some(value) = patch.shading_rate_viewport {
             state.shading_rate.viewport = value;
         }
