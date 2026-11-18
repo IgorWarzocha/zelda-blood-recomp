@@ -3,9 +3,12 @@ use crate::interface::{GlobalRoot, ScalarExpr};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ImageHandleValue {
+    /// A complete value domain, which may vary between invocations. Runtime
+    /// resolves a bounded candidate set from the current queued inputs.
     Scalar(ScalarExpr),
     /// One u32 loaded through a complete CB64 origin and scalar displacement.
-    /// The runtime must resolve a singleton address and its actual queued owner.
+    /// Runtime must resolve every candidate address and its actual queued owner,
+    /// or keep the handle opaque. An interval endpoint is not a selected word.
     Loaded(GlobalRoot),
 }
 

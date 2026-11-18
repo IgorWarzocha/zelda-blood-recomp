@@ -62,9 +62,9 @@ impl Sources {
                 };
                 (dest, source)
             }
-            // Every retained load address is invocation-invariant. Selecting
-            // an active lane preserves its value only under runtime readonly
-            // input proof; that proof is required before using this metadata.
+            // An elected lane's word belongs to the complete set of loaded
+            // candidates. Runtime must resolve every candidate through the
+            // same operation's readonly input proof before using this source.
             Inst::Native { .. } if word.opcode() == 0x3c2 => (
                 Dest::Ur(word.bits(16, 8) as u8),
                 Dest::Reg(word.bits(24, 8) as u8),
@@ -106,16 +106,10 @@ impl State {
         let Some(displacement) = extent.displacement else {
             return Vec::new();
         };
-        if !displacement
-            .terms
-            .iter()
-            .all(ScalarExpr::invocation_invariant)
-        {
-            return Vec::new();
-        }
         // This DAG describes the value at this load. Do not rebind it when a
-        // later register acquires another value: only invariant CB/group
-        // expressions enter here, and writes/joins own the loaded-word witness.
+        // later register acquires another value. Varying terms are complete
+        // candidate domains, not a selected address. Runtime accepts only a
+        // bounded complete set; writes/joins still own the loaded-word witness.
         (0..extent.bytes / 4)
             .filter_map(|part| {
                 let register = word.bits(16, 8).checked_add(part)?;
@@ -163,15 +157,27 @@ impl State {
         } else {
             self.register(index.into())
         };
-        let value = if let Some(value) = scalar.filter(ScalarExpr::invocation_invariant) {
-            ImageHandleValue::Scalar(value)
+        let dest = if uniform {
+            Dest::Ur(index)
         } else {
-            let dest = if uniform {
-                Dest::Ur(index)
-            } else {
-                Dest::Reg(index)
-            };
-            ImageHandleValue::Loaded(self.image_sources.as_ref()?.get(dest)?)
+            Dest::Reg(index)
+        };
+        let loaded = self
+            .image_sources
+            .as_ref()
+            .and_then(|sources| sources.get(dest));
+        let value = match (scalar, loaded) {
+            (Some(value), _) if value.invocation_invariant() => ImageHandleValue::Scalar(value),
+            // Block entry gives unknown registers an abstract Range. Keep the
+            // original load witness instead of replacing it with that range.
+            (_, Some(origin)) => ImageHandleValue::Loaded(origin),
+            (Some(value), None) if value.bounded_value() != Some((0, u32::MAX)) => {
+                // SEL, first-active and bounded CFG values can identify a small
+                // complete handle set despite differing between invocations.
+                // Runtime retains the opaque route when that set is too large.
+                ImageHandleValue::Scalar(value)
+            }
+            _ => return None,
         };
         Some(ImageHandleSource {
             instruction: usage.instruction,
