@@ -83,6 +83,12 @@ impl CompletionWaiter {
 }
 
 impl GameRenderer {
+    /// Scheduling hint only. The completion owner may not have observed an
+    /// already-finished submission; no retirement or visibility follows.
+    pub fn graphics_has_unobserved_work(&self) -> bool {
+        self.lifetime.observed.load(Ordering::Relaxed) < self.submissions.accepted
+    }
+
     /// Reuse progress proved by the independent completion owner. With no new
     /// proof, poll normally so retirement still advances without that worker.
     pub(in crate::gpu::game::submission) fn observe_completed(&self) -> Result<u64, Error> {
