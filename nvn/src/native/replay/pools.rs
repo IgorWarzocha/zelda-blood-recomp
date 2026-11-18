@@ -27,7 +27,6 @@ impl Executor {
     ) -> Result<(), Error> {
         let mut pending = Vec::new();
         for pool in self.pools.values() {
-            let dirty = pool.shadow.dirty_ranges()?;
             let ranges = if !include_device_only
                 && (pool.shadow.span.cpu_address.is_none() || pool.shadow.native_guarded()?)
             {
@@ -41,18 +40,14 @@ impl Executor {
                     let end =
                         usize::try_from(span.offset.checked_add(span.size).ok_or(Error::Argument)?)
                             .map_err(|_| Error::Argument)?;
-                    for range in &dirty {
-                        let lo = start.max(range.start);
-                        let hi = end.min(range.end);
-                        if lo < hi {
-                            requested.push(lo..hi);
-                        }
-                    }
+                    requested.push(start..end);
                 }
+                // No CPU request means no dirty-writer enumeration. Guarded
+                // native producers stay resident until an actual consumer.
                 shadow::union(&mut requested);
-                requested
+                pool.shadow.dirty_ranges_in(&requested)?
             } else {
-                dirty
+                pool.shadow.dirty_ranges()?
             };
             for range in ranges {
                 pending.push((pool.id, pool.shadow.clone(), range));
