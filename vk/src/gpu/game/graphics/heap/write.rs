@@ -63,6 +63,7 @@ impl GameRenderer {
             buffers,
             images,
             &self.adapter.limits,
+            true,
             &mut validation,
         );
         validation.result()?;
@@ -84,7 +85,7 @@ impl GameRenderer {
             .ok_or(Error::Unsupported)?;
         let heap = &native.heap;
         let props = &heap.properties;
-        let key = self.heap_snapshot_key(plan, &resolved)?;
+        let key = super::key::Key::new(plan, resolved)?;
         if let Some(bound) = self
             .graphics
             .heap_cache
@@ -110,11 +111,11 @@ impl GameRenderer {
                 .map_err(|_| Error::Memory)?
         ];
         let mut offsets = HashMap::new();
-        for (entry, identity) in resolved.buffers.iter().zip(&key.buffers) {
+        for entry in &key.buffers {
             let info = &entry.info;
             let (binding, element, kind) = entry.slot;
             let range = descriptor_heap::AddressRange {
-                address: identity.address,
+                address: entry.heap_address.ok_or(Error::Memory)?,
                 size: info.range,
             };
             let mut bytes = descriptor_heap::Bytes::new(props.buffer_size)?;
@@ -138,7 +139,7 @@ impl GameRenderer {
             )?;
         }
         let mut null_sampled = None;
-        for entry in &resolved.images {
+        for entry in &key.images {
             let info = &entry.info;
             let (binding, element, kind) = entry.slot;
             let (view, sampler) = entry.source;

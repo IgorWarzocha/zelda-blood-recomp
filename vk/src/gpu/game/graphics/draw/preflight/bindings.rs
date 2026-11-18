@@ -67,16 +67,17 @@ impl GameRenderer {
                 packet.buffers,
                 packet.images,
                 limits,
+                pipeline.heap.is_some(),
                 validation,
             ))
         } else {
             // Without declared kinds, buffer ranges and supplied sampler IDs
             // remain knowable; view requirements do not (SAMPLER has no view).
             for bound in packet.buffers {
-                self.validate_buffer_descriptor(None, bound, limits, validation);
+                let _ = self.validate_buffer_descriptor(None, bound, limits, validation);
             }
             for bound in packet.images {
-                self.validate_bound_sampler(bound, validation);
+                let _ = self.validate_bound_sampler(bound, validation);
             }
             None
         }

@@ -12,7 +12,7 @@ use super::{
     super::{BufferBinding, GameRenderer},
     DescriptorBinding, ImageBinding,
 };
-use crate::Error;
+use crate::{Error, gpu::resource_identity::Identity};
 use ash::vk;
 
 /// Each validated entry owns its slot, current source and driver facts together.
@@ -22,6 +22,8 @@ pub(super) struct ResolvedBuffer {
     pub(super) slot: (u32, u32, vk::DescriptorType),
     pub(super) source: u64,
     pub(super) stages: vk::ShaderStageFlags,
+    pub(super) identity: Identity,
+    pub(super) heap_address: Option<u64>,
 }
 
 pub(super) struct ResolvedImage {
@@ -31,6 +33,8 @@ pub(super) struct ResolvedImage {
     pub(super) texel: vk::BufferView,
     pub(super) stages: vk::ShaderStageFlags,
     pub(super) storage_write: bool,
+    pub(super) view_identity: Option<Identity>,
+    pub(super) sampler_identity: Option<Identity>,
 }
 
 /// Resolved once, before descriptor pool allocation or GPU command recording.
@@ -68,6 +72,7 @@ impl GameRenderer {
             bound_buffers,
             bound_images,
             &limits,
+            false,
             &mut validation,
         );
         validation.result()?;

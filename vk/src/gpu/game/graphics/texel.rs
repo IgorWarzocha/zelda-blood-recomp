@@ -174,7 +174,7 @@ impl GameRenderer {
         kind: vk::DescriptorType,
         bound: &ImageBinding,
         validation: &mut super::draw::preflight::Validation,
-    ) -> vk::BufferView {
+    ) -> Option<&View> {
         let Some(view) = bound.view.and_then(|id| self.graphics.texels.get(&id)) else {
             validation.require(
                 false,
@@ -184,7 +184,7 @@ impl GameRenderer {
                     bound.binding, bound.element, bound.view
                 ),
             );
-            return vk::BufferView::null();
+            return None;
         };
         let supported = match kind {
             vk::DescriptorType::UNIFORM_TEXEL_BUFFER => view.uniform,
@@ -204,6 +204,6 @@ impl GameRenderer {
             Error::Pipeline,
             format_args!("texel binding={} has sampler", bound.binding),
         );
-        view.handle
+        Some(view)
     }
 }

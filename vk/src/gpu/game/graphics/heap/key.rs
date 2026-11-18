@@ -1,22 +1,33 @@
-//! Exact resolved resource incarnations, not guest IDs or reusable Vulkan handles.
-use super::Plan;
-use crate::{
-    Error,
-    gpu::{
-        game::{GameRenderer, graphics::descriptors::ResolvedDescriptors},
-        resource_identity::Identity,
-    },
+//! The validated ordered entries are the key storage, not a second slot list.
+use super::{
+    super::descriptors::{ResolvedBuffer, ResolvedDescriptors, ResolvedImage},
+    Plan,
 };
+use crate::{Error, gpu::resource_identity::Identity};
 use ash::vk;
+use std::hash::{Hash, Hasher};
 
 #[derive(Eq, PartialEq, Hash)]
-pub(super) struct BufferKey {
-    pub slot: (u32, u32, vk::DescriptorType),
-    pub owner: Identity,
-    pub handle: vk::Buffer,
-    pub offset: u64,
-    pub range: u64,
-    pub address: u64,
+struct BufferKey {
+    slot: (u32, u32, vk::DescriptorType),
+    owner: Identity,
+    handle: vk::Buffer,
+    offset: u64,
+    range: u64,
+    address: Option<u64>,
+}
+
+impl From<&ResolvedBuffer> for BufferKey {
+    fn from(entry: &ResolvedBuffer) -> Self {
+        Self {
+            slot: entry.slot,
+            owner: entry.identity,
+            handle: entry.info.buffer,
+            offset: entry.info.offset,
+            range: entry.info.range,
+            address: entry.heap_address,
+        }
+    }
 }
 
 #[derive(Eq, PartialEq, Hash)]
@@ -30,18 +41,79 @@ struct ImageKey {
     layout: vk::ImageLayout,
 }
 
-#[derive(Eq, PartialEq, Hash)]
+impl From<&ResolvedImage> for ImageKey {
+    fn from(entry: &ResolvedImage) -> Self {
+        Self {
+            slot: entry.slot,
+            view: entry.view_identity,
+            sampler: entry.sampler_identity,
+            image_view: entry.info.image_view,
+            sampler_handle: entry.info.sampler,
+            texel: entry.texel,
+            layout: entry.info.image_layout,
+        }
+    }
+}
+
 pub(super) struct Key {
     plan: Plan,
-    pub buffers: Vec<BufferKey>,
-    images: Vec<ImageKey>,
+    pub(super) buffers: Vec<ResolvedBuffer>,
+    pub(super) images: Vec<ResolvedImage>,
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        // Logical source IDs and shader access intent are not descriptor bytes.
+        self.plan == other.plan
+            && self
+                .buffers
+                .iter()
+                .map(BufferKey::from)
+                .eq(other.buffers.iter().map(BufferKey::from))
+            && self
+                .images
+                .iter()
+                .map(ImageKey::from)
+                .eq(other.images.iter().map(ImageKey::from))
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.plan.hash(state);
+        self.buffers.len().hash(state);
+        for entry in &self.buffers {
+            BufferKey::from(entry).hash(state);
+        }
+        self.images.len().hash(state);
+        for entry in &self.images {
+            ImageKey::from(entry).hash(state);
+        }
+    }
 }
 
 impl Key {
+    pub(super) fn new(plan: &Plan, resolved: ResolvedDescriptors) -> Result<Self, Error> {
+        if resolved
+            .buffers
+            .iter()
+            .any(|entry| entry.heap_address.is_none())
+        {
+            return Err(Error::Memory);
+        }
+        Ok(Self {
+            plan: plan.clone(),
+            buffers: resolved.buffers,
+            images: resolved.images,
+        })
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.buffers.capacity() * std::mem::size_of::<BufferKey>()
-            + self.images.capacity() * std::mem::size_of::<ImageKey>()
+            + self.buffers.capacity() * std::mem::size_of::<ResolvedBuffer>()
+            + self.images.capacity() * std::mem::size_of::<ResolvedImage>()
             + self
                 .plan
                 .stages
@@ -51,82 +123,5 @@ impl Key {
                         + stage.bindings.len() * std::mem::size_of::<super::Binding>()
                 })
                 .sum::<usize>()
-    }
-}
-
-impl GameRenderer {
-    pub(in crate::gpu::game::graphics::heap) fn heap_snapshot_key(
-        &self,
-        plan: &Plan,
-        resolved: &ResolvedDescriptors,
-    ) -> Result<Key, Error> {
-        let mut buffers = Vec::with_capacity(resolved.buffers.len());
-        for entry in &resolved.buffers {
-            let info = &entry.info;
-            let slot = entry.slot;
-            let owner = self.buffers.get(&entry.source).ok_or(Error::Missing)?;
-            if owner.buffer != info.buffer || info.range == 0 {
-                return Err(Error::Phase);
-            }
-            let base = owner.device_address(&self.logical.device);
-            if base == 0 {
-                return Err(Error::Memory);
-            }
-            buffers.push(BufferKey {
-                slot,
-                owner: owner.identity,
-                handle: info.buffer,
-                offset: info.offset,
-                range: info.range,
-                address: base.checked_add(info.offset).ok_or(Error::Memory)?,
-            });
-        }
-        let mut images = Vec::with_capacity(resolved.images.len());
-        for entry in &resolved.images {
-            let info = &entry.info;
-            let slot = entry.slot;
-            let (view, sampler) = entry.source;
-            let texel = entry.texel;
-            let view = view
-                .filter(|_| slot.2 != vk::DescriptorType::SAMPLER)
-                .map(|id| {
-                    if super::super::texel::is_texel(slot.2) {
-                        self.graphics.texels.get(&id).map(|view| view.identity)
-                    } else {
-                        self.graphics.views.get(&id).map(|view| view.identity)
-                    }
-                    .ok_or(Error::Missing)
-                })
-                .transpose()?;
-            let sampler = sampler
-                .filter(|_| {
-                    matches!(
-                        slot.2,
-                        vk::DescriptorType::SAMPLER | vk::DescriptorType::COMBINED_IMAGE_SAMPLER
-                    )
-                })
-                .map(|id| {
-                    self.graphics
-                        .samplers
-                        .get(&id)
-                        .map(|sampler| sampler.identity)
-                        .ok_or(Error::Missing)
-                })
-                .transpose()?;
-            images.push(ImageKey {
-                slot,
-                view,
-                sampler,
-                image_view: info.image_view,
-                sampler_handle: info.sampler,
-                texel,
-                layout: info.image_layout,
-            });
-        }
-        Ok(Key {
-            plan: plan.clone(),
-            buffers,
-            images,
-        })
     }
 }

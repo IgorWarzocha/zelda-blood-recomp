@@ -7,10 +7,23 @@ impl GameRenderer {
         kind: vk::DescriptorType,
         bound: &ImageBinding,
         validation: &mut Validation,
-    ) -> vk::DescriptorImageInfo {
+    ) -> ResolvedImage {
+        let mut resolved = ResolvedImage {
+            info: vk::DescriptorImageInfo::default(),
+            slot: (bound.binding, bound.element, kind),
+            source: (bound.view, bound.sampler),
+            texel: vk::BufferView::null(),
+            stages: vk::ShaderStageFlags::empty(),
+            storage_write: bound.writes_storage(kind),
+            view_identity: None,
+            sampler_identity: None,
+        };
         if super::super::texel::is_texel(kind) {
-            self.validate_texel_descriptor(kind, bound, validation);
-            return vk::DescriptorImageInfo::default();
+            if let Some(view) = self.validate_texel_descriptor(kind, bound, validation) {
+                resolved.texel = view.handle;
+                resolved.view_identity = Some(view.identity);
+            }
+            return resolved;
         }
         validation.require(
             matches!(
@@ -26,7 +39,7 @@ impl GameRenderer {
                 bound.binding, bound.element
             ),
         );
-        self.validate_bound_sampler(bound, validation);
+        let sampler = self.validate_bound_sampler(bound, validation);
         let mut info = vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::GENERAL);
         if kind != vk::DescriptorType::SAMPLER {
             if let Some(view_id) = bound.view {
@@ -75,6 +88,7 @@ impl GameRenderer {
                         );
                     }
                     info = info.image_view(view.handle);
+                    resolved.view_identity = Some(view.identity);
                 } else {
                     validation.require(
                         false,
@@ -96,8 +110,9 @@ impl GameRenderer {
         }
         if kind == vk::DescriptorType::SAMPLER || kind == vk::DescriptorType::COMBINED_IMAGE_SAMPLER
         {
-            if let Some(sampler) = bound.sampler.and_then(|id| self.graphics.samplers.get(&id)) {
+            if let Some(sampler) = sampler {
                 info = info.sampler(sampler.handle);
+                resolved.sampler_identity = Some(sampler.identity);
             } else if bound.sampler.is_none() {
                 validation.require(
                     false,
@@ -118,7 +133,8 @@ impl GameRenderer {
                 ),
             );
         }
-        info
+        resolved.info = info;
+        resolved
     }
 
     /// Kind-independent range/existence checks still run for extra bindings or
@@ -129,7 +145,7 @@ impl GameRenderer {
         bound: &BufferBinding,
         limits: &vk::PhysicalDeviceLimits,
         validation: &mut Validation,
-    ) -> Option<vk::DescriptorBufferInfo> {
+    ) -> Option<&crate::gpu::buffer::Buffer> {
         validation.require(
             bound.size != 0,
             Error::Memory,
@@ -182,28 +198,25 @@ impl GameRenderer {
                 bound.binding, bound.element, bound.buffer, buffer.size
             ),
         );
-        Some(
-            vk::DescriptorBufferInfo::default()
-                .buffer(buffer.buffer)
-                .offset(bound.offset)
-                .range(bound.size),
-        )
+        Some(buffer)
     }
 
     pub(in super::super) fn validate_bound_sampler(
         &self,
         bound: &ImageBinding,
         validation: &mut Validation,
-    ) {
-        if let Some(id) = bound.sampler {
+    ) -> Option<&super::super::texture::sampler::Sampler> {
+        bound.sampler.and_then(|id| {
+            let sampler = self.graphics.samplers.get(&id);
             validation.require(
-                self.graphics.samplers.contains_key(&id),
+                sampler.is_some(),
                 Error::Missing,
                 format_args!(
                     "descriptor binding={} element={} sampler={id:#x} missing",
                     bound.binding, bound.element
                 ),
             );
-        }
+            sampler
+        })
     }
 }

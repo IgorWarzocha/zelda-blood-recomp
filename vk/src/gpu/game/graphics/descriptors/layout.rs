@@ -8,6 +8,7 @@ impl GameRenderer {
         bound_buffers: &[BufferBinding],
         bound_images: &[ImageBinding],
         limits: &vk::PhysicalDeviceLimits,
+        heap: bool,
         validation: &mut Validation,
     ) -> ResolvedDescriptors {
         let declared = runtime::counts(self, declared, bound_images, limits, validation);
@@ -38,17 +39,25 @@ impl GameRenderer {
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_buffers count={count}", binding.binding));
                     if let Some((bound, _)) = matches {
-                        if let Some(info) = self.validate_buffer_descriptor(
+                        if let Some(buffer) = self.validate_buffer_descriptor(
                             Some(binding.kind),
                             bound,
                             limits,
                             validation,
                         ) {
                             buffers.push(ResolvedBuffer {
-                                info,
+                                info: vk::DescriptorBufferInfo::default()
+                                    .buffer(buffer.buffer)
+                                    .offset(bound.offset)
+                                    .range(bound.size),
                                 slot: (binding.binding, element, binding.kind),
                                 source: bound.buffer,
                                 stages: binding.stages,
+                                identity: buffer.identity,
+                                heap_address: (heap && validation.result().is_ok())
+                                    .then(|| buffer.device_address(&self.logical.device))
+                                    .filter(|&base| base != 0)
+                                    .and_then(|base| base.checked_add(bound.offset)),
                             });
                         }
                     }
@@ -65,24 +74,10 @@ impl GameRenderer {
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_images count={count}", binding.binding));
                     if let Some((bound, _)) = matches {
-                        let (info, texel) = if super::super::texel::is_texel(binding.kind) {
-                            let texel =
-                                self.validate_texel_descriptor(binding.kind, bound, validation);
-                            (vk::DescriptorImageInfo::default(), texel)
-                        } else {
-                            (
-                                self.validate_image_descriptor(binding.kind, bound, validation),
-                                vk::BufferView::null(),
-                            )
-                        };
-                        images.push(ResolvedImage {
-                            info,
-                            slot: (binding.binding, element, binding.kind),
-                            source: (bound.view, bound.sampler),
-                            texel,
-                            stages: binding.stages,
-                            storage_write: bound.writes_storage(binding.kind),
-                        });
+                        let mut image =
+                            self.validate_image_descriptor(binding.kind, bound, validation);
+                        image.stages = binding.stages;
+                        images.push(image);
                     }
                 }
             }
@@ -106,7 +101,7 @@ impl GameRenderer {
                 ),
             );
             if !declared_element {
-                self.validate_buffer_descriptor(
+                let _ = self.validate_buffer_descriptor(
                     declaration.map(|b| b.kind),
                     bound,
                     limits,
@@ -136,7 +131,7 @@ impl GameRenderer {
                 if let Some(declaration) = declaration {
                     let _ = self.validate_image_descriptor(declaration.kind, bound, validation);
                 } else {
-                    self.validate_bound_sampler(bound, validation);
+                    let _ = self.validate_bound_sampler(bound, validation);
                 }
             }
         }
