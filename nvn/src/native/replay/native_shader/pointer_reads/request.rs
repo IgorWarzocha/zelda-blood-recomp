@@ -230,10 +230,11 @@ impl Request {
                 version,
             } = word;
             if event {
+                let covering_writer = runtime.scalar_writer_class(span);
                 platform::frame_trace::event(
                     "ordered_scalar_readback",
                     format_args!(
-                        "queue={queue} submission={submission} cursor={cursor} caller={caller:?} epoch={} size={} backing={} offset={} version={version} binding={binding:?} coverage={coverage:?} recorded={recorded:?} batch_words={batch_words}",
+                        "queue={queue} submission={submission} cursor={cursor} caller={caller:?} epoch={} size={} backing={} offset={} version={version} binding={binding:?} coverage={coverage:?} recorded={recorded:?} batch_words={batch_words} covering_writer={covering_writer:?}",
                         epoch.0, range.size, span.serial, span.offset,
                     ),
                 );
@@ -253,6 +254,7 @@ impl Request {
                     epoch,
                     pending: Some(recorded),
                     bytes: None,
+                    relocated: false,
                     issued: Cell::new(
                         self.traced.then_some(trace::Issued {
                             caller,

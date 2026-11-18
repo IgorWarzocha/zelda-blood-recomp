@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 mod batch;
 mod diagnostics;
+mod relocations;
 mod request;
 mod retained;
 mod trace;
@@ -24,6 +25,7 @@ struct Read {
     epoch: ReplayEpoch,
     pending: Option<vk::Recorded>,
     bytes: Option<[u8; 8]>,
+    relocated: bool,
     issued: Cell<Option<trace::Issued>>,
 }
 
@@ -98,6 +100,7 @@ pub(in crate::native::replay) struct Reads {
     commands: RefCell<HashMap<Command, HashMap<(u64, u64), Read>>>,
     batches: Vec<batch::Batch>,
     retained: RefCell<retained::Cache>,
+    relocations: relocations::Ledger,
     trace: Option<Box<RefCell<trace::Trace>>>,
     requested: u64,
     resolved: u64,
@@ -110,6 +113,7 @@ impl Default for Reads {
             commands: Default::default(),
             batches: Vec::new(),
             retained: Default::default(),
+            relocations: Default::default(),
             trace: trace::Trace::from_env(),
             requested: 0,
             resolved: 0,

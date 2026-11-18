@@ -24,6 +24,7 @@ impl Executor {
                         .map_err(Error::Renderer)?;
                 }
                 self.record_buffer_writes(runtime, &plans)?;
+                self.remember_pointer_fill(runtime, &plans, clear.value)?;
             }
             Body::UpdateUb(update) => {
                 let plans = self.buffer_destinations(
@@ -42,6 +43,7 @@ impl Executor {
                     at = end;
                 }
                 self.record_buffer_writes(runtime, &plans)?;
+                self.remember_pointer_update(runtime, &plans, &update.data)?;
             }
             _ => return Ok(false),
         }
@@ -125,6 +127,7 @@ impl Executor {
             plans.push((s, d, at));
             at += length;
         }
+        let proven = self.pointer_copy_proofs(runtime, &plans)?;
         if overlaps {
             // Existing CPU snapshot semantics were memmove-like even across
             // mapping pieces. Preserve them with one whole GPU scratch owner.
@@ -154,6 +157,7 @@ impl Executor {
             .into_iter()
             .map(|(_, destination, _)| destination)
             .collect();
-        self.record_buffer_writes(runtime, &written)
+        self.record_buffer_writes(runtime, &written)?;
+        self.remember_pointer_copies(runtime, proven)
     }
 }

@@ -187,6 +187,29 @@ impl Visibility {
 }
 
 impl Runtime {
+    /// Attribution for an already-admitted scalar source, never a proof of
+    /// what value the covering producer stored (or that a lane wrote at all).
+    pub(in crate::native) fn scalar_writer_class(
+        &self,
+        span: Span,
+    ) -> Option<(&'static str, Option<u64>)> {
+        let visibility = self.asynchronous.visibility.lock().ok()?;
+        let history = visibility.producers.get(&span.serial)?;
+        let latest = history.records.iter().rev().find(|writer| {
+            overlap(writer.span.offset, writer.span.size, span.offset, span.size) != 0
+        })?;
+        if span.offset < latest.span.offset
+            || span.offset.checked_add(span.size)?
+                > latest.span.offset.checked_add(latest.span.size)?
+        {
+            return None;
+        }
+        Some((
+            latest.producer.command?.operation,
+            latest.producer.epoch.map(|epoch| epoch.0),
+        ))
+    }
+
     pub(in crate::native) fn record_image_producer(
         &self,
         spans: &[Span],
