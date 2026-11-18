@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::range_versions::Versions;
 use std::sync::Arc;
+mod payload;
 mod statistics;
 
 struct Piece {
@@ -224,9 +225,7 @@ impl Runtime {
             .storage_sources
             .lock()
             .map_err(|_| Error::Argument)?;
-        for (snapshot, reused) in snapshots.iter().zip(reused) {
-            sources.record(snapshot, reused);
-        }
+        sources.record(&snapshots, reused);
         if let Some(stats) = stats {
             let charge = sources.charge();
             drop(sources);
@@ -264,8 +263,7 @@ impl Runtime {
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let ranges: Vec<_> = spans.iter().map(|span| (span.offset, span.size)).collect();
-        let bytes = Arc::new(self.gpu_storage_read_parts(serial, &ranges)?);
+        let mut bytes = self.capture_cpu_payloads(serial, spans)?.into_iter();
         let stable = {
             // A new observation closes every copied part. The pre-copy harvest
             // must never acknowledge stores made during this canonical read.
@@ -286,7 +284,6 @@ impl Runtime {
         let (_, after) = self.canonical_source_snapshot(serial)?;
         let whole_unchanged = before.same_snapshot(&after);
         let mut result = Vec::with_capacity(spans.len());
-        let mut offset = 0;
         for (((span, version), stamp), stable) in spans.iter().zip(versions).zip(stamps).zip(stable)
         {
             let proof = if stable
@@ -300,17 +297,7 @@ impl Runtime {
             } else {
                 None
             };
-            let size = usize::try_from(span.size).map_err(|_| Error::Argument)?;
-            result.push((
-                SourceSlice {
-                    bytes: bytes.clone(),
-                    offset,
-                    size,
-                },
-                version,
-                proof,
-            ));
-            offset += size;
+            result.push((bytes.next().ok_or(Error::Argument)?, version, proof));
         }
         Ok(result)
     }

@@ -13,6 +13,7 @@ pub(super) struct Capture {
 pub(super) const UNIFORM: u8 = 1;
 const STORAGE: u8 = 2;
 const FIXED: u8 = 4;
+const ROOT: u8 = 8;
 
 pub(super) fn prepare(
     runtime: &Runtime,
@@ -20,11 +21,28 @@ pub(super) fn prepare(
     ranges: Vec<Range>,
     storage_ranges: Vec<Range>,
     fixed_ranges: Vec<Range>,
+    root_ranges: Vec<Range>,
 ) -> Result<Vec<Capture>, Error> {
+    let mut storage: Vec<_> = storage_ranges
+        .into_iter()
+        .map(|range| (range, STORAGE))
+        .chain(root_ranges.into_iter().map(|range| (range, ROOT)))
+        .collect();
+    // Keep the ordinary storage fault order, including exact duplicates
+    // with multiple purposes, while exposing the provenance in the receipt.
+    storage.sort_unstable_by_key(|(range, _)| (range.address, range.size));
+    storage.dedup_by(|(range, kind), (previous, kinds)| {
+        if (range.address, range.size) == (previous.address, previous.size) {
+            *kinds |= *kind;
+            true
+        } else {
+            false
+        }
+    });
     let mut inputs = ranges
         .into_iter()
         .map(|range| (range, UNIFORM))
-        .chain(storage_ranges.into_iter().map(|range| (range, STORAGE)))
+        .chain(storage)
         .chain(fixed_ranges.into_iter().map(|range| (range, FIXED)))
         .filter(|(range, kind)| range.address != 0 && (*kind == FIXED || range.size != 0))
         .peekable();

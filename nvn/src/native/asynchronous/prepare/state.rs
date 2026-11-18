@@ -10,6 +10,7 @@ pub(super) use queue::QueueState;
 pub(super) struct Inputs {
     pub(super) uniforms: Vec<Range>,
     pub(super) storage: Vec<Range>,
+    pub(super) root_storage: Vec<Range>,
     pub(super) fixed: Vec<Range>,
     pub(super) roots: CapturedRoots,
 }
@@ -58,6 +59,7 @@ impl Runtime {
             .unwrap_or_default();
         let mut uniforms = super::uniforms::Uniforms::new(&bindings);
         let mut storage_ranges = Vec::new();
+        let mut root_ranges = Vec::new();
         let mut storage_selection = super::storage::Selection::default();
         let mut fixed = Vec::new();
         let mut roots = CapturedRoots::default();
@@ -154,14 +156,12 @@ impl Runtime {
                         &native,
                         &mut uniforms,
                         &mut roots,
-                        &mut storage_ranges,
+                        &mut root_ranges,
                     )?;
                 }
             }
         }
         storage_selection.record();
-        storage_ranges.sort_unstable_by_key(|r| (r.address, r.size));
-        storage_ranges.dedup_by_key(|r| (r.address, r.size));
         fixed.sort_unstable_by_key(|r| (r.address, r.size));
         fixed.dedup_by_key(|r| (r.address, r.size));
         self.asynchronous.bindings.insert(queue, bindings);
@@ -173,6 +173,7 @@ impl Runtime {
         Ok(Inputs {
             uniforms: uniforms.into_ranges(),
             storage: storage_ranges,
+            root_storage: root_ranges,
             fixed,
             roots,
         })

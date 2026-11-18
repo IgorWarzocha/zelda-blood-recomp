@@ -5,10 +5,10 @@ mod index;
 
 pub(super) const FRAGMENT_BYTES: u64 =
     crate::native::virtual_pool::PublishedSource::MAX_BYTES as u64;
-// Batched reads share a single envelope across independently validated pieces.
-// Fit several large recurring queue inputs without charging slices as owners.
+// Charge shared payloads once. Tiny fragments need their own independent
+// metadata bound; they must not eject a large allocation as a unit.
 const SOURCE_BYTES: usize = 768 * 1024 * 1024;
-const SOURCE_ENTRIES: usize = 4096;
+const SOURCE_ENTRIES: usize = 16 * 1024;
 
 #[derive(Clone)]
 enum Payload {
@@ -101,6 +101,7 @@ impl Source {
 #[derive(Default)]
 pub(in crate::native::asynchronous) struct Sources {
     entries: index::Registry,
+    reported: u64,
     pub hits: u64,
     pub reads: u64,
     pub reused_bytes: u64,
@@ -109,27 +110,45 @@ pub(in crate::native::asynchronous) struct Sources {
 }
 
 impl Sources {
-    pub(super) fn record(&mut self, snapshot: &Snapshot, reused: bool) {
-        let size = snapshot.bytes.len() as u64;
-        if let Some(proof) = snapshot.cpu_proof.as_ref().filter(|_| !reused) {
-            self.insert(Source::new(
-                snapshot.serial,
-                snapshot.offset,
-                snapshot.bytes.clone(),
-                proof.clone(),
-                snapshot.cpu_changed.clone(),
-            ));
+    pub(super) fn record(&mut self, snapshots: &[Snapshot], reused: Vec<bool>) {
+        let age = self.entries.begin_access();
+        // Warm only the allocations actually selected after fresh proof.
+        // Repeated fragments of one slab touch its age at most once per batch.
+        for (snapshot, &reused) in snapshots.iter().zip(&reused) {
+            if reused {
+                self.entries
+                    .touch(Arc::as_ptr(&snapshot.bytes.bytes) as usize, age);
+            }
         }
-        if reused {
-            self.hits += 1;
-            self.reused_bytes += size;
-        } else {
-            self.reads += 1;
-            self.read_bytes += size;
+        for (snapshot, reused) in snapshots.iter().zip(reused) {
+            let size = snapshot.bytes.len() as u64;
+            if reused {
+                self.hits += 1;
+                self.reused_bytes += size;
+            } else {
+                self.reads += 1;
+                self.read_bytes += size;
+                if let Some(proof) = &snapshot.cpu_proof {
+                    self.entries.insert(
+                        Source::new(
+                            snapshot.serial,
+                            snapshot.offset,
+                            snapshot.bytes.clone(),
+                            proof.clone(),
+                            snapshot.cpu_changed.clone(),
+                        ),
+                        age,
+                    );
+                }
+            }
         }
-        if (self.hits + self.reads).is_power_of_two() {
+        self.entries.prune();
+        let accesses = self.hits + self.reads;
+        if self.reported == 0 || accesses >= self.reported.saturating_mul(2) {
+            self.reported = accesses;
+            let (entries, slot_evictions, byte_evictions) = self.entries.pressure();
             eprintln!(
-                "nvn: immutable CPU fragments hits={} reads={} reused_bytes={} read_bytes={} published_bytes={}; canonical/native proofs and exact CPU deltas retained",
+                "nvn: immutable CPU fragments hits={} reads={} reused_bytes={} read_bytes={} published_bytes={} entries={entries} slot_evictions={slot_evictions} byte_evictions={byte_evictions}; canonical/native proofs and exact CPU deltas retained",
                 self.hits, self.reads, self.reused_bytes, self.read_bytes, self.published_bytes,
             );
         }
@@ -140,7 +159,9 @@ impl Sources {
     }
 
     pub(super) fn insert(&mut self, source: Source) {
-        self.entries.insert(source);
+        let age = self.entries.begin_access();
+        self.entries.insert(source, age);
+        self.entries.prune();
     }
 
     pub(super) fn charge(&self) -> usize {

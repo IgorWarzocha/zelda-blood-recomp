@@ -46,6 +46,7 @@ impl Runtime {
         ranges: Vec<crate::native::replay::Range>,
         storage: Vec<crate::native::replay::Range>,
         fixed: Vec<crate::native::replay::Range>,
+        root_storage: Vec<crate::native::replay::Range>,
     ) -> Result<(Packet, u64), Error> {
         let visibility = self
             .asynchronous
@@ -65,7 +66,7 @@ impl Runtime {
             target_checkpoint: None,
         };
         drop(visibility);
-        let mapped = geometry::prepare(self, &mut packet, ranges, storage, fixed)?;
+        let mapped = geometry::prepare(self, &mut packet, ranges, storage, fixed, root_storage)?;
         let mut observation = ::memory::CpuWriteObservation::default();
         let mut read_bytes = 0;
         for geometry::Capture { spans, kinds } in mapped {

@@ -33,9 +33,12 @@ impl PreparationWork {
                 .runtime
                 .prepare_inputs(self.preparation.queue, &self.preparation.commands)?;
             timing.mark(0);
-            let (mut packet, input_reads) =
-                self.runtime
-                    .capture_uniforms(inputs.uniforms, inputs.storage, inputs.fixed)?;
+            let (mut packet, input_reads) = self.runtime.capture_uniforms(
+                inputs.uniforms,
+                inputs.storage,
+                inputs.fixed,
+                inputs.root_storage,
+            )?;
             timing.mark(1);
             let closure_reads = self
                 .runtime

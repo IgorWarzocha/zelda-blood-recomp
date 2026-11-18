@@ -56,7 +56,7 @@ impl SourceMisses {
 
     pub(super) fn report(&self, logical: u64, fresh: u64, unproven: u64, charge: usize) {
         eprintln!(
-            "nvn.source_capture logical_bytes={logical} fresh_bytes={fresh} index_missing_bytes={} expired_bytes={} canonical_or_address_changed_bytes={} native_or_closing_changed_bytes={} fresh_without_proof_bytes={unproven} registry_charge_bytes={charge} inputs_uniform_storage_fixed_mask={:#05b}",
+            "nvn.source_capture logical_bytes={logical} fresh_bytes={fresh} index_missing_bytes={} expired_bytes={} canonical_or_address_changed_bytes={} native_or_closing_changed_bytes={} fresh_without_proof_bytes={unproven} registry_charge_bytes={charge} inputs_uniform_declared_fixed_root_mask={:#06b}",
             self.missing_index,
             self.expired,
             self.stale_canonical_or_address,
