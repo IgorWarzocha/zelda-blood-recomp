@@ -1,5 +1,6 @@
 //! Coverage algebra depends on interval count, never guest descriptor length.
 use super::*;
+use crate::native::virtual_pool::Span;
 use std::ops::Range as Interval;
 mod coverage;
 mod gaps;
@@ -106,10 +107,48 @@ impl Executor {
         &self,
         runtime: &Runtime,
         range: Range,
-        mapped: Option<(u64, crate::native::virtual_pool::Span)>,
+        mapped: Option<(u64, Span)>,
     ) -> Result<Plan, Error> {
         let geometry = runtime.input_geometry(range.address, range.size, mapped)?;
-        let spans = geometry.spans();
+        self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
+            runtime.captured_input_parts_mapped(&geometry)
+        })
+    }
+
+    pub(in crate::native::replay) fn complete_queued_input_range(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+        mut capture: impl FnMut(Range) -> Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        let geometry = runtime.input_geometry(range.address, range.size, None)?;
+        for missing in self
+            .queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
+                runtime.captured_input_parts_mapped(&geometry)
+            })?
+            .missing_cpu_ranges(range)
+        {
+            capture(missing)?;
+        }
+        // Even with no holes, ownership and packet validity need a fresh
+        // observation. Only exact contiguous mapping geometry crosses the gap.
+        let plan = if runtime.reuse_paired_input_geometry(range.address, range.size, &geometry)? {
+            self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
+                runtime.captured_input_parts_mapped(&geometry)
+            })?
+        } else {
+            self.queued_input_plan(runtime, range)?
+        };
+        Ok(plan.gpu_fully_owned())
+    }
+
+    fn queued_input_plan_in_spans(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+        spans: &[Span],
+        captured_parts: impl FnOnce() -> Result<Vec<CapturedInputPart>, Error>,
+    ) -> Result<Plan, Error> {
         let cut = runtime.queued_native_input_cut()?;
         let mut owners = Vec::new();
         // Captures made after recording can still contain old canonical RAM.
@@ -129,7 +168,7 @@ impl Executor {
         // vice versa: a completed owner may remain conservatively included,
         // but a retired owner can never pair with its stale valid CPU capture.
         // No other thread records new GPU writers during this renderer loan.
-        let captured = runtime.captured_input_parts_mapped(&geometry)?;
+        let captured = captured_parts()?;
         if owners.is_empty()
             && range.size != 0
             && let [part] = captured.as_slice()

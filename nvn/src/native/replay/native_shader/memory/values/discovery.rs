@@ -103,13 +103,9 @@ impl Words<'_> {
     }
 
     pub(super) fn complete_queued_range(&self, range: Range) -> Result<bool, Error> {
-        for missing in self
-            .executor
-            .queued_missing_cpu_ranges(self.runtime, range)?
-        {
-            self.runtime.capture_unchanged_queued_target(missing)?;
-        }
         self.executor
-            .queued_candidate_available(self.runtime, range)
+            .complete_queued_input_range(self.runtime, range, |missing| {
+                self.runtime.capture_unchanged_queued_target(missing)
+            })
     }
 }

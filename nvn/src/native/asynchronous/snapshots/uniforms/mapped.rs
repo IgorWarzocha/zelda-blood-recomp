@@ -1,6 +1,7 @@
 //! Call-local mapping geometry; every source and ownership observation stays fresh.
 use super::*;
 use crate::native::virtual_pool::Span;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub(in crate::native) struct InputGeometry {
     address: u64,
@@ -47,6 +48,21 @@ impl Runtime {
         Ok(geometry)
     }
 
+    pub(in crate::native) fn reuse_paired_input_geometry(
+        &self,
+        address: u64,
+        size: u64,
+        geometry: &InputGeometry,
+    ) -> Result<bool, Error> {
+        let contiguous = geometry.address == address
+            && geometry.size == size
+            && matches!(geometry.spans.as_slice(), [span] if span.size == size);
+        let matched =
+            contiguous && self.pool_catalog()?.mapping_generation() == geometry.generation;
+        observe_pair(contiguous, matched);
+        Ok(matched)
+    }
+
     pub(in crate::native) fn captured_input_parts_mapped(
         &self,
         geometry: &InputGeometry,
@@ -68,4 +84,21 @@ fn observe_prepared() {
             "nvn: prepared input geometry reused; same-generation checked logical start and complete physical span; fresh source, ownership and CPU input selection retained"
         );
     });
+}
+
+fn observe_pair(contiguous: bool, matched: bool) {
+    static PAIRS: AtomicU64 = AtomicU64::new(0);
+    static MATCHED: AtomicU64 = AtomicU64::new(0);
+    static REMAPPED: AtomicU64 = AtomicU64::new(0);
+    if matched {
+        MATCHED.fetch_add(1, Relaxed);
+    } else if contiguous {
+        REMAPPED.fetch_add(1, Relaxed);
+    }
+    let pairs = PAIRS.fetch_add(1, Relaxed) + 1;
+    if pairs.is_power_of_two() {
+        let matched = MATCHED.load(Relaxed);
+        let remapped = REMAPPED.load(Relaxed);
+        eprintln!("nvn: queued input geometry pairs={pairs} matched={matched} remapped={remapped}");
+    }
 }
