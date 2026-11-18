@@ -1,0 +1,23 @@
+{
+  "baseline_run": "20261118T160332.979947Z-performance",
+  "baseline_host_revision": "5f03fde1adea65a0382cb1626ba7af70799d33a1",
+  "baseline_host_sha256": "47233eb7c96cbd3aa35f9188a8c6db96c9cb8e3b40554d6990a2089f0ba63197",
+  "candidate_host_revision": "b3a925bb578cdeb6f15e7a556af868010062a3b3",
+  "candidate_host_sha256": "eff05866877041ef14ed19b1bdeb1562e4e44954b81dfabf7e8514614fe5f973",
+  "shader_compiler_id": "5f7a5984a4fa839e72f4fad5f78568862e4631b6c5b67a0dfb8284019879df84",
+  "guest_sha256_both_runs": "79325d260e1203c5fa704fb8cbeefa0ea680967c45443239044ac95ca6cffc20",
+  "forest_scene_verified": true,
+  "window_seconds_after_load": [67, 78.1],
+  "displayed_interval_counts": [6, 8],
+  "displayed_interval_medians_ms": [1431.05, 1299.15],
+  "replay_job_wall_envelope_medians_ms": [1011.547, 885.705],
+  "packet_capture_and_analysis_wall_envelope_medians_ms": [158.113, 136.328],
+  "matched_window_cpu_leaf_samples": [2815, 2888],
+  "rich_pool_miss_leaf_samples": [21, 0],
+  "range_max_leaf_samples": [66, 35],
+  "candidate_live_version_queries_milestone": 4194304,
+  "candidate_live_version_exact_hits_at_milestone": 3492146,
+  "trace_dropped_edges": [0, 0],
+  "trace_missing_gpu_results": [0, 0],
+  "interpretation": "Both redundant-work cuts executed. Combined display intervals improved in this bounded comparison; it is not an isolated attribution or playable-game acceptance."
+}

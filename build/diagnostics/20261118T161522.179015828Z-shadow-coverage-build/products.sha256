@@ -1,0 +1,4 @@
+72e7369b1b02a09b55effa781d01da9b34effb60f49dc9cc08a8a10b5c3a23bc  target/release/host
+6855d05db87e4d2be38b579de882b80724a8efdcd1d43a9f31dca91bfddb049b  target/release/prepare-shaders
+786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2  build/compiled-guest/native-calls-v16.so
+79325d260e1203c5fa704fb8cbeefa0ea680967c45443239044ac95ca6cffc20  build/compiled-guest/native-calls-v17.so
