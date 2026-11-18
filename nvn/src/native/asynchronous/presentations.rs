@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct Head {
-    ticket: u64,
+    pub(super) ticket: u64,
     pub queue: u64,
     deferred: bool,
 }

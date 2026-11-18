@@ -2,7 +2,7 @@
 use super::*;
 
 impl Runtime {
-    pub fn take_replay_work(&mut self) -> Result<Option<ReplayWork>, Error> {
+    pub fn take_replay_work(&mut self) -> Result<Option<Box<ReplayWork>>, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("replay-admission", "readiness");
         if self.asynchronous.stopped || self.replay_in_flight() {
@@ -12,11 +12,9 @@ impl Runtime {
         if self.cpu_visibility_waiting_for_renderer()? {
             return Ok(None);
         }
-        let pending = self.asynchronous.submitted.len()
-            + usize::from(self.asynchronous.completion_in_flight.is_some());
-        if pending >= 32 || self.asynchronous.submitted_bytes >= 64 * 1024 * 1024 {
+        let Some(pending) = self.admissible_prefix_count() else {
             return Ok(None);
-        }
+        };
         timing.advance("retire-candidates");
         self.retire_texture_candidates()?;
         timing.advance("ready-head-selection");
@@ -38,7 +36,6 @@ impl Runtime {
                     return Err(error);
                 }
             };
-            let epoch = admission.epoch;
             timing.advance("batch-selection");
             let batchable = matches!(job.kind, Kind::Commands { .. })
                 && self.frame_dump.is_none()
@@ -101,17 +98,29 @@ impl Runtime {
                 .as_mut()
                 .ok_or(Error::Argument)?
                 .begin_recording_loan(self.event_attention_generation());
-            self.asynchronous.in_flight = Some(epoch);
-            self.asynchronous.in_flight_present = matches!(jobs[0].job.kind, Kind::Present(_));
-            self.asynchronous.recording_packet_epoch =
-                jobs.iter().map(|entry| entry.job.packet.epoch()).min();
-            return Ok(Some(ReplayWork {
+            let work = Box::new(ReplayWork {
                 runtime,
-                first_epoch: epoch,
+                first_epoch: admission.epoch,
                 jobs,
                 selection_end,
-            }));
+                continuations_left: (MAX_JOBS - 1) as u8,
+            });
+            self.mark_replay_loan(&work);
+            return Ok(Some(work));
         }
         Ok(None)
+    }
+
+    pub(super) fn admissible_prefix_count(&self) -> Option<usize> {
+        let pending = self.asynchronous.submitted.len()
+            + usize::from(self.asynchronous.completion_in_flight.is_some());
+        (pending < 32 && self.asynchronous.submitted_bytes < 64 * 1024 * 1024).then_some(pending)
+    }
+
+    pub(super) fn mark_replay_loan(&mut self, work: &ReplayWork) {
+        self.asynchronous.in_flight = Some(work.first_epoch);
+        self.asynchronous.in_flight_present = matches!(work.jobs[0].job.kind, Kind::Present(_));
+        self.asynchronous.recording_packet_epoch =
+            work.jobs.iter().map(|entry| entry.job.packet.epoch()).min();
     }
 }

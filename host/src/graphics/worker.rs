@@ -166,26 +166,28 @@ fn pump(graphics: &Mutex<State>, stop: &AtomicBool, wake: &Wake) -> Result<(), B
                 .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
             graphics.runtime.take_replay_work().map_err(fault)?
         };
-        let progress = if let Some(work) = work {
+        let mut next = work;
+        let mut progress = false;
+        while let Some(work) = next {
             // This returns submitted work, not fabricated GPU completion. No
             // frontend guard or guest TLS may cross the execution boundary.
             let completion = work.execute();
             let mut graphics = graphics
                 .lock()
                 .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-            // Return the renderer and retain submitted owners even when stop
-            // arrives during recording. Shutdown drains only these owners.
+            // Publish every accepted prefix before continuing. Stop always
+            // returns the renderer so shutdown can drain submitted owners.
             let result = graphics
                 .runtime
-                .commit_replay_work(completion)
+                .commit_replay_work(completion, !stop.load(Ordering::Acquire))
                 .map_err(fault);
             drop(graphics);
             // Even a suspended logical job can publish a physical prefix.
             wake.notify();
-            result?
-        } else {
-            false
-        };
+            let (committed_progress, continuation) = result?;
+            progress |= committed_progress;
+            next = continuation;
+        }
         if progress {
             std::thread::yield_now();
         } else {
