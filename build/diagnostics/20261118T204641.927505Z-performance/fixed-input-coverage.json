@@ -1,0 +1,20 @@
+{
+  "issue": 257,
+  "published_runtime_revision": "ce3f3c49eba45a6fa33170a7669609add29064e4",
+  "tested_source_tree": "3a3327ec083dd12d983b68b1342ed06ac80758ea",
+  "host_sha256": "3fb9d8dee189dbe0fa4ffb047886102ea70ef65d6b7263dd2092f41682b25082",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "workload": "Default FSR Quality boot through verified Kokiri. Cumulative milestones, not a scene-only window.",
+  "successful_fixed_admissions_at_last_milestone": 131072,
+  "requests_by_original_complete_receipt": {
+    "columns": ["cpu", "gpu", "mixed", "unproven"],
+    "vertex": [128439, 0, 0, 0],
+    "index": [286, 0, 0, 0],
+    "arguments": [0, 2347, 0, 0]
+  },
+  "reuses": {"cpu_vertex": 83920, "cpu_index": 1, "gpu_arguments": 214},
+  "indirect_path_selection": "Only compute selections logged, through native count 1024. Selection is not evidence of execution or completion.",
+  "coverage": "admission/fixed.rs counts successful admissions. The direct index binding in graphics/vertex/indexed.rs bypasses this counter but requires CPU-only ownership. UINT8 index widening and synthetic vertex streams also bypass counters. Later requests below the next milestone are not reported.",
+  "decision": "No evidence here of repeated GPU-owned or mixed fixed geometry. Defer further vertex/index retention. Reconsider on a real repeated draw joining the fixed binding to its producer, covered ranges and a costly admission or rejection. Keep full GPU-selected ranges without readback."
+}
