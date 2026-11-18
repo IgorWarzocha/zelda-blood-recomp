@@ -20,7 +20,14 @@ impl Executor {
         let info = analysis.program;
         let stage = info.stage.nvn_index();
         let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
-        self.resolve_deferred_native_roots(runtime, source, info, banks, &mut roots, transients)?;
+        self.resolve_deferred_native_roots(
+            runtime,
+            source,
+            source_plan,
+            banks,
+            &mut roots,
+            transients,
+        )?;
         let candidates = roots.len() as u64;
         let mut hints = Hints::new(&source_plan.hint_keys);
         let mut facts = Facts {
@@ -41,7 +48,8 @@ impl Executor {
             banks,
             roots.first().and_then(|root| root.groups),
             cached_bounds,
-        );
+        )
+        .with_program(&source_plan.scalars);
         let result = roots.iter_mut().try_for_each(|root| {
             row::resolve(
                 root,

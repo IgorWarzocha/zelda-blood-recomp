@@ -34,8 +34,8 @@ pub(super) enum Variable {
     Select,
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum VariableKey {
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum VariableKey {
     Builtin(ScalarBuiltin),
     FirstActive(ScalarExpr),
     Range(usize),
@@ -48,7 +48,7 @@ pub(super) struct Record {
     pub words: Vec<usize>,
     // Every numeric node identity keeps its Arc witness alive, including nodes
     // introduced by later evaluate calls. An old allocation cannot become a hit.
-    _expression: ScalarExpr,
+    pub expression: ScalarExpr,
 }
 
 #[derive(Default)]
@@ -56,12 +56,16 @@ pub(super) struct Plan {
     pub nodes: Vec<Record>,
     pub variables: Vec<Variable>,
     pub words: Vec<(u8, u32)>,
-    identities: HashMap<usize, usize>,
-    variable_ids: BTreeMap<VariableKey, usize>,
-    word_ids: BTreeMap<(u8, u32), usize>,
+    pub(super) identities: HashMap<usize, usize>,
+    pub(super) variable_ids: BTreeMap<VariableKey, usize>,
+    pub(super) word_ids: BTreeMap<(u8, u32), usize>,
 }
 
 impl Plan {
+    pub(super) fn existing(&self, expression: &ScalarExpr) -> Option<usize> {
+        self.identities.get(&expression.runtime_identity()).copied()
+    }
+
     fn variable(&mut self, key: VariableKey, value: Variable) -> usize {
         if let Some(&id) = self.variable_ids.get(&key) {
             return id;
@@ -190,7 +194,7 @@ impl Plan {
             operation,
             variables,
             words,
-            _expression: expression.clone(),
+            expression: expression.clone(),
         });
         self.identities.insert(identity, id);
         id

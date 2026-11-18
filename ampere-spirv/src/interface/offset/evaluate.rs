@@ -1,4 +1,4 @@
-//! One queued operation's dense scalar DAG and authoritative input snapshot.
+//! Source-owned scalar structure with operation-local numeric inputs and facts.
 use super::*;
 mod domain;
 mod enclosure;
@@ -6,8 +6,10 @@ mod extrema;
 mod finite;
 mod plan;
 mod point;
+mod program;
 mod streaming;
 use plan::{Operation, Plan, Variable};
+pub use program::{ScalarProgram, ScalarProgramWork};
 pub use streaming::ScalarDomainWork;
 
 type Bounds = (u32, u32);
@@ -15,10 +17,10 @@ type Bounds = (u32, u32);
 // Larger no-word domains may use the separately budgeted streaming fallback.
 const MAX_POINTS: usize = 65_536;
 
-/// Reuse only within one operation's immutable queued inputs and geometry.
-/// Subdomains and DAG plans are shared across terms, never guest commands.
+/// Numeric facts belong to one operation's immutable queued inputs and geometry.
+/// Immutable programs may outlive commands; subdomains and work budgets may not.
 pub struct ScalarEvaluator {
-    plan: Plan,
+    plan: program::Owner,
     groups: [u32; 3],
     local: [u32; 3],
     words: Vec<Option<Option<u32>>>,
@@ -40,7 +42,7 @@ pub struct ScalarEvaluator {
 impl ScalarEvaluator {
     pub fn new(groups: [u32; 3], local: [u32; 3]) -> Self {
         Self {
-            plan: Plan::default(),
+            plan: program::Owner::default(),
             groups,
             local,
             words: Vec::new(),
@@ -114,7 +116,7 @@ impl ScalarEvaluator {
         // Replay every dependency through the callback, including cache hits.
         // Runtime caches recording observed inputs must not miss a CB word
         // merely because another term already resolved its shared subdomain.
-        for &slot in &self.plan.nodes[root].words {
+        for &slot in self.plan.words(root).iter() {
             let (bank, byte) = self.plan.words[slot];
             let current = read(bank, byte);
             if let Some(previous) = self.words[slot] {
@@ -150,6 +152,10 @@ impl ScalarEvaluator {
     /// Drain diagnostic work only. Per-evaluator limits remain consumed.
     pub fn take_domain_work(&mut self) -> ScalarDomainWork {
         self.streaming.take_work()
+    }
+
+    pub fn take_program_work(&mut self) -> ScalarProgramWork {
+        self.plan.take_work()
     }
 
     fn builtin(&self, builtin: ScalarBuiltin) -> Option<Bounds> {

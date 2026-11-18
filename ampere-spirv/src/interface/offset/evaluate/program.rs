@@ -1,0 +1,287 @@
+//! Source structure is shared. Numeric inputs and first-use order stay local.
+use super::{Node, Operation, Plan, ScalarEvaluator, ScalarExpr, Variable, plan::Record};
+use std::{borrow::Cow, collections::HashMap, ops::Deref, sync::Arc};
+
+/// Immutable scalar structure with no queued bytes, geometry or numeric facts.
+#[derive(Clone, Default)]
+pub struct ScalarProgram(Arc<Program>);
+
+#[derive(Default)]
+struct Program {
+    plan: Plan,
+    introductions: Vec<Introduction>,
+}
+
+impl Deref for Program {
+    type Target = Plan;
+    fn deref(&self) -> &Plan {
+        &self.plan
+    }
+}
+
+struct Introduction {
+    children: Box<[usize]>,
+    word: Option<usize>,
+    variable: Option<usize>,
+}
+
+impl Introduction {
+    fn new(plan: &Plan, record: &Record) -> Self {
+        let node = record.expression.node();
+        let children: Vec<&ScalarExpr> = match &*node {
+            Node::Binary(_, a, b) | Node::Compare { a, b, .. } => vec![a, b],
+            Node::Float(_, source) | Node::FirstActive { source, .. } => vec![source],
+            Node::Range(range) => range.source.iter().collect(),
+            Node::Select { yes, no, .. } => vec![yes, no],
+            Node::Conditional { condition, yes, no } => vec![condition, yes, no],
+            _ => Vec::new(),
+        };
+        Self {
+            children: children
+                .into_iter()
+                .map(|child| plan.existing(child).unwrap())
+                .collect(),
+            word: match record.operation {
+                Operation::Cbuf(word) => Some(word),
+                _ => None,
+            },
+            variable: match record.operation {
+                Operation::Variable(variable) | Operation::Select { variable, .. } => {
+                    Some(variable)
+                }
+                _ => None,
+            },
+        }
+    }
+}
+
+impl ScalarProgram {
+    pub fn new<'a>(expressions: impl IntoIterator<Item = &'a ScalarExpr>) -> Self {
+        let mut plan = Plan::default();
+        for expression in expressions {
+            plan.compile(expression);
+        }
+        let introductions = plan
+            .nodes
+            .iter()
+            .map(|node| Introduction::new(&plan, node))
+            .collect();
+        Self(Arc::new(Program {
+            plan,
+            introductions,
+        }))
+    }
+
+    pub fn evaluator(&self, groups: [u32; 3], local: [u32; 3]) -> ScalarEvaluator {
+        let mut evaluator = ScalarEvaluator::new(groups, local);
+        evaluator.plan.shared = Some(Shared {
+            source: self.0.clone(),
+            mapping: Mapping::default(),
+        });
+        evaluator.plan.tracked = true;
+        evaluator
+    }
+}
+
+#[derive(Default)]
+pub struct ScalarProgramWork {
+    pub roots: u64,
+    pub source_nodes: u64,
+    pub private_nodes: u64,
+}
+
+#[derive(Default)]
+struct Mapping {
+    nodes: HashMap<usize, usize>,
+    sources: Vec<usize>,
+    words: HashMap<usize, usize>,
+    variables: HashMap<usize, usize>,
+}
+
+struct Shared {
+    source: Arc<Program>,
+    mapping: Mapping,
+}
+
+#[derive(Default)]
+pub(super) struct Owner {
+    live: Plan,
+    // Private evaluators, including temporary replacements, build no mapping.
+    shared: Option<Shared>,
+    work: ScalarProgramWork,
+    tracked: bool,
+}
+
+impl Deref for Owner {
+    type Target = Plan;
+    fn deref(&self) -> &Plan {
+        &self.live
+    }
+}
+
+impl Owner {
+    pub(super) fn compile(&mut self, expression: &ScalarExpr) -> usize {
+        self.work.roots += u64::from(self.tracked);
+        if let Some(shared) = &mut self.shared {
+            if let Some(root) = shared.source.existing(expression) {
+                let before = self.live.nodes.len();
+                let root =
+                    Self::activate(&mut self.live, &shared.source, &mut shared.mapping, root);
+                self.work.source_nodes += (self.live.nodes.len() - before) as u64;
+                return root;
+            }
+            // An unseen expression keeps the original private compiler. Only
+            // reached records are materialised, with their original dense IDs.
+            Self::materialise(&mut self.live, &shared.source, &shared.mapping);
+            self.shared = None;
+        }
+        let before = self.live.nodes.len();
+        let root = self.live.compile(expression);
+        if self.tracked {
+            self.work.private_nodes += (self.live.nodes.len() - before) as u64;
+        }
+        root
+    }
+
+    fn activate(live: &mut Plan, source: &Program, mapping: &mut Mapping, id: usize) -> usize {
+        if let Some(&id) = mapping.nodes.get(&id) {
+            return id;
+        }
+        let node = &source.nodes[id];
+        let introduction = &source.introductions[id];
+        // Preserve first-visit DFS order from Plan::compile. Compact live
+        // indices keep callbacks, Cartesian order and budgets unchanged while
+        // scratch and activation work follow only reached source nodes.
+        for &child in &introduction.children {
+            Self::activate(live, source, mapping, child);
+        }
+        if let Some(word) = introduction.word {
+            mapping.words.entry(word).or_insert_with(|| {
+                let at = live.words.len();
+                live.words.push(source.words[word]);
+                at
+            });
+        }
+        if let Some(variable) = introduction.variable {
+            mapping.variables.entry(variable).or_insert_with(|| {
+                let at = live.variables.len();
+                // Equal FirstActive expressions can share a variable even
+                // when their source nodes have different allocation identities.
+                // The first live introduction owns that variable's source.
+                let value = match source.variables[variable] {
+                    Variable::FirstActive(_) => {
+                        Variable::FirstActive(mapping.nodes[&introduction.children[0]])
+                    }
+                    Variable::Range {
+                        source: Some(_),
+                        min,
+                        max,
+                    } => Variable::Range {
+                        source: Some(mapping.nodes[&introduction.children[0]]),
+                        min,
+                        max,
+                    },
+                    value => value,
+                };
+                live.variables.push(value);
+                at
+            });
+        }
+        let child = |id| mapping.nodes[&id];
+        let operation = match node.operation {
+            Operation::Constant(value) => Operation::Constant(value),
+            Operation::Cbuf(word) => Operation::Cbuf(mapping.words[&word]),
+            Operation::Variable(variable) => Operation::Variable(mapping.variables[&variable]),
+            Operation::Binary(op, a, b) => Operation::Binary(op, child(a), child(b)),
+            Operation::Float(op, value) => Operation::Float(op, child(value)),
+            Operation::Compare(op, signed, a, b) => {
+                Operation::Compare(op, signed, child(a), child(b))
+            }
+            Operation::Select { variable, yes, no } => Operation::Select {
+                variable: mapping.variables[&variable],
+                yes: child(yes),
+                no: child(no),
+            },
+            Operation::Conditional { condition, yes, no } => Operation::Conditional {
+                condition: child(condition),
+                yes: child(yes),
+                no: child(no),
+            },
+        };
+        let at = live.nodes.len();
+        live.nodes.push(Record {
+            operation,
+            // Dependency lists remain in the source owner. Only actual root
+            // queries translate them, never every activated arithmetic node.
+            variables: Vec::new(),
+            words: Vec::new(),
+            expression: node.expression.clone(),
+        });
+        mapping.nodes.insert(id, at);
+        mapping.sources.push(id);
+        at
+    }
+
+    pub(super) fn words(&self, root: usize) -> Cow<'_, [usize]> {
+        self.dependencies(root, false)
+    }
+
+    pub(super) fn variables(&self, root: usize) -> Cow<'_, [usize]> {
+        self.dependencies(root, true)
+    }
+
+    fn dependencies(&self, root: usize, variables: bool) -> Cow<'_, [usize]> {
+        let node = &self.live.nodes[root];
+        if let Some(shared) = &self.shared {
+            let node = &shared.source.nodes[shared.mapping.sources[root]];
+            let (original, mapping) = if variables {
+                (&node.variables, &shared.mapping.variables)
+            } else {
+                (&node.words, &shared.mapping.words)
+            };
+            let mut indices: Vec<_> = original.iter().map(|id| mapping[id]).collect();
+            indices.sort_unstable();
+            Cow::Owned(indices)
+        } else {
+            Cow::Borrowed(if variables {
+                &node.variables
+            } else {
+                &node.words
+            })
+        }
+    }
+
+    fn materialise(live: &mut Plan, source: &Program, mapping: &Mapping) {
+        for (node, &id) in live.nodes.iter_mut().zip(&mapping.sources) {
+            let original = &source.nodes[id];
+            node.variables = original
+                .variables
+                .iter()
+                .map(|id| mapping.variables[id])
+                .collect();
+            node.words = original.words.iter().map(|id| mapping.words[id]).collect();
+            node.variables.sort_unstable();
+            node.words.sort_unstable();
+        }
+        for (id, node) in live.nodes.iter().enumerate() {
+            live.identities
+                .insert(node.expression.runtime_identity(), id);
+        }
+        for (key, id) in &source.variable_ids {
+            if let Some(&at) = mapping.variables.get(id) {
+                live.variable_ids.insert(key.clone(), at);
+            }
+        }
+        live.word_ids.extend(
+            live.words
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(id, key)| (key, id)),
+        );
+    }
+
+    pub(super) fn take_work(&mut self) -> ScalarProgramWork {
+        std::mem::take(&mut self.work)
+    }
+}

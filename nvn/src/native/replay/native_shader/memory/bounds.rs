@@ -39,10 +39,25 @@ pub(in crate::native::replay) struct Bounds {
     requests: u64,
     reused: u64,
     domain_work: n::ScalarDomainWork,
+    program_work: n::ScalarProgramWork,
     rejected: HashSet<([u8; 32], u32)>,
 }
 
 impl Bounds {
+    pub(super) fn record_program_work(&mut self, work: n::ScalarProgramWork) {
+        let previous = self.program_work.roots;
+        self.program_work.roots += work.roots;
+        self.program_work.source_nodes += work.source_nodes;
+        self.program_work.private_nodes += work.private_nodes;
+        let work = &self.program_work;
+        if work.roots != 0 && (previous == 0 || work.roots.ilog2() > previous.ilog2()) {
+            eprintln!(
+                "nvn.scalar_program roots={} source_nodes_activated={} private_nodes_compiled={}; source DAG/dependencies retained, queued word order and numeric evaluation remain operation-local",
+                work.roots, work.source_nodes, work.private_nodes,
+            );
+        }
+    }
+
     pub(super) fn begin(&mut self, key: Key) {
         // A new Words owner always invalidates the operation-local verdict.
         // Clear retained entries before the stamp could repeat.

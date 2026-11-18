@@ -45,7 +45,8 @@ impl Executor {
         let mut retained_parts = 0;
         let bounds = std::mem::take(&mut self.native_scalar_bounds);
         let mut values =
-            values::Words::new(self, runtime, source, info, banks, prepared.groups, bounds);
+            values::Words::new(self, runtime, source, info, banks, prepared.groups, bounds)
+                .with_program(&source_plan.scalars);
         let result = (|| {
             for step in &prepared.steps {
                 match *step {
