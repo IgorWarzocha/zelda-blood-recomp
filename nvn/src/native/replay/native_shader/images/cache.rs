@@ -1,8 +1,8 @@
 //! Cache immutable typed binding structure, never native resources or contents.
 use super::*;
 use crate::native::replay::phase_profile::Span;
-use std::collections::HashMap;
 mod build;
+mod entries;
 mod generation;
 mod journal;
 mod packet;
@@ -15,7 +15,7 @@ fn advance_plan_phase(timing: &mut Option<&mut Span>, phase: &'static str) {
     }
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Eq, Hash, PartialEq)]
 pub(super) struct Key {
     source: [u8; 32],
     texture_pool: Option<(u64, u32)>,
@@ -68,13 +68,18 @@ impl Validation {
             && self.texture_pool == executor.images.texture_pool.map(pool)
             && self.sampler_pool == executor.images.sampler_pool.map(pool)
     }
+
+    fn same_selection(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.texture_pool == other.texture_pool
+            && self.sampler_pool == other.sampler_pool
+    }
 }
 
 struct Entry {
     plan: Arc<Plan>,
     admissions: Arc<[diagnostics::Admission]>,
     validated: Generation,
-    used_at: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -88,7 +93,7 @@ enum Miss {
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Plans {
-    entries: HashMap<Key, Entry>,
+    entries: entries::Entries,
     empty: Arc<Plan>,
     pub(super) maps: maps::Maps,
     uses: u64,
@@ -116,52 +121,6 @@ impl Plans {
         })
     }
 
-    fn get(&mut self, key: &Key) -> Option<(Arc<Plan>, Generation, Arc<[diagnostics::Admission]>)> {
-        let entry = self.entries.get_mut(key)?;
-        entry.used_at = self.uses;
-        Some((
-            entry.plan.clone(),
-            entry.validated,
-            entry.admissions.clone(),
-        ))
-    }
-    fn insert(
-        &mut self,
-        key: Key,
-        plan: Arc<Plan>,
-        generation: Generation,
-        admissions: Arc<[diagnostics::Admission]>,
-        observed: bool,
-    ) {
-        // Only CPU binding metadata is discarded. Existing physical command
-        // users and their fault/publication tickets are not owned here.
-        if self.entries.len() >= 128 && !self.entries.contains_key(&key) {
-            if let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.used_at)
-                .map(|(key, _)| key.clone())
-            {
-                if self.journal.recording()
-                    && let Some(entry) = self.entries.get(&oldest)
-                {
-                    self.journal
-                        .evicted(observed, &oldest, &entry.plan.dependencies);
-                }
-                self.entries.remove(&oldest);
-                self.evicted += 1;
-            }
-        }
-        self.entries.insert(
-            key,
-            Entry {
-                plan,
-                admissions,
-                validated: generation,
-                used_at: self.uses,
-            },
-        );
-    }
     fn record(&mut self, miss: Option<Miss>, plan: &Plan) {
         self.uses = self.uses.saturating_add(1);
         self.source_union_uses = self
@@ -327,19 +286,20 @@ impl Executor {
             .journal
             .begin(timing.as_deref().map(Span::collecting), &key);
         let mut miss = Miss::Cold;
-        if let Some((plan, validated, admissions)) = self.native_image_plans.get(&key) {
+        let mut prior = None;
+        if let Some((id, entry)) = self.native_image_plans.entries.get(&key) {
+            let validated = entry.validated;
+            prior = Some(id);
             let definitions = validated.definitions != generation.definitions;
             let mappings = validated.mappings != generation.mappings;
             self.native_image_plans.definition_checks += u64::from(definitions);
             self.native_image_plans.mapping_checks += u64::from(mappings);
-            miss = match generation.rejection(runtime, &plan, validated)? {
+            miss = match generation.rejection(runtime, &entry.plan, validated)? {
                 Some(rejected) => rejected,
                 None => {
-                    self.native_image_plans
-                        .entries
-                        .get_mut(&key)
-                        .unwrap()
-                        .validated = generation;
+                    let plan = entry.plan.clone();
+                    let admissions = entry.admissions.clone();
+                    self.native_image_plans.entries.entry_mut(id).validated = generation;
                     self.native_image_plans.outside_changes_reused +=
                         u64::from(definitions || mappings);
                     self.native_image_plans.record(None, &plan);
@@ -389,13 +349,27 @@ impl Executor {
             self.retain_native_image_packet(analysis, banks, &plan, validation, key.words());
         }
         if stable {
-            self.native_image_plans.insert(
+            // The builder doesn't consult or mutate the plan cache. The
+            // previous lookup's slot still belongs to this exact key.
+            let evicted = self.native_image_plans.entries.insert(
                 key,
-                Arc::clone(&plan),
-                generation,
-                Arc::clone(&admissions),
-                observed,
+                Entry {
+                    plan: plan.clone(),
+                    validated: generation,
+                    admissions: admissions.clone(),
+                },
+                prior,
             );
+            if let Some((key, entry)) = evicted {
+                if self.native_image_plans.journal.recording() {
+                    self.native_image_plans.journal.evicted(
+                        observed,
+                        &key,
+                        &entry.plan.dependencies,
+                    );
+                }
+                self.native_image_plans.evicted += 1;
+            }
         } else {
             self.native_image_plans.raced_builds += 1;
         }
