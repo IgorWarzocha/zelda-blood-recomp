@@ -73,9 +73,23 @@ pub(super) struct RecordingBatch {
     pub upload_pages: Vec<super::upload_arena::Page>,
     pub descriptor_pages: HashMap<vk::DescriptorSetLayout, super::descriptor_arena::Page>,
     pub rendering: Option<super::rendering_scope::Scope>,
+    // A real graphics counter observation nominates the next draw for an
+    // in-scope query. A later rendering exit invalidates this continuation.
+    pub counter_corridor: bool,
     pub draw_state: super::graphics::DrawState,
     pub readbacks: super::buffer_readback::RecordingReadbacks,
     pub trace: Option<super::causal_trace::Mark>,
+}
+
+impl RecordingBatch {
+    pub(super) fn position(&self, owner: u64) -> Recorded {
+        Recorded {
+            owner,
+            generation: self.generation,
+            ordinal: self.operations,
+            command_buffer: self.command.as_raw(),
+        }
+    }
 }
 
 impl GameRenderer {
@@ -136,12 +150,7 @@ impl GameRenderer {
             .recording
             .as_ref()
             .filter(|batch| batch.operations != 0)
-            .map(|batch| Recorded {
-                owner: self.lifetime.owner,
-                generation: batch.generation,
-                ordinal: batch.operations,
-                command_buffer: batch.command.as_raw(),
-            })
+            .map(|batch| batch.position(self.lifetime.owner))
     }
 
     pub fn submitted_batch(&self) -> Option<SubmittedBatch> {
@@ -200,6 +209,7 @@ impl GameRenderer {
             upload_pages: Vec::new(),
             descriptor_pages: HashMap::new(),
             rendering: None,
+            counter_corridor: false,
             draw_state: Default::default(),
             readbacks: Default::default(),
             trace: None,

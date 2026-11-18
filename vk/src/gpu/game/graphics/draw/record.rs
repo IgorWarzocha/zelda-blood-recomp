@@ -91,7 +91,7 @@ impl GameRenderer {
         });
         self.prepare_rendering_scope(scope.as_ref(), loads);
         let command = self.draw_recording_command()?;
-        self.counter_prepare(command, mesh.is_some())?;
+        self.counter_draw_boundary(command, mesh.is_some())?;
         let profile = self.profile_draw_prepare(
             command,
             packet,
@@ -336,8 +336,9 @@ impl GameRenderer {
         if let Some(native) = native {
             self.push_native_roots(command, layout, stages, native.roots, heap.is_some())?;
         }
-        self.transition_feedback(command, feedback, true);
         let retained = scope.is_some();
+        let rendering_query = self.counter_prepare_draw(command, mesh.is_some(), retained)?;
+        self.transition_feedback(command, feedback, true);
         self.begin_rendering_scope(command, &rendering, scope);
         unsafe {
             let driver_state = &mut self
@@ -397,6 +398,11 @@ impl GameRenderer {
                     &[vertex.offset],
                 );
             }
+        }
+        if let Some(query) = rendering_query {
+            self.counter_begin_rendering(query);
+        }
+        unsafe {
             self.profile_start(command, &profile);
             if let Some(mesh) = mesh {
                 self.record_mesh(command, mesh)?;

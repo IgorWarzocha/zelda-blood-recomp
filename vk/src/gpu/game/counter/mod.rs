@@ -50,6 +50,7 @@ const STATISTICS: [(u64, vk::QueryPipelineStatisticFlags); 9] = [
 struct Active {
     command: vk::CommandBuffer,
     mesh: bool,
+    inside_rendering: bool,
     draw_requests: u64,
 }
 
@@ -61,7 +62,7 @@ pub(super) struct Counters {
     mesh_statistics: Option<vk::QueryPool>,
     statistics_mask: vk::QueryPipelineStatisticFlags,
     active_graphics: Option<Active>,
-    pending_graphics: Option<bool>,
+    ended_mesh: Option<bool>,
     clock: Option<timestamp::Clock>,
 }
 
@@ -81,7 +82,7 @@ impl Counters {
 }
 
 impl GameRenderer {
-    pub(super) fn retain_counter_segment(&mut self) -> Result<(), Error> {
+    fn retain_counter_segment(&mut self, mesh: bool) {
         let counters = &mut self.counters;
         let queries = Counters {
             initialized: counters.initialized,
@@ -89,23 +90,23 @@ impl GameRenderer {
             statistics: counters.statistics.take(),
             mesh_statistics: counters.mesh_statistics.take(),
             statistics_mask: counters.statistics_mask,
-            pending_graphics: counters.pending_graphics.take(),
+            ended_mesh: Some(mesh),
             ..Default::default()
         };
         counters.initialized = false;
         let query = query::Query::new(query::Pools::Segment(queries), self.lifetime.clone());
-        self.submissions
+        let batch = self
+            .submissions
             .recording
             .as_mut()
-            .ok_or(Error::Phase)?
-            .queries
-            .push(query.clone());
-        self.append_counter_action(commands::Action::Delta(query))?;
-        Ok(())
+            .expect("active counter must belong to its recording");
+        let marker = batch.position(self.lifetime.owner);
+        batch.queries.push(query.clone());
+        self.append_counter_action_at(marker, commands::Action::Delta(query));
     }
 
     pub(super) fn counters_pending(&self) -> bool {
-        self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some()
+        self.counters.active_graphics.is_some()
     }
 
     fn initialize_counters(&mut self) -> Result<(), Error> {

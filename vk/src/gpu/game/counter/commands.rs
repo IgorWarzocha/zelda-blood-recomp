@@ -158,12 +158,16 @@ impl SubmittedCounters {
 impl GameRenderer {
     pub(super) fn append_counter_action(&mut self, action: Action) -> Result<Recorded, Error> {
         let marker = self.recorded().ok_or(Error::Phase)?;
+        self.append_counter_action_at(marker, action);
+        Ok(marker)
+    }
+
+    pub(super) fn append_counter_action_at(&mut self, marker: Recorded, action: Action) {
         self.counter_actions.push(RecordedAction {
             marker,
             scope: self.submissions.counter_scope,
             action,
         });
-        Ok(marker)
     }
 
     pub fn record_counter(&mut self, command: CounterCommand) -> Result<Recorded, Error> {
@@ -175,11 +179,12 @@ impl GameRenderer {
         // Timestamp reports do not observe graphics totals, and timestamp
         // resets do not change them. Keep the graphics interval open while
         // preserving the timestamp command's original queue position.
-        if selector != 0 && selector != 16 {
+        let graphics = !matches!(selector, 0 | 16);
+        self.validate_counter_selector(selector)?;
+        if graphics {
             self.finish_counter_segment("guest-counter")?;
         }
-        self.validate_counter_selector(selector)?;
-        match command {
+        let marker = match command {
             CounterCommand::Reset { selector } => {
                 self.draw_recording_command()?;
                 self.finish_graphics()?;
@@ -242,7 +247,15 @@ impl GameRenderer {
                     started,
                 })
             }
+        }?;
+        if graphics && self.logical.host_query_reset {
+            self.submissions
+                .recording
+                .as_mut()
+                .expect("recorded counter action")
+                .counter_corridor = true;
         }
+        Ok(marker)
     }
 
     /// Metadata-only transfer; driver work and resolution stay outside State.

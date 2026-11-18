@@ -57,11 +57,20 @@ impl Scope {
 
 impl GameRenderer {
     pub(super) fn end_rendering_scope(&mut self) {
-        if let Some(batch) = self.submissions.recording.as_mut() {
-            if batch.rendering.take().is_some() {
-                unsafe { self.logical.device.cmd_end_rendering(batch.command) };
-            }
-        }
+        let Some(command) = self
+            .submissions
+            .recording
+            .as_ref()
+            .filter(|batch| batch.rendering.is_some())
+            .map(|batch| batch.command)
+        else {
+            return;
+        };
+        self.end_rendering_counter(command);
+        unsafe { self.logical.device.cmd_end_rendering(command) };
+        let batch = self.submissions.recording.as_mut().unwrap();
+        batch.rendering = None;
+        batch.counter_corridor = false;
     }
 
     pub(super) fn prepare_rendering_scope(&mut self, scope: Option<&Scope>, loads: bool) {
