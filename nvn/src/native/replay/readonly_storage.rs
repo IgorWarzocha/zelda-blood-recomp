@@ -70,10 +70,28 @@ impl Executor {
             return Err(Error::Argument);
         }
         let start = part.offset / chunks::CHUNK * chunks::CHUNK;
-        let buffer = self.prepare_source_chunk(&part.bytes, start, true, transients)?;
+        let buffer = self.prepare_source_chunk((&part.bytes).into(), start, true, transients)?;
         let operation = &mut self.readonly_storage.operation;
         operation.bindings.insert(buffer);
         Ok(Some((buffer, (part.offset - start) as u64, size)))
+    }
+
+    /// Host-owned constant banks are already immutable and carry no guest
+    /// memory authority. Retain the same physical cache owner through this use.
+    pub(super) fn immutable_host_binding(
+        &mut self,
+        bytes: &std::sync::Arc<[u8]>,
+        transients: &mut Vec<u64>,
+    ) -> Result<(u64, u64, u64), Error> {
+        if bytes.is_empty()
+            || bytes.len() > chunks::CHUNK
+            || !self.readonly_storage.operation.active
+        {
+            return Err(Error::Argument);
+        }
+        let buffer = self.prepare_source_chunk(chunks::Bytes::Host(bytes), 0, true, transients)?;
+        self.readonly_storage.operation.bindings.insert(buffer);
+        Ok((buffer, 0, bytes.len() as u64))
     }
 
     pub(super) fn queued_pool_inputs(

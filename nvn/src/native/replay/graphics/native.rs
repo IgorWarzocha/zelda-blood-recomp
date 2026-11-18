@@ -101,6 +101,7 @@ impl Executor {
                 products,
                 &targets.written,
                 attachment_mapping,
+                indirect.is_some() || mesh.and_then(|launch| launch.parameters).is_some(),
                 &mut transients,
             )?;
             drop(preparation);

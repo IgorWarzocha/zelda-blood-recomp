@@ -3,8 +3,10 @@ use super::*;
 use std::sync::Arc;
 mod cache;
 mod content;
+mod source;
 mod window;
 pub(super) use cache::Chunks;
+pub(super) use source::Bytes;
 use window::Copies;
 
 pub(super) const CHUNK: usize = 1024 * 1024;
@@ -128,7 +130,7 @@ impl Executor {
         buffers.reserve(last - first);
         for chunk in first..last {
             let start = chunk * CHUNK;
-            buffers.push(self.prepare_source_chunk(capture, start, false, transients)?);
+            buffers.push(self.prepare_source_chunk(capture.into(), start, false, transients)?);
         }
         if buffers.len() > cache::ENTRIES {
             // An oversized admitted operation still copies every exact piece,
@@ -144,20 +146,26 @@ impl Executor {
 
     pub(super) fn prepare_source_chunk(
         &mut self,
-        capture: &Arc<Vec<u8>>,
+        capture: Bytes<'_>,
         start: usize,
         direct: bool,
         transients: &mut Vec<u64>,
     ) -> Result<u64, Error> {
         if direct && let Some(buffer) = self.readonly_storage.chunks.last_direct(capture, start) {
+            let bytes = capture.bytes().len().saturating_sub(start).min(CHUNK);
+            self.readonly_storage
+                .chunks
+                .host_binding(capture, bytes, false);
             report(&self.readonly_storage.chunks);
             return Ok(buffer);
         }
-        let limit = start.saturating_add(CHUNK).min(capture.len());
+        let limit = start.saturating_add(CHUNK).min(capture.bytes().len());
         let bytes = capture
+            .bytes()
             .get(start..limit)
             .filter(|s| !s.is_empty())
             .ok_or(Error::Argument)?;
+        let mut uploaded = false;
         let primary = if let Some(buffer) = self.readonly_storage.chunks.source(capture, start) {
             buffer
         } else {
@@ -176,10 +184,16 @@ impl Executor {
                         .create_snapshot_buffer(buffer, bytes)
                         .map_err(Error::Renderer)?;
                 }
+                uploaded = true;
+                let original = if mapped {
+                    cache::Original::Mapped(bytes.len())
+                } else {
+                    cache::Original::Owned(capture.retain(start..limit))
+                };
                 if let Err(error) = self
                     .readonly_storage
                     .chunks
-                    .insert(&self.gpu, key, bytes, buffer, mapped, transients)
+                    .insert(&self.gpu, key, original, buffer, transients)
                 {
                     transients.push(buffer);
                     return Err(error);
@@ -203,6 +217,7 @@ impl Executor {
             self.gpu
                 .create_snapshot_buffer(buffer, bytes)
                 .map_err(Error::Renderer)?;
+            uploaded = true;
             self.readonly_storage
                 .chunks
                 .remember_direct(primary, buffer);
@@ -211,6 +226,9 @@ impl Executor {
         self.readonly_storage
             .chunks
             .remember_direct_window(capture, start, buffer);
+        self.readonly_storage
+            .chunks
+            .host_binding(capture, bytes.len(), uploaded);
         report(&self.readonly_storage.chunks);
         Ok(buffer)
     }
@@ -220,7 +238,7 @@ fn report(cache: &cache::Chunks) {
     let operations = cache.hits + cache.uploads;
     if operations.is_power_of_two() {
         eprintln!(
-            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} mapped_copy_source_bytes={} direct_snapshot_bytes={}; content equality only, exact source intervals and caller-owned authority retained",
+            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} mapped_copy_source_bytes={} direct_snapshot_bytes={} host_bank_bindings={} host_bank_reuses={} host_bank_reused_bytes={}; content equality only, exact source intervals and caller-owned authority retained",
             cache.hits,
             cache.uploads,
             cache.bytes,
@@ -230,6 +248,9 @@ fn report(cache: &cache::Chunks) {
             cache.window_chunks,
             cache.mapped_upload_bytes,
             cache.direct_upload_bytes,
+            cache.host_bindings,
+            cache.host_reuses,
+            cache.host_reused_bytes,
         );
     }
 }

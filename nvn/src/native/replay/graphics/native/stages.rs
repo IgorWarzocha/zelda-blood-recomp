@@ -198,6 +198,7 @@ impl Executor {
         products: Vec<native_shader::StageProduct>,
         attachments: &[crate::record::AttachedTexture],
         attachment_mapping: u64,
+        private_driver: bool,
         transients: &mut Vec<u64>,
     ) -> Result<(Vec<Prepared>, Option<native_shader::ReadOnlyInputs>), Error> {
         if sources.len() != products.len() {
@@ -220,6 +221,7 @@ impl Executor {
                     &bound.source,
                     product,
                     None,
+                    private_driver,
                     transients,
                     &mut admission,
                     readonly.as_ref(),
