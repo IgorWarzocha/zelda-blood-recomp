@@ -285,6 +285,12 @@ impl Pool {
 }
 
 impl Source {
+    /// A result is already present on this exact Source. A miss here does not
+    /// identify the owner or readiness of the shared Ampere decoding entry.
+    pub fn analysis_result_ready(&self) -> bool {
+        self.decoded.get().is_some()
+    }
+
     /// Enqueue after a recorded bind; no analysis, I/O or waiting under frontend ownership.
     pub fn queue_analysis(self: &Arc<Self>) {
         if self.decoded.get().is_some() {
