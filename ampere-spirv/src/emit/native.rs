@@ -63,7 +63,6 @@ pub(super) struct State {
     pub cb_result: u32,
     user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 3],
-    constant_ranges: constants::StaticRanges,
     matrix_loads: [Option<matrix_load::Load>; 2],
     outlined_spans: Option<outlined_spans::Lookup>,
     pub stage: usize,
@@ -218,7 +217,6 @@ impl State {
                 _ => 3,
             },
             constant_loads: [None; 3],
-            constant_ranges: constants::StaticRanges::default(),
             matrix_loads: [None; 2],
             outlined_spans: (span_strategy == span_policy::Strategy::Outlined)
                 .then(|| outlined_spans::declare(module, uint, uint64)),
@@ -363,7 +361,6 @@ impl Gen {
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open();
-        self.native_cbuf_ranges_open();
         self.native_image_cache_open();
         self.native_root_hints_open();
         self.native_outlined_cache_open();
