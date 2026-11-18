@@ -1,20 +1,9 @@
 //! Exact capture authority includes owners retained beyond canonical epochs.
 use super::*;
-use crate::native::replay::pools::BufferOwner;
 
 enum SourceAuthority {
     CurrentCanonical,
     RetainedGeneration,
-}
-
-impl Coordinator {
-    /// Copy weak owner identities, releasing the ledger before any Shadow
-    /// query: publication can acquire this coordinator while holding a Shadow.
-    pub(in crate::native::asynchronous) fn buffer_owner_snapshot(
-        &self,
-    ) -> Result<Vec<BufferOwner>, Error> {
-        Ok(self.buffer_owners.lock().map_err(|_| poisoned())?.clone())
-    }
 }
 
 impl Runtime {
@@ -32,7 +21,10 @@ impl Runtime {
                     .ok_or(Error::Argument)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
+        let owners = self
+            .asynchronous
+            .writers
+            .buffer_owner_cpu_candidates(&ranges)?;
         for owner in owners {
             if owner.owns_cpu_ranges(&ranges)? {
                 return Ok(true);
@@ -63,18 +55,6 @@ impl Runtime {
         // Buffer exclusions join their own atomic Shadow generation cut, not
         // a later owner walk which can discover unsubscribed newer writers.
         Ok(ranges)
-    }
-
-    pub(in crate::native) fn register_buffer_owner(&self, owner: BufferOwner) -> Result<(), Error> {
-        let mut owners = self
-            .asynchronous
-            .writers
-            .buffer_owners
-            .lock()
-            .map_err(|_| poisoned())?;
-        owners.retain(BufferOwner::alive);
-        owners.push(owner);
-        Ok(())
     }
 
     pub(in crate::native::asynchronous) fn pointer_capture_cpu_owned(
@@ -139,9 +119,9 @@ impl Runtime {
         }
         // Shadow publication can acquire coordinator metadata. Never hold
         // either coordinator lock while consulting its retained owners.
-        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
+        let owners = self.asynchronous.writers.buffer_owner_candidates(spans)?;
         for owner in owners {
-            if owner.owns(spans)? {
+            if owner.has_pending_writer(spans)? {
                 return Ok(false);
             }
         }

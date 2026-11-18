@@ -175,28 +175,33 @@ fn search(root: &Link, range: (u64, u64), excluded: Option<u64>, best: &mut Opti
     search(second, range, excluded, best);
 }
 
-fn collect_overlaps(root: &Link, range: (u64, u64), output: &mut Vec<(u64, u64)>) {
+fn visit_crossings(root: &Link, (lo, hi): (u64, u64), visit: &mut impl FnMut(u64, u64, u64)) {
     let Some(root) = root else { return };
-    if range.0 >= range.1 || root.max_end <= range.0 || root.min_start >= range.1 {
+    if root.max_end <= lo || root.min_start >= hi {
         return;
     }
-    collect_overlaps(&root.left, range, output);
-    if root.start < root.end && root.start < range.1 && range.0 < root.end {
-        output.push((root.start, root.end));
+    visit_crossings(&root.left, (lo, hi), visit);
+    if root.start < hi && lo < root.end {
+        visit(root.start, root.end, root.epoch);
     }
-    collect_overlaps(&root.right, range, output);
+    visit_crossings(&root.right, (lo, hi), visit);
 }
 
 #[derive(Default)]
-pub(super) struct Tree {
+pub(in crate::native::asynchronous::writers) struct Tree {
     root: Link,
 }
 
 impl Tree {
-    pub(super) fn insert(&mut self, start: u64, end: u64, epoch: u64) {
+    pub(in crate::native::asynchronous::writers) fn insert(
+        &mut self,
+        start: u64,
+        end: u64,
+        epoch: u64,
+    ) {
         self.root = Some(insert(self.root.take(), start, end, epoch));
     }
-    pub(super) fn remove(&mut self, start: u64, epoch: u64) {
+    pub(in crate::native::asynchronous::writers) fn remove(&mut self, start: u64, epoch: u64) {
         self.root = remove(self.root.take(), (start, epoch));
     }
     pub(super) fn latest(
@@ -213,11 +218,31 @@ impl Tree {
 
     pub(super) fn overlapping_ranges(&self, ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
         let mut output = Vec::new();
-        for &range in ranges {
-            collect_overlaps(&self.root, range, &mut output);
+        for &(lo, hi) in ranges {
+            if lo < hi {
+                visit_crossings(&self.root, (lo, hi), &mut |start, end, _| {
+                    if start < end {
+                        output.push((start, end));
+                    }
+                });
+            }
         }
         output.sort_unstable();
         output.dedup();
         output
+    }
+
+    // Buffer-owner admission applies its two endpoint inequalities even to
+    // empty ranges before checking live Shadow state and writer ranges.
+    pub(in crate::native::asynchronous::writers) fn visit_crossing_ids(
+        &self,
+        range: (u64, u64),
+        mut visit: impl FnMut(u64),
+    ) {
+        visit_crossings(&self.root, range, &mut |_, _, id| visit(id));
+    }
+
+    pub(in crate::native::asynchronous::writers) fn is_empty(&self) -> bool {
+        self.root.is_none()
     }
 }

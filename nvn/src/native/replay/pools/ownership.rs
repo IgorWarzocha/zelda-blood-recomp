@@ -52,16 +52,11 @@ impl BufferOwner {
         }
     }
 
-    pub(in crate::native) fn owns(&self, spans: &[Span]) -> Result<bool, Error> {
+    /// Candidate selection already matched this Shadow's immutable backing.
+    pub(in crate::native) fn has_pending_writer(&self, spans: &[Span]) -> Result<bool, Error> {
         let Some(shadow) = self.0.upgrade() else {
             return Ok(false);
         };
-        if !spans
-            .iter()
-            .any(|span| super::shadow::overlaps(&shadow.span, span))
-        {
-            return Ok(false);
-        }
         Ok(shadow.pending_epoch(spans)?.is_some())
     }
 

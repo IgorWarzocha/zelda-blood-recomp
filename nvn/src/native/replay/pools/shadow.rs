@@ -213,7 +213,11 @@ impl Shadow {
                 faulted: false,
             }),
         });
-        runtime.register_buffer_owner(super::BufferOwner::new(&shadow))?;
+        runtime.register_buffer_owner(
+            shadow.span,
+            super::BufferOwner::new(&shadow),
+            &shadow.faulted,
+        )?;
         Ok(shadow)
     }
 

@@ -2,6 +2,7 @@
 //! recording loan publishes destinations before GPU use; independent physical
 //! and canonical completion releases only that epoch's ownership.
 mod aliases;
+mod buffer_owners;
 mod capture;
 mod cpu;
 mod event_attention;
@@ -20,7 +21,7 @@ pub(super) use visibility::CpuPublication;
 pub(super) struct Coordinator {
     state: Mutex<Writers>,
     failure: Arc<std::sync::OnceLock<Error>>,
-    buffer_owners: Mutex<Vec<crate::native::replay::pools::BufferOwner>>,
+    buffer_owners: Mutex<buffer_owners::BufferOwners>,
     released: release::Release,
     cpu_publication: std::sync::atomic::AtomicU64,
     event_attention: std::sync::atomic::AtomicU64,
