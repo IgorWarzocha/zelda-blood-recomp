@@ -14,6 +14,14 @@ pub(in crate::native::replay) struct Compute {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn scene_compute_stage(
+        &self,
+        source: &n::Source,
+    ) -> Result<Option<Stage>, Error> {
+        let stage = self.scene_stage(source)?;
+        Ok(stage.filter(|_| self.scene.cone.is_some()))
+    }
+
     pub(in crate::native::replay) fn prepare_scene_compute(
         &mut self,
         runtime: &Runtime,
@@ -23,12 +31,9 @@ impl Executor {
         indirect: Option<g::IndirectBuffer>,
         transients: &mut Vec<u64>,
     ) -> Result<Option<Compute>, Error> {
-        let Some(stage) = self.scene_stage(source)? else {
+        let Some(stage) = self.scene_compute_stage(source)? else {
             return Ok(None);
         };
-        if self.scene.cone.is_none() {
-            return Ok(None);
-        }
         let mut cone = self.scene.cone.take().ok_or(Error::Argument)?;
         let result = self.scene_compute_resources(
             runtime, source, original, groups, indirect, stage, &mut cone, transients,

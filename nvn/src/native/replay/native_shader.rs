@@ -121,6 +121,7 @@ impl Executor {
         input: StageProduct,
         dispatch_groups: Option<[u32; 3]>,
         private_driver: bool,
+        companion: bool,
         transients: &mut Vec<u64>,
         admission: &mut Admission,
         readonly: Option<&ReadOnlyInputs>,
@@ -200,7 +201,9 @@ impl Executor {
             root.alpha_reference = reference;
         }
         let mut arena = state_arena::Banks::new();
-        let private_driver = private_driver || self.gpu.scene_enabled();
+        // Scene reconstruction needs editable C0 only for its actual candidates.
+        // Indirect launches keep their independent driver patch requirement.
+        let private_driver = private_driver || companion;
         let mut driver = None;
         for constant in &artifact.interface.constants {
             let bank = usize::from(constant.bank);
@@ -343,7 +346,7 @@ impl Executor {
             diagnostic_constants.graphics_memory(runtime, serial, stage, &spans)?;
         }
         timing.advance("root-map-serialization");
-        let fork_arena = self.gpu.scene_enabled().then(|| arena.snapshot());
+        let fork_arena = companion.then(|| arena.snapshot());
         let hints = hints.resolve(&spans);
         let arena = arena.finish(&hints, &spans, capture_scalars)?;
         let state_id = self.id()?;
@@ -369,6 +372,10 @@ impl Executor {
                 producer: self.producer_fact(runtime),
             })
         });
+        self.note_scene_fork_preparation(
+            companion,
+            !private_driver && root.constants[0].bytes != 0,
+        );
         diagnostic_constants.internal(state_id, address, state_size, &root);
         transients.push(state_id);
         uses.push(vk::NativeBufferUse {

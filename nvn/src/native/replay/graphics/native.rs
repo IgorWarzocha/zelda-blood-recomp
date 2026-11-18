@@ -54,6 +54,11 @@ impl Executor {
                 None
             };
             self.capture_scene_before_draw(runtime, state, fragment, &mut transients)?;
+            let companion = if let Some(source) = fragment {
+                self.scene_stage(source)? == Some(n::ScenePostprocessStage::Composite)
+            } else {
+                false
+            };
             let viewport = state.viewport.unwrap_or(crate::record::Viewport {
                 x: 0.,
                 y: 0.,
@@ -102,6 +107,7 @@ impl Executor {
                 &targets.written,
                 attachment_mapping,
                 indirect.is_some() || mesh.and_then(|launch| launch.parameters).is_some(),
+                companion,
                 &mut transients,
             )?;
             drop(preparation);

@@ -20,6 +20,7 @@ impl Executor {
         dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
     ) -> Result<Prepared, Error> {
+        let companion = self.scene_compute_stage(source)?.is_some();
         let readonly = ReadOnlyInputs::new(self, runtime, std::slice::from_ref(&input), &[], None)?;
         let mut admission = std::mem::take(&mut self.native_input_admission);
         let result = self.prepare_native_shader_admitted(
@@ -29,6 +30,7 @@ impl Executor {
             input,
             dispatch_groups,
             dispatch_groups.is_none(),
+            companion,
             transients,
             &mut admission,
             readonly.as_ref(),
