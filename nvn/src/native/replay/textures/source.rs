@@ -207,6 +207,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         serial: u64,
+        storage: u64,
         size: u64,
     ) -> Result<bool, Error> {
         let Some(native) = self.textures.get(&serial) else {
@@ -219,8 +220,7 @@ impl Executor {
             return Ok(false);
         }
         self.pools.ensure_healthy(runtime)?;
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let spans = runtime.gpu_spans(texture.storage, size)?;
+        let spans = runtime.gpu_spans(storage, size)?;
         runtime.counter_span_dependency(&spans)?;
         self.reuse_sampled_source_spans(runtime, serial, &mut AliasSource::new(&spans))
     }

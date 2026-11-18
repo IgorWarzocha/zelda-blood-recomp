@@ -87,7 +87,6 @@ impl Executor {
                     native_format: backend_format,
                     allocation_bytes,
                     canonical_bytes: 0,
-                    used_at,
                     shadow: Default::default(),
                     progress: Default::default(),
                     coverage: Default::default(),
@@ -100,6 +99,12 @@ impl Executor {
                     image_generation: 0,
                 },
             );
+            self.texture_cache
+                .inactive
+                .track(serial, used_at, allocation_bytes);
+            // A source prerequisite can suspend after the native allocation
+            // but before its first completed view. Keep that owner pinned.
+            self.protect_texture(serial);
         }
         Ok(())
     }

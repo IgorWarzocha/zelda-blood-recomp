@@ -57,6 +57,7 @@ fn span_overlaps(a: &Span, b: &Span) -> bool {
 }
 
 mod alias;
+pub(super) use alias::Admission as OwnerAdmission;
 pub(in crate::native::replay::textures) use alias::same_layout;
 mod consumers;
 mod discard;

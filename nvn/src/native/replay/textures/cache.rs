@@ -182,7 +182,9 @@ impl Executor {
             );
         }
         self.texture_cache.gpu_budget = budget;
-        self.texture_cache.inactive.budget(budget);
+        self.texture_cache
+            .inactive
+            .budget(budget, |serial| self.operation_textures.contains(&serial));
         let canonical_before = self.texture_cache.canonical_bytes;
         // RAM and VRAM are independent ownership budgets. A CPU shadow deficit
         // must never enter native-image retirement: doing so emptied VRAM while
@@ -259,7 +261,10 @@ impl Executor {
                     .oldest()
                     // A published ticket can still own its native identity
                     // until the renderer validates and retires its consumer receipt.
-                    .filter(|serial| !self.image_consumers.pinned(*serial))
+                    .filter(|serial| {
+                        !self.operation_textures.contains(serial)
+                            && !self.image_consumers.pinned(*serial)
+                    })
                     .map(|serial| (serial, &self.textures[&serial]))
             };
             let clean = candidates()

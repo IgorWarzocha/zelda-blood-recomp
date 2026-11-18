@@ -1,22 +1,22 @@
 //! Insertion-ordered alias ownership with indexed residency protection.
 use super::Executor;
 use super::textures::source_geometry::PreflightGeometry;
-use std::collections::{HashMap, HashSet};
+use crate::native::fast_map::FastMap;
 mod continuation;
 
 #[derive(Default)]
 pub(super) struct OperationTextures {
     order: Vec<u64>,
-    members: HashSet<u64>,
-    prepared_views: HashSet<u64>,
-    aliases: HashMap<u64, u64>,
-    pub(super) source_geometry: HashMap<u64, PreflightGeometry>,
+    members: FastMap<u64, ()>,
+    prepared_views: FastMap<u64, ()>,
+    aliases: FastMap<u64, u64>,
+    pub(super) source_geometry: FastMap<u64, PreflightGeometry>,
     continuations: continuation::Continuations,
 }
 
 impl OperationTextures {
     pub(super) fn contains(&self, serial: &u64) -> bool {
-        self.members.contains(serial)
+        self.members.contains_key(serial)
     }
 
     pub(super) fn snapshot(&self) -> Vec<u64> {
@@ -24,7 +24,7 @@ impl OperationTextures {
     }
 
     pub(super) fn view_prepared(&self, serial: u64) -> bool {
-        self.prepared_views.contains(&serial)
+        self.prepared_views.contains_key(&serial)
     }
 
     pub(super) fn residency_pinned(&self, serial: u64) -> bool {
@@ -93,17 +93,17 @@ impl Executor {
 
     pub(super) fn protect_texture_view(&mut self, serial: u64) {
         self.protect_texture(serial);
-        self.operation_textures.prepared_views.insert(serial);
+        self.operation_textures.prepared_views.insert(serial, ());
     }
 
     pub(super) fn protect_texture(&mut self, serial: u64) {
-        if let Some(command) = self.command_cursor {
-            self.operation_textures.continuations.pin(command, serial);
-            self.texture_cache.inactive.pin(serial);
-        }
-        if self.operation_textures.members.insert(serial) {
+        if self.operation_textures.members.insert(serial, ()).is_none() {
             self.operation_textures.order.push(serial);
-            self.texture_cache.inactive.protect(serial);
+            if let Some(command) = self.command_cursor
+                && self.operation_textures.continuations.pin(command, serial)
+            {
+                self.texture_cache.inactive.pin(serial);
+            }
         }
     }
 
@@ -112,23 +112,7 @@ impl Executor {
         self.operation_textures.prepared_views.clear();
         self.operation_textures.aliases.clear();
         self.operation_textures.source_geometry.clear();
-        for serial in self.operation_textures.order.drain(..) {
-            if let Some(texture) = self.textures.get(&serial) {
-                self.texture_cache.inactive.restore(
-                    serial,
-                    texture.used_at,
-                    texture.allocation_bytes,
-                );
-            }
-        }
-    }
-
-    pub(super) fn touch_texture(&mut self, serial: u64, used_at: u64) {
-        let inactive = !self.operation_textures.contains(&serial);
-        let texture = self.textures.get_mut(&serial).unwrap();
-        texture.used_at = used_at;
-        self.texture_cache
-            .inactive
-            .touch(serial, used_at, texture.allocation_bytes, inactive);
+        self.operation_textures.order.clear();
+        self.texture_cache.inactive.rebalance(|_| false);
     }
 }

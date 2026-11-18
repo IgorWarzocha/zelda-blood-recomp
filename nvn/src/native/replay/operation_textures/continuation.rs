@@ -1,17 +1,27 @@
 //! Residency-only pins survive a suspended command, never its CPU/GPU proofs.
-use std::collections::{HashMap, HashSet};
+use crate::native::fast_map::FastMap;
 type Command = (u64, u64, usize);
 
 #[derive(Default)]
 pub(super) struct Continuations {
-    commands: HashMap<Command, HashSet<u64>>,
-    references: HashMap<u64, usize>,
+    commands: FastMap<Command, FastMap<u64, ()>>,
+    references: FastMap<u64, usize>,
 }
 
 impl Continuations {
-    pub(super) fn pin(&mut self, command: Command, serial: u64) {
-        if self.commands.entry(command).or_default().insert(serial) {
-            *self.references.entry(serial).or_default() += 1;
+    pub(super) fn pin(&mut self, command: Command, serial: u64) -> bool {
+        if self
+            .commands
+            .entry(command)
+            .or_default()
+            .insert(serial, ())
+            .is_none()
+        {
+            let count = self.references.entry(serial).or_default();
+            *count += 1;
+            *count == 1
+        } else {
+            false
         }
     }
 
@@ -22,7 +32,7 @@ impl Continuations {
     pub(super) fn finish(&mut self, command: Command) -> Vec<u64> {
         let mut released = Vec::new();
         if let Some(serials) = self.commands.remove(&command) {
-            for serial in serials {
+            for serial in serials.into_keys() {
                 let count = self
                     .references
                     .get_mut(&serial)
@@ -43,7 +53,7 @@ impl Continuations {
         }
         self.references.remove(&owner);
         for serials in self.commands.values_mut() {
-            if serials.remove(&owner) && serials.insert(target) {
+            if serials.remove(&owner).is_some() && serials.insert(target, ()).is_none() {
                 *self.references.entry(target).or_default() += 1;
             }
         }

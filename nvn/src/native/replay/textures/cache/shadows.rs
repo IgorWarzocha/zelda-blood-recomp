@@ -108,7 +108,13 @@ impl Executor {
         if self.texture_cache.canonical_bytes <= target {
             return Ok(());
         }
-        let candidates: Vec<_> = self.texture_cache.inactive.canonical_oldest().collect();
+        // Continuations pin the device allocation, not the published CPU copy.
+        let candidates: Vec<_> = self
+            .texture_cache
+            .inactive
+            .canonical_oldest()
+            .filter(|serial| !self.operation_textures.contains(serial))
+            .collect();
         for serial in candidates {
             if self.texture_cache.canonical_bytes <= target {
                 break;

@@ -1,6 +1,13 @@
 //! Exact physical/layout aliases retain one native image and its dirty owner.
 use super::*;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Default)]
+pub(in crate::native::replay::textures) struct Admission {
+    pub owner: Option<u64>,
+    pub checked: Option<(Arc<crate::native::texture::Texture>, bool)>,
+}
 
 fn same_storage(a: &Span, b: &Span) -> bool {
     a.size == b.size
@@ -70,7 +77,7 @@ impl Executor {
         serial: u64,
     ) -> Result<Option<u64>, Error> {
         self.texture_owner_admission(runtime, serial)
-            .map(|(owner, _)| owner)
+            .map(|admission| admission.owner)
     }
 
     /// The source verdict belongs only to this uninterrupted view admission.
@@ -79,17 +86,20 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         serial: u64,
-    ) -> Result<(Option<u64>, bool), Error> {
+    ) -> Result<Admission, Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "texture-owner-admission",
             "owner-mapping-gates",
         );
         let existing = self.operation_textures.owner(serial);
         if existing != serial {
-            return Ok((Some(existing), false));
+            return Ok(Admission {
+                owner: Some(existing),
+                ..Admission::default()
+            });
         }
         if self.texture_alias_blocked(runtime, serial) {
-            return Ok((None, false));
+            return Ok(Admission::default());
         }
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let (geometry, spans) = self.texture_source_geometry(
@@ -106,11 +116,18 @@ impl Executor {
         timing.advance("source-proof");
         let mut search = super::super::source::AliasSource::new(spans);
         if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
-            return Ok((None, true));
+            return Ok(Admission {
+                checked: Some((target, true)),
+                ..Admission::default()
+            });
         }
         timing.advance("alias-search");
-        self.shared_texture_owner_after_source(runtime, serial, size, &mut search)
-            .map(|owner| (owner, false))
+        let owner =
+            self.shared_texture_owner_after_source(runtime, serial, &target, size, &mut search)?;
+        Ok(Admission {
+            owner,
+            checked: owner.is_none().then_some((target, false)),
+        })
     }
 
     /// The target was just rejected in this same source search; inspect alias
@@ -119,6 +136,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         serial: u64,
+        target: &crate::native::texture::Texture,
         size: u64,
         search: &mut super::super::source::AliasSource<'_>,
     ) -> Result<Option<u64>, Error> {
@@ -129,7 +147,6 @@ impl Executor {
         if self.texture_alias_blocked(runtime, serial) {
             return Ok(None);
         }
-        let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let desc = target.desc;
         let swizzle = target.swizzle;
         let spans = search.spans();
@@ -298,11 +315,7 @@ impl Executor {
         runtime.track_resident_texture(owner, None)?;
         let mut texture = self.textures.remove(&owner).ok_or(Error::Object(owner))?;
         self.transfer_texture_residency(owner, serial);
-        self.texture_cache.inactive.transfer(
-            owner,
-            serial,
-            !self.operation_textures.contains(&serial),
-        );
+        self.texture_cache.inactive.transfer(owner, serial);
         let resident = texture.resident.as_mut().ok_or(Error::Argument)?;
         resident.backing = *backing;
         resident._dirty_lease = lease;

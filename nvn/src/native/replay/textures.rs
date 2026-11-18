@@ -29,7 +29,6 @@ pub(super) struct Texture {
     pub(super) native_format: v::Format,
     pub(super) allocation_bytes: u64,
     pub(super) canonical_bytes: u64,
-    pub(super) used_at: u64,
     shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
     progress: std::sync::Arc<readback::CanonicalProgress>,
     coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
@@ -115,30 +114,25 @@ impl Executor {
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let guest_serial = attached.serial.value();
         let probe = self.probe_attachment_alias(runtime, attached, attachment && !overwrite);
-        let mut source_reusable = false;
-        if !overwrite
+        let admission = if !overwrite
             && (!attachment || self.operation_textures.owner(guest_serial) != guest_serial)
         {
-            let (owner, reusable) = self.texture_owner_admission(runtime, guest_serial)?;
-            source_reusable = reusable;
-            if let Some(owner) = owner {
+            let admission = self.texture_owner_admission(runtime, guest_serial)?;
+            if let Some(owner) = admission.owner {
                 self.activate_shared_texture_owner(runtime, guest_serial, owner)?;
                 self.protect_texture_view(guest_serial);
                 attached.serial = crate::record::TextureSerial::new(owner);
             }
-        }
+            admission
+        } else {
+            resident::OwnerAdmission::default()
+        };
         // View resolution is a pre-operation boundary for attachments, typed
         // resources and native image transfers. Never extend this scope over
         // the draw/copy/clear itself or its post-operation writeback hooks.
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.resolve_texture_view_prepared(
-            runtime,
-            attached,
-            storage,
-            attachment,
-            overwrite,
-            write,
-            source_reusable,
+            runtime, attached, storage, attachment, overwrite, write, admission,
         );
         self.preparing_image_consumer = previous;
         self.observe_attachment_alias(probe, &result);
@@ -159,7 +153,7 @@ impl Executor {
         attachment: bool,
         overwrite: bool,
         write: bool,
-        source_reusable: bool,
+        admission: resident::OwnerAdmission,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
@@ -169,7 +163,15 @@ impl Executor {
             .checked_add(1)
             .ok_or(Error::Argument)?;
         let used_at = self.texture_cache.clock;
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        // Texture serials name immutable definitions. The original Arc can
+        // flow through this same admission, but never follows an alias swap.
+        let (texture, source_reusable) = match admission.checked {
+            Some((texture, reusable)) => (texture, Some(reusable)),
+            None => (
+                runtime.textures.get(&serial).ok_or(Error::Object(serial))?,
+                None,
+            ),
+        };
         let desc = texture.desc;
         if desc.target == 10 {
             return Err(Error::Unsupported(
@@ -244,9 +246,13 @@ impl Executor {
             usage |= v::ImageUsageFlags::COLOR_ATTACHMENT;
         }
         timing.advance("source-reuse-validation");
-        let reuse = !write
-            && !overwrite
-            && (source_reusable || self.reuse_sampled_source(runtime, serial, geometry.size)?);
+        let reuse = if write || overwrite {
+            false
+        } else if let Some(reusable) = source_reusable {
+            reusable
+        } else {
+            self.reuse_sampled_source(runtime, serial, texture.storage, geometry.size)?
+        };
         if !reuse {
             let baseline_needed = !overwrite
                 && write
@@ -360,7 +366,7 @@ impl Executor {
                 self.stage_texture_residency(runtime, serial, geometry.size)?;
             }
         }
-        self.touch_texture(serial, used_at);
+        self.texture_cache.inactive.touch(serial, used_at);
         timing.advance("view-resolution");
         let view = attached.view;
         let format = if view.is_some_and(|view| view.set_format) {

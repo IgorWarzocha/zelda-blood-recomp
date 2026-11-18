@@ -49,9 +49,13 @@ impl Executor {
             if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
                 continue;
             }
-            if let Some(owner) =
-                self.shared_texture_owner_after_source(runtime, serial, geometry.size, &mut search)?
-            {
+            if let Some(owner) = self.shared_texture_owner_after_source(
+                runtime,
+                serial,
+                &texture,
+                geometry.size,
+                &mut search,
+            )? {
                 // Protect the actual reusable allocation before any directory
                 // destination can evict it. This is not an alias binding or a
                 // content proof retained across suspension; views revalidate.
