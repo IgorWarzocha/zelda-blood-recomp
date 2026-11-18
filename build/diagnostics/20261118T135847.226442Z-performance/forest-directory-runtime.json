@@ -1,0 +1,26 @@
+{
+  "source": "24e8eb8501d421279d4275541baae6ee2d0f2269",
+  "build": "20261118T135738.865420697Z-forest-visibility-build",
+  "baseline": "20261118T131826.254387Z-performance",
+  "inputs": "Same Kokiri save and native module, compiler identity unchanged. After the third A, perf sampled seconds 43-87. The 36-second guest-boundary capture includes load and transition frames, not exclusively steady gameplay.",
+  "baseline_then_candidate": {
+    "guest_completion_intervals": [14, 14],
+    "median_guest_completion_interval_ms": [2106.18, 1805.71],
+    "page_materialisation_worker_native_submissions": [5332, 1277],
+    "replay_blocked_cursor_returns": [1728, 540],
+    "replay_yielded_cursor_returns": [5494, 7271],
+    "largest_24_closed_packet_capture_median_ms": [150.21, 97.28],
+    "last_black_first_visible_forest_screenshot_after_load_s": [[64.784,66.956],[64.913,67.034]],
+    "causal_records_dropped": [0, 0],
+    "gpu_results_missing": [0, 0]
+  },
+  "candidate_mechanisms": {
+    "directory_sample": {"uses":1024,"mapping_reused":754,"definitions_unchanged":484,"exact_range_unchanged":122,"indexed_builds":418},
+    "fault_group_sample": {"groups":2048,"reserved_pages":21731,"meaning":"coverage, not bytes read"},
+    "observed_ordered_live_texel_selections_at_least":32768,
+    "observed_device_replicas_at_least":8192,
+    "observed_padding_only_skips_at_least":64,
+    "large_packet_trace": "30 complete recipes of at least 1000 bodies. All 30 command lists and all 135 block incarnations were distinct. No omitted recipes in this population."
+  },
+  "decision": "Keep the exercised changes. Less repeated work and a shorter median guest interval in this pair. No isolated patch speedup or displayed-FPS ratio claimed: six baseline guest completions were not displayed. Actual foreground forest remained washed out, candidate HUD 0.4 FPS, last frame 1545.9 ms including 959.1 ms replay. No demonstrated load-time improvement or playable-game acceptance."
+}
