@@ -1,10 +1,67 @@
 //! CPU faults publish their physical pages, not unrelated GPU-resident outputs.
 use super::*;
+use crate::native::virtual_pool::Span;
 
 const SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 type Pending = (u64, Arc<Shadow>, std::ops::Range<usize>);
 
 impl Executor {
+    pub(in crate::native::replay) fn snapshot_buffer_writes(
+        &mut self,
+        runtime: &Runtime,
+        include_device_only: bool,
+    ) -> Result<(), Error> {
+        let first = self.cpu_buffer_reads.first();
+        let one_owner = first.is_none_or(|first| {
+            self.cpu_buffer_reads
+                .iter()
+                .all(|span| span.serial == first.serial)
+        });
+        // Every mapped Shadow pins this Runtime's AddressSpace;
+        // physical-only storage has no CPU-addressable Shadow. Under the
+        // active guard only the original requests select resident writers.
+        let guarded = !include_device_only
+            && runtime
+                .memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_guard()
+                .is_some_and(|guard| guard.is_active());
+        let mut pending = Vec::new();
+        if guarded && one_owner {
+            self.pools.ensure_healthy(runtime)?;
+            let owner = first.and_then(|span| self.pools.get(&span.serial));
+            if let Some(pool) = owner {
+                select_requested_backing(pool, &self.cpu_buffer_reads, &mut pending)?;
+            }
+            if exact_prefix_diagnostics() {
+                let visited = usize::from(owner.is_some());
+                let reports = self.counter_reports.len()
+                    + self
+                        .submitted_counters
+                        .iter()
+                        .map(|segment| segment.reports.len())
+                        .sum::<usize>();
+                report_exact_prefix(visited, self.pools.len() - visited, reports, pending.len());
+            }
+        } else {
+            // Lifecycle-wide releases include device-only writers. Unguarded
+            // native CPU access still needs eager mapped publication. Keep
+            // the registry order for several explicitly selected backings:
+            // distinct buffers can target overlapping canonical CPU aliases.
+            for pool in self.pools.values() {
+                if !include_device_only && (guarded || pool.shadow.span.cpu_address.is_none()) {
+                    select_requested_backing(pool, &self.cpu_buffer_reads, &mut pending)?;
+                } else {
+                    for range in pool.shadow.dirty_ranges()? {
+                        pending.push((pool.id, pool.shadow.clone(), range));
+                    }
+                }
+            }
+        }
+        self.record_buffer_publications(runtime, pending)
+    }
+
     pub(in crate::native::replay) fn snapshot_buffer_cpu_ranges(
         &mut self,
         runtime: &Runtime,
@@ -67,6 +124,68 @@ impl Executor {
             self.record_buffer_snapshot(runtime, batch, bytes as u64)?;
         }
         Ok(())
+    }
+}
+
+fn select_requested_backing(
+    pool: &Pool,
+    spans: &[Span],
+    pending: &mut Vec<Pending>,
+) -> Result<(), Error> {
+    let mut requested = Vec::new();
+    for span in spans
+        .iter()
+        .filter(|span| span.serial == pool.shadow.span.serial)
+    {
+        let start = usize::try_from(span.offset).map_err(|_| Error::Argument)?;
+        let end = usize::try_from(span.offset.checked_add(span.size).ok_or(Error::Argument)?)
+            .map_err(|_| Error::Argument)?;
+        requested.push(start..end);
+    }
+    shadow::union(&mut requested);
+    for range in pool.shadow.dirty_ranges_in(&requested)? {
+        pending.push((pool.id, pool.shadow.clone(), range));
+    }
+    Ok(())
+}
+
+fn exact_prefix_diagnostics() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED
+        .get_or_init(|| std::env::var("ZELDA_NATIVE_ADMISSION_DIAGNOSTICS").as_deref() == Ok("1"))
+}
+
+fn report_exact_prefix(visited: usize, omitted: usize, reports: usize, buffer_ranges: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CUTS: AtomicU64 = AtomicU64::new(0);
+    static VISITED: AtomicU64 = AtomicU64::new(0);
+    static OMITTED: AtomicU64 = AtomicU64::new(0);
+    static REPORT_CUTS: AtomicU64 = AtomicU64::new(0);
+    static REPORTS: AtomicU64 = AtomicU64::new(0);
+    static RANGES: AtomicU64 = AtomicU64::new(0);
+    if visited > 0 {
+        VISITED.fetch_add(visited as u64, Relaxed);
+    }
+    if omitted > 0 {
+        OMITTED.fetch_add(omitted as u64, Relaxed);
+    }
+    if reports > 0 {
+        REPORT_CUTS.fetch_add(1, Relaxed);
+        REPORTS.fetch_add(reports as u64, Relaxed);
+    }
+    if buffer_ranges > 0 {
+        RANGES.fetch_add(buffer_ranges as u64, Relaxed);
+    }
+    let cuts = CUTS.fetch_add(1, Relaxed) + 1;
+    if cuts.is_power_of_two() {
+        eprintln!(
+            "nvn: exact guarded buffer cuts={cuts} owner_visits={} omitted_owner_visits={} report_cuts={} retained_reports={} selected_ranges={}; image and counter publication unchanged",
+            VISITED.load(Relaxed),
+            OMITTED.load(Relaxed),
+            REPORT_CUTS.load(Relaxed),
+            REPORTS.load(Relaxed),
+            RANGES.load(Relaxed),
+        );
     }
 }
 

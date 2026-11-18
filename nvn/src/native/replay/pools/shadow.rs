@@ -162,17 +162,6 @@ impl Shadow {
         Ok(())
     }
 
-    pub(in crate::native::replay) fn native_guarded(&self) -> Result<bool, Error> {
-        match &self.backing {
-            BackingLease::Guest { memory, .. } => Ok(memory
-                .lock()
-                .map_err(|_| Error::Argument)?
-                .cpu_guard()
-                .is_some_and(|g| g.is_active())),
-            _ => Ok(false),
-        }
-    }
-
     pub(super) fn new(
         runtime: &Runtime,
         span: Span,

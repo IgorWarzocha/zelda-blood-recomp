@@ -67,6 +67,9 @@ impl Registry {
     pub(in crate::native::replay) fn values(&self) -> impl Iterator<Item = &Pool> {
         self.pools.values()
     }
+    pub(super) fn len(&self) -> usize {
+        self.pools.len()
+    }
     pub(in crate::native::replay) fn overlapping(
         &self,
         spans: &[Span],

@@ -21,42 +21,6 @@ pub(in crate::native) use writeback::{BufferWriteback, RecordedBufferWriteback};
 pub(super) use storage::{Pool, SourceRange};
 
 impl Executor {
-    pub(super) fn snapshot_buffer_writes(
-        &mut self,
-        runtime: &Runtime,
-        include_device_only: bool,
-    ) -> Result<(), Error> {
-        let mut pending = Vec::new();
-        for pool in self.pools.values() {
-            let ranges = if !include_device_only
-                && (pool.shadow.span.cpu_address.is_none() || pool.shadow.native_guarded()?)
-            {
-                let mut requested = Vec::new();
-                for span in self
-                    .cpu_buffer_reads
-                    .iter()
-                    .filter(|span| span.serial == pool.shadow.span.serial)
-                {
-                    let start = usize::try_from(span.offset).map_err(|_| Error::Argument)?;
-                    let end =
-                        usize::try_from(span.offset.checked_add(span.size).ok_or(Error::Argument)?)
-                            .map_err(|_| Error::Argument)?;
-                    requested.push(start..end);
-                }
-                // No CPU request means no dirty-writer enumeration. Guarded
-                // native producers stay resident until an actual consumer.
-                shadow::union(&mut requested);
-                pool.shadow.dirty_ranges_in(&requested)?
-            } else {
-                pool.shadow.dirty_ranges()?
-            };
-            for range in ranges {
-                pending.push((pool.id, pool.shadow.clone(), range));
-            }
-        }
-        self.record_buffer_publications(runtime, pending)
-    }
-
     fn record_buffer_snapshot(
         &mut self,
         runtime: &Runtime,
