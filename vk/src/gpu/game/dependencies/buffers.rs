@@ -1,11 +1,12 @@
 //! Private VkBuffer hazards retain byte precision across queue submissions.
 use super::{Access, Barrier, State};
 use ash::vk;
+mod batch;
 
 const MAX_RANGES: usize = 4096;
 
 #[derive(Clone, Copy)]
-struct Span {
+pub(super) struct Span {
     start: u64,
     end: u64,
     state: State,
@@ -19,7 +20,12 @@ pub(super) struct Buffer {
 }
 
 impl Buffer {
-    pub(super) fn record(&mut self, accesses: &mut [Access], barrier: &mut Barrier) {
+    pub(super) fn record(
+        &mut self,
+        accesses: &mut [Access],
+        barrier: &mut Barrier,
+        replacement: &mut Vec<Span>,
+    ) {
         // Dependencies::record already orders each resource group by range.
         let mut count = 0;
         for index in 0..accesses.len() {
@@ -37,18 +43,21 @@ impl Buffer {
         }
         let accesses = &accesses[..count];
         if accesses.windows(2).all(|a| a[0].range.1 <= a[1].range.0) {
-            for access in accesses {
-                self.record_span(access.range, access.stage, access.write, barrier);
-            }
+            self.record_disjoint(accesses, barrier, replacement);
         } else {
             // Canonicalise the whole command first. Updating the ledger for
             // each binding would invent hazards between aliases in that command.
-            self.record_overlapping(accesses, barrier);
+            self.record_overlapping(accesses, barrier, replacement);
         }
         self.compact();
     }
 
-    fn record_overlapping(&mut self, accesses: &[Access], barrier: &mut Barrier) {
+    fn record_overlapping(
+        &mut self,
+        accesses: &[Access],
+        barrier: &mut Barrier,
+        replacement: &mut Vec<Span>,
+    ) {
         let mut events = Vec::with_capacity(accesses.len() * 2);
         for access in accesses {
             events.push((access.range.0, access.stage, access.write, true));
@@ -59,14 +68,24 @@ impl Buffer {
         let mut stages = 0u64;
         let mut writers = 0usize;
         let mut at = events[0].0;
+        let mut disjoint: Vec<Access> = Vec::new();
         for (position, stage, write, begin) in events {
             if position > at && stages != 0 {
-                self.record_span(
-                    (at, position),
-                    vk::PipelineStageFlags2::from_raw(stages),
-                    writers != 0,
-                    barrier,
-                );
+                let access = Access {
+                    resource: accesses[0].resource,
+                    range: (at, position),
+                    stage: vk::PipelineStageFlags2::from_raw(stages),
+                    write: writers != 0,
+                };
+                if let Some(previous) = disjoint.last_mut().filter(|previous| {
+                    previous.range.1 == at
+                        && previous.stage == access.stage
+                        && previous.write == access.write
+                }) {
+                    previous.range.1 = position;
+                } else {
+                    disjoint.push(access);
+                }
             }
             let mut bits = stage.as_raw();
             while bits != 0 {
@@ -92,6 +111,7 @@ impl Buffer {
             }
             at = position;
         }
+        self.record_disjoint(&disjoint, barrier, replacement);
     }
 
     fn record_span(

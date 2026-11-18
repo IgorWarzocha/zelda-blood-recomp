@@ -142,6 +142,7 @@ impl State {
 pub(super) struct Dependencies {
     whole: HashMap<Resource, State>,
     buffers: HashMap<vk::Buffer, buffers::Buffer>,
+    buffer_replacement: Vec<buffers::Span>,
 }
 
 impl Dependencies {
@@ -171,10 +172,11 @@ impl Dependencies {
         for group in accesses.chunk_by_mut(|a, b| a.resource == b.resource) {
             let resource = group[0].resource;
             if let Resource::Buffer(buffer) = resource {
-                self.buffers
-                    .entry(buffer)
-                    .or_default()
-                    .record(group, &mut barrier);
+                self.buffers.entry(buffer).or_default().record(
+                    group,
+                    &mut barrier,
+                    &mut self.buffer_replacement,
+                );
                 continue;
             }
             let mut access = group[0];
