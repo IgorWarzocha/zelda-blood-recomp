@@ -238,12 +238,12 @@ impl Runtime {
                 for at in lo..hi {
                     let input = (at - snapshot.offset) as usize;
                     let output = base + (at - span.offset) as usize;
-                    if snapshot.invalid.iter().any(|cut| cut.contains(&input)) {
+                    if invalidation::contains(&snapshot.invalid, input) {
                         continue;
                     }
                     bytes[output] = snapshot.bytes[input];
                     covered[output] = true;
-                    changed[output] = snapshot.cpu_changed.iter().any(|cut| cut.contains(&input));
+                    changed[output] = invalidation::contains(&snapshot.cpu_changed, input);
                 }
                 witnesses.push(i);
             }

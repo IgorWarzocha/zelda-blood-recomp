@@ -160,10 +160,8 @@ impl Runtime {
                                 completed_gpu: false,
                             });
                         };
-                        for changed in &snapshot.cpu_changed {
-                            if changed.end <= at || changed.start >= end {
-                                continue;
-                            }
+                        for changed in invalidation::overlapping(&snapshot.cpu_changed, start, end)
+                        {
                             push(at, changed.start.min(end), false);
                             let lo = at.max(changed.start);
                             let hi = end.min(changed.end);
@@ -172,10 +170,7 @@ impl Runtime {
                         }
                         push(at, end, false);
                     };
-                    for cut in snapshot.invalid.iter().filter(|cut| cut.start < end) {
-                        if cut.end <= at {
-                            continue;
-                        }
+                    for cut in invalidation::overlapping(&snapshot.invalid, at, end) {
                         append(at, cut.start.min(end));
                         at = at.max(cut.end).min(end);
                     }
