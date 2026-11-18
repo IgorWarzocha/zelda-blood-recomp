@@ -1,7 +1,7 @@
 //! CPU visibility seals its prefix and returns the renderer. Hardware wait and
 //! canonical apply belong to the completion worker, so replay can continue.
 use super::super::{CpuAccess, Error, ReplayEpoch, Runtime};
-use super::{CpuVisibilityAdmission, Scope, VisibilityWork};
+use super::{CpuVisibilityAdmission, CpuVisibilityRelease, Scope, VisibilityWork, release_guards};
 
 pub(in crate::native::asynchronous) struct CpuVisibilityFollowup {
     pub epoch: ReplayEpoch,
@@ -37,14 +37,7 @@ impl VisibilityWork {
         let retired = renderer.retire_visibility_textures(&self.runtime, &mut self.textures);
         self.runtime.renderer = Some(renderer);
         retired?;
-        for (guard, page, generation) in &self.guards {
-            guard
-                .release(*page, ::memory::PAGE_SIZE, *generation)
-                .map_err(|error| {
-                    Error::Unsupported(format!("native CPU visibility release: {error}"))
-                })?;
-        }
-        Ok(())
+        release_guards(&self.guards)
     }
 }
 
@@ -53,19 +46,33 @@ impl Runtime {
         &mut self,
         access: &CpuAccess,
     ) -> Result<Option<CpuVisibilityAdmission>, Error> {
-        if !self
-            .asynchronous
-            .cpu_visibility_followup
-            .contains_key(&access.id())
-        {
+        let Some(followup) = self.asynchronous.cpu_visibility_followup.get(&access.id()) else {
             return Ok(None);
+        };
+        if !followup.published {
+            return Ok(Some(CpuVisibilityAdmission::Busy));
         }
-        let published = self
-            .asynchronous
-            .cpu_visibility_followup
-            .get(&access.id())
-            .is_some_and(|followup| followup.published);
-        if !published || self.replay_in_flight() || self.renderer.is_none() {
+        if followup.textures.is_empty() {
+            let followup = self
+                .asynchronous
+                .cpu_visibility_followup
+                .remove(&access.id())
+                .ok_or(Error::Argument)?;
+            self.asynchronous.reclamation_generation =
+                self.asynchronous.reclamation_generation.wrapping_add(1);
+            platform::frame_trace::event(
+                "cpu_visibility_release",
+                format_args!(
+                    "access={} route=published-buffer pages={}",
+                    access.id(),
+                    followup.guards.len()
+                ),
+            );
+            return Ok(Some(CpuVisibilityAdmission::Release(CpuVisibilityRelease(
+                followup.guards,
+            ))));
+        }
+        if self.replay_in_flight() || self.renderer.is_none() {
             return Ok(Some(CpuVisibilityAdmission::Busy));
         }
         let followup = self

@@ -190,6 +190,15 @@ impl CpuGuard {
             .generation(address & !(PAGE_SIZE - 1))
     }
 
+    /// A contiguous guard run at the current cut. This describes PTE
+    /// ownership, not CPU readability or a buffer producer's completion.
+    pub fn generation_run(&self, address: u64) -> Option<(u64, u64, u64)> {
+        self.state()
+            .expect("native CPU guard registry poisoned")
+            .pages
+            .generation_run(address & !(PAGE_SIZE - 1))
+    }
+
     pub(crate) fn prepare_cpu_read(&self, address: u64, size: u64) -> io::Result<()> {
         let (start, end) = span(address, size)?;
         let state = self.state()?;

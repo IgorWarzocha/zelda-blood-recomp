@@ -22,7 +22,21 @@ pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     // ABI value structs can share a guarded page with a GPU-produced value.
     // Admit the actual CPU operands before either dispatch path, retaining
     // their reservation through callbacks and the complete SDK operation.
-    let access = reserve_cpu_access(cpu, &ranges)?;
+    let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
+    let mut access = reservations.reserve_cpu_access(&ranges).map_err(fault)?;
+    if reservations
+        .cpu_access_needs_visibility(&access)
+        .map_err(fault)?
+    {
+        let admitted =
+            active::with_rest(|rest| rest.cpu_graphics.try_record_canonical(name, cpu, access))
+                .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
+        let Some(original) = admitted else {
+            return Ok(());
+        };
+        access = original;
+        drive_cpu_access(cpu, name, &access)?;
+    }
     let access = active::with_rest(|rest| rest.cpu_graphics.record_admitted(name, cpu, access))
         .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
     let Some(access) = access else {
@@ -188,6 +202,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
 /// admission. The returned token must cover the actual CPU memory operation.
 pub(crate) fn reserve_cpu_access(
     cpu: &mut cpu::Cpu,
+    operation: &str,
     ranges: &[(u64, u64)],
 ) -> Result<nvn::CpuAccess, BootFault> {
     let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
@@ -199,11 +214,27 @@ pub(crate) fn reserve_cpu_access(
     // owner means this CPU-only copy needs neither a GPU loan nor core-away.
     // Resident images can outlive their released writer epoch.
     if needs_visibility {
-        super::visibility::drive(cpu, |runtime| {
-            runtime.take_cpu_visibility_work(&access).map_err(fault)
-        })?;
+        drive_cpu_access(cpu, operation, &access)?;
     }
     Ok(access)
+}
+
+fn drive_cpu_access(
+    cpu: &mut cpu::Cpu,
+    operation: &str,
+    access: &nvn::CpuAccess,
+) -> Result<(), BootFault> {
+    let _trace = platform::frame_trace::Span::begin(
+        "cpu_visibility_request",
+        format_args!(
+            "operation={operation} producer={:?} lr={:#x}",
+            access.replay_epoch(),
+            cpu.x[30]
+        ),
+    );
+    super::visibility::drive(cpu, |runtime| {
+        runtime.take_cpu_visibility_work(access).map_err(fault)
+    })
 }
 
 /// Renderer consumers need atomic admission with their actual frontend call.

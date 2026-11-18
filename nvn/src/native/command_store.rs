@@ -62,6 +62,19 @@ impl CommandStore {
         capture: impl FnOnce() -> Result<T, Error>,
         body: impl FnOnce(&mut CommandBuffer, T) -> Result<R, Error>,
     ) -> Result<R, Error> {
+        // This adapter always provides a value, including its original error.
+        let result = self.try_capture_with(address, || capture().map(Some), body)?;
+        Ok(result.expect("required command capture"))
+    }
+
+    /// A nonfaulting capture that cannot use its selected source returns None
+    /// without emitting a record or masking an eventual admitted memory error.
+    pub fn try_capture_with<T, R>(
+        &self,
+        address: u64,
+        capture: impl FnOnce() -> Result<Option<T>, Error>,
+        body: impl FnOnce(&mut CommandBuffer, T) -> Result<R, Error>,
+    ) -> Result<Option<R>, Error> {
         // RwLock readers do not poison the registry on unwind. Preserve the
         // previous shared recording-failure boundary across independent owners.
         let _panic = PoisonOnPanic(&self.0.poisoned);
@@ -71,15 +84,19 @@ impl CommandStore {
         {
             Ok(slot) => slot,
             Err(error) => {
-                capture()?;
-                return Err(error);
+                return match capture()? {
+                    Some(_) => Err(error),
+                    None => Ok(None),
+                };
             }
         };
         let command = slot.lock().map_err(|_| poisoned());
-        let input = capture()?;
+        let Some(input) = capture()? else {
+            return Ok(None);
+        };
         let mut command = command?;
         self.healthy()?;
-        body(&mut command, input)
+        body(&mut command, input).map(Some)
     }
 
     fn slot(&self, address: u64) -> Result<Option<Arc<Mutex<CommandBuffer>>>, Error> {

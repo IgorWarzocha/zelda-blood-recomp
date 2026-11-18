@@ -1,4 +1,4 @@
-//! Exact host counter operands use canonical bytes, never a guarded guest PTE.
+//! Exact read-only host operands use canonical bytes, never a guarded guest PTE.
 use super::*;
 
 struct CanonicalRead {
@@ -31,9 +31,44 @@ impl CpuAccessReservations {
     /// `None` retains the ordinary CPU visibility path for any actual producer
     /// or retained owner. This never releases a PTE or publishes GPU work.
     pub fn try_read_counter_data(&self, address: u64) -> Result<Option<[u8; 16]>, Error> {
-        let range = (address, address.checked_add(16).ok_or(Error::Argument)?);
+        let Some(_lease) = self.coordinator.try_canonical_read(address, 16)? else {
+            trace(address, "producer-visibility-required");
+            return Ok(None);
+        };
+        let mut bytes = [0; 16];
+        self.memory
+            .lock()
+            .map_err(|_| Error::Memory { address, size: 16 })?
+            .canonical_read(::memory::GuestAddr::new(address), &mut bytes)
+            .map_err(|_| Error::Memory { address, size: 16 })?;
+        trace(address, "exact-canonical-read");
+        Ok(Some(bytes))
+    }
+}
+
+impl CpuAccess {
+    pub(in crate::native) fn try_read_operand<T>(
+        &self,
+        address: u64,
+        size: u64,
+        body: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        let Some(_lease) = self.coordinator.try_canonical_read(address, size)? else {
+            return Ok(None);
+        };
+        body().map(Some)
+    }
+}
+
+impl Coordinator {
+    fn try_canonical_read(
+        self: &Arc<Self>,
+        address: u64,
+        size: u64,
+    ) -> Result<Option<CanonicalRead>, Error> {
+        let range = (address, address.checked_add(size).ok_or(Error::Argument)?);
         let lease = {
-            let mut state = self.coordinator.lock()?;
+            let mut state = self.lock()?;
             state.healthy()?;
             let semantic = state.destinations.latest([range], None);
             let reserved_result = state.reserved_results.latest([range], None);
@@ -51,37 +86,27 @@ impl CpuAccessReservations {
                 || counter
                 || image
             {
-                trace(address, "producer-visibility-required");
                 return Ok(None);
             }
             let id = state.next_access.checked_add(1).ok_or(Error::Argument)?;
             state.next_access = id;
             state.canonical_reads.insert(id, range);
             CanonicalRead {
-                coordinator: self.coordinator.clone(),
+                coordinator: self.clone(),
                 id,
             }
         };
         // No coordinator lock across Shadow or AddressSpace. The exact lease
         // already excludes new overlapping producers, including a writer in a
         // renderer loan that began before this consumer's metadata snapshot.
-        for owner in self.coordinator.buffer_owner_snapshot()? {
+        for owner in self.buffer_owner_cpu_candidates(&[range])? {
             if owner.has_cpu_writer(range)? {
-                trace(address, "retained-buffer-visibility-required");
                 return Ok(None);
             }
         }
-        self.coordinator.healthy()?;
-        let mut bytes = [0; 16];
+        self.healthy()?;
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-        self.memory
-            .lock()
-            .map_err(|_| Error::Memory { address, size: 16 })?
-            .canonical_read(::memory::GuestAddr::new(address), &mut bytes)
-            .map_err(|_| Error::Memory { address, size: 16 })?;
-        trace(address, "exact-canonical-read");
-        drop(lease);
-        Ok(Some(bytes))
+        Ok(Some(lease))
     }
 }
 

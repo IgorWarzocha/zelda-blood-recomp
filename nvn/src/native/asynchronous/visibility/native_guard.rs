@@ -106,21 +106,20 @@ impl Runtime {
             && self.cpu_access_ready(&access)?
             && !self.cpu_access_has_resident_textures(&access)?
         {
-            if !self.cpu_access_has_buffer_owners(&access)? {
-                if self.request_cpu_visibility(&access)?.is_some() {
-                    self.clear_cpu_visibility_request(&access)?;
-                    return Ok(CpuVisibilityAdmission::Ready);
-                }
-            } else if !self.replay_in_flight() && self.renderer.is_some() {
-                self.group_native_buffer_fault(&access, page)?;
+            if !self.cpu_access_has_buffer_owners(&access)?
+                && self.request_cpu_visibility(&access, false)?.is_some()
+            {
+                self.clear_cpu_visibility_request(&access)?;
+                return Ok(CpuVisibilityAdmission::Ready);
             }
         }
-        match self.take_cpu_visibility_work(&access)? {
+        match self.take_cpu_visibility(&access, true)? {
             CpuVisibilityAdmission::Busy => {
                 self.asynchronous.native_cpu_accesses.insert(page, access);
                 Ok(CpuVisibilityAdmission::Busy)
             }
             CpuVisibilityAdmission::Ready => Ok(CpuVisibilityAdmission::Ready),
+            CpuVisibilityAdmission::Release(_) => Err(Error::Argument),
             CpuVisibilityAdmission::Work(mut work) => {
                 // The broker compares its original generation before CONTINUE.
                 // Never release a newly armed generation from the NVN side.
@@ -137,13 +136,10 @@ impl Runtime {
     ) -> Result<(), Error> {
         if let Some(access) = work.access.take() {
             let ranges = self.cpu_access_ranges(&access)?;
-            let [(page, size)] = ranges.as_slice() else {
+            let [(page, ::memory::PAGE_SIZE)] = ranges.as_slice() else {
                 return Err(Error::Argument);
             };
-            if !(::memory::PAGE_SIZE..=writers::FAULT_WINDOW).contains(size)
-                || !size.is_multiple_of(::memory::PAGE_SIZE)
-                || self.asynchronous.native_cpu_accesses.contains_key(page)
-            {
+            if self.asynchronous.native_cpu_accesses.contains_key(page) {
                 return Err(Error::Argument);
             }
             // The broker retries after Work; its original reservation must

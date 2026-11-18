@@ -22,7 +22,8 @@ extern "C" fn copy(cpu: *mut cpu::Cpu) {
     let result = (|| {
         // One admission protects both ranges against not-yet-published GPU
         // work, including tiny copies. Never hold State while waiting/copying.
-        let access = crate::graphics::reserve_cpu_access(cpu, &[(src, size), (dst, size)])?;
+        let access =
+            crate::graphics::reserve_cpu_access(cpu, "memcpy", &[(src, size), (dst, size)])?;
         access
             .run(|| {
                 let space = active::with_rest(|rest| rest.space.clone());

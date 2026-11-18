@@ -12,11 +12,16 @@ pub(in crate::host) struct GuardedPages(BTreeMap<u64, Run>);
 
 impl GuardedPages {
     pub(in crate::host) fn generation(&self, page: u64) -> Option<u64> {
+        self.generation_run(page)
+            .map(|(_, _, generation)| generation)
+    }
+
+    pub(in crate::host) fn generation_run(&self, page: u64) -> Option<(u64, u64, u64)> {
         self.0
             .range(..=page)
             .next_back()
             .filter(|(_, run)| page < run.end)
-            .map(|(_, run)| run.generation)
+            .map(|(&start, run)| (start, run.end, run.generation))
     }
 
     fn overlap_start(&self, start: u64) -> u64 {

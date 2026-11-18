@@ -85,6 +85,39 @@ impl CpuApi {
         invoke_cpu(&self.memory, name, cpu)
     }
 
+    /// If a typed record reads clean bytes on a page guarded for a disjoint
+    /// producer, take a checked canonical copy without publishing that page.
+    /// Misses retain the identical original reservation for normal admission.
+    pub fn try_record_canonical(
+        &self,
+        name: &str,
+        cpu: &cpu::Cpu,
+        access: super::CpuAccess,
+    ) -> Result<Option<super::CpuAccess>, Error> {
+        let Ok(Some(plan)) = super::record_operands::prepare(name, &cpu.x) else {
+            return Ok(Some(access));
+        };
+        let Some((address, size)) = plan.source.filter(|&(_, size)| (1..=4096).contains(&size))
+        else {
+            return Ok(Some(access));
+        };
+        let result = access.try_read_operand(address, size as u64, || {
+            super::record_memory::capture_from(&self.commands, name, &cpu.x, plan, |_| {
+                CpuMemory(&self.memory).try_canonical_read(address, size)
+            })
+        });
+        if matches!(result, Ok(None | Some(false))) {
+            return Ok(Some(access));
+        }
+        drop(access.recording_read());
+        result?;
+        platform::frame_trace::event(
+            "cpu_visibility_avoided",
+            format_args!("operation={name} address={address:#x} bytes={size}"),
+        );
+        Ok(None)
+    }
+
     /// Consume an admitted operand through the typed read-only recorder.
     /// `Some` returns the unchanged reservation for the ordinary API path.
     /// Recording captures bytes but publishes no new CPU value. Submission,

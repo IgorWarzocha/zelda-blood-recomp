@@ -1,8 +1,7 @@
 //! CPU reservations stay live through memory access and publish on release.
 use super::*;
 mod canonical;
-mod native_fault;
-pub(in crate::native::asynchronous) use native_fault::FAULT_WINDOW;
+mod visibility_neighbors;
 
 /// Narrow CPU admission handle sharing the runtime's writer ownership ledger.
 /// It never borrows the graphics frontend or the renderer.
@@ -266,7 +265,7 @@ impl CpuAccessReservations {
             Access {
                 ranges,
                 after: epoch,
-                visibility_requested: false,
+                visibility_attention: None,
                 consumer_alive: true,
                 publication_retentions: 0,
             },

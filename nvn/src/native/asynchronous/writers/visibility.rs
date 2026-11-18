@@ -1,5 +1,6 @@
 //! CPU publication retires exact bytes while unrelated epochs remain pending.
 use super::*;
+use std::sync::atomic::Ordering;
 mod lease;
 
 #[derive(Clone)]
@@ -9,6 +10,9 @@ pub(in crate::native::asynchronous) struct CpuPublication {
     fault_prerequisite: Option<ReplayEpoch>,
     ranges: Vec<(u64, u64)>,
     lease: Option<Arc<lease::PublicationLease>>,
+    // Independent physical batching lease. It neither participates in the
+    // consumer's after/fault epoch nor admits any additional native PTEs.
+    pub(in crate::native::asynchronous) neighbor_lease: Option<Arc<CpuAccess>>,
 }
 
 impl Writers {
@@ -36,24 +40,21 @@ impl Runtime {
             .accesses
             .get_mut(&access.id)
             .ok_or(Error::Argument)?
-            .visibility_requested = false;
+            .visibility_attention = None;
         Ok(())
     }
 
     pub(in crate::native::asynchronous) fn request_cpu_visibility(
         &self,
         access: &CpuAccess,
+        renderer_needed: bool,
     ) -> Result<Option<CpuPublication>, Error> {
         if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
             return Err(Error::Argument);
         }
         let mut writers = access.coordinator.lock()?;
         writers.healthy()?;
-        let reservation = writers
-            .accesses
-            .get_mut(&access.id)
-            .ok_or(Error::Argument)?;
-        reservation.visibility_requested = true;
+        let reservation = writers.accesses.get(&access.id).ok_or(Error::Argument)?;
         let ranges = reservation.ranges.clone();
         let dependencies = writers.cpu_publication_dependencies(&ranges);
         // An immutable older CPU copy must publish before this new snapshot;
@@ -63,7 +64,24 @@ impl Runtime {
             .latest(dependencies.iter().copied(), None)
             .is_some()
         {
+            writers
+                .accesses
+                .get_mut(&access.id)
+                .unwrap()
+                .visibility_attention = renderer_needed.then_some(false);
             return Ok(None);
+        }
+        let attention = &mut writers
+            .accesses
+            .get_mut(&access.id)
+            .unwrap()
+            .visibility_attention;
+        let previous = std::mem::replace(attention, renderer_needed.then_some(true));
+        if renderer_needed && previous != Some(true) && self.replay_in_flight() {
+            access
+                .coordinator
+                .event_attention
+                .fetch_add(1, Ordering::Release);
         }
         // An image publication also touches its owned texels outside the CPU
         // page. Validate those actual producers too, without broadening this
@@ -81,6 +99,7 @@ impl Runtime {
             fault_prerequisite,
             ranges,
             lease: None,
+            neighbor_lease: None,
         }))
     }
 
@@ -90,7 +109,7 @@ impl Runtime {
         let writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         Ok(writers.accesses.values().any(|access| {
-            access.visibility_requested
+            access.visibility_attention.is_some()
                 && writers
                     .publications
                     .latest(writers.cpu_publication_dependencies(&access.ranges), None)
@@ -185,7 +204,7 @@ impl Runtime {
                 "CPU visibility left an unpublished producer".into(),
             ));
         }
-        access.visibility_requested = false;
+        access.visibility_attention = None;
         self.asynchronous.writers.released.notify_all();
         Ok(())
     }
@@ -224,6 +243,29 @@ impl Runtime {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         writers.publications.release_epoch(epoch.0);
+        if self.replay_in_flight() {
+            let ready: Vec<_> = writers
+                .accesses
+                .iter()
+                .filter(|(_, access)| access.visibility_attention == Some(false))
+                .filter(|(_, access)| {
+                    writers
+                        .publications
+                        .latest(writers.cpu_publication_dependencies(&access.ranges), None)
+                        .is_none()
+                })
+                .map(|(&id, _)| id)
+                .collect();
+            if !ready.is_empty() {
+                for id in ready {
+                    writers.accesses.get_mut(&id).unwrap().visibility_attention = Some(true);
+                }
+                self.asynchronous
+                    .writers
+                    .event_attention
+                    .fetch_add(1, Ordering::Release);
+            }
+        }
         self.asynchronous.writers.released.notify_all();
         Ok(())
     }

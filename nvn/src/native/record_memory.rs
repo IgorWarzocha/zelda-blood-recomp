@@ -22,13 +22,27 @@ pub(super) fn capture(
     x: &[u64; 32],
     plan: record_operands::Plan,
 ) -> Result<(), Error> {
+    capture_from(commands, name, x, plan, |source| {
+        let bytes = match source {
+            Some((address, size)) => memory.read(address, size)?,
+            None => Vec::new(),
+        };
+        Ok(Some(bytes))
+    })?;
+    Ok(())
+}
+
+pub(super) fn capture_from(
+    commands: &CommandStore,
+    name: &str,
+    x: &[u64; 32],
+    plan: record_operands::Plan,
+    read: impl FnOnce(Option<(u64, usize)>) -> Result<Option<Vec<u8>>, Error>,
+) -> Result<bool, Error> {
     let record_operands::Plan { kind, source } = plan;
-    commands.capture_with(
+    let captured = commands.try_capture_with(
         x[0],
-        || match source {
-            Some((address, size)) => memory.read(address, size),
-            None => Ok(Vec::new()),
-        },
+        || read(source),
         |command, bytes| {
             if !command.is_recording() {
                 return Err(Error::Recording(crate::RecordError::NotRecording));
@@ -55,5 +69,6 @@ pub(super) fn capture(
             }
             Ok(())
         },
-    )
+    )?;
+    Ok(captured.is_some())
 }

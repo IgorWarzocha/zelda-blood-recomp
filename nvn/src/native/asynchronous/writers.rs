@@ -67,7 +67,9 @@ impl Default for Coordinator {
 struct Access {
     ranges: Vec<(u64, u64)>,
     after: Option<ReplayEpoch>,
-    visibility_requested: bool,
+    // None until requested; Some(false) is blocked on canonical publication.
+    // Some(true) has already notified recording to yield at a boundary.
+    visibility_attention: Option<bool>,
     consumer_alive: bool,
     publication_retentions: u32,
 }

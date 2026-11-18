@@ -20,7 +20,27 @@ pub enum CpuVisibilityAdmission {
     /// An actual renderer owner or overlapping submitted CPU publication must
     /// finish. Native faults retain their original reservation across retries.
     Busy,
+    /// Canonical ownership is already retired. Release only these captured
+    /// native guard generations, outside State and AddressSpace.
+    Release(CpuVisibilityRelease),
     Work(VisibilityWork),
+}
+#[must_use]
+pub struct CpuVisibilityRelease(Vec<(::memory::CpuGuard, u64, u64)>);
+
+impl CpuVisibilityRelease {
+    pub fn execute(self) -> Result<(), Error> {
+        release_guards(&self.0)
+    }
+}
+
+fn release_guards(guards: &[(::memory::CpuGuard, u64, u64)]) -> Result<(), Error> {
+    for (guard, page, generation) in guards {
+        guard
+            .release(*page, ::memory::PAGE_SIZE, *generation)
+            .map_err(|e| Error::Unsupported(format!("native CPU visibility release: {e}")))?;
+    }
+    Ok(())
 }
 #[must_use]
 pub struct VisibilityWork {
@@ -75,13 +95,7 @@ impl VisibilityWork {
             // Applied prefixes release PTEs here. A deferred CPU prefix keeps
             // the guards until the completion worker has published its bytes.
             if self.deferred.is_none() {
-                for (guard, page, generation) in &self.guards {
-                    guard
-                        .release(*page, ::memory::PAGE_SIZE, *generation)
-                        .map_err(|e| {
-                            Error::Unsupported(format!("native CPU visibility release: {e}"))
-                        })?;
-                }
+                release_guards(&self.guards)?;
             }
             Ok(())
         }))
@@ -98,6 +112,10 @@ impl VisibilityWork {
 }
 
 impl Runtime {
+    pub fn fault_visibility_release(&mut self, error: Error) {
+        self.fault_replay_with(&error);
+    }
+
     /// Reservations exclude newer overlapping writers, so clean CPU copies do
     /// not need to leave their virtual core merely to discover they are ready.
     pub fn cpu_access_needs_visibility(&self, access: &CpuAccess) -> Result<bool, Error> {
@@ -114,6 +132,14 @@ impl Runtime {
         &mut self,
         access: &CpuAccess,
     ) -> Result<CpuVisibilityAdmission, Error> {
+        self.take_cpu_visibility(access, false)
+    }
+
+    fn take_cpu_visibility(
+        &mut self,
+        access: &CpuAccess,
+        native_fault: bool,
+    ) -> Result<CpuVisibilityAdmission, Error> {
         self.ensure_replay_healthy()?;
         if let Some(admission) = self.poll_deferred_cpu_visibility(access)? {
             return Ok(admission);
@@ -125,8 +151,31 @@ impl Runtime {
             return Ok(CpuVisibilityAdmission::Ready);
         }
         let guarded = self.native_gpu_guard_active();
-        let publication = if guarded {
-            let Some(publication) = self.request_cpu_visibility(access)? else {
+        if guarded
+            && !native_fault
+            && self.cpu_access_ready(access)?
+            && !self.cpu_access_has_resident_textures(access)?
+            && !self.cpu_access_has_buffer_owners(access)?
+        {
+            if self.request_cpu_visibility(access, false)?.is_none() {
+                return Ok(CpuVisibilityAdmission::Busy);
+            }
+            let (_, guards) = self.native_visibility_pages(&self.cpu_access_ranges(access)?)?;
+            self.clear_cpu_visibility_request(access)?;
+            platform::frame_trace::event(
+                "cpu_visibility_release",
+                format_args!(
+                    "access={} route=clean-guard pages={}",
+                    access.id(),
+                    guards.len()
+                ),
+            );
+            return Ok(CpuVisibilityAdmission::Release(CpuVisibilityRelease(
+                guards,
+            )));
+        }
+        let mut publication = if guarded {
+            let Some(publication) = self.request_cpu_visibility(access, true)? else {
                 return Ok(CpuVisibilityAdmission::Busy);
             };
             Some(publication)
@@ -144,12 +193,42 @@ impl Runtime {
             return Ok(CpuVisibilityAdmission::Busy);
         }
         let ranges = self.cpu_access_ranges(access)?;
-        let (pages, guards) = self.native_visibility_pages(&ranges)?;
-        // The caller's original reservation covers these pages through the
-        // actual access. Its captured canonical dependency is precisely what
-        // this loan publishes; a fresh reservation would wait on this loan.
+        let (mut pages, guards) = self.native_visibility_pages(&ranges)?;
+        let mut neighbor_bytes = 0;
+        if let Some(publication) = &mut publication
+            && let Some((lease, neighbors)) = self.reserve_visibility_neighbors(access, &pages)?
+        {
+            publication.neighbor_lease = Some(lease.into());
+            neighbor_bytes = neighbors.iter().map(|(lo, hi)| hi - lo).sum::<u64>();
+            pages.extend(neighbors.into_iter().map(|(lo, hi)| (lo, hi - lo)));
+            pages.sort_unstable();
+            let mut used = 0usize;
+            for next in 0..pages.len() {
+                let (start, size) = pages[next];
+                if used > 0 && start <= pages[used - 1].0 + pages[used - 1].1 {
+                    let (lo, len) = &mut pages[used - 1];
+                    *len = (*len).max(start + size - *lo);
+                } else {
+                    pages[used] = (start, size);
+                    used += 1;
+                }
+            }
+            pages.truncate(used);
+        }
+        // The original reservation covers the actual access and its producer
+        // dependency; the optional independent lease only batches guard
+        // neighbors with no unresolved prerequisite.
         let mut work = self.loan_visibility_work(Scope::CpuRanges(pages))?;
         work.access_id = access.id();
+        platform::frame_trace::event(
+            "cpu_visibility_stage",
+            format_args!(
+                "access={} epoch={} route={} neighbor_bytes={neighbor_bytes}",
+                access.id(),
+                work.epoch.0,
+                if native_fault { "native-fault" } else { "sdk" },
+            ),
+        );
         if let Some(mut publication) = publication {
             self.begin_cpu_publication(work.epoch, &mut publication)?;
             work.cpu_publication = Some(publication);

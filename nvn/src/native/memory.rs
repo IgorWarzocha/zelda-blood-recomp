@@ -4,6 +4,22 @@ use std::sync::Mutex;
 pub(super) struct CpuMemory<'a>(pub &'a Mutex<::memory::AddressSpace>);
 
 impl CpuMemory<'_> {
+    /// Used only under an exact canonical producer lease. A miss (such as
+    /// crossing canonical views) falls back to normal CPU admission and read.
+    pub(super) fn try_canonical_read(
+        &self,
+        address: u64,
+        size: usize,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let mut bytes = vec![0; size];
+        self.access("canonical-operand", address, size, |memory| {
+            Ok(memory
+                .canonical_read(::memory::GuestAddr::new(address), &mut bytes)
+                .ok()
+                .map(|()| bytes))
+        })
+    }
+
     pub(super) fn read(&self, address: u64, size: usize) -> Result<Vec<u8>, Error> {
         let mut bytes = vec![0; size];
         self.access("read", address, size, |memory| {

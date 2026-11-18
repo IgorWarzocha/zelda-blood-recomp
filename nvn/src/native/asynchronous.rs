@@ -25,7 +25,9 @@ pub(in crate::native) use snapshots::{
 };
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-pub use visibility::{CpuVisibilityAdmission, VisibilityCompletion, VisibilityWork};
+pub use visibility::{
+    CpuVisibilityAdmission, CpuVisibilityRelease, VisibilityCompletion, VisibilityWork,
+};
 pub use work::{ReplayCompletion, ReplayEpoch, ReplayWork};
 pub use writers::{CpuAccess, CpuAccessReservations};
 

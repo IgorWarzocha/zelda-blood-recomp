@@ -42,6 +42,20 @@ pub(super) fn drive(
         };
         match admission {
             CpuVisibilityAdmission::Ready => Ok(Some(())),
+            CpuVisibilityAdmission::Release(release) => {
+                if let Err(error) = release.execute() {
+                    let mut state = graphics
+                        .lock()
+                        .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
+                    state.runtime.fault_visibility_release(error.clone());
+                    let pending = state.runtime.completion_pending();
+                    drop(state);
+                    progress.visibility_committed(pending);
+                    return Err(fault(error));
+                }
+                progress.visibility_committed(false);
+                Ok(Some(()))
+            }
             // The existing producer/loan owner publishes progress and wakes us.
             // Pulsing here would turn contention into a self-waking spin loop.
             CpuVisibilityAdmission::Busy => Ok(None),
