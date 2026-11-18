@@ -35,7 +35,10 @@ pub(crate) struct ReadGeneration {
 }
 
 impl ReadGeneration {
-    pub(in crate::host) fn new(mappings: Vec<GenerationMapping>) -> Self {
+    pub(in crate::host) fn new(mut mappings: Vec<GenerationMapping>) -> Self {
+        // Reservations are disjoint, and each capture already normalized its
+        // exact ranges. Retain address order once for every later page lookup.
+        mappings.sort_unstable_by_key(|mapping| mapping.base);
         let bytes = mappings.iter().fold(
             size_of::<Self>() + mappings.capacity() * size_of::<GenerationMapping>(),
             |bytes, mapping| {
@@ -59,28 +62,51 @@ impl ReadGeneration {
     }
 
     pub(crate) fn covered_ranges(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
-        let mut ranges: Vec<_> = self
+        if start >= end {
+            return Vec::new();
+        }
+        let first = self
             .mappings
-            .iter()
-            .flat_map(|mapping| &mapping.ranges)
-            .filter_map(|&(lo, hi)| {
+            .partition_point(|mapping| mapping.base <= start)
+            .saturating_sub(1);
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for mapping in self.mappings[first..].iter().take_while(|m| m.base < end) {
+            let first = mapping.ranges.partition_point(|&(_, hi)| hi <= start);
+            for &(lo, hi) in mapping.ranges[first..]
+                .iter()
+                .take_while(|&&(lo, _)| lo < end)
+            {
                 let lo = lo.max(start);
                 let hi = hi.min(end);
-                (lo < hi).then_some((lo, hi))
-            })
-            .collect();
-        checkpoint::merge(&mut ranges);
+                if let Some(previous) = ranges.last_mut().filter(|(_, last)| *last == lo) {
+                    previous.1 = hi;
+                } else {
+                    ranges.push((lo, hi));
+                }
+            }
+        }
         ranges
     }
 
+    fn mapping_at(&self, address: u64) -> Option<&GenerationMapping> {
+        let next = self
+            .mappings
+            .partition_point(|mapping| mapping.base <= address);
+        self.mappings.get(next.checked_sub(1)?)
+    }
+
+    fn exact_range(&self, address: u64) -> Option<(&GenerationMapping, u64)> {
+        let mapping = self.mapping_at(address)?;
+        let next = mapping.ranges.partition_point(|&(_, hi)| hi <= address);
+        let &(lo, hi) = mapping.ranges.get(next)?;
+        (lo <= address).then_some((mapping, hi))
+    }
+
     pub(in crate::host) fn page_source(&self, page: u64) -> Option<u64> {
-        self.mappings.iter().find_map(|mapping| {
-            mapping
-                .ranges
-                .iter()
-                .any(|&(lo, hi)| lo < page + PAGE_SIZE && page < hi)
-                .then_some(mapping.canonical + page.saturating_sub(mapping.base))
-        })
+        let mapping = self.mapping_at(page)?;
+        let next = mapping.ranges.partition_point(|&(_, hi)| hi <= page);
+        let &(lo, _) = mapping.ranges.get(next)?;
+        (lo < page + PAGE_SIZE).then_some(mapping.canonical + page - mapping.base)
     }
 
     pub(in crate::host) fn pending_ranges(
@@ -285,20 +311,10 @@ impl HostMap {
         // Exact byte coverage is independent of page-rounded COW preservation.
         let mut at = addr;
         while at < end {
-            let Some(mapping) = generation
-                .mappings
-                .iter()
-                .find(|mapping| mapping.ranges.iter().any(|&(lo, hi)| lo <= at && at < hi))
-            else {
+            let Some((mapping, limit)) = generation.exact_range(at) else {
                 return false;
             };
-            let hi = mapping
-                .ranges
-                .iter()
-                .find(|&&(lo, hi)| lo <= at && at < hi)
-                .unwrap()
-                .1
-                .min(end);
+            let hi = limit.min(end);
             let Some((index, _)) = self.locate(at) else {
                 return false;
             };

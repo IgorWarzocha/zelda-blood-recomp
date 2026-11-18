@@ -7,7 +7,7 @@ pub(super) struct PendingPages(BTreeMap<u64, u64>);
 
 impl PendingPages {
     pub(super) fn new(mappings: &[GenerationMapping]) -> Self {
-        let mut ranges: Vec<_> = mappings
+        let ranges = mappings
             .iter()
             .flat_map(|mapping| &mapping.ranges)
             .map(|&(lo, hi)| {
@@ -15,9 +15,7 @@ impl PendingPages {
                     .checked_add(PAGE_SIZE - 1)
                     .expect("capture already validated rounded page bounds");
                 (lo & !(PAGE_SIZE - 1), end & !(PAGE_SIZE - 1))
-            })
-            .collect();
-        ranges.sort_unstable();
+            });
         let mut result = Self::default();
         for (lo, hi) in ranges {
             if let Some((&start, &end)) = result.0.last_key_value()

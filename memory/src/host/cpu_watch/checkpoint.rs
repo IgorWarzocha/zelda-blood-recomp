@@ -23,6 +23,7 @@ impl CpuWriteCheckpoint {
 #[derive(Debug)]
 struct MappingCheckpoint {
     identity: Arc<()>,
+    base: u64,
     clock: u64,
     ranges: Vec<(u64, u64)>,
 }
@@ -45,17 +46,19 @@ impl HostMap {
                 self.harvest(index, lo, hi - lo)?;
             }
         }
-        let mappings: Vec<_> = grouped
+        let mut mappings: Vec<_> = grouped
             .into_iter()
             .map(|(index, ranges)| {
                 let mapping = &self.maps[index];
                 MappingCheckpoint {
                     identity: mapping.identity.clone(),
+                    base: mapping.addr,
                     clock: mapping.cpu_epochs.checkpoint(),
                     ranges,
                 }
             })
             .collect();
+        mappings.sort_unstable_by_key(|mapping| mapping.base);
         let retained_len = mappings.iter().fold(
             std::mem::size_of::<Checkpoint>().saturating_add(
                 mappings
@@ -101,15 +104,22 @@ impl HostMap {
                 return Ok(false);
             }
             let hi = end.min(mapping.addr + mapping.len);
-            let Some(previous) = checkpoint.0.mappings.iter().find(|previous| {
-                Arc::ptr_eq(&previous.identity, &mapping.identity)
-                    && previous
-                        .ranges
-                        .iter()
-                        .any(|&(lo, stop)| lo <= at && hi <= stop)
-            }) else {
+            let previous = checkpoint
+                .0
+                .mappings
+                .partition_point(|previous| previous.base < mapping.addr);
+            let Some(previous) = checkpoint.0.mappings.get(previous) else {
                 return Ok(false);
             };
+            let range = previous.ranges.partition_point(|&(_, stop)| stop <= at);
+            if !Arc::ptr_eq(&previous.identity, &mapping.identity)
+                || !previous
+                    .ranges
+                    .get(range)
+                    .is_some_and(|&(lo, stop)| lo <= at && hi <= stop)
+            {
+                return Ok(false);
+            }
             let clock = previous.clock;
             let (start, len) = pages(at, hi)?;
             self.harvest(index, start, len)?;
