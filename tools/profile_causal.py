@@ -131,6 +131,8 @@ def main():
     save()
     configurations = [("perf", ["-p", str(args.pid), "-e", "cpu-clock:u",
                                  "-F", "199" if args.whole_run else "999", "--call-graph", f"dwarf,{stack}"])]
+    if args.perf_unprivileged:
+        configurations[0][1].append("--user-callchains")
     if args.whole_run and not args.cpu_only:
         configurations.append(("scheduler", ["-p", str(args.pid), "-e", "sched:sched_switch",
                                              "-e", "sched:sched_waking", "-e", "sched:sched_wakeup"]))
