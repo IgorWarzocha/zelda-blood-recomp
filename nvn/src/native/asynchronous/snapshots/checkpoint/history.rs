@@ -65,7 +65,7 @@ impl Runtime {
         &self,
         address: u64,
     ) -> Result<Option<Range>, Error> {
-        let Ok(pool) = self.gpu_pool(address) else {
+        let Ok(Some(pool)) = self.probe_gpu_pool(address) else {
             return Ok(None);
         };
         let visibility = self

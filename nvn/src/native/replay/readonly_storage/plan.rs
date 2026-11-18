@@ -85,14 +85,18 @@ impl Plan {
 }
 
 impl Executor {
-    pub(in crate::native::replay) fn queued_missing_cpu_ranges(
+    pub(in crate::native::replay) fn probe_queued_input_plan(
         &self,
         runtime: &Runtime,
         range: Range,
-    ) -> Result<Vec<Range>, Error> {
-        Ok(self
-            .queued_input_plan(runtime, range)?
-            .missing_cpu_ranges(range))
+    ) -> Result<Option<Plan>, Error> {
+        let Some(geometry) = runtime.probe_input_geometry(range.address, range.size)? else {
+            return Ok(None);
+        };
+        self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
+            runtime.captured_input_parts_mapped(&geometry)
+        })
+        .map(Some)
     }
 
     pub(in crate::native::replay) fn queued_input_plan(

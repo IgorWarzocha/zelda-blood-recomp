@@ -189,7 +189,7 @@ impl Pools {
     }
 
     #[cold]
-    fn describe_missing(&self, address: u64) -> Error {
+    pub(super) fn describe_missing(&self, address: u64) -> Error {
         let mut covering = None;
         let mut lower: Option<(u64, PoolInfo)> = None;
         let mut upper: Option<(u64, PoolInfo)> = None;

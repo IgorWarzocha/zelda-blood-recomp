@@ -64,7 +64,7 @@ impl Words<'_> {
         let range = if let Some(range) = declared {
             range
         } else {
-            let Ok(span) = self.runtime.gpu_contiguous(pointer) else {
+            let Ok(Some(span)) = self.runtime.probe_gpu_contiguous(pointer) else {
                 return Ok(None);
             };
             Range {

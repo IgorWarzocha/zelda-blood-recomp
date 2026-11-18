@@ -17,6 +17,23 @@ impl InputGeometry {
 }
 
 impl Runtime {
+    pub(in crate::native) fn probe_input_geometry(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<Option<InputGeometry>, Error> {
+        let catalog = self.pool_catalog()?;
+        let Some(range) = catalog.probe_range(address, size)? else {
+            return Ok(None);
+        };
+        Ok(Some(InputGeometry {
+            address,
+            size,
+            generation: catalog.mapping_generation(),
+            spans: range.spans()?,
+        }))
+    }
+
     /// The optional caller's checked logical start and complete physical span
     /// belong to this exact range. Only unchanged mapping reuses that structure.
     pub(in crate::native) fn input_geometry(

@@ -31,8 +31,9 @@ pub(super) fn available(
         .map_err(|error| Error::Unsupported(format!("native image layout: {error:?}")))?
         .size;
     dependencies.mapping(texture.storage, size);
-    match runtime.gpu_spans(texture.storage, size) {
-        Ok(_) => Ok(true),
+    let catalog = runtime.pool_catalog()?;
+    match catalog.probe_range(texture.storage, size) {
+        Ok(range) => Ok(range.is_some_and(|range| range.fully_mapped())),
         Err(error) if unavailable_memory(&error) => Ok(false),
         Err(error) => Err(error),
     }

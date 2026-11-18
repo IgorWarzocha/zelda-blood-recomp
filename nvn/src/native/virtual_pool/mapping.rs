@@ -69,15 +69,27 @@ impl ResolvedRange<'_> {
             .filter(|span| span.size == size && size != 0)
     }
 
-    pub(in crate::native) fn spans(&self) -> Result<Vec<Span>, Error> {
+    fn walk(&self, mut visit: impl FnMut(Span)) -> bool {
         let mut offset = self.start - self.pool.info.base;
         let mut left = self.end - self.start;
-        let mut spans: Vec<Span> = Vec::new();
         while left != 0 {
-            let span = self
-                .catalog
-                .span_at(self.object, self.pool, offset, left)
-                .ok_or_else(|| missing(self.start, self.end - self.start))?;
+            let Some(span) = self.catalog.span_at(self.object, self.pool, offset, left) else {
+                return false;
+            };
+            offset += span.size;
+            left -= span.size;
+            visit(span);
+        }
+        true
+    }
+
+    pub(in crate::native) fn fully_mapped(&self) -> bool {
+        self.walk(|_| {})
+    }
+
+    pub(in crate::native) fn spans(&self) -> Result<Vec<Span>, Error> {
+        let mut spans: Vec<Span> = Vec::new();
+        let complete = self.walk(|span| {
             if let Some(last) = spans
                 .last_mut()
                 .filter(|last| last.serial == span.serial && last.offset + last.size == span.offset)
@@ -86,10 +98,10 @@ impl ResolvedRange<'_> {
             } else {
                 spans.push(span);
             }
-            offset += span.size;
-            left -= span.size;
-        }
-        Ok(spans)
+        });
+        complete
+            .then_some(spans)
+            .ok_or_else(|| missing(self.start, self.end - self.start))
     }
 }
 
@@ -280,16 +292,27 @@ impl Pools {
         address: u64,
         size: u64,
     ) -> Result<ResolvedRange<'_>, Error> {
-        let (object, pool, unique_until) = self.find_owner(address)?;
+        self.probe_range(address, size)?
+            .ok_or_else(|| self.describe_missing(address))
+    }
+
+    pub(in crate::native) fn probe_range(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<Option<ResolvedRange<'_>>, Error> {
+        let Some((object, pool, unique_until)) = self.find_owner_optional(address)? else {
+            return Ok(None);
+        };
         let info = pool.info;
         bounds(address - info.base, size, info.size)?;
-        Ok(ResolvedRange {
+        Ok(Some(ResolvedRange {
             catalog: self,
             object,
             pool,
             start: address,
             end: address.checked_add(size).ok_or(Error::Argument)?,
             unique_until,
-        })
+        }))
     }
 }

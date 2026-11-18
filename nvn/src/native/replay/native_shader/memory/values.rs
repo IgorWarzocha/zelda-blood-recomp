@@ -104,22 +104,22 @@ impl<'a> Words<'a> {
         if N == 0 || range.size != N as u64 {
             return Err(Error::Argument);
         }
-        let missing = match self.executor.queued_input_plan(self.runtime, range) {
-            Ok(plan) => {
+        let probe = || self.executor.probe_queued_input_plan(self.runtime, range);
+        let missing = match probe() {
+            Ok(Some(plan)) => {
                 if let Some(bytes) = plan.cpu_bytes::<N>(range.size)? {
                     return Ok(Some(bytes));
                 }
-                // Reuse only this observation's hole list, never its ownership
-                // verdict after capture or a concurrent frontend publication.
                 plan.missing_cpu_ranges(range)
             }
-            Err(error) if unavailable_memory(&error) => {
-                // Keep the ordinary fresh coverage attempt after an unavailable
-                // initial CPU read, including its original error propagation.
-                self.executor
-                    .queued_missing_cpu_ranges(self.runtime, range)?
+            Err(error) if !unavailable_memory(&error) => return Err(error),
+            _ => {
+                // A mapping may have appeared since the failed observation.
+                let Some(plan) = probe()? else {
+                    return Ok(None);
+                };
+                plan.missing_cpu_ranges(range)
             }
-            Err(error) => return Err(error),
         };
         for missing in missing {
             self.runtime.capture_unchanged_queued_target(missing)?;
@@ -127,7 +127,9 @@ impl<'a> Words<'a> {
         // Always rebuild, even without local capture: mapping, queued sources
         // and completion publication can change concurrently. The fresh
         // coverage decision and bytes must come from this same new snapshot.
-        let current = self.executor.queued_input_plan(self.runtime, range)?;
+        let Some(current) = probe()? else {
+            return Ok(None);
+        };
         if current.gpu_fully_owned() {
             current.cpu_bytes(range.size)
         } else {
