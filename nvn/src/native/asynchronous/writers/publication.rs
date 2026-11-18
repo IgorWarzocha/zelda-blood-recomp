@@ -31,6 +31,7 @@ impl Runtime {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         let epoch = writers.active.ok_or(Error::Argument)?;
+        self.invalidate_input_dependencies();
         if writers.counter_producers.is_empty() {
             self.asynchronous
                 .writers

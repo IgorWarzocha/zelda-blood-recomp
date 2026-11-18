@@ -299,7 +299,10 @@ impl Admission {
         let prepared = mapped.filter(|(generation, _)| *generation == mapping);
         let span = match prepared {
             Some((_, span)) => span,
-            None => Executor::resolve_source_span(&catalog, range)?,
+            None => match executor.declared_buffer_span(mapping, range) {
+                Some(span) => span,
+                None => Executor::resolve_source_span(&catalog, range)?,
+            },
         };
         drop(catalog);
         if prepared.is_some() {

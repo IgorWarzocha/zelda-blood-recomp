@@ -1,5 +1,6 @@
 //! GPU recording and submission behind asynchronous guest queues. Physical and
 //! canonical completion is owned independently; ordinary operations do not wait.
+mod admission_window;
 mod answers;
 mod audit;
 mod backing_index;
@@ -76,6 +77,7 @@ pub(super) struct Executor {
     native_scalar_bounds: native_shader::ScalarBounds,
     native_fault_mappings: storage_fault::NativeMappings,
     native_input_admission: native_shader::Admission,
+    admission_windows: admission_window::AdmissionWindows,
     native_draw_recipes: graphics::NativeRecipes,
     native_index_bounds: graphics::IndexBounds,
     native_pipeline_counts: [u64; 2],

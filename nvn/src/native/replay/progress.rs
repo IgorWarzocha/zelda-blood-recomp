@@ -349,6 +349,13 @@ impl Executor {
                     }
                     EventStep::Done => {}
                     EventStep::NotEvent => {
+                        self.open_admission_window(
+                            runtime,
+                            &pending.commands,
+                            pending.cursor,
+                            budget,
+                            command,
+                        );
                         self.command(runtime, command).map_err(context)?;
                         self.note_guest_command(command);
                     }
@@ -376,6 +383,7 @@ impl Executor {
             }
             Ok(ReplayProgress::Complete)
         })();
+        self.admission_windows.cut();
         let mut dependency_source = None;
         let result = match result {
             Err(error) if error.native_compilation_pending().is_some() => {

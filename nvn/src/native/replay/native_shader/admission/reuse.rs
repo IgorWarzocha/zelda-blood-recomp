@@ -52,13 +52,8 @@ impl Admitted {
             // it cannot replace a current writer or authorize a missing hole.
             executor.range_span(runtime, span)?;
         } else {
-            runtime.counter_span_dependency(&[span])?;
-            runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
             // Unpublished image texels do not advance canonical input versions.
-            timing.advance("image-bridge");
-            executor.admit_texture_buffer_consumer(runtime, span)?;
-            timing.advance("alias");
-            executor.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
+            executor.buffer_source_dependencies(runtime, span, false)?;
         }
         timing.advance("input-revision");
         let Some((revision, copied_version)) = self.inputs.observe(

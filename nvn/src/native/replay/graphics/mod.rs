@@ -78,6 +78,10 @@ impl State {
     pub(super) fn bound_programs(&self) -> [Option<u64>; 8] {
         self.snapshot.programs
     }
+
+    pub(super) fn bound_vertices(&self) -> &[crate::record::BufferRange; 16] {
+        &self.snapshot.vertices
+    }
 }
 impl Default for State {
     fn default() -> Self {

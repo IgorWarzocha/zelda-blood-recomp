@@ -98,7 +98,10 @@ impl Executor {
         }
         let span = {
             let catalog = runtime.pool_catalog()?;
-            Self::resolve_source_span(&catalog, range)?
+            match self.declared_buffer_span(catalog.mapping_generation(), range) {
+                Some(span) => span,
+                None => Self::resolve_source_span(&catalog, range)?,
+            }
         };
         self.range_source_span(runtime, span)
     }
@@ -146,20 +149,51 @@ impl Executor {
         runtime: &Runtime,
         span: crate::native::virtual_pool::Span,
     ) -> Result<SourceRange, Error> {
-        runtime.counter_span_dependency(&[span])?;
-        // Image publication changes canonical bytes, not this native buffer.
-        // Admit its source before any bridge records copies or transfers ownership.
-        // Buffer publications already have their native queue-ordered owner.
-        runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
-        self.ensure_pool_storage(runtime, span)?;
-        self.admit_texture_buffer_consumer(runtime, span)?;
-        // The same shadow consumes prior GPU results in queue order. Distinct
-        // canonical aliases must publish their producer before capturing RAM.
-        self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
+        self.buffer_source_dependencies(runtime, span, true)?;
         Ok(SourceRange {
             span,
             id: self.pools[&span.serial].id,
         })
+    }
+
+    pub(in crate::native::replay) fn buffer_source_dependencies(
+        &mut self,
+        runtime: &Runtime,
+        span: crate::native::virtual_pool::Span,
+        ensure_storage: bool,
+    ) -> Result<(), Error> {
+        let clear = self.clear_source_gates(runtime, span);
+        // Image publication changes canonical bytes, not this native buffer.
+        // Admit its source before any bridge records copies or transfers ownership.
+        // Buffer publications already have their native queue-ordered owner.
+        if clear.publications {
+            runtime.ensure_replay_healthy()?;
+        } else {
+            runtime.counter_span_dependency(&[span])?;
+            runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
+        }
+        if ensure_storage {
+            self.ensure_pool_storage(runtime, span)?;
+        }
+        let skip_image =
+            clear.images && clear.image_generation == self.texture_residents.additions();
+        if !skip_image {
+            self.admit_texture_buffer_consumer(runtime, span)?;
+        }
+        // The same shadow consumes prior GPU results in queue order. Distinct
+        // canonical aliases must publish their producer before capturing RAM.
+        let skip_alias = clear.aliases
+            && (span.cpu_address.is_none() || clear.pool_generation == self.pools.additions());
+        if skip_alias {
+            self.pools.ensure_healthy(runtime)?;
+        } else {
+            self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
+        }
+        if let Some((_, _, cursor)) = self.command_cursor {
+            self.admission_windows
+                .observe(cursor, [clear.publications, skip_image, skip_alias]);
+        }
+        Ok(())
     }
 
     pub(in crate::native::replay) fn ensure_pool_storage(
