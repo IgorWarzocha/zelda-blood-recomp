@@ -1,4 +1,4 @@
-//! One draw's source/mapping proof for readonly handle-selection bytes.
+//! One draw's source/mapping proof for qualified handle-selection bytes.
 use super::*;
 use crate::native::replay::image_receipt::Reason;
 use crate::native::virtual_pool::Span;
@@ -8,6 +8,7 @@ pub(in crate::native::replay::native_shader) struct Proof {
     cut: (u64, u64),
     mapping: u64,
     sources: Vec<[u8; 32]>,
+    guest_rejection: Option<Reason>,
     attachments: Vec<Span>,
     attachment_ranges: Vec<(u64, u64)>,
     attachment_version: u64,
@@ -31,17 +32,18 @@ impl Proof {
             return Ok((None, Reason::NoFacts));
         }
         let mut needed = false;
+        let mut guest_rejection = None;
         for source in sources {
             let analysis = source.analysis().map_err(compiler_error)?;
             if analysis.global_access & n::ACCESS_WRITE != 0 {
-                return Ok((None, Reason::StageGlobalWrite));
+                guest_rejection.get_or_insert(Reason::StageGlobalWrite);
             }
             if analysis
                 .images
                 .iter()
                 .any(|usage| usage.access & n::ACCESS_WRITE != 0)
             {
-                return Ok((None, Reason::StageImageWrite));
+                guest_rejection.get_or_insert(Reason::StageImageWrite);
             }
             needed |= !analysis.image_handle_sources.is_empty();
         }
@@ -86,6 +88,7 @@ impl Proof {
             cut: (ticket, cpu),
             mapping,
             sources: sources.iter().map(|source| source.identity()).collect(),
+            guest_rejection,
             attachments: backing,
             attachment_ranges,
             attachment_version,
@@ -146,6 +149,13 @@ impl Read<'_> {
     ) -> Result<Option<Reason>, Error> {
         if !self.current(executor, runtime)? || range.size == 0 {
             return Ok(Some(Reason::StaleProof));
+        }
+        // CPU-owned driver, source-constant, handle and root banks are immutable
+        // operation inputs, even when a stage writes guest memory. Words reads
+        // those owners directly. Every guest-bank, nested-pointer or loaded
+        // handle read reaches this gate and still needs the no-write proof.
+        if let Some(reason) = self.proof.guest_rejection {
+            return Ok(Some(reason));
         }
         let spans = match runtime.gpu_spans(range.address, range.size) {
             Ok(spans) => spans,
