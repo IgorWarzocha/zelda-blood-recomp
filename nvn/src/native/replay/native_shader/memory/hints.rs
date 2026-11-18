@@ -9,7 +9,33 @@ pub(super) enum Candidate {
     Conflict,
 }
 
-pub(super) type Candidates = Vec<Candidate>;
+#[derive(Clone)]
+pub(super) enum Candidates {
+    Fresh(Vec<Candidate>),
+    Captured(Arc<[Candidate]>),
+}
+
+impl Candidates {
+    pub(super) fn share(&mut self) {
+        if let Self::Fresh(values) = self {
+            *self = Self::Captured(std::mem::take(values).into());
+        }
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(&**self)
+    }
+}
+
+impl std::ops::Deref for Candidates {
+    type Target = [Candidate];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Fresh(values) => values,
+            Self::Captured(values) => values,
+        }
+    }
+}
 
 pub(in crate::native::replay::native_shader) struct Hints<'a> {
     keys: &'a [n::GlobalHintKey],
@@ -19,7 +45,7 @@ pub(in crate::native::replay::native_shader) struct Hints<'a> {
 impl<'a> Hints<'a> {
     pub(super) fn new(keys: &'a [n::GlobalHintKey]) -> Self {
         Self {
-            candidates: vec![Candidate::Unknown; keys.len()],
+            candidates: Candidates::Fresh(vec![Candidate::Unknown; keys.len()]),
             keys,
         }
     }
@@ -39,7 +65,10 @@ impl<'a> Hints<'a> {
         else {
             return;
         };
-        let candidates = &mut self.candidates;
+        let candidates: &mut [Candidate] = match &mut self.candidates {
+            Candidates::Fresh(values) => values,
+            Candidates::Captured(values) => Arc::make_mut(values),
+        };
         candidates[slot] = match (candidates[slot], pointer) {
             (Candidate::Unknown, Some(pointer)) => Candidate::Pointer(pointer),
             (Candidate::Pointer(previous), Some(pointer)) if previous == pointer => {
@@ -56,7 +85,8 @@ impl<'a> Hints<'a> {
         let mut populated = false;
         let slots = self
             .candidates
-            .into_iter()
+            .iter()
+            .copied()
             .map(|candidate| {
                 let Candidate::Pointer(pointer) = candidate else {
                     return n::MemorySpan::default();

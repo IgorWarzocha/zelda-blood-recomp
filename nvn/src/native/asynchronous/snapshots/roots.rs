@@ -4,6 +4,7 @@ use crate::native::asynchronous::prepare::CapturedRoots;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 mod operands;
 mod selection;
+use crate::native::replay::native_shader::PreparedGlobals;
 pub(in crate::native) use operands::{NativeRootFallback, cpu_owned_root_bank};
 use selection::Membership;
 pub(in crate::native) use selection::{NativeRootSelection, NativeRootSnapshot};
@@ -19,10 +20,10 @@ pub(super) struct Roots {
 }
 
 impl Roots {
-    fn new(captured: CapturedRoots) -> Self {
+    fn new(runtime: &Runtime, captured: CapturedRoots, failures: &StorageFailures) -> Self {
         // A captured leaf can be redirected by an earlier GPU operation.
         // Its recipe still needs the original generation of the new object.
-        let (entries, deferred_targets) = captured.into_packet_parts();
+        let (entries, deferred_targets, mut inputs) = captured.into_packet_parts();
         let mut consumers: HashMap<Consumer, Vec<Range<usize>>> = HashMap::new();
         let key = |root: &NativeRoot| (root.program, root.stage, root.cursor);
         let mut start = 0;
@@ -39,9 +40,27 @@ impl Roots {
             consumers.entry(consumer).or_default().push(start..end);
             start = end;
         }
+        // An unresolved source may have no captured roots at all. It still
+        // has a consumer-owned set of declared fallback alternatives.
+        for &consumer in inputs.keys() {
+            consumers.entry(consumer).or_default();
+        }
         let consumers: HashMap<_, Arc<Membership>> = consumers
             .into_iter()
-            .map(|(consumer, ranges)| (consumer, Arc::new(Membership::new(&entries, ranges))))
+            .map(|(consumer, ranges)| {
+                let mut membership = Membership::new(&entries, ranges);
+                if let Some(input) = inputs.remove(&consumer) {
+                    membership.prepare(
+                        runtime,
+                        &entries,
+                        input.source,
+                        &input.analysis,
+                        input.bounds,
+                        failures,
+                    );
+                }
+                (consumer, Arc::new(membership))
+            })
             .collect();
         let retained_bytes = entries.capacity() * std::mem::size_of::<NativeRoot>()
             + consumers.capacity() * std::mem::size_of::<(Consumer, Arc<Membership>)>()
@@ -93,8 +112,12 @@ impl Roots {
 }
 
 impl Packet {
-    pub(in crate::native::asynchronous) fn set_native_roots(&mut self, roots: CapturedRoots) {
-        self.native_roots = Roots::new(roots);
+    pub(in crate::native::asynchronous) fn set_native_roots(
+        &mut self,
+        runtime: &Runtime,
+        roots: CapturedRoots,
+    ) {
+        self.native_roots = Roots::new(runtime, roots, &self.missing_storage);
     }
 }
 

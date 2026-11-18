@@ -56,12 +56,12 @@ pub(super) fn coalesced(
     runtime: &Runtime,
     failures: &crate::native::asynchronous::StorageFailures,
     mut ranges: Vec<(Range, u32)>,
-) -> Result<(Vec<Binding>, u64), Error> {
+) -> Result<(Vec<Binding>, u64, u64), Error> {
     ranges.retain(|(range, _)| {
         range.address != 0 && range.size != 0 && !failures.unavailable(*range)
     });
     let mut mapped = Vec::new();
-    let parts = {
+    let (parts, mapping) = {
         // Every original start keeps its ambiguity and complete logical-bounds
         // check. The loans and their unions stay inside this catalogue read.
         let catalog = runtime.pool_catalog()?;
@@ -88,7 +88,8 @@ pub(super) fn coalesced(
                 candidate.range.end(),
             )
         });
-        map_unions(&candidates, catalog.mapping_generation(), &mut mapped)?
+        let mapping = catalog.mapping_generation();
+        (map_unions(&candidates, mapping, &mut mapped)?, mapping)
     };
     mapped.sort_unstable_by_key(|binding| {
         (
@@ -119,7 +120,7 @@ pub(super) fn coalesced(
     mapped.sort_unstable_by_key(|binding| {
         (binding.range.address, binding.range.size, binding.access)
     });
-    Ok((mapped, parts))
+    Ok((mapped, parts, mapping))
 }
 
 fn map_unions(

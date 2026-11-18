@@ -10,6 +10,7 @@ pub(super) use hints::Hints;
 pub(super) use image_handles::resolve as image_handle_values;
 mod deferred;
 mod direct;
+pub(in crate::native) use direct::PreparedGlobals;
 mod local;
 mod plan;
 mod planning;
@@ -62,17 +63,17 @@ impl Executor {
         )? {
             Ok(plan) => {
                 timing.advance("diagnostics-hints");
-                direct::record(None, plan.facts.candidates);
+                direct::record(None, plan.facts.candidates, plan.is_captured());
                 plan
             }
             Err(reason) => {
                 timing.advance("diagnostics-hints");
-                direct::record(Some(reason), 0);
+                direct::record(Some(reason), 0, false);
                 timing.advance("logical-plan");
                 let roots = snapshot
                     .as_ref()
                     .map_or_else(Vec::new, |snapshot| snapshot.roots.materialise());
-                self.build_global_plan(
+                direct::Selected::Fresh(self.build_global_plan(
                     runtime,
                     source,
                     source_plan,
@@ -81,21 +82,13 @@ impl Executor {
                     transients,
                     fault_context,
                     &failures,
-                )?
+                )?)
             }
         };
         timing.advance("binding-input-admission");
         // READ windows normally coalesce to disjoint intervals. Keep the pool
         // path if an unusual overlapping logical mapping survived that union.
-        let readonly = readonly.filter(|_| {
-            plan.bindings.windows(2).all(|pair| {
-                pair[0]
-                    .range
-                    .address
-                    .checked_add(pair[0].range.size)
-                    .is_some_and(|end| end <= pair[1].range.address)
-            })
-        });
+        let readonly = readonly.filter(|_| plan.disjoint);
         for prepared in &plan.bindings {
             let binding = admission.range_prepared(
                 self,
@@ -131,7 +124,7 @@ impl Executor {
         plan.record(source.identity(), serial, analysis, bound, written);
         Ok((
             plan.facts.unresolved,
-            Hints::from_candidates(&source_plan.hint_keys, plan.hints),
+            Hints::from_candidates(&source_plan.hint_keys, plan.into_hints()),
         ))
     }
 

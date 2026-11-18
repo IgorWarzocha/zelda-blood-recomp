@@ -10,6 +10,7 @@ pub(in crate::native) struct NativeRootSnapshot {
 pub(super) struct Membership {
     ranges: Box<[Range<usize>]>,
     operands: operands::Operands,
+    prepared: Option<Box<PreparedGlobals>>,
     len: usize,
 }
 
@@ -24,8 +25,35 @@ impl Membership {
         Self {
             ranges: ranges.into_boxed_slice(),
             operands,
+            prepared: None,
             len,
         }
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        runtime: &Runtime,
+        entries: &[NativeRoot],
+        source: [u8; 32],
+        analysis: &shader::native::Analysis,
+        bounds: Box<[crate::native::replay::Range]>,
+        failures: &StorageFailures,
+    ) {
+        let Ok(keys) = self.operands.get(analysis.unresolved_global_access) else {
+            return;
+        };
+        self.prepared = PreparedGlobals::capture(
+            runtime,
+            source,
+            analysis,
+            self.ranges
+                .iter()
+                .flat_map(|range| entries[range.clone()].iter()),
+            keys,
+            bounds,
+            failures,
+        )
+        .map(Box::new);
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
@@ -33,6 +61,10 @@ impl Membership {
             + 2 * std::mem::size_of::<usize>()
             + self.ranges.len() * std::mem::size_of::<Range<usize>>()
             + self.operands.retained_bytes()
+            + self
+                .prepared
+                .as_deref()
+                .map_or(0, PreparedGlobals::retained_bytes)
     }
 }
 
@@ -72,5 +104,9 @@ impl NativeRootSelection {
         unresolved: u32,
     ) -> Result<&[(u8, u32)], NativeRootFallback> {
         self.membership.operands.get(unresolved)
+    }
+
+    pub(in crate::native) fn prepared_globals(&self) -> Option<&PreparedGlobals> {
+        self.membership.prepared.as_deref()
     }
 }

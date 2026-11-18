@@ -7,6 +7,10 @@ pub(in crate::native) struct StorageFailures {
 }
 
 impl StorageFailures {
+    pub(in crate::native) fn same_capture(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.entries, &other.entries)
+    }
+
     pub(in crate::native::asynchronous) fn push(&mut self, range: Range, error: Error) {
         std::sync::Arc::make_mut(&mut self.entries).push((range, error));
     }
