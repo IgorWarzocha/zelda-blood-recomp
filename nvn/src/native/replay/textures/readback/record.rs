@@ -206,9 +206,7 @@ impl Executor {
             .collect();
         let world = self.audit.world_readback(serial, gpu_id)?;
         let native_tiled = world.is_none() && !self.audit.enabled()
-            && !info.depth && !info.stencil && !info.expand_rgb
-            && info.conversion == layout::Conversion::None
-            && !(0x79..=0x94).contains(&description.format)
+            && raw_tiled_aspect(description, info).is_some()
             // Vulkan's guaranteed storage range, not a device-specific guess.
             && allocation.size <= 128 * 1024 * 1024;
         let mut sample_planes = Vec::new();
@@ -231,7 +229,7 @@ impl Executor {
             )?)
         } else {
             static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("nvn: image canonical CPU retile fallback: converted/depth/ASTC, oversized storage, or image auditing"));
+            REPORTED.call_once(|| eprintln!("nvn: image canonical CPU retile fallback: converted/combined-depth-stencil/ASTC, oversized storage, or image auditing"));
             RecordedTicket::Linear(
                 self.gpu
                     .record_texture_readbacks(&requests)

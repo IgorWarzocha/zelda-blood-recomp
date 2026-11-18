@@ -9,6 +9,29 @@ pub(super) use record::write_specs;
 mod tiled;
 pub(super) use progress::CanonicalProgress;
 
+/// A single native aspect whose buffer-copy bytes already have guest texel
+/// packing. Combined depth/stencil still needs plane joining, and converted
+/// depth/RGB/ASTC still needs its ordinary storage conversion.
+pub(super) fn raw_tiled_aspect(
+    description: layout::TexDesc,
+    info: layout::FormatInfo,
+) -> Option<v::ImageAspectFlags> {
+    if info.expand_rgb
+        || info.conversion != layout::Conversion::None
+        || (0x79..=0x94).contains(&description.format)
+    {
+        return None;
+    }
+    match (info.depth, info.stencil, info.format) {
+        (false, false, _) => Some(v::ImageAspectFlags::COLOR),
+        (true, false, v::Format::D16_UNORM | v::Format::D32_SFLOAT) => {
+            Some(v::ImageAspectFlags::DEPTH)
+        }
+        (false, true, v::Format::S8_UINT) => Some(v::ImageAspectFlags::STENCIL),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Canonical {
     // GPU-image baseline: independent CPU bytes are preserved in memory, not
