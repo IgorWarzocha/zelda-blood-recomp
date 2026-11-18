@@ -5,12 +5,16 @@ use crate::{Error, audren::WaveBuffer};
 use std::collections::HashMap;
 
 const BLOCK_BYTES: u64 = 256;
+type BlockKey = (u64, usize);
 
 #[derive(Default)]
 pub(crate) struct Reads {
     coefficients: Option<(u64, [i16; 16])>,
     contexts: HashMap<u64, [u8; 6]>,
-    blocks: HashMap<(u64, usize), Vec<u8>>,
+    // Sequential samples borrow the current snapshot without hashing. Parked
+    // blocks keep their original observations for loops and interpolation.
+    current_block: Option<(BlockKey, Vec<u8>)>,
+    previous_blocks: HashMap<BlockKey, Vec<u8>>,
     pub(super) trace: Option<Trace>,
     scalar_observations: Vec<(u64, Vec<u8>)>,
     #[cfg(feature = "adpcm-perf")]
@@ -38,8 +42,9 @@ impl Reads {
             return;
         };
         let mut regions: Vec<_> = self
-            .blocks
+            .previous_blocks
             .iter()
+            .chain(self.current_block.iter().map(|(key, bytes)| (key, bytes)))
             .map(|(&(address, _), bytes)| (address, bytes.clone()))
             .collect();
         regions.extend(
@@ -105,22 +110,20 @@ impl Reads {
         Ok(context)
     }
 
-    pub(super) fn frame(
+    pub(super) fn sample_bytes(
         &mut self,
         memory: &impl Memory,
         buffer: &WaveBuffer,
         offset: u64,
         bytes: usize,
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<[u8; 2], Error> {
         let address = buffer
             .address
             .checked_add(offset)
             .ok_or(Error::Rejected("ADPCM wave address wraps"))?;
         #[cfg(feature = "adpcm-perf")]
         if self.scalar {
-            let mut frame = [0; 8];
-            memory.read_into(address, &mut frame[..bytes])?;
-            return Ok(frame);
+            return self.scalar_sample_bytes(memory, address, bytes);
         }
         let block_offset = offset / BLOCK_BYTES * BLOCK_BYTES;
         let length = buffer
@@ -133,31 +136,56 @@ impl Reads {
             .checked_add(block_offset)
             .ok_or(Error::Rejected("ADPCM wave address wraps"))?;
         let key = (block_address, length);
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.blocks.entry(key) {
-            let mut snapshot = vec![0; length];
-            if memory.read_into(block_address, &mut snapshot).is_ok() {
-                entry.insert(snapshot);
-            } else {
-                // A later byte in the declared wave may not be readable. Keep
-                // the original ordered failure boundary rather than failing
-                // early or manufacturing silence after a bulk-read failure.
-                static REPORTED: std::sync::Once = std::sync::Once::new();
-                REPORTED.call_once(|| eprintln!("audio: ADPCM block DMA read failed; preserving ordered scalar reads for unavailable blocks"));
-                let mut frame = [0; 8];
-                memory.read_into(address, &mut frame[..bytes])?;
-                if self.trace.is_some() {
-                    self.scalar_observations
-                        .push((address, frame[..bytes].to_vec()));
-                }
-                return Ok(frame);
-            }
-        }
+        let snapshot = match &self.current_block {
+            Some((at, snapshot)) if *at == key => snapshot.as_slice(),
+            _ => match self.switch_block(memory, key) {
+                Some(snapshot) => snapshot,
+                None => return self.scalar_sample_bytes(memory, address, bytes),
+            },
+        };
         let begin = (offset - block_offset) as usize;
-        let source = self.blocks[&key]
+        // Validate the same prefix as the scalar read; decode only its endpoints.
+        let source = snapshot
             .get(begin..begin + bytes)
             .ok_or(Error::Rejected("ADPCM sample outside block snapshot"))?;
+        Ok([source[0], source[bytes - 1]])
+    }
+
+    fn switch_block(&mut self, memory: &impl Memory, key: BlockKey) -> Option<&[u8]> {
+        let snapshot = if let Some(snapshot) = self.previous_blocks.remove(&key) {
+            snapshot
+        } else {
+            let (address, length) = key;
+            let mut snapshot = vec![0; length];
+            if memory.read_into(address, &mut snapshot).is_err() {
+                // A later byte may be unreadable. Retry the exact scalar read
+                // so the failed bulk read does not move the fault forward.
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| eprintln!("audio: ADPCM block DMA read failed; preserving ordered scalar reads for unavailable blocks"));
+                return None;
+            }
+            snapshot
+        };
+        if let Some((old_key, old_snapshot)) = self.current_block.replace((key, snapshot)) {
+            self.previous_blocks.insert(old_key, old_snapshot);
+        }
+        self.current_block
+            .as_ref()
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    fn scalar_sample_bytes(
+        &mut self,
+        memory: &impl Memory,
+        address: u64,
+        bytes: usize,
+    ) -> Result<[u8; 2], Error> {
         let mut frame = [0; 8];
-        frame[..bytes].copy_from_slice(source);
-        Ok(frame)
+        memory.read_into(address, &mut frame[..bytes])?;
+        if self.trace.is_some() {
+            self.scalar_observations
+                .push((address, frame[..bytes].to_vec()));
+        }
+        Ok([frame[0], frame[bytes - 1]])
     }
 }

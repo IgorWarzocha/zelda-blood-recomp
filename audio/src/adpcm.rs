@@ -87,20 +87,17 @@ fn sample_inner(
             );
             return Err(Error::Rejected("ADPCM sample outside wave buffer"));
         }
-        let frame = reads.frame(memory, buffer, offset, bytes)?;
-        decode_one(cursor, &frame, &coef, at % 14);
+        let sample = reads.sample_bytes(memory, buffer, offset, bytes)?;
+        decode_one(cursor, sample, &coef, at);
         cursor.at += 1;
     }
     Ok(cursor.h1 as f32 / 32768.0)
 }
 
-fn decode_one(cursor: &mut Cursor, data: &[u8], coef: &[i16], index: u64) {
-    let nibble = index % 14;
-    let predictor = data[0];
+fn decode_one(cursor: &mut Cursor, [predictor, packed]: [u8; 2], coef: &[i16], index: u64) {
     let scale = 1i32 << (predictor & 15);
     let which = ((predictor >> 4) & 7) as usize;
-    let packed = data[1 + nibble as usize / 2];
-    let shift = if nibble & 1 == 1 { 0 } else { 4 };
+    let shift = if index & 1 == 1 { 0 } else { 4 };
     let mut code = ((packed >> shift) & 15) as i32;
     if code >= 8 {
         code -= 16;
