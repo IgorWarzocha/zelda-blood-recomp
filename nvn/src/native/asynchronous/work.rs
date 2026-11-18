@@ -24,6 +24,7 @@ struct WriteAdmission {
     epoch: ReplayEpoch,
     plan: &'static str,
     ranges: usize,
+    ledger: &'static str,
 }
 
 #[must_use = "execute and commit the owned renderer loan"]

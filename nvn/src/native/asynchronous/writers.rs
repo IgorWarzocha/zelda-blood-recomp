@@ -9,6 +9,7 @@ mod event_attention;
 mod intervals;
 mod publication;
 mod release;
+mod suffix;
 mod visibility;
 
 use super::*;
@@ -16,7 +17,13 @@ use crate::native::virtual_pool::Span;
 pub(super) use cpu::FAULT_WINDOW;
 pub use cpu::{CpuAccess, CpuAccessReservations};
 use std::sync::{Arc, MutexGuard};
+pub(super) use suffix::WriteIndex;
 pub(super) use visibility::CpuPublication;
+
+pub(super) enum WriteReservations<'a> {
+    Direct(&'a [(u64, u64)]),
+    Suffix(suffix::WriteSuffix),
+}
 
 pub(super) struct Coordinator {
     state: Mutex<Writers>,
@@ -130,15 +137,19 @@ impl Writers {
     }
 
     fn cpu_conflict(&self, epoch: ReplayEpoch, ranges: &[(u64, u64)]) -> bool {
+        self.cpu_conflict_with(epoch, |cpu| ranges.iter().any(|&gpu| overlaps(cpu, gpu)))
+    }
+
+    fn cpu_conflict_with(
+        &self,
+        epoch: ReplayEpoch,
+        mut overlaps_write: impl FnMut((u64, u64)) -> bool,
+    ) -> bool {
         self.accesses.values().any(|access| {
             // A CPU reservation waiting for THIS epoch cannot block its own
             // prerequisite. Completion activates it before a newer overlapping
             // writer may pass publication and access the actual bytes.
-            access.after != Some(epoch)
-                && access
-                    .ranges
-                    .iter()
-                    .any(|&cpu| ranges.iter().any(|&gpu| overlaps(cpu, gpu)))
+            access.after != Some(epoch) && access.ranges.iter().copied().any(&mut overlaps_write)
         })
     }
 
@@ -276,6 +287,13 @@ impl Runtime {
         &self,
         intervals: &[(u64, u64)],
     ) -> Result<Option<ReplayEpoch>, Error> {
+        self.begin_replay_pending_writes(WriteReservations::Direct(intervals))
+    }
+
+    pub(super) fn begin_replay_pending_writes(
+        &self,
+        reservations: WriteReservations<'_>,
+    ) -> Result<Option<ReplayEpoch>, Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         if writers.active.is_some() {
@@ -286,17 +304,37 @@ impl Runtime {
         let epoch = ReplayEpoch(writers.next_epoch.checked_add(1).ok_or(Error::Argument)?);
         // A batch reserves each epoch only when that job actually starts.
         // A conflicting CPU owner parks the job without consuming an epoch.
-        if writers.cpu_conflict(epoch, intervals) || writers.canonical_read_conflict(intervals) {
+        let conflict = match &reservations {
+            WriteReservations::Direct(ranges) => {
+                writers.cpu_conflict(epoch, ranges) || writers.canonical_read_conflict(ranges)
+            }
+            WriteReservations::Suffix(suffix) => {
+                writers.cpu_conflict_with(epoch, |cpu| suffix.overlaps(cpu))
+                    || writers
+                        .canonical_reads
+                        .values()
+                        .any(|&read| suffix.overlaps(read))
+            }
+        };
+        if conflict {
             return Ok(None);
         }
         writers.next_epoch = epoch.0;
         writers.active = Some(epoch);
         writers.active_fault_limit = None;
-        writers.intervals.begin(epoch.0);
         writers.destinations.begin(epoch.0);
-        for &(start, end) in intervals {
-            writers.insert(epoch, start, end);
-            writers.reserved_results.insert(epoch.0, start, end);
+        match reservations {
+            WriteReservations::Direct(ranges) => {
+                writers.intervals.begin(epoch.0);
+                for &(start, end) in ranges {
+                    writers.insert(epoch, start, end);
+                    writers.reserved_results.insert(epoch.0, start, end);
+                }
+            }
+            WriteReservations::Suffix(suffix) => {
+                writers.intervals.adopt(epoch.0, suffix.clone());
+                writers.reserved_results.adopt(epoch.0, suffix);
+            }
         }
         Ok(Some(epoch))
     }

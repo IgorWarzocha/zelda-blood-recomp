@@ -1,4 +1,8 @@
-//! Exact pending writers live in epoch-local vectors, not a mirrored range tree.
+//! Band hints narrow exact epoch-local ownership queries.
+mod epoch;
+
+use super::super::suffix::WriteSuffix;
+use epoch::Epoch;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -32,7 +36,7 @@ fn cell_key(level: usize, address: u64) -> u64 {
 struct Band {
     // Keys include empty reservations until canonical retirement. The other
     // masks only select nonempty slots for byte-overlap queries.
-    epochs: BTreeMap<u32, Vec<Range>>,
+    epochs: BTreeMap<u32, Epoch>,
     nonempty: u64,
     levels: u16,
     at_level: [u64; LEVELS],
@@ -104,15 +108,7 @@ impl Band {
     }
 
     fn cut(&mut self, slot: u32, (lo, hi): Range) {
-        let ranges = self.epochs.get_mut(&slot).unwrap();
-        let first = ranges.partition_point(|&(_, end)| end <= lo);
-        let last = ranges.partition_point(|&(start, _)| start < hi);
-        if first >= last {
-            return;
-        }
-        let fragments = [(ranges[first].0, lo), (hi, ranges[last - 1].1)];
-        ranges.splice(first..last, fragments.into_iter().filter(|&(a, b)| a < b));
-        if ranges.is_empty() {
+        if self.epochs.get_mut(&slot).unwrap().cut((lo, hi)) {
             self.nonempty &= !(1 << slot);
         }
     }
@@ -130,6 +126,9 @@ struct Observation {
     queries: Cell<u64>,
     bands: Cell<u64>,
     candidates: Cell<u64>,
+    indexed: Cell<u64>,
+    indexed_misses: Cell<u64>,
+    masked: Cell<u64>,
     peak_bands: Cell<usize>,
 }
 
@@ -163,6 +162,18 @@ impl Pending {
         band.epochs.entry(slot).or_default();
     }
 
+    pub(in crate::native::asynchronous::writers) fn adopt(
+        &mut self,
+        epoch: u64,
+        suffix: WriteSuffix,
+    ) {
+        let (slot, band) = self.band(epoch);
+        // One bounding hint, not one directory update per remaining range.
+        // Holes and retired parts are rejected by the exact epoch query.
+        band.include(slot, suffix.extent());
+        band.epochs.entry(slot).or_default().adopt(suffix);
+    }
+
     pub(in crate::native::asynchronous::writers) fn insert(
         &mut self,
         epoch: u64,
@@ -173,26 +184,8 @@ impl Pending {
             return false;
         }
         let (slot, band) = self.band(epoch);
-        let ranges = band.epochs.entry(slot).or_default();
-        let first = ranges.partition_point(|&(_, hi)| hi < start);
-        if ranges
-            .get(first)
-            .is_some_and(|&(lo, hi)| lo <= start && end <= hi)
-        {
+        if band.epochs.entry(slot).or_default().insert(start, end) {
             return true;
-        }
-        let mut union = (start, end);
-        let mut last = first;
-        while let Some(&(lo, hi)) = ranges.get(last).filter(|&&(lo, _)| lo <= union.1) {
-            union = (union.0.min(lo), union.1.max(hi));
-            last += 1;
-        }
-        if first == last && first == ranges.len() {
-            ranges.push(union);
-        } else if last == first + 1 {
-            ranges[first] = union;
-        } else {
-            ranges.splice(first..last, [union]);
         }
         // Older insertions already indexed the other bytes in the union.
         band.include(slot, (start, end));
@@ -206,6 +199,7 @@ impl Pending {
     ) -> Option<u64> {
         let mut best = None;
         let mut probes = (0, 0);
+        let mut suffix_probes = (0, 0, 0);
         for (start, end) in ranges {
             if start >= end {
                 continue;
@@ -224,9 +218,13 @@ impl Pending {
                     let slot = 63 - slots.leading_zeros();
                     slots ^= 1 << slot;
                     probes.1 += 1;
-                    let entries = &band.epochs[&slot];
-                    let at = entries.partition_point(|&(_, hi)| hi <= start);
-                    if entries.get(at).is_some_and(|&(lo, _)| lo < end) {
+                    let query = band.epochs[&slot].query((start, end));
+                    if query.indexed && self.observation.is_some() {
+                        suffix_probes.0 += 1;
+                        suffix_probes.1 += u64::from(!query.matched);
+                        suffix_probes.2 += u64::from(query.masked);
+                    }
+                    if query.matched {
                         best = Some(base + u64::from(slot));
                         break 'bands;
                     }
@@ -238,14 +236,22 @@ impl Pending {
             stats.queries.set(queries);
             stats.bands.set(stats.bands.get() + probes.0);
             stats.candidates.set(stats.candidates.get() + probes.1);
+            stats.indexed.set(stats.indexed.get() + suffix_probes.0);
+            stats
+                .indexed_misses
+                .set(stats.indexed_misses.get() + suffix_probes.1);
+            stats.masked.set(stats.masked.get() + suffix_probes.2);
             if queries >= 65_536 && queries.is_power_of_two() {
                 eprintln!(
-                    "nvn: pending writer epoch index={} queries={queries} band_probes={} exact_epoch_probes={} peak_bands={} current_bands={}; exact ownership vectors, no mirrored AVL",
+                    "nvn: pending writer epoch index={} queries={queries} band_probes={} exact_epoch_probes={} peak_bands={} current_bands={} indexed_probes={} indexed_misses={} mask_probes={}",
                     stats.name,
                     stats.bands.get(),
                     stats.candidates.get(),
                     stats.peak_bands.get(),
                     self.bands.len(),
+                    stats.indexed.get(),
+                    stats.indexed_misses.get(),
+                    stats.masked.get(),
                 );
             }
         }

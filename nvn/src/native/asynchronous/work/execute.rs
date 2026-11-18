@@ -55,8 +55,13 @@ impl ReplayWork {
             let trace = platform::frame_trace::Span::begin(
                 "replay_job",
                 format_args!(
-                    "queue={} ticket={} epoch={} write_plan={} write_ranges={}",
-                    entry.queue, entry.job.ticket, epoch.0, admission.plan, admission.ranges
+                    "queue={} ticket={} epoch={} write_plan={} write_ranges={} write_ledger={}",
+                    entry.queue,
+                    entry.job.ticket,
+                    epoch.0,
+                    admission.plan,
+                    admission.ranges,
+                    admission.ledger
                 ),
             );
             let recorded: Result<_, Error> = (|| {
