@@ -1,6 +1,7 @@
 //! One queued operation's dense scalar DAG and authoritative input snapshot.
 use super::*;
 mod domain;
+mod enclosure;
 mod extrema;
 mod plan;
 mod point;
@@ -22,6 +23,8 @@ pub struct ScalarEvaluator {
     words: Vec<Option<Option<u32>>>,
     ranges: Vec<Option<Option<Bounds>>>,
     total_ranges: Vec<Option<Option<Bounds>>>,
+    enclosed_ranges: Vec<Option<Option<Bounds>>>,
+    enclosed_variables: Vec<Option<Option<Bounds>>>,
     variable_ranges: Vec<Option<Option<Bounds>>>,
     variable_values: Vec<u32>,
     point_values: Vec<u32>,
@@ -41,6 +44,8 @@ impl ScalarEvaluator {
             words: Vec::new(),
             ranges: Vec::new(),
             total_ranges: Vec::new(),
+            enclosed_ranges: Vec::new(),
+            enclosed_variables: Vec::new(),
             variable_ranges: Vec::new(),
             variable_values: Vec::new(),
             point_values: Vec::new(),
@@ -57,6 +62,30 @@ impl ScalarEvaluator {
         expression: &ScalarExpr,
         read: &mut impl FnMut(u8, u32) -> Option<u32>,
     ) -> Option<Bounds> {
+        let root = self.prepare(expression, read)?;
+        self.domain(root)
+    }
+
+    /// A total enclosing interval, without enumerating invocation coordinates.
+    /// Its endpoints need not be reachable. Use it only where containment is
+    /// sufficient, never to infer a selected address or handle from a sample.
+    pub fn enclosing(
+        &mut self,
+        expression: &ScalarExpr,
+        read: &mut impl FnMut(u8, u32) -> Option<u32>,
+    ) -> Option<Bounds> {
+        let root = self.prepare(expression, read)?;
+        self.enclosed_ranges.resize(self.plan.nodes.len(), None);
+        self.enclosed_variables
+            .resize(self.plan.variables.len(), None);
+        self.enclosure(root)
+    }
+
+    fn prepare(
+        &mut self,
+        expression: &ScalarExpr,
+        read: &mut impl FnMut(u8, u32) -> Option<u32>,
+    ) -> Option<usize> {
         let root = self.plan.compile(expression);
         self.words.resize(self.plan.words.len(), None);
         self.ranges.resize(self.plan.nodes.len(), None);
@@ -84,7 +113,7 @@ impl ScalarEvaluator {
         if !self.valid || !complete {
             return None;
         }
-        self.domain(root)
+        Some(root)
     }
 
     /// Drain diagnostic work only. Per-evaluator limits remain consumed.

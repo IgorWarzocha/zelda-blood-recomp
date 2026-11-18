@@ -93,7 +93,7 @@ impl ScalarEvaluator {
     }
 }
 
-fn total_float(op: FloatOp, input: Bounds) -> Option<Bounds> {
+pub(super) fn total_float(op: FloatOp, input: Bounds) -> Option<Bounds> {
     let (low, high) = input;
     if low == high {
         return unary(op, low).map(|value| (value, value));
