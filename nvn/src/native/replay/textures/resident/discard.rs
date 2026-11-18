@@ -81,7 +81,7 @@ impl Executor {
             // Complete those generations before changing ownership; neither
             // discard nor reusing a heap can cancel a shader fault verdict.
             if native.progress.pending() {
-                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
             }
             let mut overwritten = resident.overwritten.clone();
             overwritten.extend(cuts);

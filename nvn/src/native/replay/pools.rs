@@ -146,7 +146,7 @@ impl Executor {
             if runtime.replay_recording {
                 static REPORT: std::sync::Once = std::sync::Once::new();
                 REPORT.call_once(|| eprintln!("nvn: distinct canonical buffer wrappers require a consumer-prefix materialization bridge"));
-                return Err(Error::ReplayDependency(epoch));
+                return Err(Error::blocked_on_replay(epoch));
             }
             if !runtime.canonical_completion {
                 runtime.wait_previous_writers(spans)?;
@@ -177,7 +177,7 @@ impl Executor {
             self.pools.ensure_healthy(runtime)?;
             for pool in self.pools.overlapping(&spans) {
                 if self.gpu.recording_uses_buffer(pool.id) && pool.shadow.input_overlaps(&spans)? {
-                    return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                    return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
                 }
             }
         }

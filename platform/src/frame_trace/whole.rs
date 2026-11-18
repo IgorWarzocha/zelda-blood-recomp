@@ -79,6 +79,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "event_wait"
             | "event_release"
             | "canonical_byte_dependency"
+            | "ordered_scalar_readback"
             | "video_delivered"
             | "video_submit_result"
             | "video_acquire_result"

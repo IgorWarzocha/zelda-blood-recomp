@@ -217,7 +217,7 @@ impl Executor {
         {
             let epoch = runtime.active_replay_epoch()?;
             self.observe_clear_dependency("target-image-publication", Some(serial), epoch, None);
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         let selected = self.texture_coverage(serial, d, 0, 0, 0..1)?;
         let mut discarded_dirty_texels = 0u64;
@@ -252,7 +252,7 @@ impl Executor {
             if self.textures[&owner].progress.pending() {
                 let epoch = runtime.active_replay_epoch()?;
                 self.observe_clear_dependency("alias-image-publication", Some(owner), epoch, None);
-                return Err(Error::ReplayDependency(epoch));
+                return Err(Error::blocked_on_replay(epoch));
             }
             if self.operation_textures.contains(&owner) {
                 // Never reassign an image already prepared by this operation.
@@ -318,7 +318,7 @@ impl Executor {
                 epoch,
                 Some(producer),
             );
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         // Full clears consume no old texel output. A transferable buffer
         // owner may hand over its original conflict witness after exact E

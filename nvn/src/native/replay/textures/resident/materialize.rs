@@ -45,10 +45,10 @@ impl Executor {
                         .as_mut()
                         .unwrap()
                         .force_snapshot = true;
-                    return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                    return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
                 }
                 if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
-                    return Err(Error::ReplayDependency(epoch));
+                    return Err(Error::blocked_on_replay(epoch));
                 }
             }
             // A real image/counter alias must transition canonical ownership.
@@ -189,7 +189,7 @@ impl Executor {
         self.begin_source_observation(runtime);
         self.poll_image_consumers(runtime)?;
         if let Some(epoch) = self.image_consumers.dependency(serial) {
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         timing.resource(
             serial,
@@ -227,13 +227,13 @@ impl Executor {
                     .as_mut()
                     .unwrap()
                     .force_snapshot = true;
-                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
             }
             if resident.backing.cpu_address.is_some() && !resident.unsnapshotted {
                 if !runtime.canonical_completion {
                     if self.replay_can_retry(runtime) {
                         if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
-                            return Err(Error::ReplayDependency(epoch));
+                            return Err(Error::blocked_on_replay(epoch));
                         }
                     } else {
                         timing.advance("prior-writer-completion");

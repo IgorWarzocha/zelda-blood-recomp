@@ -110,7 +110,7 @@ impl Executor {
         // suspended batch must not strand a partial generation without tickets.
         for &serial in serials {
             if let Some(epoch) = self.image_consumers.dependency(serial) {
-                return Err(Error::ReplayDependency(epoch));
+                return Err(Error::blocked_on_replay(epoch));
             }
         }
         let epoch = runtime.active_replay_epoch()?;
@@ -167,7 +167,7 @@ impl Executor {
         }
         let consumer = &self.image_consumers.commands[&key];
         if let Some(epoch) = consumer.pending_epoch(runtime)? {
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         // An existing snapshot may finish during admission. Retire its exact
         // identity now instead of yielding on an already-completed epoch.
@@ -232,7 +232,7 @@ impl Executor {
         };
         if !consumer.published {
             if let Some(epoch) = consumer.pending_epoch(runtime)? {
-                return Err(Error::ReplayDependency(epoch));
+                return Err(Error::blocked_on_replay(epoch));
             }
             self.complete_ready_image_consumer(runtime, key)?;
         }

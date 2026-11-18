@@ -33,7 +33,7 @@ impl Runtime {
             return Ok(());
         }
         if let Some(epoch) = self.pending_counter_epoch(spans)? {
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         Ok(())
     }
@@ -143,7 +143,7 @@ impl Runtime {
             }
             let Some(epoch) = semantic else { return Ok(()) };
             if can_suspend {
-                return Err(Error::ReplayDependency(ReplayEpoch(epoch)));
+                return Err(Error::blocked_on_replay(ReplayEpoch(epoch)));
             }
             writers = coordinator.released.wait(writers).map_err(|_| poisoned())?;
         }
@@ -272,7 +272,7 @@ impl Runtime {
             && ((guarded && writers.cpu_conflict(epoch, &ranges))
                 || writers.canonical_read_conflict(&destinations))
         {
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         if self.replay_recording
             && writers.accesses.values().any(|access| {
@@ -287,7 +287,7 @@ impl Runtime {
             // Cut BEFORE publishing this not-yet-executed destination. A CPU
             // reservation created after a published destination must not be
             // admitted as if that semantic write had already happened.
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         for &(base, end) in ranges.iter() {
             // Physical/virtual/import aliases all resolve to these same

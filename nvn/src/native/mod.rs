@@ -93,7 +93,7 @@ pub enum Error {
         size: usize,
     },
     /// Internal replay cut, never a failed GPU command or a CPU wait.
-    ReplayDependency(ReplayEpoch),
+    ReplayDependency(ReplayEpoch, &'static std::panic::Location<'static>),
     /// Code preparation owns no guest command or renderer loan while pending.
     NativeCompilationPending(std::sync::Arc<std::sync::atomic::AtomicBool>),
     Object(u64),
@@ -116,9 +116,20 @@ impl Error {
     }
 
     pub(super) fn replay_dependency(&self) -> Option<ReplayEpoch> {
+        self.replay_dependency_site().map(|(epoch, _)| epoch)
+    }
+
+    #[track_caller]
+    pub(super) fn blocked_on_replay(epoch: ReplayEpoch) -> Self {
+        Self::ReplayDependency(epoch, std::panic::Location::caller())
+    }
+
+    pub(super) fn replay_dependency_site(
+        &self,
+    ) -> Option<(ReplayEpoch, &'static std::panic::Location<'static>)> {
         match self {
-            Self::ReplayDependency(epoch) => Some(*epoch),
-            Self::Context { source, .. } => source.replay_dependency(),
+            Self::ReplayDependency(epoch, site) => Some((*epoch, *site)),
+            Self::Context { source, .. } => source.replay_dependency_site(),
             _ => None,
         }
     }

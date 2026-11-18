@@ -384,6 +384,20 @@ impl Executor {
                 .queued_input_revision()?
                 .map(|(ticket, cpu, _, _)| (ticket, cpu))
                 .ok_or(Error::Argument)?;
+            if platform::frame_trace::event_enabled("ordered_scalar_readback") {
+                let (queue, submission, cursor) = command;
+                platform::frame_trace::event(
+                    "ordered_scalar_readback",
+                    format_args!(
+                        "queue={queue} submission={submission} cursor={cursor} caller={caller:?} epoch={} size={} backing={} offset={} version={version} binding={binding:?} coverage={coverage:?} recorded={:?}",
+                        epoch.0,
+                        range.size,
+                        span.serial,
+                        span.offset,
+                        self.gpu.recorded()
+                    ),
+                );
+            }
             self.native_pointer_reads
                 .commands
                 .get_mut()
@@ -431,7 +445,7 @@ impl Executor {
                     self.native_pointer_reads.resolved, epoch.0
                 );
             }
-            return Err(Error::ReplayDependency(epoch));
+            return Err(Error::blocked_on_replay(epoch));
         }
         Ok(())
     }

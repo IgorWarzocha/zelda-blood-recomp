@@ -318,7 +318,7 @@ impl Executor {
                 if matches!(command, Body::WaitEvent(_)) {
                     if let Some(epoch) = self.release_epoch {
                         if !runtime.canonical_epoch_done(epoch)? {
-                            return Err(Error::ReplayDependency(epoch));
+                            return Err(Error::blocked_on_replay(epoch));
                         }
                     }
                 }
@@ -376,6 +376,7 @@ impl Executor {
             }
             Ok(ReplayProgress::Complete)
         })();
+        let mut dependency_source = None;
         let result = match result {
             Err(error) if error.native_compilation_pending().is_some() => {
                 pending.compilation = error.native_compilation_pending().cloned();
@@ -396,11 +397,12 @@ impl Executor {
                 Ok(ReplayProgress::Yielded("compilation-pending"))
             }
             Err(error) if error.replay_dependency().is_some() => {
-                let epoch = error.replay_dependency().unwrap();
+                let (epoch, site) = error.replay_dependency_site().unwrap();
                 if let Some(reason) = self.recording_budget_yield.take() {
                     Ok(ReplayProgress::Yielded(reason))
                 } else {
                     pending.blocked = Some(epoch);
+                    dependency_source = Some(site);
                     Ok(ReplayProgress::Blocked(epoch, "canonical-dependency"))
                 }
             }
@@ -409,7 +411,7 @@ impl Executor {
         platform::frame_trace::event(
             "replay_cursor",
             format_args!(
-                "queue={queue} submission={sequence} cursor={} commands={} next_op={:?} progress={result:?} recorded={:?}",
+                "queue={queue} submission={sequence} cursor={} commands={} next_op={:?} progress={result:?} recorded={:?} dependency_source={dependency_source:?}",
                 pending.cursor,
                 pending.commands.len(),
                 pending

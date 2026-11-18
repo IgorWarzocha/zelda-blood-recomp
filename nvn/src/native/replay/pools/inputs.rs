@@ -125,7 +125,7 @@ impl Executor {
         }
         if restart {
             // Seal real copies and restart the WHOLE prepared operation.
-            return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+            return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
         }
         Ok(binding)
     }

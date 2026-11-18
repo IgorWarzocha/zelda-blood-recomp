@@ -238,7 +238,7 @@ impl Executor {
                             );
                         }
                         self.recording_budget_yield = Some("image-retirement-budget");
-                        return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                        return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
                     }
                     break;
                 }
@@ -308,7 +308,7 @@ impl Executor {
                 // reuse their allocations based on a recorded token alone.
                 if runtime.replay_recording {
                     self.recording_budget_yield = Some("image-readback-retirement");
-                    return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                    return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
                 }
                 // A completion/presentation loan cannot suspend a recording
                 // it does not own. Keep its pending resources until the next

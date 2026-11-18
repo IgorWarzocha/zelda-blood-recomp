@@ -53,7 +53,7 @@ impl Executor {
         self.buffer_span_read_dependencies(runtime, spans, false)?;
         if let Some(epoch) = runtime.previous_span_epoch(spans)? {
             if runtime.replay_recording {
-                return Err(Error::ReplayDependency(epoch));
+                return Err(Error::blocked_on_replay(epoch));
             }
         }
         if !runtime.replay_recording && !runtime.canonical_completion {
@@ -122,7 +122,7 @@ impl Executor {
                 }
                 let epoch = runtime.active_replay_epoch()?;
                 self.observe_clear_dependency("buffer-current-writer", None, epoch, None);
-                return Err(Error::ReplayDependency(epoch));
+                return Err(Error::blocked_on_replay(epoch));
             }
             if let Some(epoch) = frozen {
                 // The readback already exists. Await its actual canonical job,
@@ -133,7 +133,7 @@ impl Executor {
                     epoch,
                     Some(epoch),
                 );
-                return Err(Error::ReplayDependency(epoch));
+                return Err(Error::blocked_on_replay(epoch));
             }
         }
         self.buffer_alias_dependency(runtime, spans, None)?;

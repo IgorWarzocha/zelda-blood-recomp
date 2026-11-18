@@ -133,7 +133,7 @@ impl Runtime {
                 if images_only {
                     report_image_dependency(epoch);
                 }
-                return Err(Error::ReplayDependency(ReplayEpoch(epoch)));
+                return Err(Error::blocked_on_replay(ReplayEpoch(epoch)));
             }
             writers = coordinator.released.wait(writers).map_err(|_| poisoned())?;
         }

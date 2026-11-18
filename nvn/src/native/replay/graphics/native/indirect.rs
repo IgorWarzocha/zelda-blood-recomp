@@ -140,7 +140,7 @@ impl Executor {
                     self.recording_slice_reason(runtime, (index - first + 1) as usize)
                 {
                     self.recording_budget_yield = Some(reason);
-                    return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                    return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
                 }
             }
             if draw.multi && draw.is_3d {
