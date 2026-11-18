@@ -297,10 +297,12 @@ impl Executor {
         if analysis.images.is_empty() || self.images.texture_pool.is_none() {
             return Ok((self.native_image_plans.empty.clone(), None));
         }
-        // Keyed scene receipts and the explicit cache journal observe the
-        // ordinary lookup, including its exact word sequence.
-        let use_packet =
-            protect && !self.native_image_plans.journal.requested() && !self.gpu.scene_enabled();
+        // Keyed diagnostics need the ordinary lookup's exact word sequence.
+        // Companion execution consumes the freshly admitted physical resources,
+        // not a cache key. Its original immutable selections may use packets.
+        let use_packet = protect
+            && !self.native_image_plans.journal.requested()
+            && !self.scene_image_plan_keys_required();
         if use_packet {
             advance_plan_phase(&mut timing, "image-plan-packet");
             if let Some((plan, validation)) =
