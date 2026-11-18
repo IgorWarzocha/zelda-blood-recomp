@@ -1,8 +1,7 @@
 // Altered Rust port of tex_deswizzle.c, based on MacNativeGames
 // nvn_deswizzle.c b75be8cf (MIT, Copyright (c) 2026 jhaizhou).
-use super::{
-    Error, LevelGeometry, TexDesc, add, blocks, layout, level_geometry, linear_stride, mul,
-};
+use super::storage::image_layout;
+use super::{Error, Layout, LevelGeometry, TexDesc, add, blocks, linear_stride, mul};
 
 /// Offset in a Switch 2 native GOB, not the Switch 1 bit ordering.
 pub fn block_linear_offset(
@@ -43,17 +42,18 @@ fn index(n: u64) -> Result<usize, Error> {
 
 fn validate(
     d: &TexDesc,
+    allocation: &Layout,
     l: u32,
     layer: u32,
     storage: usize,
     linear: usize,
     pitch: usize,
 ) -> Result<LevelGeometry, Error> {
-    let g = level_geometry(d, l, layer)?;
+    let g = allocation.level_geometry(d, l, layer)?;
     if pitch < g.row_bytes as usize {
         return Err(Error::Invalid("linear pitch"));
     }
-    if storage < index(layout(d)?.size)? {
+    if storage < index(allocation.size)? {
         return Err(Error::Bounds);
     }
     let row_count = mul(g.rows.into(), g.slices.into())?;
@@ -135,17 +135,7 @@ pub fn detile(
     dst: &mut [u8],
     pitch: usize,
 ) -> Result<(), Error> {
-    let g = validate(d, level, layer, storage.len(), dst.len(), pitch)?;
-    chunks(d, &g, pitch, |s, l, n| {
-        let source = storage
-            .get(s..s.checked_add(n).ok_or(Error::Overflow)?)
-            .ok_or(Error::Bounds)?;
-        let target = dst
-            .get_mut(l..l.checked_add(n).ok_or(Error::Overflow)?)
-            .ok_or(Error::Bounds)?;
-        target.copy_from_slice(source);
-        Ok(())
-    })
+    image_layout(d)?.detile(d, level, layer, storage, dst, pitch)
 }
 
 /// Reverse of detile; padding bytes in the allocation are preserved.
@@ -157,88 +147,145 @@ pub fn retile(
     pitch: usize,
     storage: &mut [u8],
 ) -> Result<(), Error> {
-    let g = validate(d, level, layer, storage.len(), src.len(), pitch)?;
-    chunks(d, &g, pitch, |s, l, n| {
-        let source = src
-            .get(l..l.checked_add(n).ok_or(Error::Overflow)?)
-            .ok_or(Error::Bounds)?;
-        let target = storage
-            .get_mut(s..s.checked_add(n).ok_or(Error::Overflow)?)
-            .ok_or(Error::Bounds)?;
-        target.copy_from_slice(source);
-        Ok(())
-    })
+    image_layout(d)?.retile(d, level, layer, src, pitch, storage)
 }
 
 /// Exact allocation byte ranges written by retile for selected mip/layer slices.
-/// Full GOBs are contiguous; visit their boundaries rather than expanding and
-/// sorting every 16-byte copy operation. Padding and unselected slices stay out.
 pub fn retile_ranges(
     d: &TexDesc,
     level: u32,
     layer: u32,
     slices: std::ops::Range<u32>,
 ) -> Result<Vec<std::ops::Range<usize>>, Error> {
-    let g = level_geometry(d, level, layer)?;
-    if slices.start >= slices.end || slices.end > g.slices {
-        return Err(Error::Bounds);
+    image_layout(d)?.retile_ranges(d, level, layer, slices)
+}
+
+impl Layout {
+    /// Copy using the allocation retained with its original immutable description.
+    pub(in crate::native) fn detile(
+        &self,
+        d: &TexDesc,
+        level: u32,
+        layer: u32,
+        storage: &[u8],
+        dst: &mut [u8],
+        pitch: usize,
+    ) -> Result<(), Error> {
+        let g = validate(d, self, level, layer, storage.len(), dst.len(), pitch)?;
+        chunks(d, &g, pitch, |s, l, n| {
+            let source = storage
+                .get(s..s.checked_add(n).ok_or(Error::Overflow)?)
+                .ok_or(Error::Bounds)?;
+            let target = dst
+                .get_mut(l..l.checked_add(n).ok_or(Error::Overflow)?)
+                .ok_or(Error::Bounds)?;
+            target.copy_from_slice(source);
+            Ok(())
+        })
     }
-    let allocation = index(layout(d)?.size)?;
-    if g.row_bytes == 0 || g.rows == 0 {
-        return Err(Error::Invalid("empty slice"));
+
+    /// Reverse of detile; padding bytes in the allocation are preserved.
+    pub(in crate::native) fn retile(
+        &self,
+        d: &TexDesc,
+        level: u32,
+        layer: u32,
+        src: &[u8],
+        pitch: usize,
+        storage: &mut [u8],
+    ) -> Result<(), Error> {
+        let g = validate(d, self, level, layer, storage.len(), src.len(), pitch)?;
+        chunks(d, &g, pitch, |s, l, n| {
+            let source = src
+                .get(l..l.checked_add(n).ok_or(Error::Overflow)?)
+                .ok_or(Error::Bounds)?;
+            let target = storage
+                .get_mut(s..s.checked_add(n).ok_or(Error::Overflow)?)
+                .ok_or(Error::Bounds)?;
+            target.copy_from_slice(source);
+            Ok(())
+        })
     }
-    let mut ranges = Vec::new();
-    let mut append = |start: u64, size: u64| -> Result<(), Error> {
-        let start = index(start)?;
-        let size = index(size)?;
-        let end = start.checked_add(size).ok_or(Error::Overflow)?;
-        if end > allocation {
+
+    /// Exact allocation byte ranges written by retile for selected mip/layer slices.
+    /// Full GOBs are contiguous; visit their boundaries rather than expanding and
+    /// sorting every 16-byte copy operation. Padding and unselected slices stay out.
+    pub(in crate::native) fn retile_ranges(
+        &self,
+        d: &TexDesc,
+        level: u32,
+        layer: u32,
+        slices: std::ops::Range<u32>,
+    ) -> Result<Vec<std::ops::Range<usize>>, Error> {
+        let g = self.level_geometry(d, level, layer)?;
+        if slices.start >= slices.end || slices.end > g.slices {
             return Err(Error::Bounds);
         }
-        ranges.push(start..end);
-        Ok(())
-    };
-    if d.is_linear() {
-        // Linear storage supports one slice and uses the explicit row stride.
-        // Keep the same checked walker as detile/retile for that layout.
-        chunks(d, &g, g.row_bytes as usize, |start, _, size| {
-            append(start as u64, size as u64)
-        })?;
-    } else {
-        for z in slices {
-            for y in (0..g.rows).step_by(8) {
-                for x in (0..g.row_bytes).step_by(64) {
-                    let width = (g.row_bytes - x).min(64);
-                    let height = (g.rows - y).min(8);
-                    let at = |x, y| {
-                        add(
-                            g.base,
-                            block_linear_offset(x, y, z, g.row_bytes, g.rows, g.tile_h, g.tile_d)?,
-                        )
-                    };
-                    if width == 64 && height == 8 {
-                        append(at(x, y)?, 512)?;
-                    } else {
-                        // Only edge GOBs need individual 16-byte runs. Use
-                        // the authoritative address transform for every edge.
-                        for dy in 0..height {
-                            for dx in (0..width).step_by(16) {
-                                append(at(x + dx, y + dy)?, u64::from((width - dx).min(16)))?;
+        let allocation = index(self.size)?;
+        if g.row_bytes == 0 || g.rows == 0 {
+            return Err(Error::Invalid("empty slice"));
+        }
+        let mut ranges = Vec::new();
+        let mut append = |start: u64, size: u64| -> Result<(), Error> {
+            let start = index(start)?;
+            let size = index(size)?;
+            let end = start.checked_add(size).ok_or(Error::Overflow)?;
+            if end > allocation {
+                return Err(Error::Bounds);
+            }
+            ranges.push(start..end);
+            Ok(())
+        };
+        if d.is_linear() {
+            // Linear storage supports one slice and uses the explicit row stride.
+            // Keep the same checked walker as detile/retile for that layout.
+            chunks(d, &g, g.row_bytes as usize, |start, _, size| {
+                append(start as u64, size as u64)
+            })?;
+        } else {
+            for z in slices {
+                for y in (0..g.rows).step_by(8) {
+                    for x in (0..g.row_bytes).step_by(64) {
+                        let width = (g.row_bytes - x).min(64);
+                        let height = (g.rows - y).min(8);
+                        let at = |x, y| {
+                            add(
+                                g.base,
+                                block_linear_offset(
+                                    x,
+                                    y,
+                                    z,
+                                    g.row_bytes,
+                                    g.rows,
+                                    g.tile_h,
+                                    g.tile_d,
+                                )?,
+                            )
+                        };
+                        if width == 64 && height == 8 {
+                            append(at(x, y)?, 512)?;
+                        } else {
+                            // Only edge GOBs need individual 16-byte runs. Use
+                            // the authoritative address transform for every edge.
+                            for dy in 0..height {
+                                for dx in (0..width).step_by(16) {
+                                    append(at(x + dx, y + dy)?, u64::from((width - dx).min(16)))?;
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-    ranges.sort_unstable_by_key(|r| r.start);
-    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
-    for range in ranges {
-        if let Some(last) = merged.last_mut().filter(|last| range.start <= last.end) {
-            last.end = last.end.max(range.end);
-        } else {
-            merged.push(range);
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+        for range in ranges {
+            if let Some(last) = merged.last_mut().filter(|last| range.start <= last.end) {
+                last.end = last.end.max(range.end);
+            } else {
+                merged.push(range);
+            }
         }
+        Ok(merged)
     }
-    Ok(merged)
 }

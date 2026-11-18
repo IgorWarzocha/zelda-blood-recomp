@@ -6,13 +6,15 @@ type Level = (u32, u32, layout::LevelGeometry);
 
 fn levels(
     description: layout::TexDesc,
+    allocation: layout::Layout,
     subresources: &std::collections::BTreeSet<(u32, u32)>,
 ) -> Result<Vec<Level>, Error> {
     subresources
         .iter()
         .map(|&(layer, level)| {
-            let geometry =
-                layout::level_geometry(&description, level, layer).map_err(texture_error)?;
+            let geometry = allocation
+                .level_geometry(&description, level, layer)
+                .map_err(texture_error)?;
             Ok((layer, level, geometry))
         })
         .collect()
@@ -55,7 +57,7 @@ impl Executor {
         &mut self,
         serial: u64,
         description: layout::TexDesc,
-        allocation: u64,
+        allocation: layout::Layout,
         subresources: &std::collections::BTreeSet<(u32, u32)>,
     ) -> Result<vk::RecordedBufferReadback, Error> {
         let result = self.with_gpu_tiled_image(
@@ -69,7 +71,7 @@ impl Executor {
                     .record_buffer_readbacks(&[vk::BufferReadback {
                         buffer: tiled,
                         offset: 0,
-                        size: allocation,
+                        size: allocation.size,
                     }])
                     .map_err(Error::Renderer)
             },
@@ -79,7 +81,8 @@ impl Executor {
             let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if n.is_power_of_two() && n <= 65536 {
                 eprintln!(
-                    "nvn: native GPU tiled writebacks={n} serial={serial} allocation={allocation}; CPU canonical coverage/conflict/completion checks retained"
+                    "nvn: native GPU tiled writebacks={n} serial={serial} allocation={}; CPU canonical coverage/conflict/completion checks retained",
+                    allocation.size
                 );
             }
         }
@@ -90,12 +93,13 @@ impl Executor {
         &mut self,
         serial: u64,
         description: layout::TexDesc,
-        allocation: u64,
+        allocation: layout::Layout,
         subresources: &std::collections::BTreeSet<(u32, u32)>,
         consume: impl FnOnce(&mut Self, u64) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let id = self.textures[&serial].id;
-        let levels = levels(description, subresources)?;
+        let levels = levels(description, allocation, subresources)?;
+        let allocation = allocation.size;
         let capacity = linear_capacity(&levels)?;
         let workspace = self.tiled_image_workspace((capacity + 3) & !3, (allocation + 3) & !3)?;
         let (linear, tiled) = (workspace.linear, workspace.tiled.ok_or(Error::Argument)?);

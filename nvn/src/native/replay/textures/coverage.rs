@@ -65,14 +65,15 @@ impl Executor {
             ranges
         } else {
             let ranges = if geometry.layers == 1 && d.level_count() == 1 {
-                let level = layout::level_geometry(&d, 0, 0).map_err(texture_error)?;
+                let level = geometry.level_geometry(&d, 0, 0).map_err(texture_error)?;
                 self.texture_coverage(serial, d, 0, 0, 0..level.slices)?
             } else {
                 let mut ranges = Vec::new();
                 for layer in 0..geometry.layers {
                     for level in 0..d.level_count() {
-                        let shape =
-                            layout::level_geometry(&d, level, layer).map_err(texture_error)?;
+                        let shape = geometry
+                            .level_geometry(&d, level, layer)
+                            .map_err(texture_error)?;
                         ranges.extend_from_slice(&self.texture_coverage(
                             serial,
                             d,
@@ -169,7 +170,9 @@ impl Executor {
         }
         for layer in 0..layout.layers {
             for level in 0..d.level_count() {
-                let geometry = layout::level_geometry(&d, level, layer).map_err(texture_error)?;
+                let geometry = layout
+                    .level_geometry(&d, level, layer)
+                    .map_err(texture_error)?;
                 let ranges = self.texture_coverage(serial, d, layer, level, 0..geometry.slices)?;
                 if ranges.iter().any(|r| before[r.clone()] != after[r.clone()]) {
                     return Ok(false);

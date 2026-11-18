@@ -198,19 +198,21 @@ impl Executor {
         let result = (|| {
             if !self.clear_zero_texture(serial, description, allocation, info, false, &source)? {
                 for layer in 0..allocation.layers {
-                    let geometry =
-                        layout::level_geometry(&description, 0, layer).map_err(texture_error)?;
+                    let geometry = allocation
+                        .level_geometry(&description, 0, layer)
+                        .map_err(texture_error)?;
                     let size = u64::from(geometry.row_bytes) * u64::from(geometry.rows);
                     let mut grid = vec![0; usize::try_from(size).map_err(|_| Error::Argument)?];
-                    layout::detile(
-                        &description,
-                        0,
-                        layer,
-                        &source,
-                        &mut grid,
-                        geometry.row_bytes as usize,
-                    )
-                    .map_err(texture_error)?;
+                    allocation
+                        .detile(
+                            &description,
+                            0,
+                            layer,
+                            &source,
+                            &mut grid,
+                            geometry.row_bytes as usize,
+                        )
+                        .map_err(texture_error)?;
                     let native = if info.depth && info.stencil {
                         let (depth, stencil) =
                             crate::native::replay::texels::split_depth_stencil(info, &grid)?;

@@ -166,7 +166,7 @@ impl Executor {
         self.with_gpu_tiled_image(
             read.owner,
             read.producer.description,
-            read.producer.allocation.size,
+            read.producer.allocation,
             &read.layers,
             |executor, buffer| {
                 executor.upload_gpu_texture_storage(

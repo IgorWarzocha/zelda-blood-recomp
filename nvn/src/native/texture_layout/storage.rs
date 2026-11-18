@@ -208,24 +208,43 @@ pub fn level_offset(d: &TexDesc, l: u32) -> Result<u64, Error> {
 }
 
 pub fn level_geometry(d: &TexDesc, l: u32, layer: u32) -> Result<LevelGeometry, Error> {
+    image_layout(d)?.level_geometry(d, l, layer)
+}
+
+pub(super) fn image_layout(d: &TexDesc) -> Result<Layout, Error> {
     if d.target == 10 {
         return Err(Error::Unsupported("buffer detile"));
     }
-    let out = layout(d)?;
-    if l >= d.level_count() || layer >= out.layers {
-        return Err(Error::Bounds);
+    layout(d)
+}
+
+impl Layout {
+    /// Use the allocation retained with its original immutable description.
+    /// Selection bounds remain live; this carries no mapping or content proof.
+    pub(in crate::native) fn level_geometry(
+        &self,
+        d: &TexDesc,
+        l: u32,
+        layer: u32,
+    ) -> Result<LevelGeometry, Error> {
+        if d.target == 10 {
+            return Err(Error::Unsupported("buffer detile"));
+        }
+        if l >= d.level_count() || layer >= self.layers {
+            return Err(Error::Bounds);
+        }
+        if d.is_linear() && (l != 0 || layer != 0 || !matches!(d.target, 0 | 1 | 7)) {
+            return Err(Error::Unsupported("linear target, level or layer"));
+        }
+        let shape = shape(d)?;
+        let block = block_geometry(d.format)?;
+        let mut g = level(d, &shape, block, l, self.tile_h, self.tile_d)?;
+        let offset = if d.is_linear() {
+            0
+        } else {
+            offset(d, &shape, block, l, self.tile_h, self.tile_d)?
+        };
+        g.base = add(mul(layer.into(), self.layer_size)?, offset)?;
+        Ok(g)
     }
-    if d.is_linear() && (l != 0 || layer != 0 || !matches!(d.target, 0 | 1 | 7)) {
-        return Err(Error::Unsupported("linear target, level or layer"));
-    }
-    let mut g = level(
-        d,
-        &shape(d)?,
-        block_geometry(d.format)?,
-        l,
-        out.tile_h,
-        out.tile_d,
-    )?;
-    g.base = add(mul(layer.into(), out.layer_size)?, level_offset(d, l)?)?;
-    Ok(g)
 }

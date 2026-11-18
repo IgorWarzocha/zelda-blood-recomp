@@ -19,13 +19,13 @@ impl Executor {
         serial: u64,
         id: u64,
         desc: layout::TexDesc,
-        geometry: layout::Layout,
+        allocation: layout::Layout,
         extent: v::Extent3D,
         info: layout::FormatInfo,
         astc: bool,
         source: GpuSourceData,
     ) -> Result<(), Error> {
-        if desc.samples > 1 || source.size != geometry.size {
+        if desc.samples > 1 || source.size != allocation.size {
             return Err(Error::Unsupported("resident texture storage shape".into()));
         }
         source
@@ -34,10 +34,11 @@ impl Executor {
             .ok_or(Error::Argument)?;
         let mut parts = Vec::new();
         let mut capacity = 0;
-        for layer in 0..geometry.layers {
+        for layer in 0..allocation.layers {
             for level in 0..desc.level_count() {
-                let geometry =
-                    layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
+                let geometry = allocation
+                    .level_geometry(&desc, level, layer)
+                    .map_err(texture_error)?;
                 let extent = v::Extent3D {
                     width: (extent.width >> level).max(1),
                     height: (extent.height >> level).max(1),

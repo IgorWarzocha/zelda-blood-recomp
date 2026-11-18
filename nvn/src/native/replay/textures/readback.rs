@@ -114,7 +114,7 @@ pub(in crate::native) struct Writeback<T> {
     generation: u64,
     image_generation: u64,
     written_ranges: std::sync::Arc<[std::ops::Range<usize>]>,
-    description: layout::TexDesc,
+    definition: std::sync::Arc<crate::native::texture::Texture>,
     info: layout::FormatInfo,
     raw_format: v::Format,
     subresources: std::collections::BTreeSet<(u32, u32)>,
