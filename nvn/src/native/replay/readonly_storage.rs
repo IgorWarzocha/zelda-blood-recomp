@@ -114,8 +114,9 @@ impl Executor {
         &self,
         runtime: &Runtime,
         range: Range,
+        mapped: Option<(u64, crate::native::virtual_pool::Span)>,
     ) -> Result<(bool, [u64; 3], Vec<CapturedInputPart>), Error> {
-        let plan = self.queued_input_plan(runtime, range)?;
+        let plan = self.queued_input_plan_prepared(runtime, range, mapped)?;
         let mut bytes = [0; 3];
         for part in &plan.copies {
             bytes[usize::from(part.completed_gpu)] += part.output.end - part.output.start;

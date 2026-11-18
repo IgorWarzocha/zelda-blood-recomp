@@ -31,9 +31,8 @@ impl Entry {
             version: read.version,
             copies: read.copies,
             epoch: read.epoch,
-            recorded: None,
-            submitted: None,
-            bytes: read.bytes.clone(),
+            pending: None,
+            bytes: read.bytes,
             issued: Cell::new(None),
         }
     }
@@ -69,9 +68,8 @@ impl Cache {
         // Keep only scalar payloads, with their ORIGINAL frozen copy lineage.
         if !matches!(read.span.size, 4 | 8)
             || read.copies.is_none()
-            || read.recorded.is_some()
-            || read.submitted.is_some()
-            || read.bytes.as_ref().map(|bytes| bytes.len()) != Some(read.span.size as usize)
+            || read.pending.is_some()
+            || read.payload().is_none()
         {
             return;
         }
@@ -220,9 +218,7 @@ impl Reads {
             // path. A retained value must not replace it halfway through prep.
             let cut = queued_cut(runtime)?;
             let bytes = if executor.native_pointer_read_current(runtime, read, cut)? {
-                read.bytes
-                    .as_deref()
-                    .and_then(|bytes| bytes.try_into().ok())
+                read.payload().and_then(|bytes| bytes.try_into().ok())
             } else {
                 None
             };
@@ -262,12 +258,7 @@ impl Reads {
             cache.rejected += 1;
             return Ok(None);
         }
-        let Some(bytes) = entry
-            .read
-            .bytes
-            .as_deref()
-            .and_then(|bytes| bytes.try_into().ok())
-        else {
+        let Some(bytes) = entry.read.payload().and_then(|bytes| bytes.try_into().ok()) else {
             return Ok(None);
         };
         let read = entry.promote();
