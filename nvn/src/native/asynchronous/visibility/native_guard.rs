@@ -84,6 +84,18 @@ impl Runtime {
             Some(access) => access,
             None => self.reserve_cpu_access(&[(page, ::memory::PAGE_SIZE)])?,
         };
+        // The broker, not the renderer, owns this fault's PTE. A published
+        // buffer-only ticket has no image pins or PTEs left to retire. Keep
+        // the original reservation for the live ownership checks below.
+        let followups = &mut self.asynchronous.cpu_visibility_followup;
+        if followups
+            .get(&access.id())
+            .is_some_and(|f| f.published && f.textures.is_empty() && f.guards.is_empty())
+        {
+            followups.remove(&access.id());
+            self.asynchronous.reclamation_generation =
+                self.asynchronous.reclamation_generation.wrapping_add(1);
+        }
         // The reservation excludes later overlapping producers. A page whose
         // original writers have published needs no renderer loan just to prove
         // it is clean while unrelated commands continue recording.
@@ -93,11 +105,15 @@ impl Runtime {
             .contains_key(&access.id())
             && self.cpu_access_ready(&access)?
             && !self.cpu_access_has_resident_textures(&access)?
-            && !self.cpu_access_has_buffer_owners(&access)?
-            && self.request_cpu_visibility(&access)?.is_some()
         {
-            self.clear_cpu_visibility_request(&access)?;
-            return Ok(CpuVisibilityAdmission::Ready);
+            if !self.cpu_access_has_buffer_owners(&access)? {
+                if self.request_cpu_visibility(&access)?.is_some() {
+                    self.clear_cpu_visibility_request(&access)?;
+                    return Ok(CpuVisibilityAdmission::Ready);
+                }
+            } else if !self.replay_in_flight() && self.renderer.is_some() {
+                self.group_native_buffer_fault(&access, page)?;
+            }
         }
         match self.take_cpu_visibility_work(&access)? {
             CpuVisibilityAdmission::Busy => {
@@ -124,7 +140,8 @@ impl Runtime {
             let [(page, size)] = ranges.as_slice() else {
                 return Err(Error::Argument);
             };
-            if *size != ::memory::PAGE_SIZE
+            if !(::memory::PAGE_SIZE..=writers::FAULT_WINDOW).contains(size)
+                || !size.is_multiple_of(::memory::PAGE_SIZE)
                 || self.asynchronous.native_cpu_accesses.contains_key(page)
             {
                 return Err(Error::Argument);

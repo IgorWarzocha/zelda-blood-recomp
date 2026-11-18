@@ -12,7 +12,7 @@ impl VisibilityTextures {
         self.owners.len()
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::native) fn is_empty(&self) -> bool {
         self.owners.is_empty()
     }
 }

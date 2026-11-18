@@ -1,6 +1,8 @@
 //! CPU reservations stay live through memory access and publish on release.
 use super::*;
 mod canonical;
+mod native_fault;
+pub(in crate::native::asynchronous) use native_fault::FAULT_WINDOW;
 
 /// Narrow CPU admission handle sharing the runtime's writer ownership ledger.
 /// It never borrows the graphics frontend or the renderer.
