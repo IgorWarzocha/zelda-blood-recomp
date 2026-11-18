@@ -76,6 +76,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                     name,
                     "nvnQueueSubmitCommands"
                         | "nvnQueuePresentTexture"
+                        | "nvnQueueWaitSync"
                         | "nvnQueueFlush"
                         | "nvnEventSignal"
                 ) {
@@ -83,7 +84,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                     // Recording a command or reading a predicate is not replay
                     // progress. A CPU event signal is: a queue may be parked
                     // on that word.
-                    active::with_rest(|rest| rest.workers.wake().notify());
+                    active::with_rest(|rest| rest.workers.graphics_progress().queue_changed());
                 }
                 if name == "nvnQueueSubmitCommands" {
                     wait_until(cpu, |s| {
@@ -261,7 +262,11 @@ fn frontend_state<T>(
         })?;
         match admission {
             Admission::Capturing => {
-                wait_until(cpu, |s| Ok(!s.runtime.preparation_blocks_call(name)))?;
+                wait_on(
+                    cpu,
+                    |progress| &progress.capture,
+                    |s| Ok(!s.runtime.preparation_blocks_call(name)),
+                )?;
             }
             Admission::Ticket(ticket, queue_only) => {
                 wait_until(cpu, |s| {
@@ -285,25 +290,15 @@ fn frontend_state<T>(
                 registers.v = cpu.v;
                 let graphics = active::with_rest(|rest| rest.graphics.clone());
                 let workers = active::with_rest(|rest| rest.workers.clone());
+                let progress = workers.graphics_progress();
                 let mut work = Some(work);
-                let result = workers.wait_host_notified(cpu, None, || {
+                let result = workers.wait_host_once(cpu, || {
                     let completion = work.take().expect("visibility executes once").execute();
-                    let mut state = graphics
-                        .lock()
-                        .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-                    state
-                        .runtime
-                        .commit_visibility_work(completion)
-                        .map_err(&call_error)?;
                     // Return the renderer and invoke atomically. A replay may
                     // not overtake the visibility result before its consumer.
-                    let result = body.take().expect("frontend body executes once")(
-                        &mut state,
-                        &mut registers,
-                    );
-                    drop(state);
-                    workers.wake().notify();
-                    result.map(Some)
+                    visibility::commit(&graphics, progress, completion, &call_error, |state| {
+                        body.take().expect("frontend body executes once")(state, &mut registers)
+                    })
                 });
                 cpu.x = registers.x;
                 cpu.v = registers.v;
@@ -312,15 +307,13 @@ fn frontend_state<T>(
                     // the owned renderer, without invoking the stopped call.
                     // Preserve that original guest failure if cleanup fails.
                     let completion = work.execute();
-                    let cleanup = (|| {
-                        graphics
-                            .lock()
-                            .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-                            .runtime
-                            .commit_visibility_work(completion)
-                            .map_err(&call_error)
-                    })();
-                    workers.wake().notify();
+                    let cleanup = visibility::commit(
+                        &graphics,
+                        progress,
+                        completion,
+                        &call_error,
+                        |_| Ok(()),
+                    );
                     return result.and_then(|value| cleanup.map(|_| value));
                 }
                 return result;

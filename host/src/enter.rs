@@ -71,12 +71,15 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
         .map_err(|detail| BootFault::Ipc { detail })?;
     let failure = Arc::new(Mutex::new(None));
-    let replay =
-        crate::graphics::ReplayWorker::start(graphics.clone(), failure.clone(), workers.wake())?;
+    let replay = crate::graphics::ReplayWorker::start(
+        graphics.clone(),
+        failure.clone(),
+        workers.graphics_progress().clone(),
+    )?;
     let native_guard = crate::graphics::native_guard::start(
         &space,
         graphics.clone(),
-        workers.wake(),
+        workers.graphics_progress().clone(),
         failure.clone(),
     )?;
     let mut boot = Boot {

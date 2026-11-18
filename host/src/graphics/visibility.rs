@@ -1,6 +1,28 @@
 //! Drive canonical visibility without holding a guest core or frontend lock.
-use super::{BootFault, active, fault};
-use nvn::native::{CpuVisibilityAdmission, Runtime};
+use super::{BootFault, Progress, State, active, fault};
+use nvn::native::{CpuVisibilityAdmission, Runtime, VisibilityCompletion};
+use std::sync::Mutex;
+
+pub(super) fn commit<T>(
+    graphics: &Mutex<State>,
+    progress: &Progress,
+    completion: VisibilityCompletion,
+    error: impl FnOnce(nvn::native::Error) -> BootFault,
+    after: impl FnOnce(&mut State) -> Result<T, BootFault>,
+) -> Result<T, BootFault> {
+    let mut state = graphics
+        .lock()
+        .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
+    let result = state
+        .runtime
+        .commit_visibility_work(completion)
+        .map_err(error)
+        .and_then(|()| after(&mut state));
+    let pending = state.runtime.completion_pending();
+    drop(state);
+    progress.visibility_committed(pending);
+    result
+}
 
 /// The caller retains its CPU reservation through this drive and the actual
 /// memory operation. A physical GPU completion alone cannot admit that access.
@@ -10,7 +32,8 @@ pub(super) fn drive(
 ) -> Result<(), BootFault> {
     let graphics = active::with_rest(|rest| rest.graphics.clone());
     let workers = active::with_rest(|rest| rest.workers.clone());
-    workers.wait_host_notified(cpu, None, || {
+    let progress = workers.graphics_progress();
+    workers.wait_host_on(cpu, &progress.visibility, None, || {
         let admission = {
             let mut state = graphics
                 .lock()
@@ -26,14 +49,7 @@ pub(super) fn drive(
                 // Acquire the loan only after core-away, so cancellation before
                 // the first poll cannot strand a renderer or a publication.
                 let completion = work.execute();
-                let result = graphics
-                    .lock()
-                    .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-                    .runtime
-                    .commit_visibility_work(completion)
-                    .map_err(fault);
-                workers.wake().notify();
-                result?;
+                commit(&graphics, progress, completion, fault, |_| Ok(()))?;
                 // Recheck exact reserved coverage, not a producer's maximum
                 // epoch: another dirty fragment may still need publication.
                 Ok(None)

@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 use memory::{CpuGuardBroker, CpuGuardFault, CpuGuardProgress};
 use nvn::native::CpuVisibilityAdmission;
 
-use super::{State, fault};
+use super::{Progress, State, fault, visibility};
 use crate::fault::BootFault;
 use crate::map::SharedSpace;
-use crate::native_threads::{CallbackSubscription, Wake};
+use crate::native_threads::CallbackSubscription;
 
 pub(crate) struct NativeGuard {
     // Drop/join accepted broker work before removing its progress subscription.
@@ -18,7 +18,7 @@ pub(crate) struct NativeGuard {
 pub(crate) fn start(
     space: &SharedSpace,
     graphics: Arc<Mutex<State>>,
-    wake: Arc<Wake>,
+    progress: Arc<Progress>,
     failure: Arc<Mutex<Option<BootFault>>>,
 ) -> Result<Option<NativeGuard>, BootFault> {
     let guard = space
@@ -31,13 +31,16 @@ pub(crate) fn start(
         );
         return Ok(None);
     };
-    let progress = wake.clone();
+    let publish_progress = progress.clone();
     let callback = Arc::new(move |page: CpuGuardFault| {
-        publish_page(&graphics, &progress, &failure, page).map_err(|error| format!("{error:?}"))
+        publish_page(&graphics, &publish_progress, &failure, page)
+            .map_err(|error| format!("{error:?}"))
     });
     let broker = guard.start_progress(callback).map_err(fault)?;
     let target = broker.wake();
-    let subscription = wake.subscribe_callback(move || target.notify());
+    let subscription = progress
+        .visibility
+        .subscribe_callback(move || target.notify());
     // Close the interval between starting admission and installing forwarding.
     broker.wake().notify();
     eprintln!("host: native GPU ownership uses synchronous shmem minor faults + canonical alias");
@@ -49,7 +52,7 @@ pub(crate) fn start(
 
 fn publish_page(
     graphics: &Arc<Mutex<State>>,
-    wake: &Arc<Wake>,
+    progress: &Arc<Progress>,
     failure: &Mutex<Option<BootFault>>,
     page: CpuGuardFault,
 ) -> Result<CpuGuardProgress, BootFault> {
@@ -75,22 +78,13 @@ fn publish_page(
         CpuVisibilityAdmission::Busy => Ok(CpuGuardProgress::Pending),
         CpuVisibilityAdmission::Work(work) => {
             let graphics = graphics.clone();
-            let wake = wake.clone();
+            let progress = progress.clone();
             Ok(CpuGuardProgress::Work(Box::new(move || {
                 // Neither the frontend, address space, registry nor kernel is
                 // locked while actual GPU completion/materialization runs.
                 let completion = work.execute();
-                let result = graphics
-                    .lock()
-                    .map_err(|_| BootFault::Poisoned { what: "graphics" })
-                    .and_then(|mut state| {
-                        state
-                            .runtime
-                            .commit_visibility_work(completion)
-                            .map_err(fault)
-                    });
-                wake.notify();
-                result.map_err(|error| format!("{error:?}"))
+                visibility::commit(&graphics, &progress, completion, fault, |_| Ok(()))
+                    .map_err(|error| format!("{error:?}"))
             })))
         }
     }

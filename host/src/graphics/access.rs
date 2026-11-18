@@ -1,6 +1,7 @@
 //! Short frontend admission; yield a guest core only on real contention/waits.
-use super::{BootFault, State, active};
-use std::sync::{Mutex, TryLockError};
+use super::{BootFault, Progress, State, active};
+use crate::native_threads::Wake;
+use std::sync::{Arc, Mutex, TryLockError};
 
 pub(super) fn try_state<T>(
     graphics: &Mutex<State>,
@@ -39,7 +40,7 @@ pub(super) fn state<T>(
     registers.x = cpu.x;
     registers.v = cpu.v;
     let workers = active::with_rest(|rest| rest.workers.clone());
-    let result = workers.wait_host_notified(cpu, None, || {
+    let result = workers.wait_host_once(cpu, || {
         // The core is away now. Wait for the short lock directly rather than
         // polling its availability; read-only lock holders need not notify.
         let mut state = graphics
@@ -47,7 +48,7 @@ pub(super) fn state<T>(
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
         let result = body.take().expect("state body executes once")(&mut state, &mut registers);
         drop(state);
-        result.map(Some)
+        result
     });
     cpu.x = registers.x;
     cpu.v = registers.v;
@@ -56,6 +57,14 @@ pub(super) fn state<T>(
 
 pub(super) fn wait_until(
     cpu: &mut cpu::Cpu,
+    ready: impl FnMut(&mut State) -> Result<bool, BootFault>,
+) -> Result<(), BootFault> {
+    wait_on(cpu, |progress| &progress.guest, ready)
+}
+
+pub(super) fn wait_on(
+    cpu: &mut cpu::Cpu,
+    source: fn(&Progress) -> &Arc<Wake>,
     mut ready: impl FnMut(&mut State) -> Result<bool, BootFault>,
 ) -> Result<(), BootFault> {
     let graphics = active::with_rest(|rest| rest.graphics.clone());
@@ -63,7 +72,7 @@ pub(super) fn wait_until(
         return Ok(());
     }
     let workers = active::with_rest(|rest| rest.workers.clone());
-    workers.wait_host_notified(cpu, None, || {
+    workers.wait_host_on(cpu, source(workers.graphics_progress()), None, || {
         let mut state = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?;

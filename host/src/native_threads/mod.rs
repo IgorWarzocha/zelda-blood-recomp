@@ -38,7 +38,7 @@ pub(crate) struct Workers {
     epoch: Instant,
     native: OnceLock<Arc<compiled_guest::NativeGuest>>,
     kernel: OnceLock<Arc<Mutex<Kernel>>>,
-    wake: Arc<Wake>,
+    graphics: Arc<crate::graphics::Progress>,
     guest_wakes: Mutex<HashMap<ThreadId, Arc<Wake>>>,
     events: Mutex<VecDeque<events::EventWork>>,
     event_failure: Mutex<Option<BootFault>>,
@@ -49,14 +49,13 @@ pub(crate) struct Workers {
 
 impl Default for Workers {
     fn default() -> Self {
-        let wake = Arc::new(Wake::default());
         Self {
             threads: Mutex::new(Threads::default()),
             stopping: AtomicBool::new(false),
             epoch: Instant::now(),
             native: OnceLock::new(),
             kernel: OnceLock::new(),
-            wake,
+            graphics: Arc::default(),
             guest_wakes: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             event_failure: Mutex::new(None),
@@ -68,10 +67,8 @@ impl Default for Workers {
 }
 
 impl Workers {
-    /// Graphics progress only; scheduler grants use each guest's own wake.
-    /// A graphics process fault must call Wake::notify_stop instead.
-    pub(crate) fn wake(&self) -> Arc<Wake> {
-        self.wake.clone()
+    pub(crate) fn graphics_progress(&self) -> &Arc<crate::graphics::Progress> {
+        &self.graphics
     }
 
     pub(super) fn guest_wake(&self, thread: ThreadId) -> Arc<Wake> {
@@ -81,7 +78,7 @@ impl Workers {
             .entry(thread)
             .or_insert_with(|| {
                 let wake = Arc::new(Wake::default());
-                self.wake.register_stop(&wake);
+                self.graphics.guest.register_stop(&wake);
                 wake
             })
             .clone()
@@ -120,7 +117,7 @@ impl Workers {
     }
 
     fn notify_all(&self) {
-        self.wake.notify_stop();
+        self.graphics.stop_guests();
     }
 
     pub(crate) fn new() -> Result<Arc<Self>, BootFault> {

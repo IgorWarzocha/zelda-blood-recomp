@@ -22,7 +22,14 @@ pub(super) fn drive(cpu: &mut cpu::Cpu, id: u64) -> Result<(), BootFault> {
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?
             .runtime
             .take_preparation_work(analyzed)
-            .map_err(fault)?;
+            .map_err(fault);
+        let work = match work {
+            Ok(work) => work,
+            Err(error) => {
+                workers.graphics_progress().capture_released();
+                return Err(error);
+            }
+        };
         let completion = work.execute();
         let result = graphics
             .lock()
@@ -30,7 +37,7 @@ pub(super) fn drive(cpu: &mut cpu::Cpu, id: u64) -> Result<(), BootFault> {
             .runtime
             .commit_preparation_work(completion)
             .map_err(fault);
-        workers.wake().notify();
+        workers.graphics_progress().capture_released();
         result.map(|()| Some(()))
     })
 }

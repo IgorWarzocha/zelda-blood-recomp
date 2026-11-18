@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::Workers;
+use super::{Wake, Workers};
 use crate::{active, fault::BootFault};
 
 impl Workers {
@@ -22,10 +22,10 @@ impl Workers {
     ) -> Result<T, BootFault> {
         // Opaque host queues and raw guest-memory producers have no shared
         // progress contract. Retain their bounded fallback explicitly here.
-        self.wait_host_inner(cpu, None, Some(Duration::from_millis(1)), poll)
+        self.wait_host_inner(cpu, None, Some(Duration::from_millis(1)), None, poll)
     }
 
-    /// Producers publish before pulsing Workers::wake(). Deadline expiry only
+    /// Producers publish before pulsing graphics progress. Deadline expiry only
     /// runs the predicate again; it never fabricates a successful host result.
     /// A finite-deadline predicate must return its real timeout result at expiry.
     pub(crate) fn wait_host_notified<T>(
@@ -34,7 +34,30 @@ impl Workers {
         deadline: Option<Instant>,
         poll: impl FnMut() -> Result<Option<T>, BootFault>,
     ) -> Result<T, BootFault> {
-        self.wait_host_inner(cpu, deadline, None, poll)
+        self.wait_host_on(cpu, &self.graphics.guest, deadline, poll)
+    }
+
+    pub(crate) fn wait_host_on<T>(
+        self: &Arc<Self>,
+        cpu: &mut cpu::Cpu,
+        source: &Arc<Wake>,
+        deadline: Option<Instant>,
+        poll: impl FnMut() -> Result<Option<T>, BootFault>,
+    ) -> Result<T, BootFault> {
+        self.wait_host_inner(cpu, deadline, None, Some(source), poll)
+    }
+
+    pub(crate) fn wait_host_once<T>(
+        self: &Arc<Self>,
+        cpu: &mut cpu::Cpu,
+        body: impl FnOnce() -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        // The body owns its wait (e.g. a short blocking mutex acquisition).
+        // It must never subscribe to unrelated producer notifications.
+        let mut body = Some(body);
+        self.wait_host_inner(cpu, None, None, None, || {
+            body.take().expect("host wait body executes once")().map(Some)
+        })
     }
 
     fn wait_host_inner<T>(
@@ -42,6 +65,7 @@ impl Workers {
         cpu: &mut cpu::Cpu,
         deadline: Option<Instant>,
         foreign_poll: Option<Duration>,
+        source: Option<&Arc<Wake>>,
         mut poll: impl FnMut() -> Result<Option<T>, BootFault>,
     ) -> Result<T, BootFault> {
         crate::quiet_yield::disarm();
@@ -49,7 +73,7 @@ impl Workers {
         let wake = self.guest_wake(thread);
         // Subscribe before observing readiness. Only host-away notified waits
         // receive graphics progress; kernel-parked guests have separate wakes.
-        let subscription = foreign_poll.is_none().then(|| self.wake.subscribe(&wake));
+        let subscription = source.map(|source| source.subscribe(&wake));
         let away = active::with_kernel(|kernel| {
             kernel
                 .core_away(thread)
