@@ -18,10 +18,18 @@ impl WriteSuffix {
         self.extent
     }
 
+    pub(super) fn index(&self) -> &Arc<WriteIndex> {
+        &self.index
+    }
+
+    pub(super) fn offset(&self) -> usize {
+        self.offset
+    }
+
     pub(super) fn overlaps(&self, (lo, hi): Range) -> bool {
         let lo = lo.max(self.extent.0);
         let hi = hi.min(self.extent.1);
-        lo < hi && self.index.overlaps((lo, hi), self.offset)
+        lo < hi && self.index.witness((lo, hi), self.offset + 1) > self.offset
     }
 }
 
@@ -111,33 +119,42 @@ impl WriteIndex {
         self.runs.len()
     }
 
-    fn overlaps(&self, (lo, hi): Range, offset: usize) -> bool {
+    pub(super) fn latest_witness(&self, (lo, hi): Range) -> usize {
+        if self.runs.first().is_none_or(|run| hi <= run.start)
+            || self.runs.last().is_none_or(|run| lo >= run.end)
+        {
+            return 0;
+        }
+        self.witness((lo, hi), usize::MAX)
+    }
+
+    fn witness(&self, (lo, hi): Range, stop_at: usize) -> usize {
         let first = self.runs.partition_point(|r| r.end <= lo);
         let Some(run) = self.runs.get(first).filter(|r| r.start < hi) else {
-            return false;
+            return 0;
         };
-        if run.witness > offset {
-            return true;
+        let mut witness = run.witness;
+        if witness >= stop_at || run.end >= hi {
+            return witness;
         }
         let end = first + 1 + self.runs[first + 1..].partition_point(|r| r.start < hi);
         let mut left = self.runs.len() + first + 1;
         let mut right = self.runs.len() + end;
         while left < right {
             if left & 1 != 0 {
-                if self.maxima[left] > offset {
-                    return true;
-                }
+                witness = witness.max(self.maxima[left]);
                 left += 1;
             }
             if right & 1 != 0 {
                 right -= 1;
-                if self.maxima[right] > offset {
-                    return true;
-                }
+                witness = witness.max(self.maxima[right]);
+            }
+            if witness >= stop_at {
+                break;
             }
             left /= 2;
             right /= 2;
         }
-        false
+        witness
     }
 }

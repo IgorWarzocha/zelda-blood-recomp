@@ -19,7 +19,10 @@ pub(super) struct Query {
 }
 
 impl MaskedSuffix {
-    fn query(&self, (lo, hi): Range) -> (bool, bool) {
+    fn query(&self, (lo, hi): Range, known_overlap: bool) -> (bool, bool) {
+        if known_overlap && self.cuts.is_empty() {
+            return (true, false);
+        }
         let (start, end) = self.suffix.extent();
         let mut at = lo.max(start);
         let hi = hi.min(end);
@@ -41,7 +44,10 @@ impl MaskedSuffix {
                 return (false, masked);
             }
         }
-        (self.suffix.overlaps((at, hi)), masked)
+        (
+            (known_overlap && !masked) || self.suffix.overlaps((at, hi)),
+            masked,
+        )
     }
 }
 
@@ -58,46 +64,59 @@ impl Epoch {
         insert_union(&mut self.added, start, end)
     }
 
-    pub(super) fn query(&self, range @ (lo, hi): Range) -> Query {
-        let at = self.added.partition_point(|&(_, end)| end <= lo);
-        if self.added.get(at).is_some_and(|&(start, _)| start < hi) {
-            return Query {
-                matched: true,
-                indexed: false,
-                masked: false,
-            };
+    pub(super) fn has_added(&self) -> bool {
+        !self.added.is_empty()
+    }
+
+    pub(super) fn has_base(&self) -> bool {
+        self.base.is_some()
+    }
+
+    pub(super) fn query(&self, range @ (lo, hi): Range, added: bool, base_hit: bool) -> Query {
+        if added {
+            let at = self.added.partition_point(|&(_, end)| end <= lo);
+            if self.added.get(at).is_some_and(|&(start, _)| start < hi) {
+                return Query {
+                    matched: true,
+                    indexed: false,
+                    masked: false,
+                };
+            }
         }
-        let (matched, masked) = self
-            .base
-            .as_ref()
-            .map_or((false, false), |base| base.query(range));
+        let (matched, masked) = if base_hit {
+            self.base.as_ref().unwrap().query(range, true)
+        } else {
+            (false, false)
+        };
         Query {
             matched,
-            indexed: self.base.is_some(),
+            indexed: base_hit,
             masked,
         }
     }
 
     /// Cut only this ledger's epoch. Shared destination geometry never
     /// changes, and a later live insert does not inherit an earlier cut.
-    pub(super) fn cut(&mut self, range @ (lo, hi): Range) -> bool {
-        let first = self.added.partition_point(|&(_, end)| end <= lo);
-        let last = self.added.partition_point(|&(start, _)| start < hi);
-        if first < last {
-            let fragments = [(self.added[first].0, lo), (hi, self.added[last - 1].1)];
-            self.added
-                .splice(first..last, fragments.into_iter().filter(|&(a, b)| a < b));
-        }
-        if let Some(base) = &mut self.base
-            && base.query(range).0
-        {
-            let extent = base.suffix.extent();
-            insert_union(&mut base.cuts, lo.max(extent.0), hi.min(extent.1));
-            if !base.query(extent).0 {
-                self.base = None;
+    pub(super) fn cut(&mut self, range @ (lo, hi): Range, added: bool, base_hit: bool) {
+        if added {
+            let first = self.added.partition_point(|&(_, end)| end <= lo);
+            let last = self.added.partition_point(|&(start, _)| start < hi);
+            if first < last {
+                let fragments = [(self.added[first].0, lo), (hi, self.added[last - 1].1)];
+                self.added
+                    .splice(first..last, fragments.into_iter().filter(|&(a, b)| a < b));
             }
         }
-        self.added.is_empty() && self.base.is_none()
+        if base_hit {
+            let base = self.base.as_mut().unwrap();
+            if base.query(range, true).0 {
+                let extent = base.suffix.extent();
+                insert_union(&mut base.cuts, lo.max(extent.0), hi.min(extent.1));
+                if !base.query(extent, false).0 {
+                    self.base = None;
+                }
+            }
+        }
     }
 }
 

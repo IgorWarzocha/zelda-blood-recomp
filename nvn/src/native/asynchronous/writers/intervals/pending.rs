@@ -1,8 +1,10 @@
 //! Band hints narrow exact epoch-local ownership queries.
 mod epoch;
+mod plans;
 
 use super::super::suffix::WriteSuffix;
 use epoch::Epoch;
+use plans::{Plans, Witnesses};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -34,10 +36,11 @@ fn cell_key(level: usize, address: u64) -> u64 {
 
 #[derive(Default)]
 struct Band {
-    // Keys include empty reservations until canonical retirement. The other
-    // masks only select nonempty slots for byte-overlap queries.
+    // Keys include empty reservations until canonical retirement. The cell
+    // masks index local additions only; immutable suffixes share plan geometry.
     epochs: BTreeMap<u32, Epoch>,
-    nonempty: u64,
+    plans: Plans,
+    added: u64,
     levels: u16,
     at_level: [u64; LEVELS],
     cells: HashMap<u64, u64>,
@@ -47,7 +50,7 @@ struct Band {
 impl Band {
     fn include(&mut self, slot: u32, (start, end): Range) {
         let bit = 1 << slot;
-        self.nonempty |= bit;
+        self.added |= bit;
         let bits = u64::BITS - (end - start - 1).leading_zeros();
         let level = bits.saturating_sub(BASE_SHIFT).div_ceil(SHIFT_STEP) as usize;
         let first = cell(level, start);
@@ -64,8 +67,8 @@ impl Band {
         });
     }
 
-    fn candidates(&self, (start, end): Range, allowed: u64) -> u64 {
-        let live = self.nonempty & allowed;
+    fn added_candidates(&self, (start, end): Range, allowed: u64) -> u64 {
+        let live = self.added & allowed;
         if live == 0 || !self.extent.is_some_and(|(lo, hi)| start < hi && lo < end) {
             return 0;
         }
@@ -104,12 +107,18 @@ impl Band {
 
     fn remove(&mut self, slot: u32) {
         self.epochs.remove(&slot);
-        self.nonempty &= !(1 << slot);
+        self.added &= !(1 << slot);
+        self.plans.remove(1 << slot);
     }
 
-    fn cut(&mut self, slot: u32, (lo, hi): Range) {
-        if self.epochs.get_mut(&slot).unwrap().cut((lo, hi)) {
-            self.nonempty &= !(1 << slot);
+    fn cut(&mut self, slot: u32, range: Range, added: bool, base_hit: bool) {
+        let epoch = self.epochs.get_mut(&slot).unwrap();
+        epoch.cut(range, added, base_hit);
+        if added && !epoch.has_added() {
+            self.added &= !(1 << slot);
+        }
+        if base_hit && !epoch.has_base() {
+            self.plans.remove(1 << slot);
         }
     }
 }
@@ -129,6 +138,8 @@ struct Observation {
     indexed: Cell<u64>,
     indexed_misses: Cell<u64>,
     masked: Cell<u64>,
+    plan_searches: Cell<u64>,
+    plan_reuses: Cell<u64>,
     peak_bands: Cell<usize>,
 }
 
@@ -168,9 +179,7 @@ impl Pending {
         suffix: WriteSuffix,
     ) {
         let (slot, band) = self.band(epoch);
-        // One bounding hint, not one directory update per remaining range.
-        // Holes and retired parts are rejected by the exact epoch query.
-        band.include(slot, suffix.extent());
+        band.plans.add(slot, &suffix);
         band.epochs.entry(slot).or_default().adopt(suffix);
     }
 
@@ -200,10 +209,12 @@ impl Pending {
         let mut best = None;
         let mut probes = (0, 0);
         let mut suffix_probes = (0, 0, 0);
+        let mut witnesses = Witnesses::default();
         for (start, end) in ranges {
             if start >= end {
                 continue;
             }
+            witnesses.next_range();
             'bands: for (&base, band) in self.bands.range(best.map_or(0, band_base)..).rev() {
                 probes.0 += 1;
                 let mut allowed = u64::MAX;
@@ -213,12 +224,19 @@ impl Pending {
                 if let Some(epoch) = best.filter(|&epoch| band_base(epoch) == base) {
                     allowed &= !through((epoch - base) as u32);
                 }
-                let mut slots = band.candidates((start, end), allowed);
+                let added = band.added_candidates((start, end), allowed);
+                let indexed = band.plans.candidates((start, end), allowed, &mut witnesses);
+                let mut slots = added | indexed;
                 while slots != 0 {
                     let slot = 63 - slots.leading_zeros();
-                    slots ^= 1 << slot;
+                    let bit = 1 << slot;
+                    slots ^= bit;
                     probes.1 += 1;
-                    let query = band.epochs[&slot].query((start, end));
+                    let query = band.epochs[&slot].query(
+                        (start, end),
+                        added & bit != 0,
+                        indexed & bit != 0,
+                    );
                     if query.indexed && self.observation.is_some() {
                         suffix_probes.0 += 1;
                         suffix_probes.1 += u64::from(!query.matched);
@@ -241,9 +259,15 @@ impl Pending {
                 .indexed_misses
                 .set(stats.indexed_misses.get() + suffix_probes.1);
             stats.masked.set(stats.masked.get() + suffix_probes.2);
+            stats
+                .plan_searches
+                .set(stats.plan_searches.get() + witnesses.searches);
+            stats
+                .plan_reuses
+                .set(stats.plan_reuses.get() + witnesses.reused);
             if queries >= 65_536 && queries.is_power_of_two() {
                 eprintln!(
-                    "nvn: pending writer epoch index={} queries={queries} band_probes={} exact_epoch_probes={} peak_bands={} current_bands={} indexed_probes={} indexed_misses={} mask_probes={}",
+                    "nvn: pending writer epoch index={} queries={queries} band_probes={} exact_epoch_probes={} peak_bands={} current_bands={} indexed_probes={} indexed_misses={} mask_probes={} plan_searches={} plan_reuses={}",
                     stats.name,
                     stats.bands.get(),
                     stats.candidates.get(),
@@ -252,6 +276,8 @@ impl Pending {
                     stats.indexed.get(),
                     stats.indexed_misses.get(),
                     stats.masked.get(),
+                    stats.plan_searches.get(),
+                    stats.plan_reuses.get(),
                 );
             }
         }
@@ -304,7 +330,9 @@ impl Pending {
             {
                 band.epochs.pop_first();
             }
-            band.nonempty &= !through(last_slot);
+            let retired = through(last_slot);
+            band.added &= !retired;
+            band.plans.remove(retired);
             if band.epochs.is_empty() {
                 entry.remove();
             }
@@ -323,11 +351,16 @@ impl Pending {
                 if lo >= hi {
                     continue;
                 }
-                let mut slots = band.candidates((lo, hi), eligible);
+                let added = band.added_candidates((lo, hi), eligible);
+                let indexed = band
+                    .plans
+                    .candidates((lo, hi), eligible, &mut Witnesses::default());
+                let mut slots = added | indexed;
                 while slots != 0 {
                     let slot = slots.trailing_zeros();
+                    let bit = 1 << slot;
                     slots &= slots - 1;
-                    band.cut(slot, (lo, hi));
+                    band.cut(slot, (lo, hi), added & bit != 0, indexed & bit != 0);
                 }
             }
         }
