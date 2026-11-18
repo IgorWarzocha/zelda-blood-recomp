@@ -33,6 +33,26 @@ impl Physical {
         self.epoch = self.epoch.checked_add(1).ok_or(Error::Argument)?;
         self.versions.write(offset, size, self.epoch)
     }
+
+    /// The clock belongs to this exact leased backing and the copied bytes
+    /// observed under its lock. It is not a per-range version or GPU lineage.
+    pub(super) fn read(&self, offset: u64, size: usize) -> Result<(Vec<u8>, u64), Error> {
+        let start = usize::try_from(offset).map_err(|_| Error::Argument)?;
+        let end = start.checked_add(size).ok_or(Error::Argument)?;
+        let bytes = self.bytes.get(start..end).ok_or(Error::Argument)?.to_vec();
+        Ok((bytes, self.epoch))
+    }
+
+    pub(in crate::native) fn unchanged_since(
+        &self,
+        offset: u64,
+        size: u64,
+        captured: u64,
+    ) -> Result<bool, Error> {
+        bounds(offset, size, self.bytes.len() as u64)?;
+        Ok(captured <= self.epoch
+            && (captured == self.epoch || self.versions.version(offset, size)? <= captured))
+    }
 }
 
 impl Runtime {

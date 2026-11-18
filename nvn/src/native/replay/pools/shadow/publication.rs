@@ -1,6 +1,6 @@
 //! Touched CPU pages seed this body without overwriting earlier sealed producers.
 use super::baseline::Bytes;
-use super::canonical_input::{Counts, intersects};
+use super::canonical_input::{Counts, Source, intersects};
 use super::{Arc, BackingLease, Baseline, Error, Shadow, State, union};
 use std::ops::Range;
 
@@ -80,11 +80,20 @@ impl Shadow {
                 end = pages[at].range.end;
                 at += 1;
             }
-            let bytes = Arc::new(self.backing.read(start as u64, end - start)?);
+            let (bytes, physical_epoch) = self
+                .backing
+                .read_with_physical_epoch(start as u64, end - start)?;
+            let bytes = Arc::new(bytes);
             for page in &mut pages[first..at] {
                 let next_proof = page.proof.take();
-                let source = page.source.take();
                 let range = &page.range;
+                let unblocked = !intersects(range, &blocked);
+                // The capture covers this whole page. Protected holes forbid
+                // a physical receipt even when a writer read the full bytes.
+                let source = page
+                    .source
+                    .take()
+                    .or_else(|| physical_epoch.filter(|_| unblocked).map(Source::Physical));
                 let current = &bytes[range.start - start..range.end - start];
                 state
                     .page_index
@@ -132,7 +141,7 @@ impl Shadow {
                 }
                 // Only complete equality can name this incoming read. Protected
                 // holes may retain a different original canonical witness.
-                if fresh_writer || !intersects(range, &blocked) {
+                if fresh_writer || unblocked {
                     counts.established += u64::from(baseline.remember_canonical_input(source));
                 }
             }

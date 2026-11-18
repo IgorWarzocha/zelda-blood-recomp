@@ -65,6 +65,15 @@ impl Runtime {
 
 impl BackingLease {
     pub(in crate::native) fn read(&self, offset: u64, size: usize) -> Result<Vec<u8>, Error> {
+        self.read_with_physical_epoch(offset, size)
+            .map(|(bytes, _)| bytes)
+    }
+
+    pub(in crate::native) fn read_with_physical_epoch(
+        &self,
+        offset: u64,
+        size: usize,
+    ) -> Result<(Vec<u8>, Option<u64>), Error> {
         match self {
             Self::Guest {
                 _pin: pin, base, ..
@@ -72,17 +81,13 @@ impl BackingLease {
                 let address = base.checked_add(offset).ok_or(Error::Argument)?;
                 let pin_offset = address.checked_sub(pin.address()).ok_or(Error::Argument)?;
                 pin.canonical_read(pin_offset, size as u64)
+                    .map(|bytes| (bytes, None))
                     .map_err(|_| missing(address, size as u64))
             }
             Self::Physical(storage) => {
                 let storage = storage.lock().map_err(|_| Error::Argument)?;
-                let start = usize::try_from(offset).map_err(|_| Error::Argument)?;
-                let end = start.checked_add(size).ok_or(Error::Argument)?;
-                Ok(storage
-                    .bytes
-                    .get(start..end)
-                    .ok_or(Error::Argument)?
-                    .to_vec())
+                let (bytes, epoch) = storage.read(offset, size)?;
+                Ok((bytes, Some(epoch)))
             }
         }
     }
