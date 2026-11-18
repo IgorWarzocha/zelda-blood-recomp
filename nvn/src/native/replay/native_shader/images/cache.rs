@@ -68,12 +68,6 @@ impl Validation {
             && self.texture_pool == executor.images.texture_pool.map(pool)
             && self.sampler_pool == executor.images.sampler_pool.map(pool)
     }
-
-    fn same_selection(&self, other: &Self) -> bool {
-        self.source == other.source
-            && self.texture_pool == other.texture_pool
-            && self.sampler_pool == other.sampler_pool
-    }
 }
 
 struct Entry {
