@@ -10,6 +10,7 @@ mod intervals;
 mod publication;
 mod release;
 mod suffix;
+mod timestamp_words;
 mod visibility;
 
 use super::*;
@@ -112,6 +113,7 @@ pub(super) struct Writers {
     completed_visibility: BTreeSet<u64>,
     counter_producers: Vec<(ReplayEpoch, Vec<Span>)>,
     counter_index: aliases::AliasIntervals,
+    timestamp_words: timestamp_words::Words,
     // Fault verdicts are physical checks, not canonical/frontier completion.
     // Internal yielded prefixes can validate these before a later CPU release.
     fault_checks: std::collections::BTreeMap<u64, u64>,
@@ -418,6 +420,7 @@ impl Runtime {
         }
         writers.active = None;
         writers.active_fault_limit = None;
+        writers.timestamp_words.clear();
         Ok(())
     }
 

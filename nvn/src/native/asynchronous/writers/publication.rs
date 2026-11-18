@@ -16,8 +16,18 @@ fn aliases_overlap(a: &Span, b: &Span) -> bool {
 }
 
 impl Runtime {
-    pub(in crate::native) fn record_counter_producer(&self, address: u64) -> Result<(), Error> {
-        let spans = self.gpu_spans(address, 16)?;
+    pub(in crate::native) fn record_counter_producer(
+        &self,
+        address: u64,
+        fixed_value_mapping: Option<u64>,
+    ) -> Result<(), Error> {
+        let (spans, generation) = {
+            let catalog = self.pool_catalog()?;
+            let spans = catalog
+                .spans(address, 16)
+                .map_err(|error| error.context(format!("resolve GPU range {address:#x}+0x10")))?;
+            (spans, catalog.mapping_generation())
+        };
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         let epoch = writers.active.ok_or(Error::Argument)?;
@@ -26,6 +36,9 @@ impl Runtime {
                 .writers
                 .has_counter_producers
                 .store(true, std::sync::atomic::Ordering::Release);
+        }
+        if fixed_value_mapping == Some(generation) {
+            writers.timestamp_words.record(address, &spans, generation);
         }
         writers.counter_index.insert_spans(epoch.0, &spans);
         writers.counter_producers.push((epoch, spans));
@@ -309,6 +322,7 @@ impl Runtime {
             // Device-only spans have no CPU destination or invented RAM.
             writers.insert(epoch, base, end);
         }
+        writers.timestamp_words.invalidate(&destinations);
         for &(base, end) in destinations.iter() {
             writers.destinations.insert(epoch.0, base, end);
         }

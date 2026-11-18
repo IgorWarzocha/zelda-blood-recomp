@@ -77,6 +77,14 @@ impl Executor {
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
         runtime.counter_span_dependency(spans)?;
+        self.canonical_texture_word_data(runtime, spans)
+    }
+
+    pub(super) fn canonical_texture_word_data(
+        &mut self,
+        runtime: &Runtime,
+        spans: &[crate::native::virtual_pool::Span],
+    ) -> Result<(), Error> {
         self.buffer_span_read_dependencies(runtime, spans, true)?;
         self.materialize_texture_words(runtime, spans)?;
         runtime.canonical_byte_consumer_boundary(spans, true)

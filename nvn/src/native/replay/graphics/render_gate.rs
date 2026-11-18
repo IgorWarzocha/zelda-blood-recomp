@@ -29,18 +29,28 @@ impl Executor {
         // The renderer loan excludes new GPU writers across this admission
         // and the operand reads. Concurrent completion already owns registered
         // publications; those dependencies outlive their actual canonical stores.
-        self.canonical_texture_words(runtime, &spans)?;
+        let fixed = runtime.recorded_timestamp_words([first, second], spans, generation)?;
+        match fixed {
+            [false, false] => runtime.counter_span_dependency(&spans)?,
+            [false, true] => runtime.counter_span_dependency(&spans[..1])?,
+            [true, false] => runtime.counter_span_dependency(&spans[1..])?,
+            [true, true] => {}
+        }
+        self.canonical_texture_word_data(runtime, &spans)?;
         // Two sequential reads, not a pair snapshot. Retain live AddressSpace
         // permissions but discard all values or read faults on a catalogue
         // change, including a newly installed competing logical owner.
         let words = (|| -> Result<[u64; 2], Error> {
             Ok([
-                runtime.canonical_read_mapped_word(spans[0])?,
-                runtime.canonical_read_mapped_word(spans[1])?,
+                runtime.canonical_read_mapped_word(spans[0], fixed[0])?,
+                runtime.canonical_read_mapped_word(spans[1], fixed[1])?,
             ])
         })();
         if runtime.pool_catalog()?.mapping_generation() != generation {
             return Ok(None);
+        }
+        if words.is_ok() && fixed != [false; 2] {
+            observe_timestamp_operand(fixed);
         }
         words.map(Some)
     }
@@ -104,5 +114,16 @@ impl Executor {
     pub(super) fn attachment_render_gate(&mut self, runtime: &Runtime) -> Result<bool, Error> {
         let state = &self.graphics.snapshot;
         self.graphics_render_gate(runtime, state.render, state.condition)
+    }
+}
+
+fn observe_timestamp_operand(fixed: [bool; 2]) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CONSUMERS: AtomicU64 = AtomicU64::new(0);
+    let count = CONSUMERS.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: timestamp-only render predicates={count} operands={fixed:?}; original report and fault-gated publication still execute"
+        );
     }
 }

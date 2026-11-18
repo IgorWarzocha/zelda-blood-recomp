@@ -33,15 +33,27 @@ impl Executor {
         runtime: &Runtime,
         body: &Body,
     ) -> Result<bool, Error> {
+        let mut fixed_value_mapping = None;
         let command = match body {
             Body::ResetCounter(reset) => vk::CounterCommand::Reset {
                 selector: reset.counter_type,
             },
             Body::ReportCounter(report) => {
-                if report.address.value() % 16 != 0 {
+                let address = report.address.value();
+                if address % 16 != 0 {
                     return Err(Error::Argument);
                 }
-                runtime.pending_gpu_spans(&runtime.gpu_spans(report.address.value(), 16)?)?;
+                let spans = {
+                    let catalog = runtime.pool_catalog()?;
+                    let spans = catalog.spans(address, 16).map_err(|error| {
+                        error.context(format!("resolve GPU range {address:#x}+0x10"))
+                    })?;
+                    if matches!(report.counter_type, 0 | 16) {
+                        fixed_value_mapping = Some(catalog.mapping_generation());
+                    }
+                    spans
+                };
+                runtime.pending_gpu_spans(&spans)?;
                 let (now, frequency) = runtime.cpu_api.counter_clock()?;
                 vk::CounterCommand::Report {
                     selector: report.counter_type,
@@ -52,7 +64,7 @@ impl Executor {
         };
         let marker = self.gpu.record_counter(command).map_err(Error::Renderer)?;
         if let Body::ReportCounter(report) = body {
-            runtime.record_counter_producer(report.address.value())?;
+            runtime.record_counter_producer(report.address.value(), fixed_value_mapping)?;
             self.counter_reports.push_back(Report {
                 marker,
                 address: report.address.value(),

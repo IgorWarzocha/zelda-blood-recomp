@@ -6,7 +6,11 @@ use std::{collections::BTreeMap, sync::MutexGuard};
 impl Runtime {
     /// Internal stack read only. The caller admits the actual producers and
     /// validates its original catalogue generation before consuming the value.
-    pub(in crate::native) fn canonical_read_mapped_word(&self, span: Span) -> Result<u64, Error> {
+    pub(in crate::native) fn canonical_read_mapped_word(
+        &self,
+        span: Span,
+        timestamp_only_value: bool,
+    ) -> Result<u64, Error> {
         let base = span
             .cpu_address
             .filter(|_| span.size == 8)
@@ -15,6 +19,9 @@ impl Runtime {
         let space = self.memory.lock().map_err(|_| missing(base, 8))?;
         if !space.readable(address, 8) {
             return Err(missing(base, 8));
+        }
+        if timestamp_only_value {
+            return Ok(0);
         }
         let mut bytes = [0; 8];
         space
