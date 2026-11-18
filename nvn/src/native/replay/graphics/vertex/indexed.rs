@@ -22,38 +22,56 @@ impl Executor {
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
     ) -> Result<(Vertices, Option<g::IndexBuffer>), Error> {
-        let indexed = if draw.index.is_some()
-            && indirect.is_none()
-            && !mesh
-            && let Some(readonly) = readonly
-            && self
-                .command_cursor
-                .is_some_and(|command| !self.native_pointer_reads.contains_command(command))
-        {
-            self.prepare_cpu_indexed_inputs(runtime, state, draw, &layout, transients, readonly)?
-        } else {
-            None
-        };
-        let vertices = self.graphics_vertices_layout(
-            runtime,
-            state,
-            layout,
-            transients,
-            readonly,
-            draw.index.is_none() && indirect.is_none() && !mesh,
-            indexed.as_ref().map(|prepared| &prepared.ranges),
-        )?;
-        let index = if let Some(prepared) = indexed {
-            if prepared.ranges.iter().any(Option::is_some) {
-                self.native_index_bounds.prepared(state, &prepared.ranges);
-            }
-            Some(prepared.index)
-        } else {
-            self.graphics_index(
-                runtime, state, draw.index, draw.count, indirect, transients, readonly,
-            )?
-        };
-        Ok((vertices, index))
+        let mut admission = std::mem::take(&mut self.native_input_admission);
+        let result = (|| {
+            let indexed = if draw.index.is_some()
+                && indirect.is_none()
+                && !mesh
+                && let Some(readonly) = readonly
+                && self
+                    .command_cursor
+                    .is_some_and(|command| !self.native_pointer_reads.contains_command(command))
+            {
+                self.prepare_cpu_indexed_inputs(
+                    runtime, state, draw, &layout, transients, readonly,
+                )?
+            } else {
+                None
+            };
+            let vertices = self.graphics_vertices_layout(
+                runtime,
+                state,
+                layout,
+                transients,
+                readonly,
+                draw.index.is_none() && indirect.is_none() && !mesh,
+                indexed.as_ref().map(|prepared| &prepared.ranges),
+                indirect.is_some(),
+                &mut admission,
+            )?;
+            let index = if let Some(prepared) = indexed {
+                if prepared.ranges.iter().any(Option::is_some) {
+                    self.native_index_bounds.prepared(state, &prepared.ranges);
+                }
+                Some(prepared.index)
+            } else {
+                self.graphics_index(
+                    runtime,
+                    state,
+                    draw.index,
+                    draw.count,
+                    indirect,
+                    transients,
+                    readonly,
+                    &mut admission,
+                )?
+            };
+            Ok((vertices, index))
+        })();
+        // One owner loan covers every fixed input and survives all suspension
+        // and failure paths. No receipt grants a later draw source authority.
+        self.native_input_admission = admission;
+        result
     }
 
     fn prepare_cpu_indexed_inputs(

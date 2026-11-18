@@ -37,6 +37,7 @@ impl Executor {
         indirect: Option<g::IndirectBuffer>,
         transients: &mut Vec<u64>,
         readonly: Option<&super::super::native_shader::ReadOnlyInputs>,
+        admission: &mut super::super::native_shader::Admission,
     ) -> Result<Option<g::IndexBuffer>, Error> {
         Ok(if let Some((address, kind)) = index {
             let (mut ty, stride) = enums::index(kind)?;
@@ -90,6 +91,8 @@ impl Executor {
                     transients,
                     readonly.filter(|_| indirect.is_none()),
                     super::super::native_shader::InputKind::Index,
+                    indirect.is_some(),
+                    admission,
                 )?
             };
             Some(g::IndexBuffer {
