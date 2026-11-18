@@ -10,6 +10,15 @@ pub(super) struct Intervals {
 }
 
 impl Intervals {
+    pub(super) fn begin(&mut self, epoch: u64) {
+        self.epochs.entry(epoch).or_default();
+    }
+
+    pub(super) fn has_other_epoch(&self, excluded: Option<u64>) -> bool {
+        self.epochs.len()
+            > usize::from(excluded.is_some_and(|epoch| self.epochs.contains_key(&epoch)))
+    }
+
     pub(super) fn extend_ranges(&self, output: &mut Vec<(u64, u64)>) {
         output.extend(self.epochs.values().flatten().copied());
     }
