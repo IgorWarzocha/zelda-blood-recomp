@@ -24,23 +24,32 @@ pub(in crate::native::replay) struct NativeContext {
     command: Option<crate::native::provenance::Command>,
     replay_epoch: Option<crate::native::ReplayEpoch>,
     recorded: Option<vk::Recorded>,
+    state: Option<State>,
+    local_size: [u32; 3],
+    local_bytes: u32,
+    shared_bytes: u32,
+    launch: Option<Launch>,
+    // Diagnosis is not permission or an executed verdict. The normal ticket
+    // retains the original command, real launch identity and allocation cookie.
+    evidence: Option<Box<Evidence>>,
+}
+
+#[derive(Debug)]
+struct Evidence {
     driver_layout: n::DriverLayout,
     // Launch dimensions in bytes 4..16 are patched separately, possibly on GPU.
     driver_words_from_byte_16: DriverWords,
     omitted_driver_bytes: usize,
     bound: bindings::Observed,
     omitted_provenance: usize,
-    state: Option<State>,
+    root_words: Vec<u32>,
     admitted_spans: Vec<(n::MemorySpan, Option<u64>)>,
     omitted_spans: usize,
     root_receipts: Vec<crate::native::asynchronous::root_receipt::Receipt>,
     untraced_roots: usize,
     physical_uses: Vec<(u64, u64, u64, bool)>,
     omitted_uses: usize,
-    local_size: [u32; 3],
-    local_bytes: u32,
-    shared_bytes: u32,
-    launch: Option<Launch>,
+    launch: Option<LaunchEvidence>,
 }
 
 #[derive(Debug)]
@@ -51,7 +60,6 @@ struct State {
     fault_offset: u64,
     fault_bytes: u64,
     expected_cookie: u32,
-    root_words: Vec<u32>,
     uniform3: Option<(u64, u64)>,
 }
 
@@ -62,6 +70,10 @@ struct Launch {
     indirect_guest: Option<u64>,
     indirect_bytes: u64,
     indirect_gpu_buffer_offset: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Default)]
+struct LaunchEvidence {
     pool: Option<crate::native::virtual_pool::PoolInfo>,
     spans: Vec<crate::native::virtual_pool::Span>,
     provenance: Vec<crate::native::provenance::RangeFacts>,
@@ -78,17 +90,21 @@ impl Check {
         indirect: Option<vk::graphics::IndirectBuffer>,
         guest: Option<u64>,
     ) -> Result<(), Error> {
-        let mut launch = Launch {
+        let context = self
+            .native_context
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .ok_or(Error::Argument)?;
+        context.launch = Some(Launch {
             cpu_dispatch_groups: indirect.is_none().then_some(groups),
             indirect_guest: guest,
             indirect_bytes: if guest.is_some() { 12 } else { 0 },
             indirect_gpu_buffer_offset: indirect.map(|args| (args.buffer, args.offset)),
-            pool: None,
-            spans: Vec::new(),
-            provenance: Vec::new(),
-            queued_authoritative_cpu_words: None,
-            unavailable_facts: Vec::new(),
+        });
+        let Some(evidence) = &mut context.evidence else {
+            return Ok(());
         };
+        let mut launch = LaunchEvidence::default();
         if let Some(address) = guest {
             match runtime.gpu_pool(address) {
                 Ok(pool) => launch.pool = Some(pool),
@@ -124,12 +140,7 @@ impl Check {
                 )),
             }
         }
-        let context = self
-            .native_context
-            .as_mut()
-            .and_then(Arc::get_mut)
-            .ok_or(Error::Argument)?;
-        context.launch = Some(launch);
+        evidence.launch = Some(launch);
         Ok(())
     }
 }
@@ -157,6 +168,9 @@ struct PendingLaunch {
 
 impl NativeContext {
     pub(super) fn capture_ranges(&self) -> Result<Vec<(&'static str, u64, u64)>, Error> {
+        let evidence = self.evidence.as_ref().ok_or_else(|| {
+            Error::Argument.context("selected storage fault has no prepared evidence")
+        })?;
         let mut ranges = Vec::new();
         for (kind, label) in [("storage", "ssbo0"), ("uniform", "ubo3")] {
             if kind == "uniform" {
@@ -173,14 +187,14 @@ impl NativeContext {
                 ranges.push((label, physical, bytes));
                 continue;
             }
-            let bound = self
+            let bound = evidence
                 .bound
                 .iter()
                 .find(|bound| bound.kind == kind && bound.slot == 0)
                 .ok_or_else(|| {
                     Error::Unsupported(format!("selected native fault input {label} is unbound"))
                 })?;
-            let span = self.admitted_spans.iter().map(|(span, _)| span).find(|span| {
+            let span = evidence.admitted_spans.iter().map(|(span, _)| span).find(|span| {
                 bound.guest_start >= span.guest
                     && bound.guest_end_exclusive.zip(span.guest.checked_add(span.bytes))
                         .is_some_and(|(end, span_end)| end <= span_end)
@@ -210,7 +224,11 @@ impl NativeContext {
                 cpu_dispatch_groups: launch.cpu_dispatch_groups,
                 indirect_guest: launch.indirect_guest,
                 indirect_gpu_buffer_offset: launch.indirect_gpu_buffer_offset,
-                queued_authoritative_cpu_words: launch.queued_authoritative_cpu_words,
+                queued_authoritative_cpu_words: self
+                    .evidence
+                    .as_ref()
+                    .and_then(|evidence| evidence.launch.as_ref())
+                    .and_then(|launch| launch.queued_authoritative_cpu_words),
                 actual_gpu_indirect_groups_unknown: launch.indirect_gpu_buffer_offset.is_some(),
             }),
         }
@@ -224,6 +242,31 @@ impl NativeContext {
         self.state.as_ref().map(|state| state.expected_cookie)
     }
 
+    pub(in crate::native::replay) fn detailed(&self) -> bool {
+        self.evidence.is_some()
+    }
+
+    pub(in crate::native::replay) fn detail_requested(
+        runtime: &Runtime,
+        identity: [u8; 32],
+        stage: n::Stage,
+        capture_scalars: bool,
+    ) -> Result<bool, Error> {
+        static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let all = *ALL.get_or_init(|| {
+            let all = std::env::var_os("ZELDA_NATIVE_FAULT_CONTEXT").is_some_and(|value| value == "1");
+            eprintln!(
+                "nvn: full native fault context all_stages={all} (ZELDA_NATIVE_FAULT_CONTEXT=1); explicit captures retain their required evidence; original latch, cookie and completion checks always active"
+            );
+            all
+        });
+        Ok(all
+            || runtime.frame_dump.is_some()
+            || capture_scalars
+            || crate::native::asynchronous::root_receipt::selected(identity)
+            || (stage == n::Stage::Compute && super::capture::selected(identity)?))
+    }
+
     pub(in crate::native::replay) fn new(
         runtime: &Runtime,
         mappings: &mut Mappings,
@@ -233,31 +276,38 @@ impl NativeContext {
         uniforms: &[super::super::Range],
         storage: &[super::super::Range],
         recording: Recording,
+        detailed: bool,
     ) -> Self {
-        let geometry = bank_bytes.fault_geometry(runtime, mappings, info, uniforms, storage);
-        let bound = bindings::Observed::new(runtime, geometry);
-        let omitted_provenance = bound.len().saturating_sub(4);
+        let evidence = detailed.then(|| {
+            let geometry = bank_bytes.fault_geometry(runtime, mappings, info, uniforms, storage);
+            let bound = bindings::Observed::new(runtime, geometry);
+            Box::new(Evidence {
+                driver_layout: info.driver,
+                driver_words_from_byte_16: DriverWords::default(),
+                omitted_driver_bytes: 0,
+                omitted_provenance: bound.len().saturating_sub(4),
+                bound,
+                root_words: Vec::new(),
+                admitted_spans: Vec::new(),
+                omitted_spans: 0,
+                root_receipts: Vec::new(),
+                untraced_roots: 0,
+                physical_uses: Vec::new(),
+                omitted_uses: 0,
+                launch: None,
+            })
+        });
         Self {
             program_serial,
             command: recording.command,
             replay_epoch: recording.replay_epoch,
             recorded: recording.recorded,
-            driver_layout: info.driver,
-            driver_words_from_byte_16: DriverWords::default(),
-            omitted_driver_bytes: 0,
-            bound,
-            omitted_provenance,
             state: None,
-            admitted_spans: Vec::new(),
-            omitted_spans: 0,
-            root_receipts: Vec::new(),
-            untraced_roots: 0,
-            physical_uses: Vec::new(),
-            omitted_uses: 0,
             local_size: info.local_size,
             local_bytes: info.local_bytes,
             shared_bytes: info.shared_bytes,
             launch: None,
+            evidence,
         }
     }
 
@@ -265,11 +315,14 @@ impl NativeContext {
         &mut self,
         roots: &[crate::native::asynchronous::NativeRoot],
     ) {
+        let Some(evidence) = &mut self.evidence else {
+            return;
+        };
         if !roots.iter().any(|root| root.receipt.is_some()) {
             return;
         }
-        self.untraced_roots = roots.iter().filter(|root| root.receipt.is_none()).count();
-        self.root_receipts = roots
+        evidence.untraced_roots = roots.iter().filter(|root| root.receipt.is_none()).count();
+        evidence.root_receipts = roots
             .iter()
             .filter_map(|root| root.receipt.clone())
             .collect();
@@ -293,19 +346,22 @@ impl NativeContext {
             fault_offset,
             fault_bytes: bytes - fault_offset,
             expected_cookie: Self::cookie(buffer),
-            root_words: root.words().to_vec(),
             uniform3: (root.constants[3].bytes != 0).then_some((
                 root.constants[3].address,
                 u64::from(root.constants[3].bytes),
             )),
         });
-        self.admitted_spans = spans
+        let Some(evidence) = &mut self.evidence else {
+            return;
+        };
+        evidence.root_words = root.words().to_vec();
+        evidence.admitted_spans = spans
             .iter()
             .take(128)
             .map(|span| (*span, span.guest.checked_add(span.bytes)))
             .collect();
-        self.omitted_spans = spans.len().saturating_sub(128);
-        for receipt in &mut self.root_receipts {
+        evidence.omitted_spans = spans.len().saturating_sub(128);
+        for receipt in &mut evidence.root_receipts {
             receipt.admitted = if let Some(pointer) = receipt.pointer {
                 if receipt.width == 0 {
                     "unknown-width"
@@ -327,11 +383,11 @@ impl NativeContext {
                 "pointer-unavailable"
             };
         }
-        self.physical_uses = uses
+        evidence.physical_uses = uses
             .iter()
             .take(128)
             .map(|u| (u.buffer, u.offset, u.size, u.write))
             .collect();
-        self.omitted_uses = uses.len().saturating_sub(128);
+        evidence.omitted_uses = uses.len().saturating_sub(128);
     }
 }

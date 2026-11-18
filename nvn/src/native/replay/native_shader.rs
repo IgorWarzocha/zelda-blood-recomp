@@ -176,6 +176,12 @@ impl Executor {
                 replay_epoch: runtime.active_replay_epoch().ok(),
                 recorded: self.gpu.recorded(),
             },
+            storage_fault::NativeContext::detail_requested(
+                runtime,
+                identity,
+                info.stage,
+                capture_scalars,
+            )?,
         );
         timing.advance("constant-banks");
         let mut root = n::RootState::default();
@@ -248,7 +254,9 @@ impl Executor {
             }
             let (offset, size) = arena.bank(bank, banks.owner(bank)?)?;
             if bank == 0 {
-                fault_context.driver_owner(banks.driver_owner()?);
+                if fault_context.detailed() {
+                    fault_context.driver_owner(banks.driver_owner()?);
+                }
                 driver = Some((offset, size));
             }
         }

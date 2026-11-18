@@ -32,13 +32,17 @@ impl fmt::Debug for DriverWords {
 
 impl NativeContext {
     pub(in crate::native::replay) fn driver_owner(&mut self, bytes: Arc<[u8]>) {
-        self.omitted_driver_bytes = bytes.len().saturating_sub(0x1000);
-        self.driver_words_from_byte_16 = DriverWords::Shared(bytes);
+        if let Some(evidence) = &mut self.evidence {
+            evidence.omitted_driver_bytes = bytes.len().saturating_sub(0x1000);
+            evidence.driver_words_from_byte_16 = DriverWords::Shared(bytes);
+        }
     }
 
     // Fork overlays own a private arena, so keep its exact original copy.
     pub(in crate::native::replay) fn driver(&mut self, bytes: &[u8]) {
-        self.driver_words_from_byte_16 = DriverWords::Owned(words(bytes).collect());
-        self.omitted_driver_bytes = bytes.len().saturating_sub(0x1000);
+        if let Some(evidence) = &mut self.evidence {
+            evidence.driver_words_from_byte_16 = DriverWords::Owned(words(bytes).collect());
+            evidence.omitted_driver_bytes = bytes.len().saturating_sub(0x1000);
+        }
     }
 }

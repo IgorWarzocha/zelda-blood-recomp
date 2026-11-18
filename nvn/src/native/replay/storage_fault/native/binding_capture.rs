@@ -24,7 +24,7 @@ impl Check {
             replay_epoch: context.replay_epoch,
             recorded: context.recorded,
             state: context.state.as_ref().map(|root| root.buffer),
-            bound: context.bound.capture(),
+            bound: context.evidence.as_ref()?.bound.capture(),
         })
     }
 }

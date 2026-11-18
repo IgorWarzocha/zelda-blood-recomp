@@ -147,6 +147,12 @@ impl Executor {
                 replay_epoch: snapshot.producer.epoch,
                 recorded: snapshot.producer.recorded,
             },
+            storage_fault::NativeContext::detail_requested(
+                runtime,
+                source.identity(),
+                info.stage,
+                capture,
+            )?,
         );
         let driver = snapshot
             .internal_banks

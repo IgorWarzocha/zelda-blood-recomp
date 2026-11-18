@@ -16,6 +16,12 @@ struct Config {
     directory: PathBuf,
 }
 
+impl Config {
+    fn matches(&self, identity: [u8; 32]) -> bool {
+        self.input == format!("{:?}", shader::CacheKey::from(identity))
+    }
+}
+
 fn config() -> Result<Option<&'static Config>, Error> {
     static CONFIG: OnceLock<Result<Option<Config>, String>> = OnceLock::new();
     CONFIG.get_or_init(|| {
@@ -29,6 +35,10 @@ fn config() -> Result<Option<&'static Config>, Error> {
         }
         Ok(Some(Config { input: input.to_ascii_lowercase(), directory: PathBuf::from(path) }))
     }).as_ref().map(|value| value.as_ref()).map_err(|error| Error::Unsupported(error.clone()))
+}
+
+pub(super) fn selected(identity: [u8; 32]) -> Result<bool, Error> {
+    Ok(config()?.is_some_and(|config| config.matches(identity)))
 }
 
 #[derive(Debug)]
@@ -115,7 +125,7 @@ impl Executor {
         let Some(config) = config()? else {
             return Ok(());
         };
-        if config.input != format!("{:?}", shader::CacheKey::from(identity)) {
+        if !config.matches(identity) {
             return Ok(());
         }
         if !runtime.replay_recording {
