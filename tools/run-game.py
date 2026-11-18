@@ -19,7 +19,7 @@ from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, select_profile, validate_fault_source, verification
 import run_capture
 import run_resources
-import run_window
+from run_window_capture import WindowCapture
 from run_visual import VisualGate
 from run_visual_observation import Observation
 from diagnostics._amdgpu import Sampler as GpuTelemetry
@@ -327,7 +327,7 @@ def main():
         pid, held = None, False
         presses = 0
         next_press = 0.0
-        captures = set()
+        window_capture = WindowCapture(out)
         previous_memory = None
         timed_out = False
         interrupted = False
@@ -411,45 +411,23 @@ def main():
                     causal_trigger.touch(exist_ok=False)
                     gate.checkpoint("frame-causal-triggered", elapsed, trigger=str(causal_trigger))
                     causal_trigger = None
-                w, window_source = run_window.owned_window(pid) if pid else (None, None)
-                if w:
-                    interval = 2 if gate.present_at is not None else 10
-                    marks = (int(elapsed // interval) * interval,)
-                    for mark in marks:
-                        if mark > 0 and elapsed >= mark and mark not in captures:
-                            captures.add(mark)
-                            path = out / f"window-{mark}.png"
-                            compositor = run_window.observe(w, window_source)
-                            capture_source = dict(started=run_window.timestamp())
-                            try:
-                                captured = subprocess.run(["grim", "-T", str(w["stableId"]), str(path)],
-                                                          stdout=subprocess.DEVNULL, stderr=stderr, timeout=4)
-                                capture_source.update(finished=run_window.timestamp(), exit_code=captured.returncode)
-                                if captured.returncode == 0:
-                                    gate.inspect(path, elapsed)
-                            except subprocess.TimeoutExpired:
-                                capture_source.update(finished=run_window.timestamp(), failure="capture-timeout")
-                                gate.fail(elapsed, "game-window capture timed out")
-                            memory = memory_snapshot(pid)
-                            (out / f"window-{mark}.json").write_text(json.dumps(
-                                dict(elapsed=elapsed, window=w, memory=memory,
-                                     compositor=compositor, capture_source=capture_source,
-                                     scope="exact game only"), indent=2))
-                            resident = resident_vram_kib(memory)
-                            if previous_memory is not None and resident is not None:
-                                before_at, before = previous_memory
-                                delta = resident - before
-                                if abs(delta) >= 512 * 1024 and abs(delta) >= before * 0.25:
-                                    event = dict(elapsed=elapsed, previous_elapsed=before_at,
-                                                 resident_vram_kib=resident, previous_vram_kib=before,
-                                                 delta_kib=delta, process=memory.get("process", {}))
-                                    with (out / "residency-events.jsonl").open("a") as events:
-                                        events.write(json.dumps(event) + "\n")
-                                    print(f"{elapsed:.0f}s: VRAM residency {before / 1048576:.2f} -> "
-                                          f"{resident / 1048576:.2f} GiB; RSS "
-                                          f"{memory.get('process', {}).get('VmRSS', 'unavailable')} "
-                                          "(allocation change, not GPU utilisation)", flush=True)
-                            previous_memory = (elapsed, resident) if resident is not None else None
+                memory = window_capture.observe(pid, elapsed, gate, stderr, memory_snapshot)
+                if memory is not None:
+                    resident = resident_vram_kib(memory)
+                    if previous_memory is not None and resident is not None:
+                        before_at, before = previous_memory
+                        delta = resident - before
+                        if abs(delta) >= 512 * 1024 and abs(delta) >= before * 0.25:
+                            event = dict(elapsed=elapsed, previous_elapsed=before_at,
+                                         resident_vram_kib=resident, previous_vram_kib=before,
+                                         delta_kib=delta, process=memory.get("process", {}))
+                            with (out / "residency-events.jsonl").open("a") as events:
+                                events.write(json.dumps(event) + "\n")
+                            print(f"{elapsed:.0f}s: VRAM residency {before / 1048576:.2f} -> "
+                                  f"{resident / 1048576:.2f} GiB; RSS "
+                                  f"{memory.get('process', {}).get('VmRSS', 'unavailable')} "
+                                  "(allocation change, not GPU utilisation)", flush=True)
+                    previous_memory = (elapsed, resident) if resident is not None else None
                 gate.deadline(elapsed)
                 observation.deadline(gate, elapsed, budget)
                 if len(gate.events) > reported_events:
