@@ -272,14 +272,6 @@ impl HostMap {
         let grouped = self.checkpoint_ranges(ranges)?;
         let mut mappings = Vec::with_capacity(grouped.len());
         for (&index, ranges) in &grouped {
-            let mut rounded = ranges
-                .iter()
-                .map(|&(lo, hi)| checkpoint::pages(lo, hi).map(|(at, len)| (at, at + len)))
-                .collect::<Result<Vec<_>, _>>()?;
-            checkpoint::merge(&mut rounded);
-            for (lo, hi) in rounded {
-                self.harvest(index, lo, hi - lo)?;
-            }
             let mapping = &self.maps[index];
             mappings.push(GenerationMapping {
                 identity: mapping.identity.clone(),
@@ -296,6 +288,10 @@ impl HostMap {
             });
         }
         let guard = self.cpu_guard().ok_or(Fail { addr: 0, size: 0 })?;
+        // A history cut needs pre-write preservation, not a CPU stamp. The
+        // broker protects the exact writable intersections under its history
+        // lock. Leave dirty pages pending for stamp/write-watch observers;
+        // newly promoted async pages are conservatively invalidated below.
         let (generation, promoted) = guard.capture_generation(mappings).map_err(|error| {
             eprintln!("memory: CPU read generation capture failed: {error}");
             Fail { addr: 0, size: 0 }

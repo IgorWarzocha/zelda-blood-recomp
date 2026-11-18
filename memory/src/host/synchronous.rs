@@ -53,6 +53,11 @@ impl Synchronous {
         next != 0 && page < self.ranges[next - 1].1
     }
 
+    fn covers(&self, lo: u64, hi: u64) -> bool {
+        let next = self.ranges.partition_point(|&(start, _)| start <= lo);
+        next != 0 && hi <= self.ranges[next - 1].1
+    }
+
     pub(super) fn spans(&self, lo: u64, hi: u64) -> Vec<(u64, u64, bool)> {
         let mut at = lo;
         let mut spans = Vec::new();
@@ -83,10 +88,14 @@ impl Synchronous {
         sync_fd: i32,
         ranges: &[(u64, u64)],
     ) -> io::Result<Vec<(u64, u64)>> {
-        let mut requested = ranges.to_vec();
-        merge(&mut requested);
+        // Both capture and preparation already supplied a normalized page
+        // union. Only genuinely new asynchronous gaps need migration.
+        debug_assert!(ranges.windows(2).all(|pair| pair[0].1 < pair[1].0));
         let mut promoted = Vec::new();
-        for (lo, hi) in requested {
+        for &(lo, hi) in ranges {
+            if self.covers(lo, hi) {
+                continue;
+            }
             for (start, end, sync) in self.spans(lo, hi) {
                 if !sync {
                     if let Err(error) = native_watch::promote(async_fd, sync_fd, start, end - start)
@@ -422,8 +431,16 @@ fn supported_exact(
     let mut result = Vec::new();
     let mut skipped = 0;
     for &(lo, hi) in ranges {
+        let first_page = lo & !(PAGE_SIZE - 1);
+        let last_page = round_end(hi)?;
+        if sync.covers(first_page, last_page) {
+            // Even a GPU-guarded page can keep exact CPU holes once the
+            // synchronous pre-write path was installed for the whole page.
+            result.push((lo, hi));
+            continue;
+        }
         let mut at = lo;
-        for (first, end) in guarded.intersections(lo & !(PAGE_SIZE - 1), round_end(hi)?) {
+        for (first, end) in guarded.intersections(first_page, last_page) {
             for (start, end, synchronous) in sync.spans(first, end) {
                 if synchronous {
                     continue;
