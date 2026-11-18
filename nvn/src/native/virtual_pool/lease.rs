@@ -64,11 +64,6 @@ impl Runtime {
 }
 
 impl BackingLease {
-    pub(in crate::native) fn read(&self, offset: u64, size: usize) -> Result<Vec<u8>, Error> {
-        self.read_with_physical_epoch(offset, size)
-            .map(|(bytes, _)| bytes)
-    }
-
     pub(in crate::native) fn read_with_physical_epoch(
         &self,
         offset: u64,
