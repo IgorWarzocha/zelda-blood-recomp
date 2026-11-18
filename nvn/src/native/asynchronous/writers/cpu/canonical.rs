@@ -27,6 +27,74 @@ impl Writers {
 }
 
 impl CpuAccessReservations {
+    /// Only a copy's source needs old bytes. With the ordinary page
+    /// reservation still held, check its exact source and exclude owners
+    /// across every destination page (CPU writes advance page witnesses).
+    /// Do not admit the guest PTEs or materialize unrelated source bytes.
+    pub fn try_guarded_copy(
+        &self,
+        access: &CpuAccess,
+        dst: u64,
+        src: u64,
+        size: u64,
+    ) -> Result<Result<bool, ::memory::Error>, Error> {
+        if !Arc::ptr_eq(&self.coordinator, &access.coordinator) {
+            return Err(Error::Argument);
+        }
+        if size == 0
+            || access.epoch.is_some()
+            || !self.guard.as_ref().is_some_and(|guard| guard.is_active())
+        {
+            return Ok(Ok(false));
+        }
+        let mask = ::memory::PAGE_SIZE - 1;
+        let source = (src, src.checked_add(size).ok_or(Error::Argument)?);
+        let destination = (
+            dst & !mask,
+            dst.checked_add(size)
+                .and_then(|end| end.checked_add(mask))
+                .ok_or(Error::Argument)?
+                & !mask,
+        );
+        let ranges = [source, destination];
+        {
+            let state = self.coordinator.lock()?;
+            state.healthy()?;
+            let reservation = state.accesses.get(&access.id).ok_or(Error::Argument)?;
+            if !ranges.iter().all(|&(lo, hi)| {
+                reservation
+                    .ranges
+                    .iter()
+                    .any(|&(start, end)| start <= lo && hi <= end)
+            }) {
+                return Err(Error::Argument);
+            }
+            if reservation.after.is_some() || state.has_canonical_producer(&ranges) {
+                return Ok(Ok(false));
+            }
+        }
+        // Never overlap the coordinator, Shadow and AddressSpace locks.
+        // This ready reservation blocks new GPU write admission across both
+        // pages, including aliases. Previously admitted Shadow owners can
+        // outlive their writer epoch, and must still be excluded.
+        for owner in self.coordinator.buffer_owner_cpu_candidates(&ranges)? {
+            if owner.owns_cpu_ranges(&ranges)? {
+                return Ok(Ok(false));
+            }
+        }
+        self.coordinator.healthy()?;
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        let mut memory = self
+            .memory
+            .lock()
+            .map_err(|_| Error::Memory { address: dst, size })?;
+        Ok(memory.try_shared_cpu_copy(
+            ::memory::GuestAddr::new(dst),
+            ::memory::GuestAddr::new(src),
+            size,
+        ))
+    }
+
     /// Try a counter-data operand without admitting its whole native page.
     /// `None` retains the ordinary CPU visibility path for any actual producer
     /// or retained owner. This never releases a PTE or publishes GPU work.
@@ -70,17 +138,7 @@ impl Coordinator {
         let lease = {
             let mut state = self.lock()?;
             state.healthy()?;
-            let semantic = state.destinations.latest([range], None);
-            let reserved_result = state.reserved_results.latest([range], None);
-            let publication = state.publications.latest([range], None);
-            let counter = state.counter_index.cpu_predecessor([range]).is_some();
-            let image = state.resident_textures.latest([range], None).is_some();
-            if semantic.is_some()
-                || reserved_result.is_some()
-                || publication.is_some()
-                || counter
-                || image
-            {
+            if state.has_canonical_producer(&[range]) {
                 return Ok(None);
             }
             let id = state.next_access.checked_add(1).ok_or(Error::Argument)?;
@@ -102,6 +160,17 @@ impl Coordinator {
         self.healthy()?;
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
         Ok(Some(lease))
+    }
+}
+
+impl Writers {
+    fn has_canonical_producer(&self, ranges: &[(u64, u64)]) -> bool {
+        let ranges = || ranges.iter().copied();
+        self.destinations.latest(ranges(), None).is_some()
+            || self.reserved_results.latest(ranges(), None).is_some()
+            || self.publications.latest(ranges(), None).is_some()
+            || self.counter_index.cpu_predecessor(ranges()).is_some()
+            || self.resident_textures.latest(ranges(), None).is_some()
     }
 }
 

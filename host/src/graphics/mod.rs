@@ -9,8 +9,8 @@ mod visibility;
 use access::{state, try_state, wait_on, wait_until};
 mod procs;
 mod worker;
+pub(crate) use invoke::drive_cpu_access;
 use invoke::invoke;
-pub(crate) use invoke::reserve_cpu_access;
 pub(crate) use progress::Progress;
 pub(crate) use worker::ReplayWorker;
 mod sdk;
@@ -136,7 +136,7 @@ pub(crate) fn register_procs(
     Ok(table)
 }
 
-fn fault(detail: impl std::fmt::Debug) -> BootFault {
+pub(super) fn fault(detail: impl std::fmt::Debug) -> BootFault {
     BootFault::Graphics {
         detail: format!("{detail:?}"),
     }

@@ -83,6 +83,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "ordered_scalar_readback"
             | "cpu_visibility_stage"
             | "cpu_visibility_release"
+            | "cpu_copy_route"
             | "cpu_visibility_avoided"
             | "video_delivered"
             | "video_submit_result"

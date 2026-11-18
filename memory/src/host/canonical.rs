@@ -4,6 +4,39 @@ use crate::PAGE_SIZE;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 impl HostMap {
+    /// A CPU store through a shared view is still a CPU mutation, not a GPU
+    /// publication. The caller retains the mapping lock and owns admission.
+    pub(crate) fn try_shared_cpu_copy(
+        &mut self,
+        dst: u64,
+        src: u64,
+        size: usize,
+    ) -> Result<bool, Fail> {
+        let len = size as u64;
+        let Some(source) = self.watched_alias(src, len) else {
+            return Ok(false);
+        };
+        let Some(destination) = self.watched_alias(dst, len) else {
+            return Ok(false);
+        };
+        self.preserve_cpu_generations(dst, len)?;
+        self.mark_cpu_dirty(dst, len);
+        // Every reservation owns a distinct memfd. Within a reservation the
+        // canonical view preserves offsets (and overlap); neither pointer is
+        // registered with the guest PTE broker. No Rust references to RAM.
+        unsafe { std::ptr::copy(source as *const u8, destination as *mut u8, size) };
+        Ok(true)
+    }
+
+    fn watched_alias(&self, addr: u64, len: u64) -> Option<u64> {
+        let (index, _) = self.locate(addr)?;
+        let map = &self.maps[index];
+        if !map.native || map.watch_failed || addr.checked_add(len)? > map.addr + map.len {
+            return None;
+        }
+        Some(map.shared.as_ref()?.address(addr - map.addr))
+    }
+
     pub(crate) fn canonical_atomic_load_u32(&self, addr: u64) -> Result<u32, Fail> {
         let fail = || Fail { addr, size: 4 };
         if addr & 3 != 0 || !self.is_readable(addr, 4) {

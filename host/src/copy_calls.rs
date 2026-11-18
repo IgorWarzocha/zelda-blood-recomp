@@ -3,7 +3,11 @@
 use host_cb::HostEntry;
 use memory::GuestAddr;
 
-use crate::{active, fault::BootFault};
+use crate::{
+    active,
+    fault::BootFault,
+    graphics::{drive_cpu_access, fault as graphics_fault},
+};
 
 pub(crate) const OVERRIDES: &[HostEntry] = &[HostEntry {
     name: "memcpy",
@@ -19,24 +23,10 @@ extern "C" fn copy(cpu: *mut cpu::Cpu) {
         return;
     }
     let (dst, src, size) = (cpu.x[0], cpu.x[1], cpu.x[2]);
-    let result = (|| {
-        // One admission protects both ranges against not-yet-published GPU
-        // work, including tiny copies. Never hold State while waiting/copying.
-        let access =
-            crate::graphics::reserve_cpu_access(cpu, "memcpy", &[(src, size), (dst, size)])?;
-        access
-            .run(|| {
-                let space = active::with_rest(|rest| rest.space.clone());
-                memory::CpuMemoryCopy::new(space, GuestAddr::new(dst), GuestAddr::new(src), size)?
-                    .execute()
-            })
-            .map_err(|detail| BootFault::Graphics {
-                detail: format!("{detail:?}"),
-            })?
-            .map_err(|detail| BootFault::Memory { detail })?;
+    let result = guest_copy(cpu, dst, src, size);
+    if result.is_ok() {
         cpu.x[0] = dst;
-        Ok(())
-    })();
+    }
     if let Err(error) = result {
         active::with_rest(|rest| {
             if rest.error.is_none() {
@@ -44,4 +34,41 @@ extern "C" fn copy(cpu: *mut cpu::Cpu) {
             }
         });
     }
+}
+
+fn guest_copy(cpu: &mut cpu::Cpu, dst: u64, src: u64, size: u64) -> Result<(), BootFault> {
+    // One reservation for both operands, retained even across the fallback.
+    let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
+    let access = reservations
+        .reserve_cpu_access(&[(src, size), (dst, size)])
+        .map_err(graphics_fault)?;
+    if reservations
+        .cpu_access_needs_visibility(&access)
+        .map_err(graphics_fault)?
+    {
+        let shared = reservations
+            .try_guarded_copy(&access, dst, src, size)
+            .map_err(graphics_fault)?
+            .map_err(|detail| BootFault::Memory { detail })?;
+        platform::frame_trace::event(
+            "cpu_copy_route",
+            format_args!(
+                "lr={:#x} bytes={size} route={}",
+                cpu.x[30],
+                if shared { "shared-exact" } else { "visibility" }
+            ),
+        );
+        if shared {
+            return Ok(());
+        }
+        drive_cpu_access(cpu, "memcpy", &access)?;
+    }
+    access
+        .run(|| {
+            let space = active::with_rest(|rest| rest.space.clone());
+            memory::CpuMemoryCopy::new(space, GuestAddr::new(dst), GuestAddr::new(src), size)?
+                .execute()
+        })
+        .map_err(graphics_fault)?
+        .map_err(|detail| BootFault::Memory { detail })
 }

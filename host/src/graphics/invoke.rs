@@ -198,28 +198,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     }
 }
 
-/// Reserve all ranges atomically and publish their GPU-owned bytes before
-/// admission. The returned token must cover the actual CPU memory operation.
-pub(crate) fn reserve_cpu_access(
-    cpu: &mut cpu::Cpu,
-    operation: &str,
-    ranges: &[(u64, u64)],
-) -> Result<nvn::CpuAccess, BootFault> {
-    let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
-    let access = reservations.reserve_cpu_access(ranges).map_err(fault)?;
-    let needs_visibility = reservations
-        .cpu_access_needs_visibility(&access)
-        .map_err(fault)?;
-    // The reservation excludes new overlapping producers. No captured dirty
-    // owner means this CPU-only copy needs neither a GPU loan nor core-away.
-    // Resident images can outlive their released writer epoch.
-    if needs_visibility {
-        drive_cpu_access(cpu, operation, &access)?;
-    }
-    Ok(access)
-}
-
-fn drive_cpu_access(
+pub(crate) fn drive_cpu_access(
     cpu: &mut cpu::Cpu,
     operation: &str,
     access: &nvn::CpuAccess,

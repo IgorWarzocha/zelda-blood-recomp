@@ -3,6 +3,36 @@ use super::AddressSpace;
 use crate::{Error, GuestAddr};
 use std::sync::{Arc, Mutex};
 
+impl AddressSpace {
+    /// Copy already-admitted canonical source bytes to an overwrite-only
+    /// destination. The caller owns GPU exclusion for both operands and must
+    /// exclude all GPU owners and publications of the destination pages.
+    /// An unsupported mapping keeps the original guest-pointer copy path.
+    /// No guest PTE is admitted or released here.
+    pub fn try_shared_cpu_copy(
+        &mut self,
+        dst: GuestAddr,
+        src: GuestAddr,
+        size: u64,
+    ) -> Result<bool, Error> {
+        self.ready()?;
+        // Bound the locked copy and leave non-shared, uncommitted and frozen
+        // operands to the ordinary pin/thaw/execute path.
+        if size == 0 || size > 256 * 1024 || !self.readable(src, size) || !self.writable(dst, size)
+        {
+            return Ok(false);
+        }
+        self.thaw(dst, size)?;
+        self.host
+            .try_shared_cpu_copy(dst.get(), src.get(), size as usize)
+            .map_err(|failure| Error::Host {
+                what: "CPU copy generation preservation",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+}
+
 /// An overlap-safe CPU copy over the original guest mappings. `execute`
 /// validates and pins both ranges under the same lock as write admission.
 /// The caller retains GPU CPU-visibility admission through `execute`.
