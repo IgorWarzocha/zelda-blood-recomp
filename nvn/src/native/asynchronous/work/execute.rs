@@ -33,30 +33,30 @@ impl ReplayWork {
         let mut retained_bytes = 0u64;
         for entry in &mut self.jobs {
             timing.advance("job-admission");
-            if entry.epoch.is_none() {
+            if entry.admission.is_none() {
                 if self.runtime.cpu_visibility_waiting_for_renderer()? {
                     break;
                 }
                 // A selected earlier head can still own this queue's Pending
                 // during lookahead. Only its completed replay makes this job's
                 // authoritative cursor available; suspension stops the batch.
-                let intervals = self
+                entry.admission = self
                     .runtime
-                    .replay_write_intervals(entry.queue, &entry.job)?;
-                entry.epoch = self.runtime.begin_pending_writes(&intervals)?;
-                if entry.epoch.is_none() {
+                    .admit_replay_writes(entry.queue, &mut entry.job)?;
+                if entry.admission.is_none() {
                     break;
                 }
             }
-            let epoch = entry.epoch.ok_or(Error::Argument)?;
+            let admission = entry.admission.ok_or(Error::Argument)?;
+            let epoch = admission.epoch;
             // Lookahead may return selected heads without executing them. A
             // parked wait belongs to its queue until this actual admission.
             self.runtime.set_replay_event_wait(entry.queue, None)?;
             let trace = platform::frame_trace::Span::begin(
                 "replay_job",
                 format_args!(
-                    "queue={} ticket={} epoch={}",
-                    entry.queue, entry.job.ticket, epoch.0
+                    "queue={} ticket={} epoch={} write_plan={} write_ranges={}",
+                    entry.queue, entry.job.ticket, epoch.0, admission.plan, admission.ranges
                 ),
             );
             let recorded: Result<_, Error> = (|| {

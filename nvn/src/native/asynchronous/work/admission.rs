@@ -2,54 +2,6 @@
 use super::*;
 
 impl Runtime {
-    pub(super) fn replay_write_intervals(
-        &self,
-        queue: u64,
-        job: &Job,
-    ) -> Result<Vec<(u64, u64)>, Error> {
-        let mut intervals = Vec::new();
-        match &job.kind {
-            Kind::Commands {
-                sequence, commands, ..
-            } => {
-                let first = self
-                    .renderer
-                    .as_ref()
-                    .ok_or(Error::Argument)?
-                    .submission_cursor(queue, *sequence)?;
-                // Executed releases retain their original prefix epoch. Giving
-                // them this continuation's epoch would make unrelated long GPU
-                // work block consumers of an already published event word.
-                for command in commands.cpu_writes(first) {
-                    match command {
-                        Body::SignalEvent(signal) => {
-                            let address = signal.storage.value();
-                            intervals
-                                .push((address, address.checked_add(4).ok_or(Error::Argument)?));
-                        }
-                        Body::ReportCounter(counter) => {
-                            for span in self.gpu_spans(counter.address.value(), 16)? {
-                                if let Some(base) = span.cpu_address {
-                                    intervals.push((
-                                        base,
-                                        base.checked_add(span.size).ok_or(Error::Argument)?,
-                                    ));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Kind::Present(present) if present.retained.is_some() || self.frame_dump.is_some() => {
-                let address = present.window.checked_add(80).ok_or(Error::Argument)?;
-                intervals.push((address, address.checked_add(8).ok_or(Error::Argument)?));
-            }
-            Kind::Present(_) => {}
-        }
-        Ok(intervals)
-    }
-
     pub fn take_replay_work(&mut self) -> Result<Option<ReplayWork>, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("replay-admission", "readiness");
@@ -72,13 +24,21 @@ impl Runtime {
             if !self.replay_head_ready(head)? {
                 continue;
             }
-            let job = self.asynchronous.replay_head(head)?;
+            let mut job = self.asynchronous.take_replay_head(head)?;
             timing.advance("writer-admission");
-            let intervals = self.replay_write_intervals(head.queue, job)?;
-            let Some(epoch) = self.begin_pending_writes(&intervals)? else {
-                timing.advance("ready-head-selection");
-                continue;
+            let admission = match self.admit_replay_writes(head.queue, &mut job) {
+                Ok(Some(admission)) => admission,
+                Ok(None) => {
+                    self.asynchronous.return_replay_job(head.queue, job);
+                    timing.advance("ready-head-selection");
+                    continue;
+                }
+                Err(error) => {
+                    self.asynchronous.return_replay_job(head.queue, job);
+                    return Err(error);
+                }
             };
+            let epoch = admission.epoch;
             timing.advance("batch-selection");
             let batchable = matches!(job.kind, Kind::Commands { .. })
                 && self.frame_dump.is_none()
@@ -87,11 +47,10 @@ impl Runtime {
                     .as_ref()
                     .ok_or(Error::Argument)?
                     .recording_batch_allowed();
-            let job = self.asynchronous.take_replay_head(head)?;
             self.observe_gpu_wait_admission(&job);
             let mut jobs = vec![ReplayJob {
                 queue: head.queue,
-                epoch: Some(epoch),
+                admission: Some(admission),
                 job,
             }];
             // Each extra job is only selected, not assigned an epoch or GPU
@@ -114,7 +73,7 @@ impl Runtime {
                 self.observe_gpu_wait_admission(&job);
                 jobs.push(ReplayJob {
                     queue: head.queue,
-                    epoch: None,
+                    admission: None,
                     job,
                 });
             }

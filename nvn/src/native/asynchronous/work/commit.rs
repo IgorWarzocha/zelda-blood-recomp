@@ -35,7 +35,7 @@ impl Runtime {
         if finished.is_empty()
             || finished.len() > jobs.len()
             || jobs.iter().zip(&finished).any(|(entry, done)| {
-                entry.epoch.is_none()
+                entry.admission.is_none()
                     || done
                         .parts
                         .counters
@@ -52,7 +52,7 @@ impl Runtime {
         self.return_loan_jobs(unused);
         let mut pending: VecDeque<_> = jobs.into_iter().zip(finished).collect();
         let mut progress = false;
-        while let Some((entry, done)) = pending.pop_front() {
+        while let Some((mut entry, done)) = pending.pop_front() {
             timing.advance("register-prefix");
             if let Err(error) = self.register_prefix(&entry, &done) {
                 let mut remaining = vec![entry];
@@ -64,10 +64,11 @@ impl Runtime {
             timing.advance("retain-submitted");
             let complete = matches!(done.progress, ReplayProgress::Complete);
             progress |= complete || matches!(done.progress, ReplayProgress::Yielded);
-            let epoch = entry.epoch.ok_or(Error::Argument)?;
+            let epoch = entry.admission.ok_or(Error::Argument)?.epoch;
             let source_ticket = entry.job.ticket;
             let present = complete && matches!(entry.job.kind, Kind::Present(_));
             if complete {
+                entry.job.replay_writes = None;
                 // Every receipt was bound only after the whole native group
                 // (or an earlier explicit consumer prefix) was really accepted.
                 self.asynchronous.native_submitted.insert(source_ticket);
@@ -133,7 +134,7 @@ impl Runtime {
     }
 
     fn register_prefix(&self, entry: &ReplayJob, done: &Finished) -> Result<(), Error> {
-        let epoch = entry.epoch.ok_or(Error::Argument)?;
+        let epoch = entry.admission.ok_or(Error::Argument)?.epoch;
         let present_window = if done.presentation.is_some() {
             match &entry.job.kind {
                 Kind::Present(present) => Some(present.window),

@@ -96,6 +96,7 @@ struct Job {
     _texture_leases: crate::texture_lifetime::Leases,
     ticket: u64,
     kind: Kind,
+    replay_writes: Option<work::ReplayWrites>,
     packet: snapshots::Packet,
     // Descriptor registrations are live pool bytes, resolved at actual use.
     // A CPU release may legitimately publish a slot after this job enqueues.
@@ -218,6 +219,7 @@ impl Runtime {
                 },
                 ticket,
                 kind,
+                replay_writes: None,
                 packet,
                 modes,
                 blocked: None,

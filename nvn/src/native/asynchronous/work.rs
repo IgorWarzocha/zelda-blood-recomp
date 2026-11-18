@@ -4,6 +4,8 @@ use crate::native::{ReplayProgress, replay::SubmittedReplayParts};
 mod admission;
 mod commit;
 mod execute;
+mod writes;
+pub(super) use writes::ReplayWrites;
 
 const MAX_JOBS: usize = 4;
 const MAX_RETAINED_BYTES: u64 = 32 * 1024 * 1024;
@@ -13,8 +15,15 @@ pub struct ReplayEpoch(pub(in crate::native) u64);
 
 struct ReplayJob {
     queue: u64,
-    epoch: Option<ReplayEpoch>,
+    admission: Option<WriteAdmission>,
     job: Job,
+}
+
+#[derive(Clone, Copy)]
+struct WriteAdmission {
+    epoch: ReplayEpoch,
+    plan: &'static str,
+    ranges: usize,
 }
 
 #[must_use = "execute and commit the owned renderer loan"]

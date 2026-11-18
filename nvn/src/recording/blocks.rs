@@ -140,7 +140,7 @@ impl Commands {
         }
         Some((&run.registers, run.commands, run.operation))
     }
-    pub(crate) fn cpu_writes(&self, first: usize) -> impl Iterator<Item = &Body> {
+    pub(crate) fn cpu_writes(&self, first: usize) -> impl Iterator<Item = (usize, &Body)> {
         self.segments.iter().flat_map(move |s| {
             let remaining = s
                 .block
@@ -148,7 +148,7 @@ impl Commands {
                 .partition_point(|&cursor| s.start + cursor < first);
             s.block.cpu_writes[remaining..]
                 .iter()
-                .map(move |&i| &s.block.records[s.block.replay[i]])
+                .map(move |&i| (s.start + i, &s.block.records[s.block.replay[i]]))
         })
     }
     pub(crate) fn stats(&self) -> (usize, usize, usize, usize) {
