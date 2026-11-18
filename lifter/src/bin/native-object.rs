@@ -23,45 +23,75 @@ fn number(s: &str) -> Result<u64, String> {
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
-    if args.len() != 8 {
+    if !matches!(args.len(), 8 | 11) {
         return Err(
-            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS".into(),
+            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS [PROFILE_SPANS PROFILE_ENTRIES PROFILE_EXTRA]".into(),
         );
     }
-    // args includes the executable: six positional paths/numbers plus the cap.
     let image = fs::read(&args[1]).map_err(|e| e.to_string())?;
     let space = CodeSpace {
         base: number(&args[2])?,
         bytes: &image,
     };
     let spans = fs::read_to_string(&args[3]).map_err(|e| e.to_string())?;
+    let profile = if args.len() == 11 {
+        fs::read_to_string(&args[8]).map_err(|e| e.to_string())?
+    } else {
+        String::new()
+    };
     let mut compiler = NativeCompiler::new("zelda-native-regions")?;
     let mut entries = String::new();
+    let mut profile_entries = String::new();
     let mut selected = Vec::new();
+    let mut admitted = BTreeSet::new();
     let mut graph = CallGraph::default();
     let mut coverage = RegionCoverage::default();
     let mut control_regions = 0;
     let mut rejected = BTreeMap::<String, usize>::new();
-    let cap: usize = args[7].parse::<usize>().map_err(|e| e.to_string())?;
-    if cap == 0 {
-        return Err("native function cap must be positive".into());
-    }
-    for line in spans.lines() {
-        if selected.len() == cap {
-            break;
-        }
-        let pair: Vec<_> = line.split_whitespace().collect();
-        if pair.len() != 2 {
-            return Err("invalid function span".into());
-        }
-        let (entry, end) = (number(pair[0])?, number(pair[1])?);
-        match discover(&space, entry, end, 256) {
-            Ok(insns) => {
-                graph.insert(entry, &insns);
-                selected.push((entry, end));
+    let positive = |value: &str| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| "native function cap must be positive".to_string())
+    };
+    let cap = positive(&args[7])?;
+    let extra = args.get(10).map(|s| positive(s)).transpose()?.unwrap_or(0);
+    for (source, budget, prioritised) in [(&spans, cap, false), (&profile, extra, true)] {
+        let mut remaining = budget;
+        let mut attempts = 0;
+        for line in source.lines() {
+            if remaining == 0 || (prioritised && attempts >= budget.saturating_mul(4)) {
+                break;
             }
-            Err(reason) => {
-                *rejected.entry(reason).or_default() += 1;
+            let mut fields = line.split_whitespace();
+            let entry = number(fields.next().ok_or("missing function entry")?)?;
+            let end = number(fields.next().ok_or("missing function end")?)?;
+            let limit = match fields.next() {
+                None if end.saturating_sub(entry) <= 1024 => 256,
+                Some("wide") if end.saturating_sub(entry) <= 4096 => 1024,
+                _ => return Err("invalid function span".into()),
+            };
+            if fields.next().is_some() {
+                return Err("invalid function span".into());
+            }
+            if admitted.contains(&entry) {
+                continue;
+            }
+            attempts += 1;
+            match discover(&space, entry, end, limit) {
+                Ok(insns) => {
+                    graph.insert(entry, &insns);
+                    admitted.insert(entry);
+                    selected.push((entry, (end, limit)));
+                    if prioritised {
+                        profile_entries.push_str(&format!("f_{entry:x}\n"));
+                    }
+                    remaining -= 1;
+                }
+                Err(reason) => {
+                    *rejected.entry(reason).or_default() += 1;
+                }
             }
         }
     }
@@ -82,9 +112,9 @@ fn run() -> Result<(), String> {
             .map(|span| span.0)
             .filter(|entry| !summarized.contains(entry)),
     ) {
-        let end = bounds[&entry];
+        let (end, limit) = bounds[&entry];
         // Backend failures are fatal, not silently reclassified as unsupported.
-        let region = compiler.compile(&space, entry, end, 256)?;
+        let region = compiler.compile(&space, entry, end, limit)?;
         control_regions += usize::from(
             region.direct_calls
                 + region.indirect_calls
@@ -98,9 +128,13 @@ fn run() -> Result<(), String> {
     let selected = selected.len();
     fs::write(&args[4], compiler.finish()?).map_err(|e| e.to_string())?;
     fs::write(&args[5], entries).map_err(|e| e.to_string())?;
+    if let Some(path) = args.get(9) {
+        fs::write(path, &profile_entries).map_err(|e| e.to_string())?;
+    }
     let report = format!(
-        "native-cranelift functions={selected} instructions={} control_regions={control_regions} cap={cap}\nstatic sites={coverage:?}\nbaseline capability rejections={rejected:?}\n",
-        coverage.instructions
+        "native-cranelift functions={selected} instructions={} control_regions={control_regions} cap={cap} profile_extra={extra} profile_selected={}\nstatic sites={coverage:?}\nbaseline capability rejections={rejected:?}\n",
+        coverage.instructions,
+        profile_entries.lines().count()
     );
     fs::write(&args[6], &report).map_err(|e| e.to_string())?;
     print!("{report}");

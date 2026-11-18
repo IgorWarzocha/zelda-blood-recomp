@@ -85,6 +85,10 @@ def main():
                         help='native compilation budget per module (default: 4096)')
     parser.add_argument('--native-retain-entries', type=Path,
                         help='prior native-*.entries inventory to retain within the native budget')
+    parser.add_argument('--native-profile', type=Path,
+                        help='rank extra native candidates by f_<hex-pc> SAMPLE_COUNT lines')
+    parser.add_argument('--native-profile-extra', type=int, default=0,
+                        help='extra native slots per module reserved for profiled entries')
     parser.add_argument('--jobs', type=int,
                         help='desktop Clang workers (default and ceiling: 75%% of available CPUs)')
     parser.add_argument('--compile-server', default='server',
@@ -102,6 +106,9 @@ def main():
         parser.error('execution reuse cannot be combined with --objects or --native-compiler')
     if args.native_retain_entries and not args.native_compiler:
         parser.error('native entry retention requires --native-compiler')
+    if (args.native_profile_extra < 0 or bool(args.native_profile) != (args.native_profile_extra > 0)
+            or (args.native_profile and not args.native_compiler)):
+        parser.error('profile selection requires --native-compiler, --native-profile and positive --native-profile-extra')
     if args.jobs is not None and args.jobs < 1:
         parser.error('--jobs must be positive')
     if args.server_jobs is not None and args.server_jobs < 1:
@@ -145,7 +152,8 @@ def main():
     table_source = '// Generated patch header SHA256: ' + patch_hash + '\n' + table_source
     native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
                           layout, work, args.native_functions,
-                          args.native_retain_entries) if args.native_compiler else None
+                          args.native_retain_entries, args.native_profile,
+                          args.native_profile_extra) if args.native_compiler else None
     if args.reuse_execution_objects:
         objects = reuse(args.reuse_execution_objects.resolve(), args.execution_revision,
                         root, table_source, work)
@@ -158,10 +166,14 @@ def main():
                 obj = args.objects.resolve() / name / Path(source).with_suffix('.o')
                 if not obj.is_file():
                     raise ValueError(f'missing generated object: {obj}')
-            if not args.objects or (native and generated / name / source in native.definitions):
+            source_path = generated / name / source
+            routed = native and source_path in native.definitions
+            if not args.objects or routed:
                 obj = work / Path(source).with_suffix('.o')
-                routing = ['-include', native.header, '-ffunction-sections'] if native and generated / name / source in native.definitions else []
-                compilations.append([args.clang, *flags, *routing, '-c', generated / name / source, '-o', obj])
+                routing = ['-include', native.header, '-ffunction-sections'] if routed else []
+                if native and source_path in native.profile_definitions:
+                    routing += ['-include', native.profile_header]
+                compilations.append([args.clang, *flags, *routing, '-c', source_path, '-o', obj])
             objects.append(obj)
     compile_jobs(compilations, args.jobs or max(1, len(os.sched_getaffinity(0)) * 3 // 4),
                  None if args.desktop_only else args.compile_server,

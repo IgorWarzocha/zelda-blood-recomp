@@ -21,6 +21,27 @@ class NativeRegions:
     entries: set
     definitions: set
     header: Path
+    profile_definitions: set
+    profile_header: Path
+
+
+def profile_ranks(path):
+    ranks = {}
+    if path is not None:
+        for line in path.read_text().splitlines():
+            match = re.fullmatch(r'(f_(?:0|[1-9a-f][0-9a-f]*))[ \t]+([1-9][0-9]*)', line)
+            if match is None or match[1] in ranks:
+                raise ValueError('expected unique f_<hex-pc> and positive sample count per profile line')
+            ranks[match[1]] = int(match[2])
+        if not ranks:
+            raise ValueError('empty native entry profile')
+    return ranks
+
+
+def write_header(path, entries):
+    marker = 'TOTK_RECOMP_' + 'GENERATED_FROM_GAME_CODE'
+    path.write_text('// ' + marker + '\n#pragma once\n#include "cpu.h"\n' + ''.join(
+        f'void {name}(Cpu *) __attribute__((weak, noinline));\n' for name in sorted(entries)))
 
 
 def instruction_image(path, text_end):
@@ -48,13 +69,17 @@ def instruction_image(path, text_end):
     return image
 
 
-def build_native(compiler, generated, exefs, layout, work, cap, retain_directory=None):
+def build_native(compiler, generated, exefs, layout, work, cap, retain_directory=None,
+                 profile=None, profile_extra=0):
     """Return strong native entries and baseline definitions to recompile.
 
     Only declaration attributes are emitted for the baseline C boundary.
     Guest instructions are lowered exclusively by the Rust native compiler.
     """
     outputs, all_entries, definitions = [], set(), set()
+    all_profile_entries, profile_definitions = set(), set()
+    ranks = profile_ranks(profile)
+    unknown_profile = set(ranks)
     patch_header = (generated / 'patches.h').read_text()
     patches = re.findall(r'X\((0x[0-9a-f]+)ull, (0x[0-9a-f]+)u, '
                          r'(0x[0-9a-f]+)u\)', patch_header)
@@ -84,25 +109,41 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
         if len(entries) != manifest['function_count']:
             raise ValueError('native entry metadata disagrees with manifest')
         ends = dict(zip(entries, entries[1:] + [text_end]))
+        module_profile = {symbol for symbol in ranks if int(symbol[2:], 16) in ends}
+        unknown_profile -= module_profile
         spans = []
+        profile_spans = []
         chunks = {}
         excluded = 0
+        pending = retained | module_profile
         # Bound compilation work, not guest execution. Every unselected entry
         # remains the real baseline function in the existing dispatch table.
         for chunk in manifest['chunks']:
+            scan_normal = len(spans) < cap * 4
+            if not scan_normal and not pending:
+                break
             source = (generated / name / chunk).read_text()
             matches = list(DEFINITION.finditer(source))
             chunks[generated / name / chunk] = {'f_' + match[1] for match in matches}
             for i, match in enumerate(matches):
+                symbol = 'f_' + match[1]
+                priority = symbol in module_profile and symbol not in retained
+                pending.discard(symbol)
+                if not scan_normal and symbol not in retained and not priority:
+                    continue
                 entry = int(match[1], 16)
                 end = ends[entry]
                 body = source[match.end():matches[i+1].start() if i+1 < len(matches) else len(source)]
-                if end-entry > 1024 or SPECIAL.search(body):
+                wide = end-entry > 1024
+                if (wide and (end-entry > 4096 or not (priority or symbol in retained))
+                        or SPECIAL.search(body)):
                     excluded += 1
                     continue
-                spans.append(f'{entry:x} {end:x}\n')
-            if len(spans) >= cap * 4:
-                break
+                record = f'{entry:x} {end:x}' + (' wide\n' if wide else '\n')
+                if priority:
+                    profile_spans.append((-ranks[symbol], entry, record))
+                if symbol in retained or (scan_normal and not wide):
+                    spans.append(record)
         available_spans = {'f_' + span.split()[0] for span in spans}
         if not retained <= available_spans:
             raise ValueError('retained native entries excluded by current region boundaries')
@@ -115,26 +156,44 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
         report = prefix.with_suffix('.report')
         image_path.write_bytes(image)
         span_path.write_text(''.join(spans))
-        subprocess.run([str(compiler), str(image_path), f'{base:x}',
-                        str(span_path), str(obj), str(entries_path), str(report), str(cap)], check=True)
+        command = [compiler, image_path, f'{base:x}', span_path, obj, entries_path, report, str(cap)]
+        profile_selected = set()
+        if profile_spans:
+            profile_path = prefix.with_suffix('.profile-spans')
+            profile_entries = prefix.with_suffix('.profile-entries')
+            profile_path.write_text(''.join(record for _, _, record in sorted(profile_spans)))
+            subprocess.run([*command, profile_path, profile_entries, str(profile_extra)], check=True)
+            profile_selected = set(profile_entries.read_text().splitlines())
+        else:
+            subprocess.run(command, check=True)
         selected = set(entries_path.read_text().splitlines())
         if not selected or any(not re.fullmatch(r'f_[0-9a-f]+', symbol) for symbol in selected):
             raise ValueError('invalid native entry inventory')
         if not retained <= selected:
             raise ValueError('retained native entries rejected by current compiler')
+        if not profile_selected <= (selected & module_profile) - retained or len(profile_selected) > profile_extra:
+            raise ValueError('invalid profile native entry inventory')
         available = set().union(*chunks.values())
         if not selected <= available or selected & all_entries:
             raise ValueError('native definitions missing or duplicated across modules')
         all_entries.update(selected)
+        all_profile_entries.update(profile_selected)
         definitions.update(source for source, names in chunks.items() if names & selected)
+        profile_definitions.update(source for source, names in chunks.items() if names & profile_selected)
         print(f'{name}: native candidates={len(spans)} '
               f'baseline size/continuation exclusions={excluded} '
-              f'retained={len(retained)}', flush=True)
+              f'retained={len(retained)} profile={len(profile_selected)}/{len(module_profile)}',
+              flush=True)
         outputs.append(obj)
+    if unknown_profile:
+        raise ValueError(f'profile includes {len(unknown_profile)} unknown guest entries')
     header = work / 'native-routing.h'
-    marker = 'TOTK_RECOMP_' + 'GENERATED_FROM_GAME_CODE'
-    header.write_text('// ' + marker + '\n#pragma once\n#include "cpu.h"\n' + ''.join(
-        f'void {name}(Cpu *) __attribute__((weak, noinline));\n' for name in sorted(all_entries)))
+    profile_header = work / 'native-profile-routing.h'
+    # An external caller cannot inline another translation unit's definition.
+    # Only defining chunks need the extra declarations to suppress local binding.
+    write_header(header, all_entries - all_profile_entries)
+    if all_profile_entries:
+        write_header(profile_header, all_profile_entries)
     print(f'native routing: strong entries={len(all_entries)} '
           f'baseline definition chunks requiring weak/noinline rebuild={len(definitions)}', flush=True)
-    return NativeRegions(outputs, all_entries, definitions, header)
+    return NativeRegions(outputs, all_entries, definitions, header, profile_definitions, profile_header)
