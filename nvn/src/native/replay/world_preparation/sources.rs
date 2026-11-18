@@ -94,6 +94,7 @@ pub(super) fn compile_filtered(
     let next = AtomicUsize::new(0);
     let active = AtomicUsize::new(0);
     let cancel = AtomicBool::new(false);
+    let recipe_claims = isolated::RecipeClaims::default();
     let (tx, rx) = mpsc::sync_channel(workers * 2);
     let started = Instant::now();
     eprintln!(
@@ -115,6 +116,7 @@ pub(super) fn compile_filtered(
             let next = &next;
             let cancel = &cancel;
             let active = &active;
+            let recipe_claims = &recipe_claims;
             let mut compiler = template.fork_worker();
             let lifecycle = lifecycle.clone();
             handles.push(scope.spawn(move || {
@@ -128,7 +130,7 @@ pub(super) fn compile_filtered(
                     let (digest, result) = if let Some(recipe) = recipes.get(index) {
                         let begin = Instant::now();
                         eprintln!("nvn: known native compute begin worker={worker} recipe={index} source={:02x?}", recipe.identity);
-                        let result = super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::recipe(root, recipe, target, fault_source, &mut compiler, cancel)).map(Outcome::Compute);
+                        let result = super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::recipe(root, recipe, target, fault_source, &mut compiler, cancel, recipe_claims)).map(Outcome::Compute);
                         eprintln!("nvn: known native compute end worker={worker} recipe={index} source={:02x?} success={} elapsed_ms={}", recipe.identity, result.is_ok(), begin.elapsed().as_millis());
                         (recipe.identity, result)
                     } else {
@@ -237,7 +239,7 @@ pub(super) fn compile_filtered(
             return Err(Error::Argument.context("native source workers joined before completion"));
         }
         eprintln!(
-            "nvn: known native compute requests rebuilt={known_ready}; current compiler and device ABI, same live artifact/declaration keys; no roots or guest bindings restored"
+            "nvn: known native compute requests checked={known_ready}; current compiler and device ABI, same live artifact/declaration keys; no roots or guest bindings restored"
         );
         eprintln!(
             "nvn: original Ampere source compilation joined workers={workers} sources={ready} compute_artifacts={emitted} elapsed_ms={}",

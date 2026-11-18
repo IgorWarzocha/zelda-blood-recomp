@@ -6,9 +6,11 @@ use std::{process::ExitCode, sync::atomic::AtomicBool};
 mod admission;
 mod live;
 mod process;
+mod recipe_claims;
 mod remote;
 mod worker;
 pub(in crate::native::replay) use live::{LiveCompiler, LiveProduct};
+pub(super) use recipe_claims::RecipeClaims;
 
 pub(in crate::native::replay) fn live_compilation_is_local() -> bool {
     remote_directory().is_none()
@@ -104,6 +106,7 @@ pub(super) fn recipe(
     fault: Option<[u8; 32]>,
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
+    claims: &RecipeClaims,
 ) -> Result<ComputeVariant, String> {
     let (source, spec) = variants::inputs(root, recipe, target, fault)?;
     if let Some(artifact) = compiler
@@ -112,13 +115,42 @@ pub(super) fn recipe(
     {
         return Ok(variants::product(&source, &spec, artifact));
     }
+    let identity = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
     let weight = n::cold_source_bytes(&source);
     drop(source);
     let file = recipe.file().map_err(|e| format!("{e:?}"))?;
     let token = file.to_str().ok_or("native recipe path encoding")?;
-    let reply = process::run(root, "recipe", token, target, fault, weight, cancel)?;
-    let (source, spec) = variants::inputs(root, recipe, target, fault)?;
-    product(compiler, &source, &spec, &reply)
+    match claims.claim(identity, cancel)? {
+        recipe_claims::Claim::Owner => {
+            let result = (|| {
+                let reply = process::run(root, "recipe", token, target, fault, weight, cancel)?;
+                let (source, spec) = variants::inputs(root, recipe, target, fault)?;
+                product(compiler, &source, &spec, &reply)
+            })();
+            claims.finish(
+                identity,
+                result
+                    .as_ref()
+                    .map(|variant| variant.artifact.fingerprint)
+                    .map_err(Clone::clone),
+            )?;
+            result
+        }
+        recipe_claims::Claim::Shared(expected) => {
+            // Canonical compiler identity does not imply identical request
+            // declarations. Rebuild the handoff from this exact recipe.
+            let (source, spec) = variants::inputs(root, recipe, target, fault)?;
+            let artifact = completed_artifact(compiler, &source, &spec)?;
+            if artifact.fingerprint != expected {
+                return Err("shared compute artifact fingerprint mismatch".into());
+            }
+            eprintln!(
+                "nvn: native CPU recipe shared token={token} compilation_identity={}; checked exact request",
+                hex(&identity)
+            );
+            Ok(variants::product(&source, &spec, artifact))
+        }
+    }
 }
 
 fn product(
@@ -142,14 +174,22 @@ fn checked_artifact(
         .strip_prefix(prefix)
         .ok_or("invalid compiler job response")?
         .trim();
-    let artifact = compiler
-        .load_prepared(source, spec)
-        .map_err(|e| e.to_string())?
-        .ok_or("compiler job returned without complete persisted artifact")?;
+    let artifact = completed_artifact(compiler, source, spec)?;
     if hex(&artifact.fingerprint) != expected {
         return Err("compiler job artifact fingerprint mismatch".into());
     }
     Ok(artifact)
+}
+
+fn completed_artifact(
+    compiler: &mut n::Compiler,
+    source: &n::Source,
+    spec: &n::Specialization,
+) -> Result<std::sync::Arc<n::Artifact>, String> {
+    compiler
+        .load_prepared(source, spec)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "compiler job returned without complete persisted artifact".into())
 }
 
 pub(super) enum GraphicsOutcome {
