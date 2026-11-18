@@ -13,6 +13,7 @@ pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
 pub(super) mod resident;
 pub(super) use resident::{ClearPreparation, observe_command_clear};
 mod source;
+pub(super) mod source_geometry;
 mod source_visibility;
 pub(in crate::native) mod traffic;
 mod upload;

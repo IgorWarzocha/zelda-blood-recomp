@@ -1,5 +1,6 @@
 //! Insertion-ordered alias ownership with indexed residency protection.
 use super::Executor;
+use super::textures::source_geometry::PreflightGeometry;
 use std::collections::{HashMap, HashSet};
 mod continuation;
 
@@ -9,6 +10,7 @@ pub(super) struct OperationTextures {
     members: HashSet<u64>,
     prepared_views: HashSet<u64>,
     aliases: HashMap<u64, u64>,
+    pub(super) source_geometry: HashMap<u64, PreflightGeometry>,
     continuations: continuation::Continuations,
 }
 
@@ -109,6 +111,7 @@ impl Executor {
         self.operation_textures.members.clear();
         self.operation_textures.prepared_views.clear();
         self.operation_textures.aliases.clear();
+        self.operation_textures.source_geometry.clear();
         for serial in self.operation_textures.order.drain(..) {
             if let Some(texture) = self.textures.get(&serial) {
                 self.texture_cache.inactive.restore(

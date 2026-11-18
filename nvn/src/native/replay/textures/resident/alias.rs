@@ -92,18 +92,24 @@ impl Executor {
             return Ok((None, false));
         }
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = layout::layout(&target.desc).map_err(texture_error)?.size;
+        let (geometry, spans) = self.texture_source_geometry(
+            runtime,
+            serial,
+            &target,
+            source_geometry::Consumer::AliasAdmission,
+        )?;
+        let size = geometry.size;
+        let spans = spans.as_slice();
         timing.resource(serial, size);
-        let spans = runtime.gpu_spans(target.storage, size)?;
-        runtime.counter_span_dependency(&spans)?;
+        runtime.counter_span_dependency(spans)?;
         self.pools.ensure_healthy(runtime)?;
         timing.advance("source-proof");
-        let mut search = super::super::source::AliasSource::new(&spans);
+        let mut search = super::super::source::AliasSource::new(spans);
         if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
             return Ok((None, true));
         }
         timing.advance("alias-search");
-        self.shared_texture_owner_after_source(runtime, serial, &mut search)
+        self.shared_texture_owner_after_source(runtime, serial, size, &mut search)
             .map(|owner| (owner, false))
     }
 
@@ -113,6 +119,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         serial: u64,
+        size: u64,
         search: &mut super::super::source::AliasSource<'_>,
     ) -> Result<Option<u64>, Error> {
         let existing = self.operation_textures.owner(serial);
@@ -123,7 +130,6 @@ impl Executor {
             return Ok(None);
         }
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = layout::layout(&target.desc).map_err(texture_error)?.size;
         let desc = target.desc;
         let swizzle = target.swizzle;
         let spans = search.spans();

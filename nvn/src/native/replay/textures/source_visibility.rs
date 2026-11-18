@@ -37,8 +37,8 @@ impl Executor {
             }
             self.pools.ensure_healthy(runtime)?;
             let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-            let geometry = layout::layout(&texture.desc).map_err(texture_error)?;
-            let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
+            let (geometry, spans) =
+                self.remember_texture_source_geometry(runtime, serial, &texture)?;
             runtime.counter_span_dependency(&spans)?;
             let mut search = source::AliasSource::cohort(
                 &spans,
@@ -50,7 +50,7 @@ impl Executor {
                 continue;
             }
             if let Some(owner) =
-                self.shared_texture_owner_after_source(runtime, serial, &mut search)?
+                self.shared_texture_owner_after_source(runtime, serial, geometry.size, &mut search)?
             {
                 // Protect the actual reusable allocation before any directory
                 // destination can evict it. This is not an alias binding or a
@@ -75,7 +75,7 @@ impl Executor {
             {
                 continue;
             }
-            canonical.extend(spans);
+            canonical.extend_from_slice(&spans);
         }
         let physical_work = cohort.work();
         drop(cohort);

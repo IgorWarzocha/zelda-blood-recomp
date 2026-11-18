@@ -46,11 +46,16 @@ impl Executor {
         let mut retained = 0;
         for &serial in candidates {
             let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-            let size = layout::layout(&texture.desc).map_err(texture_error)?.size;
-            let spans = runtime.gpu_spans(texture.storage, size)?;
-            runtime.counter_span_dependency(&spans)?;
+            let (_, spans) = self.texture_source_geometry(
+                runtime,
+                serial,
+                &texture,
+                source_geometry::Consumer::CanonicalBatch,
+            )?;
+            let spans = spans.as_slice();
+            runtime.counter_span_dependency(spans)?;
             let mut shared = None;
-            for owner in self.texture_residents.overlapping(&spans) {
+            for owner in self.texture_residents.overlapping(spans) {
                 if owner == serial || seen_owners.contains(&owner) {
                     continue;
                 }
@@ -85,9 +90,9 @@ impl Executor {
                     shared = Some(self.shared_texture_owner(runtime, serial)?);
                 }
                 if shared == Some(Some(owner))
-                    || !self.cut_owner_needed(runtime, owner, serial, &spans)?
+                    || !self.cut_owner_needed(runtime, owner, serial, spans)?
                     || self
-                        .plan_prepared_image_read(runtime, serial, owner, &spans)?
+                        .plan_prepared_image_read(runtime, serial, owner, spans)?
                         .is_some()
                 {
                     continue;
