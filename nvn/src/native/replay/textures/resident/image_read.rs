@@ -64,7 +64,7 @@ impl Executor {
             return Ok(None);
         }
         let definition = runtime.textures.get(&owner).ok_or(Error::Object(owner))?;
-        let Some(producer) = raw_source(definition.desc)? else {
+        let Some(producer) = raw_source(&definition)? else {
             return Ok(None);
         };
         let current = runtime.gpu_spans(definition.storage, producer.allocation.size)?;
@@ -79,12 +79,11 @@ impl Executor {
         if desc.samples > 1 {
             return Ok(None);
         }
-        let geometry = layout::layout(&desc).map_err(texture_error)?;
+        let geometry = target.layout;
         if geometry.size != requested.size {
             return Ok(None);
         }
-        let writes =
-            super::super::readback::write_specs(producer.description, &resident.pending_writes)?;
+        let writes = super::super::readback::write_specs(&definition, &resident.pending_writes)?;
         let available = self.coverage_for_subresources(owner, producer.description, &writes)?;
         let available = self.owned_texture_coverage(owner, available);
         let needed = self.full_texture_coverage(serial, desc, geometry)?;

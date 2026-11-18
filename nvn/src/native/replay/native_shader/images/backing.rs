@@ -27,9 +27,7 @@ pub(super) fn available(
     texture: &crate::native::texture::Texture,
     dependencies: &mut dependencies::Dependencies,
 ) -> Result<bool, Error> {
-    let size = crate::native::texture_layout::layout(&texture.desc)
-        .map_err(|error| Error::Unsupported(format!("native image layout: {error:?}")))?
-        .size;
+    let size = texture.layout.size;
     dependencies.mapping(texture.storage, size);
     let catalog = runtime.pool_catalog()?;
     match catalog.probe_range(texture.storage, size) {

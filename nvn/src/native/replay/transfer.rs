@@ -153,9 +153,7 @@ impl Executor {
         serial: u64,
     ) -> Result<(), Error> {
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|e| Error::Unsupported(format!("texture transfer layout: {e:?}")))?
-            .size;
+        let size = texture.layout.size;
         // texture_region reads/preserves the entire tiled allocation even for
         // a partial texel operation. Include aliases of those actual bytes,
         // but never unrelated images or neighbours sharing a mapping page.
@@ -168,9 +166,7 @@ impl Executor {
         serial: u64,
     ) -> Result<(), Error> {
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|e| Error::Unsupported(format!("texture transfer layout: {e:?}")))?
-            .size;
+        let size = texture.layout.size;
         self.buffer_cpu_write_address(runtime, texture.storage, size)
     }
 

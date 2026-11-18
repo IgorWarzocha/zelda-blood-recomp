@@ -215,7 +215,7 @@ impl Executor {
         for serial in prepared {
             let definition = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
             let desc = definition.desc;
-            let geometry = layout::layout(&desc).map_err(texture_error)?;
+            let geometry = definition.layout;
             if self.reuse_gpu_texture_source(runtime, serial, geometry.size)? {
                 continue;
             }

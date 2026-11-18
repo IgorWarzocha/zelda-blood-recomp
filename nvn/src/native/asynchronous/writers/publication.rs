@@ -314,9 +314,7 @@ impl Runtime {
 
     pub(in crate::native) fn pending_texture_write(&self, serial: u64) -> Result<(), Error> {
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|e| Error::Unsupported(format!("texture writer layout: {e:?}")))?
-            .size;
+        let size = texture.layout.size;
         // Admission remains allocation-scoped, including aliases. Canonical
         // completion writes only declared texel ranges; that does not silently
         // weaken reservations published before attachment/view resolution.

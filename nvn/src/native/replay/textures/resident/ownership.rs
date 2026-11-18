@@ -232,7 +232,7 @@ impl Executor {
             None => !baseline.same_capture(&current),
         };
         let expected = canonical.as_ref().unwrap_or(&baseline.bytes);
-        if changed && self.same_texture_texels(serial, texture.desc, expected, &current)? {
+        if changed && self.same_texture_texels(serial, &texture, expected, &current)? {
             // A later alias may have written bytes that are padding in this
             // image. They are independent canonical bytes, not new image
             // contents: retain the GPU owner and observe that CPU publication
@@ -440,9 +440,7 @@ impl Executor {
             let Some(other_texture) = runtime.textures.get(&other) else {
                 continue;
             };
-            let Ok(other_layout) = layout::layout(&other_texture.desc) else {
-                continue;
-            };
+            let other_layout = other_texture.layout;
             let Ok(other_spans) = runtime.gpu_spans(other_texture.storage, other_layout.size)
             else {
                 continue;

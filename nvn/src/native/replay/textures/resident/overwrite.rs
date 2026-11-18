@@ -96,12 +96,9 @@ impl Executor {
     ) -> Result<bool, Error> {
         let mut coverage = Vec::new();
         for serial in [a, b] {
-            let d = runtime
-                .textures
-                .get(&serial)
-                .ok_or(Error::Object(serial))?
-                .desc;
-            let geometry = layout::layout(&d).map_err(texture_error)?;
+            let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let d = texture.desc;
+            let geometry = texture.layout;
             if !matches!(d.target, 1 | 7) || d.level_count() != 1 || geometry.layers != 1 {
                 return Ok(true);
             }
@@ -119,12 +116,9 @@ impl Executor {
         spans: &[Span],
     ) -> Result<bool, Error> {
         let [requested] = spans else { return Ok(true) };
-        let d = runtime
-            .textures
-            .get(&serial)
-            .ok_or(Error::Object(serial))?
-            .desc;
-        let geometry = layout::layout(&d).map_err(texture_error)?;
+        let definition = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let d = definition.desc;
+        let geometry = definition.layout;
         let texture = &self.textures[&owner];
         let resident = texture.resident.as_ref().ok_or(Error::Argument)?;
         let backing = resident.backing;
@@ -182,7 +176,7 @@ impl Executor {
         } else {
             v::ImageAspectFlags::COLOR
         };
-        let geometry = layout::layout(&d).map_err(texture_error)?;
+        let geometry = texture.layout;
         let view = attached.view.ok_or(Error::Argument)?;
         if !runtime.replay_recording
             || !matches!(d.target, 1 | 7)

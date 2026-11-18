@@ -58,9 +58,7 @@ impl ReadOnlyInputs {
                 .textures
                 .get(&attached.serial.value())
                 .ok_or(Error::Object(attached.serial.value()))?;
-            let layout = crate::native::texture_layout::layout(&texture.desc).map_err(|error| {
-                Error::Unsupported(format!("readonly attachment layout: {error:?}"))
-            })?;
+            let layout = texture.layout;
             match runtime.gpu_spans(texture.storage, layout.size) {
                 Ok(spans) => backing.extend(spans),
                 // A partial attachment view does not prove its entire envelope.

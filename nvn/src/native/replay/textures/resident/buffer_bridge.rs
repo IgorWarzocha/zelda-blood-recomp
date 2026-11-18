@@ -12,8 +12,11 @@ pub(super) struct RawSource {
     pub(super) allocation: layout::Layout,
 }
 
-pub(super) fn raw_source(description: layout::TexDesc) -> Result<Option<RawSource>, Error> {
-    let allocation = layout::layout(&description).map_err(texture_error)?;
+pub(super) fn raw_source(
+    texture: &crate::native::texture::Texture,
+) -> Result<Option<RawSource>, Error> {
+    let description = texture.desc;
+    let allocation = texture.layout;
     let info = layout::format_info(description.format).map_err(texture_error)?;
     Ok((description.samples <= 1
         && allocation.size <= 128 * 1024 * 1024
@@ -57,7 +60,7 @@ impl Executor {
             return Ok(false);
         }
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let Some(source) = raw_source(texture.desc)? else {
+        let Some(source) = raw_source(&texture)? else {
             return Ok(false);
         };
         let spans = runtime.gpu_spans(texture.storage, source.allocation.size)?;
@@ -163,7 +166,7 @@ impl Executor {
         let Some(RawSource {
             description,
             allocation,
-        }) = raw_source(texture.desc)?
+        }) = raw_source(&texture)?
         else {
             eager(
                 262144,
@@ -183,7 +186,7 @@ impl Executor {
         self.buffer_alias_dependency(runtime, &[backing], Some(backing.serial))?;
         // This invocation owns both the description and pending-write list.
         // Carry its checked selection through coverage and transfer routing.
-        let selection = super::super::readback::write_specs(description, &writes)?;
+        let selection = super::super::readback::write_specs(&texture, &writes)?;
         let coverage = self.coverage_for_subresources(serial, description, &selection)?;
         let coverage = self.owned_texture_coverage(serial, coverage);
         if coverage.is_empty() {

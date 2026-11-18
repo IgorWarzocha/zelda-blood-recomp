@@ -187,7 +187,7 @@ impl Executor {
         } else {
             info.format
         };
-        let geometry = layout::layout(&desc).map_err(texture_error)?;
+        let geometry = texture.layout;
         if write {
             for span in runtime.gpu_spans(texture.storage, geometry.size)? {
                 runtime.arm_native_gpu_span(span)?;

@@ -121,9 +121,7 @@ impl Runtime {
         // Reads and partial writes both require the newest completed GPU bytes
         // before any CPU mutation, including bytes outside the written region.
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = super::texture_layout::layout(&texture.desc)
-            .map_err(|e| Error::Unsupported(format!("texture region layout: {e:?}")))?
-            .size;
+        let size = texture.layout.size;
         self.materialize_gpu_textures(texture.storage, size)?;
         let view = self.read_view(x[1])?;
         let region = self.copy_region(x[2])?;

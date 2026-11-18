@@ -317,9 +317,7 @@ impl Runtime {
                     .textures
                     .get(&u64_at(&object, 120))
                     .ok_or(Error::Object(cpu.x[0]))?;
-                let size = texture_layout::layout(&texture.desc)
-                    .map_err(|e| Error::Unsupported(format!("texture visibility layout: {e:?}")))?
-                    .size;
+                let size = texture.layout.size;
                 Scope::Range(texture.storage, size)
             }
             _ => return Ok(None),

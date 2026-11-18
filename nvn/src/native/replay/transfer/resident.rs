@@ -134,8 +134,7 @@ impl Executor {
         {
             return fallback(1, "converted, compressed or depth/stencil storage");
         }
-        let allocation = layout::layout(&desc)
-            .map_err(|e| Error::Unsupported(format!("resident transfer layout: {e:?}")))?;
+        let allocation = texture.layout;
         let alias_mapping = runtime.pool_catalog()?.mapping_generation();
         let image_spans = runtime.gpu_spans(texture.storage, allocation.size)?;
         // A linear buffer alias of this very tiled image cannot be treated as

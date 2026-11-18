@@ -6,6 +6,9 @@ use super::{Error, Outcome, Runtime, texture_layout};
 
 pub(super) struct Texture {
     pub(super) desc: texture_layout::TexDesc,
+    // Initialization validates this once. The immutable definition owns the
+    // storage geometry, but current mappings and contents still need admission.
+    pub(super) layout: texture_layout::Layout,
     pub(super) storage: u64,
     pub(super) pool: u64,
     pub(super) swizzle: [u8; 4],
@@ -184,6 +187,7 @@ impl Runtime {
                     serial,
                     Texture {
                         desc,
+                        layout,
                         storage,
                         pool: pool_address,
                         swizzle: std::array::from_fn(|index| {

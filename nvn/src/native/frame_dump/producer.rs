@@ -81,9 +81,7 @@ impl Executor {
             .textures
             .get(&source.serial)
             .ok_or(Error::Object(source.serial))?;
-        let size = crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|e| Error::FrameDump(format!("present source layout: {e:?}")))?
-            .size;
+        let size = texture.layout.size;
         let spans = runtime.gpu_spans(texture.storage, size)?;
         let mut result = CaptureProducer {
             text: format!(

@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub(in crate::native::replay) struct PreflightGeometry {
     definition: Arc<texture::Texture>,
-    layout: layout::Layout,
     mapping: u64,
     spans: Arc<Vec<Span>>,
 }
@@ -38,7 +37,7 @@ impl Executor {
         serial: u64,
         definition: &Arc<texture::Texture>,
     ) -> Result<(layout::Layout, Arc<Vec<Span>>), Error> {
-        let layout = layout::layout(&definition.desc).map_err(texture_error)?;
+        let layout = definition.layout;
         let storage = definition.storage;
         let (mapping, spans) = {
             let catalog = runtime.pool_catalog()?;
@@ -52,7 +51,6 @@ impl Executor {
             serial,
             PreflightGeometry {
                 definition: definition.clone(),
-                layout,
                 mapping,
                 spans: spans.clone(),
             },
@@ -79,10 +77,10 @@ impl Executor {
                     Consumer::AliasAdmission => &ALIAS_USES,
                     Consumer::CanonicalBatch => &BATCH_USES,
                 });
-                return Ok((prepared.layout, Spans::Preflight(prepared.spans.clone())));
+                return Ok((definition.layout, Spans::Preflight(prepared.spans.clone())));
             }
         }
-        let layout = layout::layout(&definition.desc).map_err(texture_error)?;
+        let layout = definition.layout;
         let spans = runtime.gpu_spans(definition.storage, layout.size)?;
         Ok((layout, Spans::Current(spans)))
     }
