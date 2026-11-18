@@ -50,6 +50,7 @@ impl Buffer {
             identity: crate::gpu::resource_identity::Identity::new(),
             recorded_use: None,
             buffer,
+            device_address: std::sync::OnceLock::new(),
             memory: vk::DeviceMemory::null(),
             size,
             capacity: size,

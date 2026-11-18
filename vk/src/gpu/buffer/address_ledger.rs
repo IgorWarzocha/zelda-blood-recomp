@@ -118,11 +118,7 @@ impl Buffer {
         if !usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
             return self;
         }
-        let address = unsafe {
-            device.get_buffer_device_address(
-                &vk::BufferDeviceAddressInfo::default().buffer(self.buffer),
-            )
-        };
+        let address = self.device_address(device);
         if address == 0 {
             ledger
                 .lock()

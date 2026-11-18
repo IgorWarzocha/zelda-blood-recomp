@@ -288,11 +288,7 @@ impl GameRenderer {
         let buffer = self.pooled_buffer(Kind::DescriptorHeap, data.len() as u64)?;
         let result = (|| {
             buffer.upload(&self.logical.device, 0, &data)?;
-            let address = unsafe {
-                self.logical.device.get_buffer_device_address(
-                    &vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer),
-                )
-            };
+            let address = buffer.device_address(&self.logical.device);
             if address == 0 {
                 return Err(Error::Memory);
             }

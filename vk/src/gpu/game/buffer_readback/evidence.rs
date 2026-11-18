@@ -124,11 +124,7 @@ impl GameRenderer {
                     })
                     .transpose()?;
                 let device_address = if buffer.is_snapshot() && self.logical.buffer_device_address {
-                    unsafe {
-                        self.logical.device.get_buffer_device_address(
-                            &vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer),
-                        )
-                    }
+                    buffer.device_address(&self.logical.device)
                 } else {
                     0
                 };
