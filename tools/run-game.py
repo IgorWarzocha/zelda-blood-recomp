@@ -16,7 +16,7 @@ import sys
 import time
 
 from run_reports import destination, publish
-from run_evidence import binary_identity, environment, finish, validate_fault_source, verification
+from run_evidence import binary_identity, environment, finish, select_profile, validate_fault_source, verification
 import run_capture
 import run_resources
 import run_window
@@ -130,6 +130,7 @@ def main():
     parser.add_argument("--interrupt-at", type=int,
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
+    parser.add_argument("--profile", type=Path, help="existing private game profile directory (default: build/profile-rust)")
     args = parser.parse_args()
     run_capture.validate(parser, args)
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
@@ -157,13 +158,14 @@ def main():
         parser.error("--watch-address requires load mode and a positive address")
     if args.interrupt_at is not None and (args.mode != "load" or not 0 < args.interrupt_at <= seconds):
         parser.error("--interrupt-at requires load mode and 0 < time <= --seconds")
-    os.chdir(ROOT)
     try:
+        profile = select_profile(ROOT, args.profile)
         scoped_status = run_resources.enter(args.cpu_limit)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     if scoped_status is not None:
         return scoped_status
+    os.chdir(ROOT)
     native_code = args.native_code.resolve()
     if not native_code.is_file():
         parser.error(f"compiled guest library unavailable: {native_code}")
@@ -179,7 +181,7 @@ def main():
             parser.error(f"required tool unavailable: {tool}")
     if args.native_fault_source:
         try:
-            print(validate_fault_source(ROOT, args.native_fault_source), flush=True)
+            print(validate_fault_source(ROOT, profile, args.native_fault_source), flush=True)
         except ValueError as error:
             parser.error(str(error))
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -217,7 +219,7 @@ def main():
     if args.host_bda_ledger:
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
     env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
-    manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
+    manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build, profile=str(profile),
                     visual_failure_observation=observation.metadata(),
                     gpu_metadata_audit=metadata_audit,
                     instrumentation=dict(
@@ -269,7 +271,7 @@ def main():
         return 1
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
-               "--profile", "build/profile-rust",
+               "--profile", str(profile) if args.profile is not None else "build/profile-rust",
                "--native-code", str(native_code)]
     for name in ("RESIDENT_TEXTURE_TRANSFER", "BATCH_CHECKPOINTS", "C_TEXTURE_FENCE_POLICY"):
         env["ZELDA_EXPERIMENT_" + name] = "1"

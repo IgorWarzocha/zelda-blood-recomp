@@ -2,18 +2,30 @@
 import json
 import re
 import hashlib
+import os
+import stat
 import subprocess
 
 from diagnostics._shared import read_json
 
 
-def validate_fault_source(root, source):
+def select_profile(root, explicit):
+    if explicit is None:
+        return (root / "build/profile-rust").resolve()
+    profile = explicit.resolve(strict=True)
+    info = profile.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("--profile requires an existing directory owned by you with no group or other access")
+    return profile
+
+
+def validate_fault_source(root, profile, source):
     validator = root / "target/release/native-originals"
     if not validator.is_file():
         raise ValueError("native source validator unavailable; build with cargo build --release --offline --locked -p shader --bin native-originals")
     try:
         checked = subprocess.run(
-            [str(validator), str(root / "build/profile-rust/shader-cache/native-source"),
+            [str(validator), str(profile / "shader-cache/native-source"),
              "--source", source], capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"native source validation failed: {error}") from error
