@@ -87,6 +87,11 @@ impl Executor {
             address,
             size: u64::from(draw.count) * stride,
         };
+        // A recorded input failure is not evidence for a fetch prefix.
+        // Let ordinary admission report it after the vertex streams.
+        if runtime.captured_storage_failure(range)?.is_some() {
+            return Ok(None);
+        }
         // Probe only for eligibility. GPU owners retain the original
         // vertex-before-index admission; this probe grants no source authority.
         let Some(probe) = self.probe_queued_input_plan(runtime, range)? else {
@@ -96,9 +101,6 @@ impl Executor {
             return Ok(None);
         }
         drop(probe);
-        if let Some(error) = runtime.captured_storage_failure(range)? {
-            return Err(error.context("queued indexed fetch bounds"));
-        }
         let source = self.range_source(runtime, range)?;
         let binding = source.binding();
         if binding.2 != range.size {
