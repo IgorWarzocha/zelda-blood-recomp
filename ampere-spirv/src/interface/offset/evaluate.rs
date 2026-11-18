@@ -3,6 +3,7 @@ use super::*;
 mod domain;
 mod enclosure;
 mod extrema;
+mod finite;
 mod plan;
 mod point;
 mod streaming;
@@ -25,6 +26,7 @@ pub struct ScalarEvaluator {
     total_ranges: Vec<Option<Option<Bounds>>>,
     enclosed_ranges: Vec<Option<Option<Bounds>>>,
     enclosed_variables: Vec<Option<Option<Bounds>>>,
+    finite: finite::Values,
     variable_ranges: Vec<Option<Option<Bounds>>>,
     variable_values: Vec<u32>,
     point_values: Vec<u32>,
@@ -46,6 +48,7 @@ impl ScalarEvaluator {
             total_ranges: Vec::new(),
             enclosed_ranges: Vec::new(),
             enclosed_variables: Vec::new(),
+            finite: finite::Values::default(),
             variable_ranges: Vec::new(),
             variable_values: Vec::new(),
             point_values: Vec::new(),
@@ -63,6 +66,7 @@ impl ScalarEvaluator {
         read: &mut impl FnMut(u8, u32) -> Option<u32>,
     ) -> Option<Bounds> {
         let root = self.prepare(expression, read)?;
+        self.prepare_domain();
         self.domain(root)
     }
 
@@ -75,10 +79,28 @@ impl ScalarEvaluator {
         read: &mut impl FnMut(u8, u32) -> Option<u32>,
     ) -> Option<Bounds> {
         let root = self.prepare(expression, read)?;
-        self.enclosed_ranges.resize(self.plan.nodes.len(), None);
-        self.enclosed_variables
-            .resize(self.plan.variables.len(), None);
-        self.enclosure(root)
+        self.prepare_enclosure();
+        self.enclosure(root, false)
+    }
+
+    /// Sorted, unique, complete candidate values, possibly including infeasible
+    /// combinations of independent operands. Never truncate a result. At most
+    /// 64 values per node and a shared per-attempt work budget are permitted.
+    /// Failed sparse nodes may admit a small total enclosing interval, using
+    /// the same budget without enumerating their invocation domains.
+    pub fn finite_values(
+        &mut self,
+        expression: &ScalarExpr,
+        limit: usize,
+        read: &mut impl FnMut(u8, u32) -> Option<u32>,
+    ) -> Option<Vec<u32>> {
+        if limit == 0 {
+            return None;
+        }
+        let root = self.prepare(expression, read)?;
+        self.finite.entries.resize(self.plan.nodes.len(), None);
+        let values = self.finite_node(root)?;
+        (values.len() <= limit).then(|| values.to_vec())
     }
 
     fn prepare(
@@ -88,14 +110,6 @@ impl ScalarEvaluator {
     ) -> Option<usize> {
         let root = self.plan.compile(expression);
         self.words.resize(self.plan.words.len(), None);
-        self.ranges.resize(self.plan.nodes.len(), None);
-        self.total_ranges.resize(self.plan.nodes.len(), None);
-        self.variable_ranges.resize(self.plan.variables.len(), None);
-        self.variable_values.resize(self.plan.variables.len(), 0);
-        self.point_values.resize(self.plan.nodes.len(), 0);
-        self.point_epochs.resize(self.plan.nodes.len(), 0);
-        self.point_tables
-            .resize_with(self.plan.nodes.len(), || None);
         let mut complete = true;
         // Replay every dependency through the callback, including cache hits.
         // Runtime caches recording observed inputs must not miss a CB word
@@ -114,6 +128,23 @@ impl ScalarEvaluator {
             return None;
         }
         Some(root)
+    }
+
+    fn prepare_enclosure(&mut self) {
+        self.enclosed_ranges.resize(self.plan.nodes.len(), None);
+        self.enclosed_variables
+            .resize(self.plan.variables.len(), None);
+    }
+
+    fn prepare_domain(&mut self) {
+        self.ranges.resize(self.plan.nodes.len(), None);
+        self.total_ranges.resize(self.plan.nodes.len(), None);
+        self.variable_ranges.resize(self.plan.variables.len(), None);
+        self.variable_values.resize(self.plan.variables.len(), 0);
+        self.point_values.resize(self.plan.nodes.len(), 0);
+        self.point_epochs.resize(self.plan.nodes.len(), 0);
+        self.point_tables
+            .resize_with(self.plan.nodes.len(), || None);
     }
 
     /// Drain diagnostic work only. Per-evaluator limits remain consumed.

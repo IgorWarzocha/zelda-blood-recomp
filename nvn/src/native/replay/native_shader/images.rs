@@ -35,8 +35,14 @@ pub(super) use diagnostics::record_root_proofs;
 pub(in crate::native::replay) use directories::Directories;
 pub(super) use handles::Recipe as HandleRecipe;
 pub(super) use handles::immutable_inputs;
+pub(super) use handles::{MAX_HANDLES, Word as HandleSelection};
 pub(super) use plan::Plan;
 use types::{consumes_sampler, dimension};
+
+enum Candidate {
+    Word(u32),
+    Registered(u32, AttachedTexture),
+}
 
 impl Executor {
     fn build_native_image_plan(
@@ -61,7 +67,7 @@ impl Executor {
         let mut direct_handles = std::collections::HashMap::new();
         let mut mapped_textures = backing::Mapped::default();
         let mut null_sampler = false;
-        for (usage, &word) in analysis.images.iter().zip(words) {
+        for (usage, word) in analysis.images.iter().zip(words) {
             if let Some(receipt) = repeated.get(usage, word) {
                 receipt.apply(&mut plan, usage.instruction);
                 if profiling && admissions.len() < 256 {
@@ -74,15 +80,32 @@ impl Executor {
                 u64,
                 Vec<Option<crate::record::TextureView>>,
             > = Default::default();
-            let mut static_sampler = None;
-            let mut dynamic = false;
-            let (single, directory): (_, &[(u32, Value)]) = match word {
-                handles::Word::Known(handle) => {
-                    static_sampler = Some(handle >> 20);
-                    let id = handle & 0xfffff;
-                    if id >= pool.count {
-                        (None, &[])
-                    } else {
+            let dynamic = matches!(word, handles::Word::Opaque);
+            let directory: &[(u32, Value)] = if dynamic {
+                if texture_directory.is_none() {
+                    texture_directory = Some(self.native_directories.resolve(
+                        runtime,
+                        pool,
+                        &mut plan.dependencies,
+                    )?);
+                }
+                texture_directory.as_ref().unwrap().as_slice()
+            } else {
+                &[]
+            };
+            let candidates = word.values().iter().copied().map(Candidate::Word).chain(
+                directory.iter().filter_map(|&(id, value)| match value {
+                    Value::Texture(attached) => Some(Candidate::Registered(id, attached)),
+                    _ => None,
+                }),
+            );
+            for candidate in candidates {
+                let (handle, attached, static_sampler) = match candidate {
+                    Candidate::Word(word) => {
+                        let id = word & 0xfffff;
+                        if id >= pool.count {
+                            continue;
+                        }
                         let attached = if let Some(&attached) = direct_handles.get(&id) {
                             attached
                         } else {
@@ -93,30 +116,10 @@ impl Executor {
                             direct_handles.insert(id, attached);
                             attached
                         };
-                        (Some((id, attached)), &[])
+                        (id, attached, Some(word >> 20))
                     }
-                }
-                handles::Word::Unavailable => (None, &[]),
-                handles::Word::Opaque => {
-                    dynamic = true;
-                    if texture_directory.is_none() {
-                        texture_directory = Some(self.native_directories.resolve(
-                            runtime,
-                            pool,
-                            &mut plan.dependencies,
-                        )?);
-                    }
-                    (None, texture_directory.as_ref().unwrap().as_slice())
-                }
-            };
-            let handles =
-                single.into_iter().chain((0..directory.len()).filter_map(
-                    |position| match directory[position] {
-                        (id, Value::Texture(attached)) => Some((id, Some(attached))),
-                        _ => None,
-                    },
-                ));
-            for (handle, attached) in handles {
+                    Candidate::Registered(id, attached) => (id, Some(attached), None),
+                };
                 if handle >= pool.count {
                     continue;
                 }
