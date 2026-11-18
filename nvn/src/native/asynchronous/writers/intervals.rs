@@ -44,8 +44,12 @@ impl Intervals {
             hi = hi.max(b);
             last += 1;
         }
-        for &(old, _) in &ranges[first..last] {
-            self.tree.remove(old, epoch);
+        // An extension with the same key can update its existing AVL node;
+        // insertion refreshes every ancestor without removing or reallocating it.
+        if last != first + 1 || ranges[first].0 != lo {
+            for &(old, _) in &ranges[first..last] {
+                self.tree.remove(old, epoch);
+            }
         }
         ranges.splice(first..last, [(lo, hi)]);
         self.tree.insert(lo, hi, epoch);
