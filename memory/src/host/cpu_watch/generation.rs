@@ -7,7 +7,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -31,6 +31,7 @@ struct SavedPages {
 pub(crate) struct ReadGeneration {
     pub(in crate::host) mappings: Vec<GenerationMapping>,
     saved: Mutex<SavedPages>,
+    pending: AtomicBool,
     retained: AtomicUsize,
 }
 
@@ -46,6 +47,7 @@ impl ReadGeneration {
             },
         );
         let pending = pending::PendingPages::new(&mappings);
+        let has_pending = !pending.is_empty();
         let bytes = bytes.saturating_add(pending.metadata_bytes());
         Self {
             mappings,
@@ -53,12 +55,17 @@ impl ReadGeneration {
                 pages: BTreeMap::new(),
                 pending,
             }),
+            pending: AtomicBool::new(has_pending),
             retained: AtomicUsize::new(bytes),
         }
     }
 
     pub(crate) fn retained_len(&self) -> usize {
         self.retained.load(Ordering::Relaxed)
+    }
+
+    pub(in crate::host) fn needs_preservation(&self) -> bool {
+        self.pending.load(Ordering::Relaxed)
     }
 
     pub(crate) fn covered_ranges(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
@@ -136,6 +143,11 @@ impl ReadGeneration {
             );
             entry.insert(bytes);
             saved.pending.saved(page);
+            if saved.pending.is_empty() {
+                // All original pages now have immutable owners. This only
+                // retires pre-write work; readers retain their complete history.
+                self.pending.store(false, Ordering::Relaxed);
+            }
         }
         Ok(())
     }

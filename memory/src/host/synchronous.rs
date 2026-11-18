@@ -118,17 +118,32 @@ impl Synchronous {
         let end = addr
             .checked_add(size)
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
-        self.generations.retain(|entry| entry.strong_count() != 0);
         let start = addr & !(PAGE_SIZE - 1);
         let end = round_end(end)?;
         let mut generations = Vec::new();
         let mut needed = Vec::new();
-        for generation in self.generations.iter().filter_map(Weak::upgrade) {
-            let pending = generation.pending_ranges(start, end)?;
-            if !pending.is_empty() {
-                needed.extend_from_slice(&pending);
-                generations.push((generation, pending));
+        let mut failure = None;
+        self.generations.retain(|entry| {
+            let Some(generation) = entry.upgrade() else {
+                return false;
+            };
+            if !generation.needs_preservation() {
+                return false;
             }
+            if failure.is_none() {
+                match generation.pending_ranges(start, end) {
+                    Ok(pending) if !pending.is_empty() => {
+                        needed.extend_from_slice(&pending);
+                        generations.push((generation, pending));
+                    }
+                    Ok(_) => {}
+                    Err(error) => failure = Some(error),
+                }
+            }
+            true
+        });
+        if let Some(error) = failure {
+            return Err(error);
         }
         if needed.is_empty() {
             return Ok(());
@@ -349,11 +364,14 @@ impl CpuGuard {
             }
         }
         let generation = Arc::new(ReadGeneration::new(mappings));
-        state
-            .sync
-            .generations
-            .retain(|entry| entry.strong_count() != 0);
-        state.sync.generations.push(Arc::downgrade(&generation));
+        state.sync.generations.retain(|entry| {
+            entry
+                .upgrade()
+                .is_some_and(|owner| owner.needs_preservation())
+        });
+        if generation.needs_preservation() {
+            state.sync.generations.push(Arc::downgrade(&generation));
+        }
         Ok((generation, promoted))
     }
 
