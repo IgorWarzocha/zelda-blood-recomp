@@ -1,11 +1,13 @@
 //! Ordered scalar discovery parks the consumer before its guest GPU operation.
 use super::*;
 use crate::native::{ReplayEpoch, virtual_pool::Span};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 mod diagnostics;
 mod retained;
+mod trace;
+pub(in crate::native::replay) use trace::Caller;
 
 type Command = (u64, u64, usize);
 type Cut = (u64, u64);
@@ -22,6 +24,7 @@ struct Read {
     recorded: Option<vk::RecordedBufferReadback>,
     submitted: Option<vk::BufferReadbackTicket>,
     bytes: Option<Arc<[u8]>>,
+    issued: Cell<Option<trace::Issued>>,
 }
 
 impl Read {
@@ -87,13 +90,26 @@ impl Read {
     }
 }
 
-#[derive(Default)]
 pub(in crate::native::replay) struct Reads {
     commands: RefCell<HashMap<Command, HashMap<(u64, u64), Read>>>,
     retained: RefCell<retained::Cache>,
+    trace: Option<Box<RefCell<trace::Trace>>>,
     requested: u64,
     resolved: u64,
     unavailable: u64,
+}
+
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            commands: Default::default(),
+            retained: Default::default(),
+            trace: trace::Trace::from_env(),
+            requested: 0,
+            resolved: 0,
+            unavailable: 0,
+        }
+    }
 }
 
 impl Reads {
@@ -185,6 +201,11 @@ impl Executor {
                 .is_some_and(|r| last.same_body(r.recorded()))
             {
                 let pool = self.pools.get(&read.span.serial).ok_or(Error::Argument)?;
+                if let Some(issued) = read.issued.get_mut()
+                    && issued.gpu_only_buffer != Some(pool.id)
+                {
+                    issued.gpu_only_buffer = None;
+                }
                 read.copies = Some(
                     pool.shadow
                         .input_copy_version(read.span.offset, read.span.size)?,
@@ -222,8 +243,10 @@ impl Executor {
         &self,
         runtime: &Runtime,
         range: Range,
+        caller: Caller,
     ) -> Result<Option<[u8; N]>, Error> {
-        self.native_pointer_reads.bytes(self, runtime, range)
+        self.native_pointer_reads
+            .bytes(self, runtime, range, caller)
     }
 
     pub(in crate::native::replay) fn poll_native_pointer_reads(
@@ -268,6 +291,7 @@ impl Executor {
     pub(in crate::native::replay) fn request_native_pointer_reads(
         &mut self,
         runtime: &Runtime,
+        caller: Caller,
         source: [u8; 32],
         mut ranges: Vec<Range>,
         transients: &mut Vec<u64>,
@@ -276,6 +300,11 @@ impl Executor {
             return Ok(());
         };
         let selected = crate::native::asynchronous::root_receipt::selected(source);
+        let traced = self
+            .native_pointer_reads
+            .trace
+            .as_mut()
+            .is_some_and(|trace| trace.get_mut().selected(command));
         ranges.sort_unstable_by_key(|range| (range.address, range.size));
         ranges.dedup_by_key(|range| (range.address, range.size));
         let mut pending = None;
@@ -374,6 +403,15 @@ impl Executor {
                         recorded: Some(recorded),
                         submitted: None,
                         bytes: None,
+                        issued: Cell::new(
+                            (traced && matches!(range.size, 4 | 8)).then_some(trace::Issued {
+                                caller,
+                                gpu_only_buffer: (coverage == [0, 0, range.size]
+                                    && binding.1 == span.offset
+                                    && binding.2 == span.size)
+                                    .then_some(binding.0),
+                            }),
+                        ),
                     },
                 );
             self.native_pointer_reads.requested += 1;

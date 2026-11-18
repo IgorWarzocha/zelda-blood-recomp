@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::range_versions::Versions;
 use std::collections::{BTreeMap, VecDeque};
+use trace::Event;
 
 type Key = (Cut, u64, u64);
 const LIMIT: usize = 1024;
@@ -33,6 +34,7 @@ impl Entry {
             recorded: None,
             submitted: None,
             bytes: read.bytes.clone(),
+            issued: Cell::new(None),
         }
     }
 }
@@ -194,9 +196,19 @@ impl Reads {
         executor: &Executor,
         runtime: &Runtime,
         range: Range,
+        caller: Caller,
     ) -> Result<Option<[u8; N]>, Error> {
         let Some(command) = executor.command_cursor else {
             return Ok(None);
+        };
+        let observe = |event: Option<Event>, cut| {
+            if let Some(trace) = &self.trace {
+                let mut trace = trace.borrow_mut();
+                if trace.selected(command) {
+                    let event = event.unwrap_or_else(|| trace.miss(range, cut));
+                    trace.record(caller, event, command, range, cut);
+                }
+            }
         };
         if let Some(read) = self
             .commands
@@ -206,27 +218,46 @@ impl Reads {
         {
             // An existing pending/stale dependency keeps its original restart
             // path. A retained value must not replace it halfway through prep.
-            return if executor.native_pointer_read_current(runtime, read, queued_cut(runtime)?)? {
-                Ok(read
-                    .bytes
+            let cut = queued_cut(runtime)?;
+            let bytes = if executor.native_pointer_read_current(runtime, read, cut)? {
+                read.bytes
                     .as_deref()
-                    .and_then(|bytes| bytes.try_into().ok()))
+                    .and_then(|bytes| bytes.try_into().ok())
             } else {
-                Ok(None)
+                None
             };
+            observe(
+                Some(if bytes.is_some() {
+                    Event::CommandReady
+                } else {
+                    Event::CommandUnavailable
+                }),
+                cut,
+            );
+            if bytes.is_some()
+                && let Some(trace) = &self.trace
+                && let Some(issued) = read.issued.take()
+            {
+                trace.borrow_mut().observed(command, read, issued);
+            }
+            return Ok(bytes);
         }
         let mut cache = self.retained.borrow_mut();
         if cache.entries.is_empty() {
+            observe(None, None);
             return Ok(None);
         }
         let Some(cut) = queued_cut(runtime)? else {
+            observe(None, None);
             return Ok(None);
         };
         let key = (cut, range.address, range.size);
         let Some(entry) = cache.entries.get(&key) else {
+            observe(None, Some(cut));
             return Ok(None);
         };
         if !executor.native_pointer_read_current(runtime, &entry.read, Some(cut))? {
+            observe(Some(Event::RetainedRejected), Some(cut));
             cache.remove(key);
             cache.rejected += 1;
             return Ok(None);
@@ -249,6 +280,7 @@ impl Reads {
             .or_default()
             .insert((range.address, range.size), read);
         cache.promoted();
+        observe(Some(Event::RetainedHit), Some(cut));
         Ok(Some(bytes))
     }
 }

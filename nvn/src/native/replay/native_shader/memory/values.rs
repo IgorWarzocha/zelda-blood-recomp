@@ -85,9 +85,15 @@ impl<'a> Words<'a> {
             Err(error) if unavailable_memory(&error) => {}
             Err(error) => return Err(error),
         }
-        let gpu = self
-            .executor
-            .native_pointer_bytes::<N>(self.runtime, range)?;
+        let gpu = self.executor.native_pointer_bytes::<N>(
+            self.runtime,
+            range,
+            if self.image_inputs.is_some() {
+                PointerReadCaller::ImageHandle
+            } else {
+                PointerReadCaller::ShaderMemory
+            },
+        )?;
         if gpu.is_none() {
             self.missing.push(range);
         }

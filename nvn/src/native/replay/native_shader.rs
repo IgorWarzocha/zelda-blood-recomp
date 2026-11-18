@@ -14,6 +14,7 @@ mod pointer_reads;
 mod product;
 mod readonly_inputs;
 pub(super) use memory::Bounds as ScalarBounds;
+pub(super) use pointer_reads::Caller as PointerReadCaller;
 pub(super) use pointer_reads::Reads as PointerReads;
 pub(super) use product::{StageImages, StageProduct};
 pub(super) use readonly_inputs::{InputKind, ReadOnlyInputs};

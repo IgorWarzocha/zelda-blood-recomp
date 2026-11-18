@@ -77,6 +77,12 @@ impl Executor {
         }
         let missing = values.take_missing();
         self.native_scalar_bounds = values.into_bounds();
-        self.request_native_pointer_reads(runtime, source.identity(), missing, transients)
+        self.request_native_pointer_reads(
+            runtime,
+            PointerReadCaller::ShaderMemory,
+            source.identity(),
+            missing,
+            transients,
+        )
     }
 }

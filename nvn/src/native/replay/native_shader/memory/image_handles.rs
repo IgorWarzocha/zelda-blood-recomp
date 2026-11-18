@@ -152,7 +152,13 @@ fn request_missing(
     missing: Vec<Range>,
 ) -> Result<(), Error> {
     let mut transients = Vec::new();
-    let result = executor.request_native_pointer_reads(runtime, source, missing, &mut transients);
+    let result = executor.request_native_pointer_reads(
+        runtime,
+        PointerReadCaller::ImageHandle,
+        source,
+        missing,
+        &mut transients,
+    );
     if !result.as_ref().is_err_and(|error| error.renderer_failure()) {
         // Sealed copies/readbacks retain their physical owners through actual
         // completion, including when the unchanged consumer is suspended.

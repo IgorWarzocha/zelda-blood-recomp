@@ -1,6 +1,9 @@
 //! Bound host expansion only when this command cannot change its count word.
 use super::*;
-use crate::native::{replay::Range, virtual_pool::Span};
+use crate::native::{
+    replay::{Range, native_shader::PointerReadCaller},
+    virtual_pool::Span,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::native::replay::graphics) struct Bound {
@@ -154,7 +157,7 @@ impl Executor {
         let bytes = if let Some(bytes) = self.queued_cpu_bytes::<4>(runtime, range)? {
             Some(bytes)
         } else {
-            self.native_pointer_bytes::<4>(runtime, range)?
+            self.native_pointer_bytes::<4>(runtime, range, PointerReadCaller::IndirectDrawCount)?
         };
         let Some(bytes) = bytes else {
             // A multi-draw can otherwise prepare thousands of inactive slots.
@@ -164,6 +167,7 @@ impl Executor {
             if draw.max_draws > 1 {
                 self.request_native_pointer_reads(
                     runtime,
+                    PointerReadCaller::IndirectDrawCount,
                     sources[0].source.identity(),
                     vec![range],
                     transients,
