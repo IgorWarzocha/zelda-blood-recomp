@@ -8,14 +8,29 @@ const BINDINGS: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Trace {
+    requested: Option<bool>,
     frame: Option<u64>,
     started: bool,
     operations: usize,
 }
 
 impl Trace {
+    fn requested(&mut self) -> bool {
+        // The startup request belongs to this trace owner. Reconfiguration
+        // creates a fresh owner rather than inheriting a process-wide latch.
+        *self
+            .requested
+            .get_or_insert_with(|| std::env::var("ZELDA_SCENE_GRAPH_TRACE").as_deref() == Ok("1"))
+    }
+
+    fn needs_plan_keys(&mut self, frame: u64) -> bool {
+        // The first HDR draw selects its plans before begin() can capture it.
+        // Keep their keys while the request is pending, as well as while live.
+        (!self.started && self.requested()) || self.active(frame)
+    }
+
     pub(super) fn begin(&mut self, frame: u64, image: u64) {
-        if self.started || std::env::var("ZELDA_SCENE_GRAPH_TRACE").as_deref() != Ok("1") {
+        if self.started || !self.requested() {
             return;
         }
         self.started = true;
@@ -62,6 +77,10 @@ pub(in crate::native::replay) struct Operation {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn scene_image_plan_keys_required(&mut self) -> bool {
+        self.scene.output.is_some() && self.scene.trace.needs_plan_keys(self.scene.frame)
+    }
+
     pub(in crate::native::replay) fn scene_graph_active(&self) -> bool {
         self.scene.trace.active(self.scene.frame)
     }

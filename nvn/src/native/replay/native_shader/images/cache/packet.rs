@@ -40,18 +40,22 @@ pub(super) struct Counts {
     checks: u64,
     resolutions_elided: u64,
     key_words_elided: u64,
+    scene_checks: u64,
+    scene_hits: u64,
     fallbacks: [u64; 3],
     plan_rejections: [u64; 5],
     ineligible: u64,
 }
 
 impl Counts {
-    fn record(&mut self, result: Result<usize, Fallback>) {
+    fn record(&mut self, result: Result<usize, Fallback>, scene: bool) {
         self.checks += 1;
+        self.scene_checks += u64::from(scene);
         match result {
             Ok(words) => {
                 self.resolutions_elided += 1;
                 self.key_words_elided += words as u64;
+                self.scene_hits += u64::from(scene);
             }
             Err(Fallback::NoPacket) => self.fallbacks[0] += 1,
             Err(Fallback::SourceOrPool) => self.fallbacks[1] += 1,
@@ -60,11 +64,13 @@ impl Counts {
         }
         if self.checks.is_power_of_two() {
             eprintln!(
-                "nvn: queue image packets checks={} handle_passes_elided={} key_builds_elided={} key_words_elided={} fallbacks_cold_source_or_pool_bank={:?} rejected_definitions_mappings_null_race={:?} ineligible_slow_plans={}; current counter/null validation and all physical resource admission retained",
+                "nvn: queue image packets checks={} handle_passes_elided={} key_builds_elided={} key_words_elided={} scene_enabled_checks={} scene_enabled_hits={} fallbacks_cold_source_or_pool_bank={:?} rejected_definitions_mappings_null_race={:?} ineligible_slow_plans={}; current counter/null validation and all physical resource admission retained",
                 self.checks,
                 self.resolutions_elided,
                 self.resolutions_elided,
                 self.key_words_elided,
+                self.scene_checks,
+                self.scene_hits,
                 self.fallbacks,
                 &self.plan_rejections[1..],
                 self.ineligible,
@@ -111,6 +117,7 @@ impl Executor {
         banks: &mut Banks,
     ) -> Result<Option<(Arc<Plan>, Validation)>, Error> {
         let stage = stage.nvn_index();
+        let scene = self.gpu.scene_enabled();
         let validation = self.check_native_image_packet(runtime, source, stage, banks)?;
         match validation {
             Ok(generation) => {
@@ -122,11 +129,13 @@ impl Executor {
                 // later bank acquisition silently select a different owner.
                 banks.pin_image_inputs(&packet.inputs);
                 banks.handle_recovery = Reason::NoFacts;
-                self.native_image_plans.packets.record(Ok(packet.words));
+                self.native_image_plans
+                    .packets
+                    .record(Ok(packet.words), scene);
                 Ok(Some((packet.plan.clone(), packet.validation.clone())))
             }
             Err(reason) => {
-                self.native_image_plans.packets.record(Err(reason));
+                self.native_image_plans.packets.record(Err(reason), scene);
                 Ok(None)
             }
         }
