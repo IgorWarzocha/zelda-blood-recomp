@@ -208,11 +208,8 @@ impl Source {
         sources: Vec<Arc<Source>>,
         observer: Option<PacketSourceObserver>,
     ) -> Option<&'static str> {
-        static SERIAL: OnceLock<bool> = OnceLock::new();
         let mut sources = sources;
         if sources.len() >= 2
-            && !*SERIAL
-                .get_or_init(|| std::env::var("ZELDA_PACKET_ANALYSIS_SERIAL").as_deref() == Ok("1"))
             && let Some(pool) = POOL.get()
         {
             // The caller is also a participant. Do not start a new pool or
