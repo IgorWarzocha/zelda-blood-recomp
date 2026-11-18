@@ -129,6 +129,7 @@ struct Mapping {
 /// Reservations owned by one address space. Drop releases them.
 #[derive(Default)]
 pub struct HostMap {
+    // Sorted, disjoint reservations. Permission changes never move a mapping.
     maps: Vec<Mapping>,
     pins: std::collections::HashMap<u64, (u64, u64)>,
     next_pin: u64,
@@ -159,7 +160,7 @@ impl HostMap {
     /// Fails when any of the range is taken. `watch` asks the kernel not to
     /// promote the reservation to huge pages, matching the write-watch reservations.
     pub fn reserve(&mut self, addr: u64, len: u64, watch: bool) -> Result<(), Fail> {
-        if !page_range(addr, len) {
+        if !page_range(addr, len) || addr.checked_add(len).is_none() {
             return Err(Fail { addr, size: len });
         }
         let shared = if watch {
@@ -236,21 +237,25 @@ impl HostMap {
                 })?;
         }
         let dirty_words = if watch { pages.div_ceil(64) } else { 0 };
-        self.maps.push(Mapping {
-            addr,
-            len,
-            watch,
-            state: page_states::PageStates::new(pages, ST_RESERVED),
-            dirty: vec![0; dirty_words],
-            native,
-            watch_failed: false,
-            identity: std::sync::Arc::new(()),
-            observation_topology: 0,
-            cpu_epochs: Default::default(),
-            source_epochs: Default::default(),
-            canonical_epochs: Default::default(),
-            shared,
-        });
+        let position = self.maps.partition_point(|mapping| mapping.addr < addr);
+        self.maps.insert(
+            position,
+            Mapping {
+                addr,
+                len,
+                watch,
+                state: page_states::PageStates::new(pages, ST_RESERVED),
+                dirty: vec![0; dirty_words],
+                native,
+                watch_failed: false,
+                identity: std::sync::Arc::new(()),
+                observation_topology: 0,
+                cpu_epochs: Default::default(),
+                source_epochs: Default::default(),
+                canonical_epochs: Default::default(),
+                shared,
+            },
+        );
         Ok(())
     }
 
@@ -270,26 +275,28 @@ impl HostMap {
         let Some(end) = addr.checked_add(len) else {
             return Err(Fail { addr, size: len });
         };
-        for (index, mapping) in self.maps.iter().enumerate() {
-            let Some(mapping_end) = mapping.addr.checked_add(mapping.len) else {
-                continue;
-            };
-            if addr >= mapping.addr && end <= mapping_end {
-                let start = ((addr - mapping.addr) / PAGE_SIZE) as usize;
-                let count = (len / PAGE_SIZE) as usize;
-                return Ok((index, start, count));
-            }
+        if let Some((index, start)) = self.locate(addr)
+            && end <= self.maps[index].addr + self.maps[index].len
+        {
+            return Ok((index, start, (len / PAGE_SIZE) as usize));
         }
         Err(Fail { addr, size: len })
     }
 
     fn locate(&self, addr: u64) -> Option<(usize, usize)> {
-        for (index, mapping) in self.maps.iter().enumerate() {
-            if addr >= mapping.addr && addr < mapping.addr + mapping.len {
-                return Some((index, ((addr - mapping.addr) / PAGE_SIZE) as usize));
-            }
-        }
-        None
+        let next = self.maps.partition_point(|mapping| mapping.addr <= addr);
+        let index = next.checked_sub(1)?;
+        let mapping = &self.maps[index];
+        (addr < mapping.addr + mapping.len)
+            .then_some((index, ((addr - mapping.addr) / PAGE_SIZE) as usize))
+    }
+
+    fn overlapping_maps(&self, addr: u64, end: u64) -> std::ops::Range<usize> {
+        let first = self
+            .maps
+            .partition_point(|mapping| mapping.addr + mapping.len <= addr);
+        let count = self.maps[first..].partition_point(|mapping| mapping.addr < end);
+        first..first + count
     }
 }
 

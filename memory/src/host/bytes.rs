@@ -202,12 +202,11 @@ impl super::HostMap {
             return Ok(Some(Vec::new()));
         }
         let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
-        let Some(index) = self.maps.iter().position(|mapping| {
-            mapping.watch && addr >= mapping.addr && end <= mapping.addr + mapping.len
-        }) else {
+        let Some((index, _)) = self.locate(addr) else {
             return Ok(None);
         };
-        if !self.maps[index].native {
+        let mapping = &self.maps[index];
+        if !mapping.watch || !mapping.native || end > mapping.addr + mapping.len {
             return Ok(None);
         }
         let base = self.maps[index].addr;
@@ -281,7 +280,8 @@ impl super::HostMap {
         let Some(end) = addr.checked_add(len) else {
             return;
         };
-        for mapping in &mut self.maps {
+        let selected = self.overlapping_maps(addr, end);
+        for mapping in &mut self.maps[selected] {
             let lo = addr.max(mapping.addr);
             let hi = end.min(mapping.addr + mapping.len);
             if lo < hi {
