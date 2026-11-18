@@ -25,6 +25,10 @@ pub(super) struct Registry {
 }
 
 impl Registry {
+    pub(super) fn charge(&self) -> usize {
+        self.retained_bytes
+    }
+
     fn overlapping_keys(&self, serial: u64, start: u64, end: u64) -> Vec<Key> {
         if start >= end {
             return Vec::new();
@@ -62,7 +66,7 @@ impl Registry {
     }
 
     fn metadata_bytes(source: &Source) -> usize {
-        source.changed.len() * std::mem::size_of::<std::ops::Range<usize>>()
+        source.changed.capacity() * std::mem::size_of::<std::ops::Range<usize>>()
     }
 
     fn add(&mut self, source: Source, age: u64) {
@@ -71,7 +75,7 @@ impl Registry {
         self.retained_bytes += Self::metadata_bytes(&source);
         let envelope = self.envelopes.entry(identity).or_insert_with(|| {
             let bytes = match &source.payload {
-                Payload::Retained(bytes) => bytes.len(),
+                Payload::Retained(bytes) => bytes.capacity(),
                 Payload::Queued(_) => 0,
             };
             self.retained_bytes += bytes;

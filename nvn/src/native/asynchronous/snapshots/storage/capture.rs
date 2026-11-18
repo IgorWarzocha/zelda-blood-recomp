@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::range_versions::Versions;
 use std::sync::Arc;
+mod statistics;
 
 struct Piece {
     span: Span,
@@ -132,6 +133,7 @@ impl Runtime {
             .zip(&reused)
             .filter_map(|(piece, reused)| (!reused).then_some(piece.span))
             .collect();
+        let stats = statistics::SourceMisses::capture(kind, span, &pieces, &versions, &reused);
         timing.advance("fresh-canonical-source");
         let captured = self.capture_cpu_source_parts(span.serial, &missing, observation)?;
         timing.advance("source-validation-and-delta");
@@ -169,6 +171,7 @@ impl Runtime {
         let mut captured = captured.into_iter().zip(comparable);
         let mut snapshots = Vec::with_capacity(pieces.len());
         let mut read_bytes = 0;
+        let mut read_without_proof = 0;
         for ((piece, version), &reused) in pieces.into_iter().zip(versions).zip(&reused) {
             let (bytes, canonical_version, cpu_proof, cpu_changed) = if reused {
                 let old = piece.old.ok_or(Error::Argument)?;
@@ -182,6 +185,9 @@ impl Runtime {
                 read_bytes += piece.span.size;
                 let ((bytes, version, proof), comparable) =
                     captured.next().ok_or(Error::Argument)?;
+                if stats.is_some() && proof.is_none() {
+                    read_without_proof += piece.span.size;
+                }
                 let changed = match (piece.old.as_ref(), piece.previous.as_ref()) {
                     (Some(old), Some(previous)) if comparable => {
                         delta::changed(previous, &bytes, &old.changed)
@@ -209,6 +215,11 @@ impl Runtime {
             .map_err(|_| Error::Argument)?;
         for (snapshot, reused) in snapshots.iter().zip(reused) {
             sources.record(snapshot, reused);
+        }
+        if let Some(stats) = stats {
+            let charge = sources.charge();
+            drop(sources);
+            stats.report(span.size, read_bytes, read_without_proof, charge);
         }
         Ok((snapshots, read_bytes))
     }

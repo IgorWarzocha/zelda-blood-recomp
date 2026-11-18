@@ -5,7 +5,9 @@ mod index;
 
 pub(super) const FRAGMENT_BYTES: u64 =
     crate::native::virtual_pool::PublishedSource::MAX_BYTES as u64;
-const SOURCE_BYTES: usize = 128 * 1024 * 1024;
+// Batched reads share a single envelope across independently validated pieces.
+// Fit several large recurring queue inputs without charging slices as owners.
+const SOURCE_BYTES: usize = 768 * 1024 * 1024;
 const SOURCE_ENTRIES: usize = 4096;
 
 #[derive(Clone)]
@@ -33,7 +35,7 @@ impl Source {
         proof: CpuProof,
         changed: Vec<std::ops::Range<usize>>,
     ) -> Self {
-        let payload = if bytes.bytes.len() <= SOURCE_BYTES {
+        let payload = if bytes.bytes.capacity() <= SOURCE_BYTES {
             Payload::Retained(bytes.bytes)
         } else {
             Payload::Queued(Arc::downgrade(&bytes.bytes))
@@ -127,8 +129,8 @@ impl Sources {
         }
         if (self.hits + self.reads).is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT immutable CPU fragments hits={} reads={} reused_bytes={} read_bytes={} published_bytes={}; canonical/native proofs and exact CPU deltas retained",
-                self.hits, self.reads, self.reused_bytes, self.read_bytes, self.published_bytes
+                "nvn: immutable CPU fragments hits={} reads={} reused_bytes={} read_bytes={} published_bytes={}; canonical/native proofs and exact CPU deltas retained",
+                self.hits, self.reads, self.reused_bytes, self.read_bytes, self.published_bytes,
             );
         }
     }
@@ -139,5 +141,9 @@ impl Sources {
 
     pub(super) fn insert(&mut self, source: Source) {
         self.entries.insert(source);
+    }
+
+    pub(super) fn charge(&self) -> usize {
+        self.entries.charge()
     }
 }
