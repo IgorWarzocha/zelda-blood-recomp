@@ -242,11 +242,7 @@ impl Executor {
                 "buffer texture view selects nonexistent mip/layer".into(),
             ));
         }
-        let size = crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|error| {
-                Error::Unsupported(format!("native buffer texture layout: {error:?}"))
-            })?
-            .size;
+        let size = texture.layout.size;
         let binding = self.range_with_queued_inputs(
             runtime,
             Range {

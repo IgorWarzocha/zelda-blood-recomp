@@ -65,11 +65,7 @@ impl Executor {
 
     fn counter_texture_dependency(&self, runtime: &Runtime, serial: u64) -> Result<(), Error> {
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|error| {
-                Error::Unsupported(format!("counter texture dependency layout: {error:?}"))
-            })?
-            .size;
+        let size = texture.layout.size;
         runtime.counter_address_dependency(texture.storage, size)
     }
 }

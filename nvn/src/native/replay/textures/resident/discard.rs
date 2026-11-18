@@ -11,7 +11,7 @@ impl Executor {
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let d = texture.desc;
         let info = layout::format_info(d.format).map_err(texture_error)?;
-        let geometry = layout::layout(&d).map_err(texture_error)?;
+        let geometry = texture.layout;
         let view = attached.view.ok_or(Error::Argument)?;
         if self
             .audit

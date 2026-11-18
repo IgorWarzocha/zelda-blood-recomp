@@ -24,7 +24,7 @@ impl Executor {
             );
             return Ok(());
         }
-        let layout = layout::layout(&texture.desc).map_err(texture_error)?;
+        let layout = texture.layout;
         let spans = runtime.gpu_spans(texture.storage, layout.size)?;
         let [backing] = spans.as_slice() else {
             eager(4096, "3D prefix deferral requires one contiguous backing");
@@ -35,7 +35,7 @@ impl Executor {
                 continue;
             }
             let other = runtime.textures.get(&other).ok_or(Error::Object(other))?;
-            let size = layout::layout(&other.desc).map_err(texture_error)?.size;
+            let size = other.layout.size;
             if runtime
                 .gpu_spans(other.storage, size)?
                 .iter()
@@ -73,7 +73,7 @@ impl Executor {
                 usize::try_from(layout.size).map_err(|_| Error::Argument)?,
             )?;
             if baseline.len() != current.len()
-                || !self.same_texture_texels(serial, texture.desc, &baseline, &current)?
+                || !self.same_texture_texels(serial, &texture, &baseline, &current)?
                 || !runtime
                     .memory
                     .lock()

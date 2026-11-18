@@ -51,13 +51,8 @@ impl Executor {
         {
             return fallback(1, "converted, compressed or volume depth/stencil storage");
         }
-        let size = |desc: &layout::TexDesc| {
-            layout::layout(desc)
-                .map(|l| l.size)
-                .map_err(|e| Error::Unsupported(format!("image copy layout: {e:?}")))
-        };
-        let source_spans = runtime.gpu_spans(src.storage, size(&src.desc)?)?;
-        let destination_spans = runtime.gpu_spans(dst.storage, size(&dst.desc)?)?;
+        let source_spans = runtime.gpu_spans(src.storage, src.layout.size)?;
+        let destination_spans = runtime.gpu_spans(dst.storage, dst.layout.size)?;
         // Includes distinct texture objects, virtual mappings and CPU aliases.
         // Keep memmove-like self copies on the canonical snapshot path.
         if copy.src == copy.dst

@@ -158,11 +158,12 @@ impl Executor {
     pub(in crate::native::replay::textures) fn same_texture_texels(
         &mut self,
         serial: u64,
-        d: layout::TexDesc,
+        texture: &crate::native::texture::Texture,
         before: &[u8],
         after: &[u8],
     ) -> Result<bool, Error> {
-        let layout = layout::layout(&d).map_err(texture_error)?;
+        let d = texture.desc;
+        let layout = texture.layout;
         if before.len() != after.len() || before.len() as u64 != layout.size {
             return Err(Error::Argument);
         }

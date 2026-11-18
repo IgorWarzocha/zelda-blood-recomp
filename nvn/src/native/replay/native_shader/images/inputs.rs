@@ -63,9 +63,7 @@ impl Proof {
                 .textures
                 .get(&attached.serial.value())
                 .ok_or(Error::Object(attached.serial.value()))?;
-            let layout = crate::native::texture_layout::layout(&texture.desc).map_err(|error| {
-                Error::Unsupported(format!("image handle attachment layout: {error:?}"))
-            })?;
+            let layout = texture.layout;
             attachment_ranges.push((texture.storage, layout.size));
         }
         // Resolve all attachment spans and their exact version under the same

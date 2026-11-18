@@ -14,8 +14,6 @@ impl Executor {
             .textures
             .get(&clear.texture.value())
             .ok_or(Error::Object(clear.texture.value()))?;
-        crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|e| Error::Unsupported(format!("texture transfer layout: {e:?}")))?;
         if clear.mask == 0 {
             return Ok(());
         }

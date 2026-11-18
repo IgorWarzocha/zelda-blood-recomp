@@ -128,9 +128,7 @@ impl Executor {
                 .textures
                 .get(&attached.serial.value())
                 .ok_or(Error::Object(attached.serial.value()))?;
-            let Ok(layout) = crate::native::texture_layout::layout(&texture.desc) else {
-                return Ok(None);
-            };
+            let layout = texture.layout;
             let Ok(backing) = catalog.spans(texture.storage, layout.size) else {
                 return Ok(None);
             };

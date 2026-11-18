@@ -46,17 +46,22 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(desc: layout::TexDesc, view: Option<TextureView>, r: CopyRegion) -> Result<Self, Error> {
-        let mut plan = Self::metadata(desc, view, r)?;
+    fn new(
+        texture: &super::texture::Texture,
+        view: Option<TextureView>,
+        r: CopyRegion,
+    ) -> Result<Self, Error> {
+        let mut plan = Self::metadata(texture, view, r)?;
         plan.region.bytes = vec![0; plan.size];
         Ok(plan)
     }
 
     fn metadata(
-        desc: layout::TexDesc,
+        texture: &super::texture::Texture,
         view: Option<TextureView>,
         r: CopyRegion,
     ) -> Result<Self, Error> {
+        let desc = texture.desc;
         if desc.samples > 1 || desc.target == 10 {
             return Err(Error::Unsupported("multisample/buffer texel region".into()));
         }
@@ -84,7 +89,7 @@ impl Plan {
             (desc.height >> level).max(1)
         };
         let volume = desc.target == 2;
-        let layers = layout::layout(&desc).map_err(layout_error)?.layers;
+        let layers = texture.layout.layers;
         let d = if volume {
             (desc.depth >> level).max(1)
         } else {
@@ -157,7 +162,7 @@ impl Runtime {
         image: u64,
     ) -> Result<Vec<(u64, u64)>, Error> {
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let plan = Plan::metadata(texture.desc, view, region)?;
+        let plan = Plan::metadata(&texture, view, region)?;
         let packed = &plan.region;
         let (row_stride, image_stride) = packed.strides(row, image)?;
         let tight_image = packed.row.checked_mul(packed.rows).ok_or(Error::Argument)?;
@@ -194,12 +199,11 @@ impl Runtime {
         source: Option<&[u8]>,
     ) -> Result<Region, Error> {
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let mut plan = Plan::new(texture.desc, view, region)?;
+        let mut plan = Plan::new(&texture, view, region)?;
         if source.is_some_and(|bytes| bytes.len() != plan.region.bytes.len()) {
             return Err(Error::Argument);
         }
-        let size = usize::try_from(layout::layout(&plan.desc).map_err(layout_error)?.size)
-            .map_err(|_| Error::Argument)?;
+        let size = usize::try_from(texture.layout.size).map_err(|_| Error::Argument)?;
         let original = self.gpu_read(texture.storage, size)?;
         let mut storage = original.clone();
         for slice in 0..plan.region.slices {
@@ -273,7 +277,7 @@ impl Runtime {
         region: CopyRegion,
     ) -> Result<(), Error> {
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        Plan::metadata(texture.desc, view, region).map(|_| ())
+        Plan::metadata(&texture, view, region).map(|_| ())
     }
 
     pub(super) fn copy_texture_buffer(
@@ -291,7 +295,7 @@ impl Runtime {
         // observes it once when preserving texels outside the written region.
         let mut packed = if to_texture {
             let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-            Plan::new(texture.desc, view, region)?.region
+            Plan::new(&texture, view, region)?.region
         } else {
             self.texture_region(serial, view, region, None)?
         };

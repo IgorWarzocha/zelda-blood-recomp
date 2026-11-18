@@ -38,7 +38,7 @@ impl Executor {
             return None;
         }
         let target = runtime.textures.get(&serial)?;
-        let geometry = layout::layout(&target.desc).ok()?;
+        let geometry = target.layout;
         let spans = runtime
             .pool_catalog()
             .ok()?

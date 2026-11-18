@@ -40,11 +40,7 @@ impl Runtime {
             Kind::Present(present) => {
                 let serial = present.texture.serial.value();
                 let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-                let size = super::super::texture_layout::layout(&texture.desc)
-                    .map_err(|error| {
-                        Error::Unsupported(format!("present dependency layout: {error:?}"))
-                    })?
-                    .size;
+                let size = texture.layout.size;
                 self.pending_counter_epoch(&self.gpu_spans(texture.storage, size)?)?
                     .is_none()
             }

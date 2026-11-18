@@ -58,12 +58,7 @@ impl Executor {
         {
             vec![backing]
         } else {
-            runtime.gpu_spans(
-                description.storage,
-                layout::layout(&description.desc)
-                    .map_err(texture_error)?
-                    .size,
-            )?
+            runtime.gpu_spans(description.storage, description.layout.size)?
         };
         runtime.record_image_producer(&spans, self.producer_fact(runtime), writes)?;
         let owner = self.operation_textures.owner(serial);
@@ -132,7 +127,7 @@ impl Executor {
             "prior-writer-completion",
         );
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let size = layout::layout(&texture.desc).map_err(texture_error)?.size;
+        let size = texture.layout.size;
         timing.resource(serial, size);
         if !runtime.replay_recording && !runtime.canonical_completion {
             runtime.wait_previous_writers(&runtime.gpu_spans(texture.storage, size)?)?;
@@ -170,11 +165,11 @@ impl Executor {
         } else {
             info.format
         };
-        let allocation = layout::layout(&description).map_err(texture_error)?;
+        let allocation = texture.layout;
         let backing = runtime.gpu_spans(texture.storage, allocation.size)?.into();
         timing.resource(serial, allocation.size);
         timing.advance("write-coverage");
-        let specs = write_specs(description, writes)?;
+        let specs = write_specs(&texture, writes)?;
         let coverage = self.coverage_for_subresources(serial, description, &specs)?;
         let written_ranges = self.owned_texture_coverage(serial, coverage);
         let subresources: std::collections::BTreeSet<_> = specs.keys().copied().collect();
@@ -276,22 +271,19 @@ impl Executor {
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<std::sync::Arc<[std::ops::Range<usize>]>, Error> {
-        let description = runtime
-            .textures
-            .get(&serial)
-            .ok_or(Error::Object(serial))?
-            .desc;
-        let specs = write_specs(description, writes)?;
-        let coverage = self.coverage_for_subresources(serial, description, &specs)?;
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let specs = write_specs(&texture, writes)?;
+        let coverage = self.coverage_for_subresources(serial, texture.desc, &specs)?;
         Ok(self.owned_texture_coverage(serial, coverage))
     }
 }
 
 pub(in crate::native::replay::textures) fn write_specs(
-    description: layout::TexDesc,
+    texture: &crate::native::texture::Texture,
     writes: &[AttachedTexture],
 ) -> Result<super::super::coverage::Selection, Error> {
-    let allocation = layout::layout(&description).map_err(texture_error)?;
+    let description = texture.desc;
+    let allocation = texture.layout;
     let mut subresources = super::super::coverage::Selection::new();
     use crate::native::texture_view::subresource_range;
     for attached in writes {
