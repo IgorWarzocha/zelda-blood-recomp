@@ -39,6 +39,7 @@ pub(super) struct Texture {
     resident: Option<resident::Resident>,
     source: Option<source::Proof>,
     gpu_source: Option<source::gpu::Proof>,
+    image_replica: Option<resident::ImageReplica>,
     image_generation: u64,
 }
 
@@ -49,6 +50,7 @@ impl Texture {
 
     fn next_image_generation(&mut self) -> Result<u64, Error> {
         self.gpu_source = None;
+        self.image_replica = None;
         self.image_generation = self
             .image_generation
             .checked_add(1)

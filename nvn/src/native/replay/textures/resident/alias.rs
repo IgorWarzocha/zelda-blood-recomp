@@ -354,6 +354,7 @@ impl Executor {
         // The proof names the former pool wrapper. Dirty native bytes remain
         // resident; a later clean CPU source consumer obtains a fresh proof.
         texture.source = None;
+        texture.image_replica = None;
         texture.definition = new;
         self.textures.insert(serial, texture);
         self.texture_residents.remove(&owner);

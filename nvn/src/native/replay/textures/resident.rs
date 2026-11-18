@@ -6,7 +6,7 @@ mod buffer_import;
 mod buffer_read;
 mod consumer_owner;
 mod image_read;
-pub(super) use image_read::ImageRead;
+pub(super) use image_read::{ImageRead, ImageReplica};
 mod scratch;
 use crate::native::virtual_pool::Span;
 pub(in crate::native::replay) use scratch::Scratch;

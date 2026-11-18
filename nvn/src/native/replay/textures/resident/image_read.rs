@@ -13,6 +13,33 @@ pub(in crate::native::replay::textures) struct ImageRead {
     layers: std::collections::BTreeSet<(u32, u32)>,
 }
 
+/// Content identity only. Every consumer must still prove that the live
+/// producer owns all selected texels and clear overlapping publications.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native::replay::textures) struct ImageReplica {
+    owner: u64,
+    image: u64,
+    generation: u64,
+    producer_offset: u64,
+    backing: u64,
+    offset: u64,
+    size: u64,
+}
+
+impl ImageRead {
+    fn replica(&self) -> ImageReplica {
+        ImageReplica {
+            owner: self.owner,
+            image: self.image,
+            generation: self.generation,
+            producer_offset: self.offset,
+            backing: self.requested.serial,
+            offset: self.requested.offset,
+            size: self.requested.size,
+        }
+    }
+}
+
 impl Executor {
     /// This narrow replica consumes only bytes wholly supplied by one dirty
     /// image. No padding, canonical complement or second producer is inferred.
@@ -163,6 +190,15 @@ impl Executor {
         // admission. No colour/depth feedback alias is installed: the source
         // remains independently writable after this earlier snapshot.
         runtime.canonical_image_consumer_boundary(&[read.requested], true)?;
+        let replica = read.replica();
+        let texture = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
+        if texture.image_replica == Some(replica) {
+            // The ordinary image-use ledger orders this draw after the
+            // original upload. It need not have physically completed yet.
+            report_replica_reuse(read.requested.size);
+            return Ok(());
+        }
+        texture.image_replica = None;
         self.with_gpu_tiled_image(
             read.owner,
             read.producer.description,
@@ -195,9 +231,23 @@ impl Executor {
             .map_err(|_| Error::Argument)?
             .replace(Default::default(), 0);
         texture.source = None;
+        texture.image_replica = Some(replica);
         self.texture_cache.source_backings.remove(&serial);
         report_replica(self.command_cursor, read.owner, serial, read.requested.size);
         Ok(())
+    }
+}
+
+fn report_replica_reuse(bytes: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static REUSES: AtomicU64 = AtomicU64::new(0);
+    static BACKING_BYTES: AtomicU64 = AtomicU64::new(0);
+    let total = BACKING_BYTES.fetch_add(bytes, Relaxed) + bytes;
+    let count = REUSES.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: ordered device image replica reuses={count} backing_bytes={total}; skipped image read, retile, detile and image upload after live ownership and publication checks"
+        );
     }
 }
 

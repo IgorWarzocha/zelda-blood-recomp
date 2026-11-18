@@ -98,6 +98,7 @@ impl Executor {
                     resident: None,
                     source: None,
                     gpu_source: None,
+                    image_replica: None,
                     image_generation: 0,
                 },
             );
