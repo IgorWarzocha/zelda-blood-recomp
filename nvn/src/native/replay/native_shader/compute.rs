@@ -1,5 +1,6 @@
 use super::*;
 use crate::native::replay::compute::ComputeStep;
+mod output;
 
 pub(in crate::native::replay) fn key(
     artifact: &n::Artifact,
@@ -171,6 +172,7 @@ impl Executor {
                 &shader.images,
                 &[],
             );
+            let output = self.prepare_compute_output(runtime, &shader, id, groups, indirect)?;
             self.gpu
                 .dispatch_native_resources(
                     id,
@@ -182,6 +184,12 @@ impl Executor {
                     &shader.images,
                 )
                 .map_err(Error::Renderer)?;
+            let output = if let Some(output) = output {
+                self.guest_operation_recorded = true;
+                Some(self.record_compute_output(output)?)
+            } else {
+                None
+            };
             crate::native::lifecycle::catalog(|| self.native_pipelines.observed_ids());
             crate::native::lifecycle::used("compute", id, || {
                 format!(
@@ -217,6 +225,9 @@ impl Executor {
             self.audit.finish_compute();
             for attached in shader.image_writes {
                 self.texture_written(runtime, attached)?;
+            }
+            if let Some(output) = output {
+                self.finish_compute_output(runtime, output)?;
             }
             if !self.reported_dispatch {
                 self.reported_dispatch = true;

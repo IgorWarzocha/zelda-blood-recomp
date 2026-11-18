@@ -1,5 +1,5 @@
-//! Qualify the selected fragment's physical output before retaining its inputs.
-use super::Error;
+//! Qualify the requested physical output at the prepared operation.
+use super::{Error, Stage, compute};
 use vk::graphics::api as vk;
 
 #[derive(Debug)]
@@ -9,6 +9,7 @@ pub(super) enum Target {
         format: vk::Format,
     },
     FirstOperation,
+    Storage(compute::Selection),
 }
 
 pub(in crate::native) struct SelectedTarget {
@@ -23,7 +24,7 @@ pub(in crate::native) struct SelectedTarget {
 }
 
 impl Target {
-    pub(super) fn from_env(producer: bool, operation: bool) -> Result<Option<Self>, Error> {
+    pub(super) fn from_env(producer: bool, stage: Stage) -> Result<Option<Self>, Error> {
         let Some(value) = std::env::var_os("ZELDA_FRAME_DUMP_TARGET") else {
             return Ok(None);
         };
@@ -36,8 +37,13 @@ impl Target {
         if !producer {
             return Err(invalid());
         }
+        if stage == Stage::ComputeOutput {
+            return compute::Selection::parse(value.to_str().unwrap_or_default())
+                .map(Self::Storage)
+                .map(Some);
+        }
         if value == "first-operation" {
-            return if operation {
+            return if stage == Stage::Operation {
                 Ok(Some(Self::FirstOperation))
             } else {
                 Err(invalid())
@@ -77,6 +83,7 @@ impl Target {
                         .first()
                         .is_some_and(|format| *format != vk::Format::UNDEFINED)
             }
+            Self::Storage(_) => false,
         }
     }
 
@@ -84,6 +91,7 @@ impl Target {
         match self {
             Self::Exact { .. } => "exact_extent_format",
             Self::FirstOperation => "first_matching_producer_operation",
+            Self::Storage(_) => "exact_storage_elements",
         }
     }
 }

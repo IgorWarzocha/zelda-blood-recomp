@@ -1,4 +1,5 @@
 //! Opt-in real GPU source and operation evidence, never desktop pixels.
+pub(in crate::native) mod compute;
 pub(in crate::native) mod input;
 mod operation;
 pub(in crate::native) mod physical;
@@ -39,6 +40,7 @@ enum Stage {
     Presented,
     Source,
     Operation,
+    ComputeOutput,
 }
 
 impl Stage {
@@ -47,6 +49,7 @@ impl Stage {
             Self::Presented => "presented",
             Self::Source => "source",
             Self::Operation => "operation",
+            Self::ComputeOutput => "compute-output",
         }
     }
 }
@@ -62,7 +65,7 @@ pub(super) struct Source {
 
 impl FrameDump {
     pub(in crate::native) fn pending(&self) -> bool {
-        if self.stage == Stage::Operation {
+        if matches!(self.stage, Stage::Operation | Stage::ComputeOutput) {
             return self
                 .operation_progress
                 .lock()
@@ -180,17 +183,18 @@ impl FrameDump {
                 Some("presented") => Stage::Presented,
                 Some("source") => Stage::Source,
                 Some("operation") => Stage::Operation,
+                Some("compute-output") => Stage::ComputeOutput,
                 _ => {
                     return Err(Error::FrameDump(
-                        "ZELDA_FRAME_DUMP_STAGE must be presented, source or operation".into(),
+                        "ZELDA_FRAME_DUMP_STAGE must be presented, source, operation or compute-output".into(),
                     ));
                 }
             },
         };
         let producer = producer.map(|value| {
             let text = value.to_str().ok_or_else(|| Error::FrameDump("producer source must be UTF-8".into()))?;
-            if !inputs || !matches!(stage, Stage::Source | Stage::Operation) || text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(Error::FrameDump("ZELDA_FRAME_DUMP_PRODUCER needs one exact 64-digit source, INPUTS=1 and STAGE=source or operation".into()));
+            if !inputs || stage == Stage::Presented || text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Error::FrameDump("ZELDA_FRAME_DUMP_PRODUCER needs one exact 64-digit source and INPUTS=1 outside STAGE=presented".into()));
             }
             let mut identity = [0;32];
             for (index, byte) in identity.iter_mut().enumerate() {
@@ -206,7 +210,14 @@ impl FrameDump {
                 .filter(|n| (1..=64).contains(n))
                 .ok_or_else(|| Error::FrameDump("ZELDA_FRAME_DUMP_MIN_INSTANCES must be 1..=64; GPU-indirect launch counts are not selected".into()))
         }).transpose()?;
-        let target = target::Target::from_env(producer.is_some(), stage == Stage::Operation)?;
+        let target = target::Target::from_env(producer.is_some(), stage)?;
+        if stage == Stage::ComputeOutput
+            && (producer.is_none() || target.is_none() || at != 1 || count != 1)
+        {
+            return Err(Error::FrameDump(
+                "compute-output requires AT=1, COUNT=1, PRODUCER, INPUTS=1 and TARGET".into(),
+            ));
+        }
         if matches!(&target, Some(target::Target::FirstOperation)) && count != 1 {
             return Err(Error::FrameDump(
                 "TARGET=first-operation requires COUNT=1".into(),
@@ -271,7 +282,7 @@ impl FrameDump {
         physical_ordinal: u64,
         host_displayed: bool,
     ) -> Result<bool, Error> {
-        if self.stage == Stage::Operation || !self.pending() {
+        if matches!(self.stage, Stage::Operation | Stage::ComputeOutput) || !self.pending() {
             return Ok(false);
         }
         self.source_ordinal = self
@@ -289,7 +300,7 @@ impl FrameDump {
         Ok(match self.stage {
             Stage::Presented => host_displayed && physical_ordinal >= self.at,
             Stage::Source => self.source_ordinal >= self.at,
-            Stage::Operation => false,
+            Stage::Operation | Stage::ComputeOutput => false,
         })
     }
 
