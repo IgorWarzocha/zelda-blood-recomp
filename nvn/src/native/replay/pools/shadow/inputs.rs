@@ -82,7 +82,10 @@ impl Shadow {
             }
             let gpu_source = match &seed.authority {
                 SeedAuthority::QueuedCopy => &seed.bytes,
-                SeedAuthority::ImageProducer(source) => &source.gpu_baseline,
+                SeedAuthority::ImageProducer(source) => {
+                    state.physical_inputs.invalidate(&seed.range);
+                    &source.gpu_baseline
+                }
             };
             let mut canonical_adoption = Adoption::default();
             let mut gpu_adoption = match seed.authority {

@@ -1,6 +1,6 @@
 //! Touched CPU pages seed this body without overwriting earlier sealed producers.
 use super::baseline::{Bytes, Cause, Traffic};
-use super::canonical_input::{Counts, Source, intersects};
+use super::canonical_input::{Counts, intersects};
 use super::{Arc, BackingLease, Baseline, Error, Shadow, State, union};
 use std::ops::Range;
 
@@ -26,7 +26,6 @@ impl Shadow {
             .collect();
         union(&mut owned);
         let plan = self.input_pages(state, touched, reads, &owned);
-        let pages = plan.reads;
         report_owned_pages(plan.skipped_owned);
         // Fully owned pages consume no CPU bytes in this prologue. Keep their
         // ORIGINAL ownership proof: publication still detects illegal native
@@ -36,11 +35,54 @@ impl Shadow {
         state.queued_inputs.block_prologue(&mut blocked);
         union(&mut blocked);
         timing.advance("CPU-page-observation");
+        if let BackingLease::Physical(storage) = &self.backing {
+            let storage = storage.lock().map_err(|_| Error::Argument)?;
+            self.prepare_physical_comparison(&storage, state, &plan, &blocked, &mut uploads)?;
+        } else {
+            self.prepare_guest_comparison(state, &plan, &blocked, &mut uploads)?;
+        }
+        timing.advance("input-baselines-and-ownership");
+        self.prepare_unclaimed_inputs(state)?;
+        if matches!(self.backing, BackingLease::Guest { .. }) {
+            // Only pages missing a frozen proof need a new assignment. The
+            // interval index contains no proof and cannot refresh an old one.
+            for range in plan.ownership {
+                let mut lo = range.start;
+                while lo < range.end {
+                    let page = self.page_start(lo);
+                    let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
+                    if baseline.ownership_proof.is_none() {
+                        baseline.ownership_proof = Some(baseline.proof.clone().ok_or_else(|| {
+                            Error::Unsupported("asynchronous canonical GPU writer requires native CPU write observation".into())
+                        })?);
+                        state
+                            .page_index
+                            .ownership
+                            .insert(page..page + baseline.canonical.len());
+                    }
+                    lo = (page + baseline.canonical.len()).min(range.end);
+                }
+            }
+            // Protected queued bytes did not consume this observation's CPU
+            // value. Leave their independent frozen writer proofs intact.
+            let protected = state.queued_inputs.ranges().to_vec();
+            self.invalidate_page_observations(state, &protected);
+        }
+        Ok(uploads)
+    }
+
+    fn prepare_guest_comparison(
+        &self,
+        state: &mut State,
+        plan: &super::pages::Plan,
+        blocked: &[Range<usize>],
+        uploads: &mut Vec<vk::BufferUpload>,
+    ) -> Result<(), Error> {
         let mut observation = ::memory::CpuWriteObservation::default();
-        if !pages.is_empty()
+        if !plan.reads.is_empty()
             && let BackingLease::Guest { memory, base, .. } = &self.backing
         {
-            let mut coverage = pages.clone();
+            let mut coverage = plan.reads.clone();
             union(&mut coverage);
             let mut memory = memory.lock().map_err(|_| Error::Argument)?;
             for range in coverage {
@@ -55,14 +97,13 @@ impl Shadow {
                     .map_err(|_| Error::Argument)?;
             }
         }
-        timing.advance("CPU-page-read-and-upload-diff");
         let mut counts = Counts::default();
         let mut traffic = Traffic::default();
         let mut pages = self.pages_to_read(
             state,
-            pages,
+            self.iter_pages(&plan.reads),
             &plan.ownership,
-            &blocked,
+            blocked,
             &mut observation,
             &mut counts,
         )?;
@@ -81,20 +122,15 @@ impl Shadow {
                 end = pages[at].range.end;
                 at += 1;
             }
-            let (bytes, physical_epoch) = self
-                .backing
-                .read_with_physical_epoch(start as u64, end - start)?;
-            let bytes = Arc::new(bytes);
+            let bytes = Arc::new(
+                self.backing
+                    .read_guest_comparison(start as u64, end - start)?,
+            );
             for page in &mut pages[first..at] {
                 let next_proof = page.proof.take();
                 let range = &page.range;
-                let unblocked = !intersects(range, &blocked);
-                // The capture covers this whole page. Protected holes forbid
-                // a physical receipt even when a writer read the full bytes.
-                let source = page
-                    .source
-                    .take()
-                    .or_else(|| physical_epoch.filter(|_| unblocked).map(Source::Physical));
+                let unblocked = !intersects(range, blocked);
+                let source = page.source.take();
                 let current = &bytes[range.start - start..range.end - start];
                 state
                     .page_index
@@ -114,9 +150,9 @@ impl Shadow {
                     counts.established += u64::from(baseline.remember_canonical_input(source));
                     state.pages.insert(range.start, baseline);
                     state.page_index.complete.insert(range.clone());
-                    for part in uncovered(range.clone(), &blocked) {
+                    for part in uncovered(range.clone(), blocked) {
                         append_upload(
-                            &mut uploads,
+                            uploads,
                             part.start as u64,
                             &bytes,
                             part.start - start..part.end - start,
@@ -125,14 +161,14 @@ impl Shadow {
                     continue;
                 };
                 baseline.proof = next_proof;
-                for part in uncovered(range.clone(), &blocked) {
+                for part in uncovered(range.clone(), blocked) {
                     copy_changed(
                         baseline,
                         &bytes,
                         start,
                         range.start,
                         part,
-                        &mut uploads,
+                        uploads,
                         &mut traffic,
                     )?;
                 }
@@ -157,37 +193,9 @@ impl Shadow {
                 }
             }
         }
-        timing.advance("input-baselines-and-ownership");
-        self.prepare_unclaimed_inputs(state)?;
-        if matches!(self.backing, BackingLease::Guest { .. }) {
-            // Only pages missing a frozen proof need a new assignment. The
-            // interval index contains no proof and cannot refresh an old one.
-            for range in plan.ownership {
-                let mut lo = range.start;
-                while lo < range.end {
-                    let page = self.page_start(lo);
-                    let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
-                    if baseline.ownership_proof.is_none() {
-                        baseline.ownership_proof = Some(baseline.proof.clone().ok_or_else(|| {
-                            Error::Unsupported("asynchronous canonical GPU writer requires native CPU write observation".into())
-                        })?);
-                        state
-                            .page_index
-                            .ownership
-                            .insert(page..page + baseline.canonical.len());
-                    }
-                    lo = (page + baseline.canonical.len()).min(range.end);
-                }
-            }
-        }
-        // Protected queued bytes did not consume this observation's CPU value.
-        // Do not acknowledge it for a later command after protection expires.
-        // Writer ownership proofs above remain frozen independently.
-        let protected = state.queued_inputs.ranges().to_vec();
-        self.invalidate_page_observations(state, &protected);
         counts.report();
         traffic.report(Cause::Prologue);
-        Ok(uploads)
+        Ok(())
     }
 }
 
@@ -227,7 +235,7 @@ pub(super) fn uncovered(
     })
 }
 
-fn copy_changed(
+pub(super) fn copy_changed(
     baseline: &mut Baseline,
     current: &Arc<Vec<u8>>,
     captured_base: usize,
@@ -278,7 +286,7 @@ fn copy_changed(
     Ok(())
 }
 
-fn append_upload(
+pub(super) fn append_upload(
     uploads: &mut Vec<vk::BufferUpload>,
     offset: u64,
     bytes: &Arc<Vec<u8>>,

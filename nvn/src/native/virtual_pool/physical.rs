@@ -34,24 +34,28 @@ impl Physical {
         self.versions.write(offset, size, self.epoch)
     }
 
-    /// The clock belongs to this exact leased backing and the copied bytes
-    /// observed under its lock. It is not a per-range version or GPU lineage.
-    pub(super) fn read(&self, offset: u64, size: usize) -> Result<(Vec<u8>, u64), Error> {
-        let start = usize::try_from(offset).map_err(|_| Error::Argument)?;
-        let end = start.checked_add(size).ok_or(Error::Argument)?;
-        let bytes = self.bytes.get(start..end).ok_or(Error::Argument)?.to_vec();
-        Ok((bytes, self.epoch))
+    pub(in crate::native) fn comparison_bytes(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Result<&[u8], Error> {
+        self.bytes.get(range).ok_or(Error::Argument)
     }
 
-    pub(in crate::native) fn unchanged_since(
+    /// Advance the comparison's invalidation cut under the same backing lock
+    /// that exposes its bytes. This does not grant GPU ownership.
+    pub(in crate::native) fn consume_changes(
         &self,
-        offset: u64,
-        size: u64,
-        captured: u64,
-    ) -> Result<bool, Error> {
-        bounds(offset, size, self.bytes.len() as u64)?;
-        Ok(captured <= self.epoch
-            && (captured == self.epoch || self.versions.version(offset, size)? <= captured))
+        cut: &mut u64,
+        changed: impl FnMut(u64, u64),
+    ) -> Result<(), Error> {
+        if *cut > self.epoch {
+            return Err(Error::Argument);
+        }
+        if *cut < self.epoch {
+            self.versions.visit_newer(*cut, changed);
+            *cut = self.epoch;
+        }
+        Ok(())
     }
 }
 

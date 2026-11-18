@@ -245,6 +245,17 @@ pub(super) fn maximum(root: &Link, lo: u64, hi: u64) -> u64 {
     maximum_above(root, lo, hi, 0)
 }
 
+pub(super) fn visit_newer(root: &Link, since: u64, visit: &mut impl FnMut(u64, u64)) {
+    let Some(node) = root.as_ref().filter(|node| node.maximum > since) else {
+        return;
+    };
+    visit_newer(&node.left, since, visit);
+    if node.version > since {
+        visit(node.lo, node.hi);
+    }
+    visit_newer(&node.right, since, visit);
+}
+
 fn maximum_above(mut tree: &Link, lo: u64, hi: u64, mut best: u64) -> u64 {
     while let Some(node) = tree {
         if node.maximum <= best || node.last <= lo || hi <= node.first {

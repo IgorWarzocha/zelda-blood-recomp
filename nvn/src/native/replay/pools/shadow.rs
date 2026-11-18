@@ -14,6 +14,7 @@ mod inheritance;
 mod inputs;
 mod packet_sources;
 mod pages;
+mod physical_inputs;
 mod publication;
 mod queued;
 mod reclaim;
@@ -86,6 +87,7 @@ struct State {
     // Exact geometric summaries of the page records, changed under this lock.
     // They grant no CPU visibility or GPU ownership and retain no proof values.
     page_index: pages::Index,
+    physical_inputs: physical_inputs::Comparisons,
     // Recreated pages must not masquerade as a retained copy's original G.
     comparison_reclaims: u64,
     touched: coverage::Ranges,
@@ -181,6 +183,7 @@ impl Shadow {
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
                 page_index: Default::default(),
+                physical_inputs: Default::default(),
                 comparison_reclaims: 0,
                 touched: Default::default(),
                 entry_inputs: Default::default(),

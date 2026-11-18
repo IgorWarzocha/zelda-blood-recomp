@@ -68,6 +68,7 @@ impl Shadow {
         }
         for range in &released {
             state.page_index.remove(range);
+            state.physical_inputs.invalidate(range);
         }
         // Without the comparison page a later prologue initializes from CPU
         // canonical bytes, so this buffer's old residency is no longer reusable.

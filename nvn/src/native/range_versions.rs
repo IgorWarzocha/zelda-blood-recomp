@@ -60,6 +60,12 @@ impl Versions {
         })
     }
 
+    /// Visit exact latest-written intervals newer than one backing-wide cut.
+    /// Replacement preserves any parts of older writes not overwritten again.
+    pub(in crate::native) fn visit_newer(&self, since: u64, mut visit: impl FnMut(u64, u64)) {
+        tree::visit_newer(&self.0, since, &mut visit);
+    }
+
     /// A single stored interval or an untouched gap proves every selected byte.
     /// A maximum alone never establishes this certificate.
     pub(in crate::native) fn uniform(&self, start: u64, size: u64) -> Result<Option<u64>, Error> {

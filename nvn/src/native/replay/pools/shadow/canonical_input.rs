@@ -3,20 +3,14 @@ use super::{BackingLease, Baseline, Error, Shadow, State};
 use std::ops::Range;
 
 pub(super) struct Witness {
-    source: Source,
+    source: ::memory::CpuSourceStamp,
     value: u64,
-}
-
-pub(super) enum Source {
-    Guest(::memory::CpuSourceStamp),
-    // Scoped to this page of this Shadow's single immutable backing lease.
-    Physical(u64),
 }
 
 pub(super) struct ReadPage {
     pub range: Range<usize>,
     pub proof: Option<::memory::CpuWriteStamp>,
-    pub source: Option<Source>,
+    pub source: Option<::memory::CpuSourceStamp>,
 }
 
 #[derive(Default)]
@@ -35,20 +29,18 @@ pub(super) struct Counts {
     pub changed_both: u64,
     pub changed_mapping: u64,
     pub unavailable: u64,
-    pub physical_reused_bytes: u64,
-    pub physical_fallback_bytes: u64,
 }
 
 impl Baseline {
     /// Call only after the COMPLETE C page equals the actual incoming read.
-    /// Keep the original guest pre-read stamp or lock-coupled physical clock.
+    /// Keep the original guest pre-read stamp.
     /// A hit validates it again without renewal.
-    pub(super) fn remember_canonical_input(&mut self, source: Option<Source>) -> bool {
+    pub(super) fn remember_canonical_input(
+        &mut self,
+        source: Option<::memory::CpuSourceStamp>,
+    ) -> bool {
         self.canonical_input = source
-            .filter(|source| match source {
-                Source::Guest(source) => source.range().1 == self.canonical.len() as u64,
-                Source::Physical(_) => true,
-            })
+            .filter(|source| source.range().1 == self.canonical.len() as u64)
             .zip(self.canonical.revision())
             .map(|(source, value)| Witness { source, value });
         self.canonical_input.is_some()
@@ -62,11 +54,7 @@ impl Baseline {
         observation: &mut ::memory::CpuWriteObservation,
         counts: &mut Counts,
     ) -> Result<bool, Error> {
-        let Some(Witness {
-            source: Source::Guest(source),
-            value,
-        }) = &self.canonical_input
-        else {
+        let Some(Witness { source, value }) = &self.canonical_input else {
             counts.missing += 1;
             return Ok(false);
         };
@@ -104,48 +92,30 @@ impl Baseline {
         }
         Ok(unchanged)
     }
-
-    fn physical_input_epoch(&self, size: usize) -> Option<u64> {
-        let Witness {
-            source: Source::Physical(epoch),
-            value,
-        } = self.canonical_input.as_ref()?
-        else {
-            return None;
-        };
-        (self.canonical.len() == size && self.canonical.revision() == Some(*value))
-            .then_some(*epoch)
-    }
 }
 
 impl Shadow {
     pub(super) fn pages_to_read(
         &self,
         state: &mut State,
-        pages: Vec<Range<usize>>,
+        pages: impl Iterator<Item = Range<usize>>,
         ownership: &[Range<usize>],
         blocked: &[Range<usize>],
         observation: &mut ::memory::CpuWriteObservation,
         counts: &mut Counts,
     ) -> Result<Vec<ReadPage>, Error> {
-        if pages.is_empty() {
+        let mut pages = pages.peekable();
+        if pages.peek().is_none() {
             return Ok(Vec::new());
         }
-        let (mut guest, physical) = match &self.backing {
-            BackingLease::Guest { memory, base, .. } => (
-                Some((memory.lock().map_err(|_| Error::Argument)?, *base)),
-                None,
-            ),
-            BackingLease::Physical(storage) => {
-                (None, Some(storage.lock().map_err(|_| Error::Argument)?))
-            }
+        let BackingLease::Guest { memory, base, .. } = &self.backing else {
+            return Err(Error::Argument);
         };
+        let mut memory = memory.lock().map_err(|_| Error::Argument)?;
         let mut selected = Vec::new();
         for range in pages {
             counts.checked += 1;
-            let mut proof = None;
-            let mut source = None;
-            if let Some((memory, base)) = &mut guest {
+            let (proof, source) = {
                 let address = ::memory::GuestAddr::new(*base + range.start as u64);
                 let size = range.len() as u64;
                 if let Some(baseline) = state.pages.get_mut(&range.start) {
@@ -159,7 +129,7 @@ impl Shadow {
                         continue;
                     }
                     if baseline.canonical_input_unchanged(
-                        memory,
+                        &mut memory,
                         address,
                         size,
                         observation,
@@ -182,7 +152,7 @@ impl Shadow {
                 } else {
                     counts.missing += 1;
                 }
-                proof = memory
+                let proof = memory
                     .cpu_write_stamp_observed(address, size, observation)
                     .map_err(|_| Error::Argument)?;
                 // Partial protected updates do not prove their untouched C
@@ -192,34 +162,20 @@ impl Shadow {
                     !intersects(&range, blocked)
                         || (baseline.ownership_proof.is_none() && intersects(&range, ownership))
                 });
-                if proof.is_some() && complete {
-                    source = memory
+                let source = if proof.is_some() && complete {
+                    memory
                         .cpu_source_stamp_observed(address, size, observation)
                         .map_err(|_| Error::Argument)?
-                        .map(Source::Guest);
-                }
+                } else {
+                    None
+                };
                 if proof.is_none() {
                     counts.unavailable += 1;
                     static REPORT: std::sync::Once = std::sync::Once::new();
                     REPORT.call_once(|| eprintln!("nvn: shadow CPU watch unavailable; comparing touched pages at each submission"));
                 }
-            } else if let Some(storage) = &physical {
-                let size = range.len() as u64;
-                if !intersects(&range, blocked)
-                    && let Some(epoch) = state
-                        .pages
-                        .get(&range.start)
-                        .and_then(|baseline| baseline.physical_input_epoch(range.len()))
-                    && storage.unchanged_since(range.start as u64, size, epoch)?
-                {
-                    // Only the read/C diff is a no-op. The prologue still
-                    // processes all GPU inputs and original writer ownership.
-                    counts.physical_reused_bytes += size;
-                    continue;
-                }
-                counts.unavailable += 1;
-                counts.physical_fallback_bytes += size;
-            }
+                (proof, source)
+            };
             counts.read += 1;
             counts.read_bytes += range.len() as u64;
             selected.push(ReadPage {
@@ -244,7 +200,7 @@ impl Counts {
         }
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static PREPARATIONS: AtomicU64 = AtomicU64::new(0);
-        static TOTALS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+        static TOTALS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
         let values = [
             self.checked,
             self.ordinary,
@@ -260,8 +216,6 @@ impl Counts {
             self.changed_both,
             self.changed_mapping,
             self.unavailable,
-            self.physical_reused_bytes,
-            self.physical_fallback_bytes,
         ];
         for (total, value) in TOTALS.iter().zip(values) {
             total.fetch_add(value, Relaxed);
@@ -270,7 +224,7 @@ impl Counts {
         if n.is_power_of_two() {
             let total = |i: usize| TOTALS[i].load(Relaxed);
             eprintln!(
-                "nvn: canonical input witnesses preparations={n} checked_pages={} ordinary_skips={} reused_pages={} reused_bytes={} read_pages={} read_bytes={} established_pages={} missing_witnesses={} changed_values={} native_rejections={} canonical_rejections={} combined_rejections={} mapping_rejections={} unavailable={} physical_reused_bytes={} physical_fallback_bytes={}; canonical prologue reads only, independent G, writer and protection processing",
+                "nvn: canonical input witnesses preparations={n} checked_pages={} ordinary_skips={} reused_pages={} reused_bytes={} read_pages={} read_bytes={} established_pages={} missing_witnesses={} changed_values={} native_rejections={} canonical_rejections={} combined_rejections={} mapping_rejections={} unavailable={}; guest-mapped prologue reads only",
                 total(0),
                 total(1),
                 total(2),
@@ -285,8 +239,6 @@ impl Counts {
                 total(11),
                 total(12),
                 total(13),
-                total(14),
-                total(15),
             );
         }
     }

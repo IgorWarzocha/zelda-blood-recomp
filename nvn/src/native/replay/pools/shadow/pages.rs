@@ -40,6 +40,24 @@ impl Shadow {
         (offset + page - (base + offset) % page).min(self.span.size as usize)
     }
 
+    pub(super) fn iter_pages<'a>(
+        &'a self,
+        runs: &'a [Range<usize>],
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        runs.iter().flat_map(move |run| {
+            let mut at = run.start;
+            std::iter::from_fn(move || {
+                if at >= run.end {
+                    return None;
+                }
+                let end = self.page_end(at);
+                let page = at..end;
+                at = end;
+                Some(page)
+            })
+        })
+    }
+
     pub(super) fn page_envelope(&self, range: &Range<usize>) -> Range<usize> {
         self.page_start(range.start)..self.page_end(range.end - 1)
     }
@@ -91,17 +109,10 @@ impl Shadow {
                 .flat_map(|range| state.page_index.complete.gaps(range.clone())),
         );
         union(&mut needed);
-        let mut pages = Vec::new();
-        for range in needed {
-            for part in touched_pages.intersections(&range) {
-                let mut at = part.start;
-                while at < part.end {
-                    let end = self.page_end(at);
-                    pages.push(at..end);
-                    at = end;
-                }
-            }
-        }
+        let pages = needed
+            .iter()
+            .flat_map(|range| touched_pages.intersections(range))
+            .collect();
         let mut skipped_owned = 0;
         for range in owned.iter().filter(|range| !range.is_empty()) {
             let start = if self.page_start(range.start) == range.start {
