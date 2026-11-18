@@ -16,6 +16,8 @@ Make readers pay for changes:
 - Query uncovered gaps first. Coalesce compatible regions before expensive admission, preserving holes, permissions, generations, physical identity and offset interpretation.
 - Consume an immediately adjacent admission only when no relevant execution or mutation intervenes.
 
+When a hot path stops reusing a result, distinguish a changed dependency from a policy cutoff. Trace a recurring rejected request through its fallback to see which checks or rebuilds it repeats. A first-come cache can keep cold startup entries while rejecting the gameplay working set. Change capacity, replacement policy or proof lifetime to address the observed loss. Keep hard API limits and real invalidations intact.
+
 Separate reusable immutable layout or source selection from live authority.
 For a mixed CPU/GPU input, retain only the proven copied intervals and their
 original invalidation witness; re-establish current coverage of the GPU-owned
