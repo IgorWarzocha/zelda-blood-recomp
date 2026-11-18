@@ -20,7 +20,7 @@ pub(super) fn module_flush_safe(guest: &Guest, insts: &[Inst]) -> bool {
                 | Alu::Lop3 { .. }
                 | Alu::IMnmx { .. }
                 | Alu::MulHi
-                | Alu::Sext
+                | Alu::Extend { .. }
                 | Alu::LeaHi
                 | Alu::IAbs
                 | Alu::Popc

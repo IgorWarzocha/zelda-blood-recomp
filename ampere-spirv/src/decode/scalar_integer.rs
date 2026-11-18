@@ -261,21 +261,23 @@ pub(super) fn mulhi(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Erro
     })
 }
 
-pub(super) fn sext(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+pub(super) fn extend(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let width = word.word(1);
-    if width == 0 || width > 32 {
+    if width > 32 || word.word(2) & !0x200 != 0 {
         return Err(mode);
     }
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::Sext,
+        op: Alu::Extend {
+            signed: word.bits(73, 1) != 0,
+        },
         a: Operand {
             val: Val::Reg(word.bits(24, 8) as u8),
             abs: false,
             neg: false,
         },
         b: Operand {
-            val: Val::Imm(32 - width),
+            val: Val::Imm(width),
             abs: false,
             neg: false,
         },

@@ -151,13 +151,19 @@ impl Gen {
                 let rounded = self.module.ext(self.float_ty, self.glsl, op, &[value]);
                 self.bitcast(self.uint_ty, rounded)
             }
-            Alu::Sext => {
+            Alu::Extend { signed } => {
                 let value = self.operand(a, false)?;
-                let amount = self.operand(b, false)?;
-                let widened = self.module.with_id(196, self.uint_ty, &[value, amount]);
-                let signed = self.bitcast(self.int_ty, widened);
-                let shifted = self.module.with_id(195, self.int_ty, &[signed, amount]);
-                self.bitcast(self.uint_ty, shifted)
+                let width = self.operand(b, false)?;
+                if signed {
+                    let value = self.bitcast(self.int_ty, value);
+                    let value = self
+                        .module
+                        .with_id(202, self.int_ty, &[value, self.zero, width]);
+                    self.bitcast(self.uint_ty, value)
+                } else {
+                    self.module
+                        .with_id(203, self.uint_ty, &[value, self.zero, width])
+                }
             }
             Alu::IAbs => {
                 let value = self.operand(a, false)?;

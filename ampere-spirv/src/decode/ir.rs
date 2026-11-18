@@ -122,7 +122,9 @@ pub(crate) enum Alu {
         mode: u8,
     },
     MulHi,
-    Sext,
+    Extend {
+        signed: bool,
+    },
     LeaHi,
     IAbs,
     Popc,

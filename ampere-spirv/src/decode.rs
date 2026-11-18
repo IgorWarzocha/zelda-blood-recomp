@@ -230,7 +230,7 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
                 guard,
             })
         }
-        0x81a => sext(word, guard, mode),
+        0x81a => extend(word, guard, mode),
         0x822 => swz(word, guard, mode),
         0xc82 => umov(word, guard, false),
         0x882 => umov(word, guard, true),
