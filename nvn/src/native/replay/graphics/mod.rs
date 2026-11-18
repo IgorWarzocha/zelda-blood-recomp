@@ -40,7 +40,12 @@ pub(super) struct State {
     mesh_initial_stage: usize,
     // A canonical indirect-argument dependency can cut between launches of
     // one guest command. Queue-state swapping retains the exact next launch.
-    mesh_indirect: Option<(crate::record::DrawMeshIndirect, u32, u32)>,
+    mesh_indirect: Option<(
+        crate::record::DrawMeshIndirect,
+        u32,
+        u32,
+        Option<native::MeshCount>,
+    )>,
 }
 
 impl State {

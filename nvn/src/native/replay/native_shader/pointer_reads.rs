@@ -268,7 +268,7 @@ impl Executor {
         Ok(())
     }
 
-    pub(super) fn request_native_pointer_reads(
+    pub(in crate::native::replay) fn request_native_pointer_reads(
         &mut self,
         runtime: &Runtime,
         source: [u8; 32],

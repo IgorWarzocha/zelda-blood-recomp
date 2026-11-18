@@ -1,6 +1,8 @@
-//! GPU-owned NVN mesh parameters stay GPU-owned across every launch.
+//! Mesh launch parameters stay on GPU; immutable counts bound host expansion.
 use super::*;
 use crate::record::DrawMeshIndirect;
+mod count;
+pub(in crate::native::replay::graphics) use count::Bound as MeshCount;
 
 #[derive(Clone, Copy)]
 pub(in crate::native::replay::graphics) struct MeshLaunch {
@@ -20,10 +22,12 @@ impl Executor {
             return Ok(());
         }
         let max = u32::try_from(draw.max_draws).map_err(|_| Error::Argument)?;
-        let first = match self.graphics.mesh_indirect {
-            Some((saved, first, count)) if saved == *draw && count == max => first,
+        let (first, mut bounded) = match self.graphics.mesh_indirect {
+            Some((saved, first, count, bounded)) if saved == *draw && count == max => {
+                (first, bounded)
+            }
             Some(_) => return Err(Error::Argument),
-            None => 0,
+            None => (0, None),
         };
         let words = if draw.is_3d { 3u64 } else { 4 };
         let stride = if draw.stride <= 0 {
@@ -67,6 +71,31 @@ impl Executor {
                     } else {
                         None
                     };
+                    if (index == first || bounded.is_some_and(|bound| index >= bound.end))
+                        && let Some(count) = count
+                    {
+                        bounded = self.native_mesh_count_bound(
+                            runtime,
+                            draw,
+                            state,
+                            count,
+                            bounded,
+                            &mut transients,
+                        )?;
+                    }
+                    if let Some(bound) = bounded.filter(|bound| index >= bound.end) {
+                        // No source stage can change this count, and this tail
+                        // has zero mesh invocations. Preserve the driver's
+                        // final register state without preparing empty draws.
+                        self.graphics.mesh_first = 0;
+                        self.graphics.mesh_dim = [0; 3];
+                        self.graphics.mesh_initial_stage = bound.initial_stage;
+                        if draw.multi {
+                            self.graphics.mesh_index = max - 1;
+                        }
+                        count::suppressed(max, index, bound.end);
+                        break;
+                    }
                     let state_id = self.id()?;
                     // Every failure from this API is a renderer failure. The
                     // renderer owns partially created resources until teardown.
@@ -106,7 +135,7 @@ impl Executor {
                     )?;
                 }
                 self.note_guest_launch();
-                self.graphics.mesh_indirect = Some((*draw, index + 1, max));
+                self.graphics.mesh_indirect = Some((*draw, index + 1, max, bounded));
                 if self.recording_slice_reached(runtime, (index - first + 1) as usize) {
                     self.recording_budget_yield = true;
                     return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
@@ -128,7 +157,7 @@ impl Executor {
         }
         if result.is_ok() {
             static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("nvn: native mesh indirect count, coordinates and workgroup bases stay on GPU; per-record conversion preserves intervening producer dependencies, not completion proof"));
+            REPORTED.call_once(|| eprintln!("nvn: native mesh indirect coordinates and workgroup bases stay on GPU; immutable count bounds omit inactive host preparation, per-record conversion preserves intervening producer dependencies and ordinary completion"));
         }
         result
     }

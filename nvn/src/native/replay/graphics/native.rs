@@ -7,7 +7,7 @@ use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
 
 mod indirect;
-pub(super) use indirect::MeshLaunch;
+pub(super) use indirect::{MeshCount, MeshLaunch};
 mod key;
 mod lookahead;
 mod pipeline;
