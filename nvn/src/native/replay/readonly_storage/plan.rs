@@ -1,6 +1,7 @@
 //! Coverage algebra depends on interval count, never guest descriptor length.
 use super::*;
 use std::ops::Range as Interval;
+mod coverage;
 mod gaps;
 
 pub(in crate::native::replay) struct Plan {
@@ -41,10 +42,11 @@ impl Plan {
     }
 
     pub(in crate::native::replay) fn gpu_fully_owned(&self) -> bool {
-        self.gpu.iter().all(|g| {
+        self.gpu.iter().all(|gap| {
+            let first = self.owners.partition_point(|owner| owner.end <= gap.start);
             self.owners
-                .iter()
-                .any(|o| o.start <= g.start && o.end >= g.end)
+                .get(first)
+                .is_some_and(|owner| owner.start <= gap.start && owner.end >= gap.end)
         })
     }
 }
@@ -54,7 +56,11 @@ impl Plan {
         let mut missing = Vec::new();
         for hole in &self.gpu {
             let mut at = hole.start;
-            for owner in self.owners.iter().filter(|owner| owner.start < hole.end) {
+            let first = self.owners.partition_point(|owner| owner.end <= hole.start);
+            for owner in self.owners[first..]
+                .iter()
+                .take_while(|owner| owner.start < hole.end)
+            {
                 if owner.end <= at {
                     continue;
                 }
@@ -159,7 +165,11 @@ impl Executor {
                     });
                 }
             };
-            for owner in owners.iter().filter(|o| o.start < part.output.end) {
+            let first = owners.partition_point(|owner| owner.end <= part.output.start);
+            for owner in owners[first..]
+                .iter()
+                .take_while(|owner| owner.start < part.output.end)
+            {
                 if owner.end <= at {
                     continue;
                 }
@@ -185,32 +195,23 @@ impl Executor {
                 completed.extend(pool.shadow.completed_inputs(runtime, spans)?);
             }
         }
-        for part in completed {
-            let mut at = part.output.start;
-            let mut pieces = Vec::new();
-            for cut in covered.iter().filter(|cut| cut.start < part.output.end) {
-                if cut.end <= at {
-                    continue;
-                }
-                if at < cut.start {
-                    pieces.push(at..cut.start.min(part.output.end));
-                }
-                at = at.max(cut.end).min(part.output.end);
-            }
-            if at < part.output.end {
-                pieces.push(at..part.output.end);
-            }
-            for output in pieces {
-                cpu.push(CapturedInputPart {
-                    offset: part.offset + (output.start - part.output.start) as usize,
-                    output: output.clone(),
-                    bytes: part.bytes.clone(),
-                    cpu_changed: false,
-                    completed_gpu: true,
+        if !completed.is_empty() {
+            // Completed candidates retain their original priority. Claim only
+            // uncovered intervals without sorting the whole growing prefix
+            // after every source fragment.
+            let mut claimed = coverage::Coverage::new(covered);
+            for part in completed {
+                claimed.claim(part.output.clone(), |output| {
+                    cpu.push(CapturedInputPart {
+                        offset: part.offset + (output.start - part.output.start) as usize,
+                        output,
+                        bytes: part.bytes.clone(),
+                        cpu_changed: false,
+                        completed_gpu: true,
+                    });
                 });
-                covered.push(output);
             }
-            union(&mut covered);
+            covered = claimed.into_ranges();
         }
         cpu.sort_unstable_by_key(|part| part.output.start);
         // Resident native bytes are a fallback source, NOT live ownership:
