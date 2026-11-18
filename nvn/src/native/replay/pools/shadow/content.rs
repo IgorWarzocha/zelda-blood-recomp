@@ -1,6 +1,6 @@
 //! Physical input-copy revisions are not guest GPU writes or canonical releases.
 use super::*;
-use crate::native::range_versions::Versions;
+use crate::native::range_versions::{LiveVersions, Versions};
 
 pub(super) struct NativeObservation {
     serial: u64,
@@ -78,7 +78,7 @@ pub(in crate::native::replay) enum InputCopyReuse {
 #[derive(Default)]
 pub(super) struct Copies {
     clock: u64,
-    versions: crate::native::range_versions::Versions,
+    versions: LiveVersions,
 }
 
 impl Copies {
@@ -88,23 +88,24 @@ impl Copies {
 
     pub(super) fn version(&self, range: &Range<usize>) -> Result<u64, Error> {
         self.versions
+            .versions()
             .version(range.start as u64, range.len() as u64)
     }
 
     pub(super) fn snapshot(&self) -> crate::native::range_versions::Versions {
-        self.versions.clone()
+        self.versions.versions().clone()
     }
 
     pub(super) fn versions(&self) -> &crate::native::range_versions::Versions {
-        &self.versions
+        self.versions.versions()
     }
 
     pub(super) fn record(&mut self, ranges: &[Range<usize>]) -> Result<(), Error> {
         if !ranges.is_empty() {
             self.clock = self.clock.checked_add(1).ok_or(Error::Argument)?;
+            let versions = self.versions.edit();
             for range in ranges {
-                self.versions
-                    .write(range.start as u64, range.len() as u64, self.clock)?;
+                versions.write(range.start as u64, range.len() as u64, self.clock)?;
             }
         }
         Ok(())
@@ -144,7 +145,7 @@ impl Shadow {
         size: u64,
     ) -> Result<InputCopy, Error> {
         self.range(offset, size)?;
-        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }

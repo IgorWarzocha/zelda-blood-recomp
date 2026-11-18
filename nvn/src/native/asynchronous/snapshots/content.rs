@@ -15,7 +15,7 @@ impl Runtime {
             .map_err(|_| Error::Argument)?
             .native_content
             .get(&serial)
-            .cloned())
+            .map(|live| live.versions().clone()))
     }
 
     // Only Shadow's checked publication of an ALREADY recorded buffer writer
@@ -50,10 +50,13 @@ impl Runtime {
         offset: u64,
         size: u64,
     ) -> Result<u64, Error> {
-        self.native_content_versions(serial, &[(offset, size)])?
-            .first()
-            .copied()
-            .ok_or(Error::Argument)
+        self.asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .native_content
+            .get_mut(&serial)
+            .map_or(Ok(0), |live| live.version(offset, size))
     }
 
     pub(in crate::native) fn native_content_segments(

@@ -37,7 +37,7 @@ pub(super) struct Visibility {
     texture_sources: HashMap<u64, crate::native::range_versions::Versions>,
     // Native bytes change at producers, not when the same buffer result is
     // copied into canonical RAM by its checked completion.
-    native_content: HashMap<u64, crate::native::range_versions::Versions>,
+    native_content: HashMap<u64, crate::native::range_versions::LiveVersions>,
     // Only physical canonical publication changes a CPU source baseline.
     // Recording GPU ownership must not erase CPU delta comparison history.
     canonical_sources: HashMap<u64, crate::native::range_versions::Versions>,
@@ -177,6 +177,7 @@ impl Visibility {
                 self.native_content
                     .entry(serial)
                     .or_default()
+                    .edit()
                     .write_sorted(updates)?;
             }
             self.texture_sources

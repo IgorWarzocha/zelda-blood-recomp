@@ -63,7 +63,7 @@ impl Executor {
         allocation: layout::Layout,
         coverage: &[std::ops::Range<usize>],
     ) -> Option<Box<Handoff>> {
-        if !platform::frame_trace::active() {
+        if !platform::frame_trace::event_enabled("image_buffer_commit") {
             return None;
         }
         let native = self.textures.get(&serial)?;
@@ -90,7 +90,7 @@ impl Executor {
         runtime: &Runtime,
         observation: Option<Box<Handoff>>,
     ) {
-        if !platform::frame_trace::active() {
+        if !platform::frame_trace::event_enabled("image_buffer_commit") {
             return;
         }
         let Some(source) = observation else {
@@ -126,7 +126,7 @@ impl Executor {
         (storage, attachment, overwrite, write): (bool, bool, bool, bool),
         result: &Result<(u64, v::Format, v::Extent3D), Error>,
     ) {
-        if !platform::frame_trace::active() {
+        if !platform::frame_trace::event_enabled("image_view_admitted") {
             return;
         }
         let Ok((view, _, _)) = result else {

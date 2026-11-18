@@ -1,7 +1,9 @@
 //! Exact interval versions with immutable snapshots and subtree maxima.
 //! Whole covered subtrees answer a version query without visiting their leaves.
+mod live;
 mod tree;
 use super::Error;
+pub(in crate::native) use live::LiveVersions;
 
 #[derive(Clone, Default)]
 pub(in crate::native) struct Versions(tree::Link);
