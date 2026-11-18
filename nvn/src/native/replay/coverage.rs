@@ -1,6 +1,5 @@
 //! Ordered source precedence with work proportional to intersecting coverage.
-use super::Interval;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range as Interval};
 
 pub(super) struct Coverage(BTreeMap<u64, u64>);
 

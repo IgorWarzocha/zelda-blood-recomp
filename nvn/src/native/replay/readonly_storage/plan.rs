@@ -1,9 +1,9 @@
 //! Coverage algebra depends on interval count, never guest descriptor length.
 use super::*;
 use crate::native::asynchronous::InputGeometry;
+use crate::native::replay::coverage;
 use crate::native::virtual_pool::Span;
 use std::ops::Range as Interval;
-mod coverage;
 mod gaps;
 
 pub(in crate::native::replay) struct Plan {

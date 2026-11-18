@@ -122,8 +122,11 @@ impl Runtime {
             "native-import-generations",
         );
         let epoch = self.input_capture_epoch()?;
-        let pools = self.pool_catalog()?.imported_gpu_pools();
-        timing.resource(0, pools.iter().map(|pool| pool.size).sum());
+        let (pools, cpu_ranges) = {
+            let catalog = self.pool_catalog()?;
+            (catalog.imported_gpu_pools(), catalog.imported_cpu_ranges())
+        };
+        timing.resource(0, cpu_ranges.iter().map(|(lo, hi)| hi - lo).sum());
         // Subscribe while each real owner still holds its pending writers.
         // Completion may then retire those writers before CPU scopes exclude
         // their bytes; the original packet still retains their GPU generation.
@@ -131,7 +134,7 @@ impl Runtime {
             generations: gpu,
             cpu_owned,
         } = self.capture_packet_gpu_generations(&pools)?;
-        let scopes = self.cpu_generation_scopes(&pools, cpu_owned)?;
+        let scopes = self.cpu_generation_scopes(&cpu_ranges, cpu_owned);
         let canonical = {
             let visibility = self
                 .asynchronous
@@ -140,15 +143,11 @@ impl Runtime {
                 .map_err(|_| Error::Argument)?;
             pools
                 .iter()
-                .map(|pool| {
-                    (
-                        pool.serial,
-                        visibility
-                            .canonical_sources
-                            .get(&pool.serial)
-                            .cloned()
-                            .unwrap_or_default(),
-                    )
+                .filter_map(|pool| {
+                    visibility
+                        .canonical_sources
+                        .get(&pool.serial)
+                        .map(|versions| (pool.serial, versions.clone()))
                 })
                 .collect()
         };
@@ -171,9 +170,9 @@ impl Runtime {
                 ));
             }
         }
-        let ranges: Vec<_> = pools
+        let ranges: Vec<_> = cpu_ranges
             .iter()
-            .map(|pool| (::memory::GuestAddr::new(pool.cpu_base.unwrap()), pool.size))
+            .map(|&(lo, hi)| (::memory::GuestAddr::new(lo), hi - lo))
             .collect();
         let native = self
             .memory

@@ -12,6 +12,7 @@ pub(in crate::native) mod canonical;
 mod comparison;
 mod compute;
 pub(in crate::native) mod counter;
+mod coverage;
 mod descriptors;
 mod events;
 mod graphics;

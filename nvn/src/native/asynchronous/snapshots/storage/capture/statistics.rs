@@ -7,6 +7,7 @@ static REPORTS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Default)]
 pub(super) struct SourceMisses {
+    input_kinds: u8,
     missing_index: u64,
     expired: u64,
     stale_canonical_or_address: u64,
@@ -16,6 +17,7 @@ pub(super) struct SourceMisses {
 impl SourceMisses {
     pub(super) fn capture(
         kind: &'static str,
+        input_kinds: u8,
         span: Span,
         pieces: &[Piece],
         versions: &[u64],
@@ -28,7 +30,10 @@ impl SourceMisses {
         {
             return None;
         }
-        let mut result = Self::default();
+        let mut result = Self {
+            input_kinds,
+            ..Default::default()
+        };
         for ((piece, &version), &valid) in pieces.iter().zip(versions).zip(reused) {
             if valid {
                 continue;
@@ -51,11 +56,12 @@ impl SourceMisses {
 
     pub(super) fn report(&self, logical: u64, fresh: u64, unproven: u64, charge: usize) {
         eprintln!(
-            "nvn.source_capture logical_bytes={logical} fresh_bytes={fresh} index_missing_bytes={} expired_bytes={} canonical_or_address_changed_bytes={} native_or_closing_changed_bytes={} fresh_without_proof_bytes={unproven} registry_charge_bytes={charge}",
+            "nvn.source_capture logical_bytes={logical} fresh_bytes={fresh} index_missing_bytes={} expired_bytes={} canonical_or_address_changed_bytes={} native_or_closing_changed_bytes={} fresh_without_proof_bytes={unproven} registry_charge_bytes={charge} inputs_uniform_storage_fixed_mask={:#05b}",
             self.missing_index,
             self.expired,
             self.stale_canonical_or_address,
             self.failed_closing_proof,
+            self.input_kinds,
         );
     }
 }

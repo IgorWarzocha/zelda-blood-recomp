@@ -123,9 +123,9 @@ impl Runtime {
 
     pub(super) fn cpu_generation_scopes(
         &self,
-        pools: &[PoolInfo],
+        imported: &[(u64, u64)],
         mut owned: Vec<(u64, u64)>,
-    ) -> Result<Vec<(::memory::GuestAddr, u64)>, Error> {
+    ) -> Vec<(::memory::GuestAddr, u64)> {
         owned.sort_unstable();
         let mut merged: Vec<(u64, u64)> = Vec::new();
         for (start, end) in owned {
@@ -136,12 +136,13 @@ impl Runtime {
             }
         }
         let owned = merged;
-        let mut scopes = Vec::new();
-        for pool in pools {
-            let base = pool.cpu_base.ok_or(Error::Argument)?;
-            let end = base.checked_add(pool.size).ok_or(Error::Argument)?;
+        let mut scopes = Vec::with_capacity(imported.len());
+        let mut first = 0;
+        for &(base, end) in imported {
             let mut at = base;
-            let first = owned.partition_point(|range| range.1 <= base);
+            while owned.get(first).is_some_and(|&(_, hi)| hi <= base) {
+                first += 1;
+            }
             for &(lo, hi) in &owned[first..] {
                 if lo >= end {
                     break;
@@ -155,7 +156,7 @@ impl Runtime {
                 scopes.push((::memory::GuestAddr::new(at), end - at));
             }
         }
-        Ok(scopes)
+        scopes
     }
 
     pub(in crate::native::asynchronous::snapshots) fn capture_historical_queued_target(

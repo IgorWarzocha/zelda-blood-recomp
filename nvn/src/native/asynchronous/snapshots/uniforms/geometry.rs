@@ -7,8 +7,12 @@ use crate::native::{
 
 pub(super) struct Capture {
     pub(super) spans: Result<Vec<Span>, Error>,
-    pub(super) storage: bool,
+    pub(super) kinds: u8,
 }
+
+pub(super) const UNIFORM: u8 = 1;
+const STORAGE: u8 = 2;
+const FIXED: u8 = 4;
 
 pub(super) fn prepare(
     runtime: &Runtime,
@@ -19,14 +23,10 @@ pub(super) fn prepare(
 ) -> Result<Vec<Capture>, Error> {
     let mut inputs = ranges
         .into_iter()
-        .map(|range| (range, true, false))
-        .chain(
-            storage_ranges
-                .into_iter()
-                .map(|range| (range, false, false)),
-        )
-        .chain(fixed_ranges.into_iter().map(|range| (range, false, true)))
-        .filter(|(range, _, fixed)| range.address != 0 && (*fixed || range.size != 0))
+        .map(|range| (range, UNIFORM))
+        .chain(storage_ranges.into_iter().map(|range| (range, STORAGE)))
+        .chain(fixed_ranges.into_iter().map(|range| (range, FIXED)))
+        .filter(|(range, kind)| range.address != 0 && (*kind == FIXED || range.size != 0))
         .peekable();
     // Empty capture previously made no catalogue request, including poison.
     if inputs.peek().is_none() {
@@ -35,7 +35,9 @@ pub(super) fn prepare(
     let catalog = runtime.pool_catalog()?;
     let mut cursor = RangeCursor::new(&catalog);
     let mut intervals = Vec::new();
-    for (mut range, uniform, fixed) in inputs {
+    for (mut range, kind) in inputs {
+        let uniform = kind == UNIFORM;
+        let fixed = kind == FIXED;
         let original = range;
         // A zero-length logical range retains exactly the pool-start lookup.
         // It performs no physical walk and grants no byte or page authority.
@@ -98,34 +100,34 @@ pub(super) fn prepare(
             & !255;
         let start = start.max(pool.base);
         let end = end.min(pool.base.checked_add(pool.size).ok_or(Error::Argument)?);
-        intervals.push((pool.serial, pool.generation, start, end, !uniform));
+        intervals.push((pool.serial, pool.generation, start, end, kind));
     }
     // Preserve the exact identity and ordering of the original interval union.
     intervals.sort_unstable();
-    let mut merged: Vec<(u64, u64, u64, u64, bool)> = Vec::new();
-    for (serial, generation, start, end, storage) in intervals {
+    let mut merged: Vec<(u64, u64, u64, u64, u8)> = Vec::new();
+    for (serial, generation, start, end, kinds) in intervals {
         if let Some(last) = merged.last_mut() {
             if last.0 == serial && last.1 == generation && start <= last.3 {
                 last.3 = last.3.max(end);
-                last.4 |= storage;
+                last.4 |= kinds;
                 continue;
             }
         }
-        merged.push((serial, generation, start, end, storage));
+        merged.push((serial, generation, start, end, kinds));
     }
     // Keep mapping errors at their original capture position. A later mapping
     // failure cannot overtake an earlier source/canonical failure. All range
     // loans end here; only owned descriptors escape for fresh content checks.
     Ok(merged
         .into_iter()
-        .map(|(serial, generation, start, end, storage)| Capture {
+        .map(|(serial, generation, start, end, kinds)| Capture {
             spans: spans(&mut cursor, start, end - start).map_err(|error| {
                 error.context(format!(
                     "merged queued capture pool={serial} generation={generation} range={start:#x}+{:#x}",
                     end - start
                 ))
             }),
-            storage,
+            kinds,
         })
         .collect())
 }

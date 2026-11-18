@@ -84,6 +84,7 @@ pub(in crate::native) struct Pools {
     gpu_runs: gpu_runs::Runs,
     cpu_ranges: Vec<AddressRange>,
     imported: std::sync::Arc<[PoolInfo]>,
+    imported_cpu_ranges: std::sync::Arc<[(u64, u64)]>,
     serial_objects: FastMap<u64, u64>,
     serial: u64,
     generation: u64,

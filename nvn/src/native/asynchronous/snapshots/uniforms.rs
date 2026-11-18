@@ -68,13 +68,17 @@ impl Runtime {
         let mapped = geometry::prepare(self, &mut packet, ranges, storage, fixed)?;
         let mut observation = ::memory::CpuWriteObservation::default();
         let mut read_bytes = 0;
-        for geometry::Capture { spans, storage } in mapped {
+        for geometry::Capture { spans, kinds } in mapped {
             for span in spans? {
                 span.cpu_address.ok_or(Error::Argument)?;
-                let (mut captured, fresh) =
-                    self.capture_storage_sources(span, &mut observation, "cpu-input-capture")?;
+                let (mut captured, fresh) = self.capture_tagged_sources(
+                    span,
+                    &mut observation,
+                    "cpu-input-capture",
+                    kinds,
+                )?;
                 read_bytes += fresh;
-                if !storage {
+                if kinds == geometry::UNIFORM {
                     for snapshot in &mut captured {
                         snapshot.cpu_changed.clear();
                     }

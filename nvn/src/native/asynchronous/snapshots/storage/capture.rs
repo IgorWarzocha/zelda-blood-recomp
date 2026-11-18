@@ -65,6 +65,16 @@ impl Runtime {
         observation: &mut ::memory::CpuWriteObservation,
         kind: &'static str,
     ) -> Result<(Vec<Snapshot>, u64), Error> {
+        self.capture_tagged_sources(span, observation, kind, 0)
+    }
+
+    pub(in crate::native::asynchronous::snapshots) fn capture_tagged_sources(
+        &self,
+        span: Span,
+        observation: &mut ::memory::CpuWriteObservation,
+        kind: &'static str,
+        input_kinds: u8,
+    ) -> Result<(Vec<Snapshot>, u64), Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(kind, "source-proof");
         timing.resource(span.serial, span.size);
         span.cpu_address.ok_or(Error::Argument)?;
@@ -133,7 +143,8 @@ impl Runtime {
             .zip(&reused)
             .filter_map(|(piece, reused)| (!reused).then_some(piece.span))
             .collect();
-        let stats = statistics::SourceMisses::capture(kind, span, &pieces, &versions, &reused);
+        let stats =
+            statistics::SourceMisses::capture(kind, input_kinds, span, &pieces, &versions, &reused);
         timing.advance("fresh-canonical-source");
         let captured = self.capture_cpu_source_parts(span.serial, &missing, observation)?;
         timing.advance("source-validation-and-delta");

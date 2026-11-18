@@ -1,7 +1,7 @@
 //! Packet-owned GPU generations outlive current CPU source-proof validity.
 use super::super::ownership::GenerationCut;
 use super::*;
-use crate::native::asynchronous::CapturedInputPart;
+use crate::native::{asynchronous::CapturedInputPart, replay::coverage::Coverage};
 use std::sync::Weak;
 
 struct Part {
@@ -285,7 +285,7 @@ impl Shadow {
             union(&mut owned);
         }
         let mut parts = Vec::new();
-        let mut covered = Vec::new();
+        let mut covered = Coverage::new(Vec::new());
         let completed_ranges: Vec<_> = completed
             .iter()
             .map(|(part, _)| (part.output.start, part.output.end - part.output.start))
@@ -299,21 +299,23 @@ impl Shadow {
             }
             // Completed envelopes are newest first and may overlap. Keep
             // their exact retained versions without duplicating map entries.
-            let range = part.output.start as usize..part.output.end as usize;
-            let pieces: Vec<_> = super::publication::uncovered(range.clone(), &covered).collect();
-            for piece in pieces {
+            let start = part.output.start;
+            covered.claim(part.output, |piece| {
                 parts.push(Part {
-                    offset: part.offset + piece.start - range.start,
-                    range: piece.clone(),
+                    offset: part.offset + (piece.start - start) as usize,
+                    range: piece.start as usize..piece.end as usize,
                     version,
                     bytes: part.bytes.clone(),
                 });
-                covered.push(piece);
-            }
-            union(&mut covered);
+            });
         }
         parts.sort_unstable_by_key(|part| part.range.start);
-        owned.extend(covered);
+        owned.extend(
+            covered
+                .into_ranges()
+                .into_iter()
+                .map(|range| range.start as usize..range.end as usize),
+        );
         union(&mut owned);
         let ranges: Vec<_> = owned
             .iter()

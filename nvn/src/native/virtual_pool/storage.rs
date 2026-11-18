@@ -5,6 +5,10 @@ impl Pools {
         self.imported.clone()
     }
 
+    pub(in crate::native) fn imported_cpu_ranges(&self) -> std::sync::Arc<[(u64, u64)]> {
+        self.imported_cpu_ranges.clone()
+    }
+
     pub(in crate::native) fn info(&self, object: u64) -> Result<PoolInfo, Error> {
         self.entries
             .get(&object)
@@ -149,6 +153,20 @@ impl Pools {
             }
         }
         imported.sort_unstable_by_key(|pool| pool.serial);
+        let mut ranges: Vec<_> = imported
+            .iter()
+            .filter_map(|pool| pool.cpu_base.map(|base| (base, base + pool.size)))
+            .collect();
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        self.imported_cpu_ranges = merged.into();
         self.imported = imported.into();
         self.cpu_ranges
             .sort_unstable_by_key(|range| (range.base, range.object));
