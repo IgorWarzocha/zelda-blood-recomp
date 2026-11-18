@@ -1,7 +1,9 @@
 //! Analyze the immutable sources of one real packet before its original capture.
 use super::*;
 use platform::frame_trace;
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
+
+const HEADROOM_INTERVAL: Duration = Duration::from_millis(25);
 
 type Work = (usize, Arc<Source>);
 pub type PacketSourceObserver = Arc<dyn Fn(PacketSourceSample) + Send + Sync>;
@@ -87,11 +89,16 @@ impl Demand {
     }
 
     fn run(&self, caller: bool) {
+        let mut last_headroom: Option<Instant> = None;
         loop {
-            // An admitted helper may release its slot on pressure, but must
-            // never remove a source it will not analyze. The caller drains it.
-            if !caller && !has_headroom() {
-                return;
+            // Probe before claiming work, but do not read system/cgroup files
+            // for every cheap or already-shared Source in a large packet.
+            if !caller && last_headroom.is_none_or(|last| last.elapsed() >= HEADROOM_INTERVAL) {
+                if !has_headroom() {
+                    // The caller drains the work we did not claim.
+                    return;
+                }
+                last_headroom = Some(Instant::now());
             }
             let work = {
                 let mut pending = self.pending.lock().unwrap();
