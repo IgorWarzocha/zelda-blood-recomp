@@ -48,7 +48,7 @@ correctness and benchmark wins are not game acceptance.
   - `.pi/skills/overlap-runtime-work/SKILL.md`
   - `.pi/skills/shape-recompiled-code/SKILL.md`
 - For runtime performance work or PR integration, also load
-  `.agents/skills/zelda-runtime-performance/SKILL.md`. Keep reusable methods there
+  `.pi/skills/zelda-runtime-performance/SKILL.md`. Keep reusable methods there
   and implementation invariants in the owning subtree's `AGENTS.md`.
 - No tests, synthetic inputs or test scaffolding unless Igor asks. Use captured real
   workloads and scoped builds. Validate bug fixes in the game; benchmark performance
