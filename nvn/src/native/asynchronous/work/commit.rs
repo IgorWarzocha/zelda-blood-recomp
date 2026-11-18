@@ -124,6 +124,7 @@ impl Runtime {
             counters,
             events,
             canonical,
+            joined_copy,
         } = done.parts;
         platform::frame_trace::event(
             "job_native_binding",
@@ -159,6 +160,7 @@ impl Runtime {
                 canonical,
                 cpu_publication: None,
                 followup_access: None,
+                joined_copy,
             });
     }
 

@@ -40,7 +40,7 @@ fn guest_copy(cpu: &mut cpu::Cpu, dst: u64, src: u64, size: u64) -> Result<(), B
     // One reservation for both operands, retained even across the fallback.
     let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
     let access = reservations
-        .reserve_cpu_access(&[(src, size), (dst, size)])
+        .reserve_cpu_copy(dst, src, size)
         .map_err(graphics_fault)?;
     if reservations
         .cpu_access_needs_visibility(&access)

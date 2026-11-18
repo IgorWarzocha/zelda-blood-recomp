@@ -67,6 +67,33 @@ impl Executor {
         runtime: &Runtime,
         ranges: &[(u64, u64)],
     ) -> Result<(), Error> {
+        let (pending, selected) = self.select_buffer_cpu_ranges(ranges)?;
+        self.record_buffer_publications(runtime, pending)?;
+        report(selected);
+        Ok(())
+    }
+
+    pub(in crate::native::replay) fn snapshot_joined_copy(
+        &mut self,
+        runtime: &Runtime,
+        ranges: &[(u64, u64)],
+    ) -> Result<u64, Error> {
+        self.pools.ensure_healthy(runtime)?;
+        let (pending, bytes) = self.select_buffer_cpu_ranges(ranges)?;
+        // Alias amplification must not turn an opportunistic append into
+        // several snapshots. Reject before recording any part of the copy.
+        if bytes == 0 || bytes > 256 * 1024 {
+            return Ok(0);
+        }
+        self.record_buffer_snapshot(runtime, pending, bytes)?;
+        report(bytes);
+        Ok(bytes)
+    }
+
+    fn select_buffer_cpu_ranges(
+        &self,
+        ranges: &[(u64, u64)],
+    ) -> Result<(Vec<Pending>, u64), Error> {
         let mut pending = Vec::new();
         let mut selected = 0u64;
         for pool in self.pools.overlapping_cpu(ranges) {
@@ -89,13 +116,11 @@ impl Executor {
             }
             shadow::union(&mut requested);
             for range in pool.shadow.dirty_ranges_in(&requested)? {
-                selected += range.len() as u64;
+                selected = selected.saturating_add(range.len() as u64);
                 pending.push((pool.id, pool.shadow.clone(), range));
             }
         }
-        self.record_buffer_publications(runtime, pending)?;
-        report(selected);
-        Ok(())
+        Ok((pending, selected))
     }
 
     /// All release scopes share the same immutable ticket size and ownership cut.

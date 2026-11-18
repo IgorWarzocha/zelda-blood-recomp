@@ -18,6 +18,7 @@ pub(super) struct SubmittedReplay {
     pub canonical: bool,
     pub cpu_publication: Option<super::writers::CpuPublication>,
     pub followup_access: Option<u64>,
+    pub joined_copy: Option<JoinedCopy>,
 }
 
 #[must_use]
@@ -115,8 +116,14 @@ impl CompletionWork {
             };
             self.runtime.ensure_replay_healthy()?;
             timing.advance("canonical-validation");
+            let scoped_buffers = self.submitted.joined_copy.is_some()
+                && self
+                    .submitted
+                    .publications
+                    .iter()
+                    .all(|write| write.is_buffer());
             if !self.submitted.canonical
-                && (!self.submitted.publications.is_empty()
+                && ((!scoped_buffers && !self.submitted.publications.is_empty())
                     || !self.submitted.events.is_empty()
                     || self.submitted.job.is_some()
                     || self.submitted.presentation.is_some())
@@ -320,7 +327,7 @@ impl Runtime {
             }
         }
         if cpu_publications {
-            self.retire_cpu_publications(submitted.epoch)?;
+            self.retire_cpu_publications(submitted.epoch, submitted.joined_copy.as_ref())?;
         } else if let Err(error) = self.ensure_replay_healthy() {
             // The empty-publication path still observes a fault latched
             // after execution and before this commit.

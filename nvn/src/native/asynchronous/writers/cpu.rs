@@ -183,6 +183,14 @@ impl Runtime {
     }
 
     pub fn reserve_cpu_access(&self, ranges: &[(u64, u64)]) -> Result<CpuAccess, Error> {
+        self.reserve_access(ranges, false)
+    }
+
+    pub fn reserve_cpu_copy(&self, dst: u64, src: u64, size: u64) -> Result<CpuAccess, Error> {
+        self.reserve_access(&[(src, size), (dst, size)], true)
+    }
+
+    fn reserve_access(&self, ranges: &[(u64, u64)], copy: bool) -> Result<CpuAccess, Error> {
         self.cpu_access_reservations().reserve_cpu_access(ranges)
     }
 
@@ -266,6 +274,7 @@ impl CpuAccessReservations {
                 ranges,
                 after: epoch,
                 visibility_attention: None,
+                join_copy_prefix: copy && guarded && epoch.is_none(),
                 consumer_alive: true,
                 publication_retentions: 0,
             },

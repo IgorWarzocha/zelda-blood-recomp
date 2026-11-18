@@ -15,6 +15,15 @@ pub(in crate::native::asynchronous) struct CpuPublication {
     pub(in crate::native::asynchronous) neighbor_lease: Option<Arc<CpuAccess>>,
 }
 
+/// Buffer publication attached to an already-recording replay prefix. This
+/// keeps the reservation alive without admitting a new CPU/visibility epoch.
+pub(in crate::native) struct JoinedCopy {
+    pub id: u64,
+    pub epoch: ReplayEpoch,
+    pub ranges: Vec<(u64, u64)>,
+    _lease: Arc<lease::PublicationLease>,
+}
+
 impl Writers {
     pub(super) fn cpu_publication_dependencies(&self, ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
         let mut dependencies = ranges.to_vec();
@@ -27,6 +36,53 @@ impl Writers {
 }
 
 impl Runtime {
+    pub(in crate::native) fn join_waiting_cpu_copy(&self) -> Result<Option<JoinedCopy>, Error> {
+        let coordinator = &self.asynchronous.writers;
+        let mut writers = coordinator.lock()?;
+        writers.healthy()?;
+        let epoch = writers.active.ok_or(Error::Argument)?;
+        let candidate = writers
+            .accesses
+            .iter()
+            .filter(|(_, access)| {
+                access.join_copy_prefix
+                    && access.consumer_alive
+                    && access.visibility_attention == Some(true)
+                    && access.after.is_none()
+                    && access.publication_retentions == 0
+                    && access.ranges.iter().map(|(lo, hi)| hi - lo).sum::<u64>()
+                        <= 16 * ::memory::PAGE_SIZE
+            })
+            .filter(|(_, access)| {
+                let ranges = || access.ranges.iter().copied();
+                writers.intervals.latest(ranges(), None).is_none()
+                    && writers.publications.latest(ranges(), None).is_none()
+                    && writers.resident_textures.latest(ranges(), None).is_none()
+                    && writers.counter_index.cpu_predecessor(ranges()).is_none()
+            })
+            .min_by_key(|(id, _)| **id)
+            .map(|(&id, access)| {
+                (
+                    id,
+                    access
+                        .ranges
+                        .iter()
+                        .map(|&(lo, hi)| (lo, hi - lo))
+                        .collect(),
+                )
+            });
+        let Some((id, ranges)) = candidate else {
+            return Ok(None);
+        };
+        let lease = lease::PublicationLease::acquire(coordinator, &mut writers, epoch, id)?;
+        Ok(Some(JoinedCopy {
+            id,
+            epoch,
+            ranges,
+            _lease: lease,
+        }))
+    }
+
     pub(in crate::native::asynchronous) fn clear_cpu_visibility_request(
         &self,
         access: &CpuAccess,
@@ -239,10 +295,20 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn retire_cpu_publications(
         &self,
         epoch: ReplayEpoch,
+        joined: Option<&JoinedCopy>,
     ) -> Result<(), Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         writers.publications.release_epoch(epoch.0);
+        if let Some(joined) = joined {
+            // The live consumer will resume through normal visibility checks.
+            // Its fulfilled request must not interrupt the next renderer.
+            writers
+                .accesses
+                .get_mut(&joined.id)
+                .ok_or(Error::Argument)?
+                .visibility_attention = None;
+        }
         if self.replay_in_flight() {
             let ready: Vec<_> = writers
                 .accesses

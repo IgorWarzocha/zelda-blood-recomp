@@ -121,7 +121,11 @@ impl Runtime {
             counters,
             events,
             canonical: _,
+            joined_copy,
         } = parts;
+        if joined_copy.is_some() {
+            return Err(Error::Argument);
+        }
         let retained_bytes = publications
             .iter()
             .map(|write| write.retained_bytes())
@@ -149,6 +153,7 @@ impl Runtime {
                 canonical: true,
                 cpu_publication: work.cpu_publication.take(),
                 followup_access: Some(work.access_id),
+                joined_copy: None,
             });
         self.asynchronous.cpu_visibility_followup.insert(
             work.access_id,
