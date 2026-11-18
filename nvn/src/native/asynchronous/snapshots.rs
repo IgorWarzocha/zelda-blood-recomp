@@ -29,8 +29,8 @@ use source::SourceSlice;
 pub(super) struct Visibility {
     pending_sources: crate::native::replay::storage_fault::PendingSources,
     epoch: u64,
-    // Physical publication epoch plus logical guest job which recorded it.
-    writes: Vec<crate::native::provenance::Mutation>,
+    // Append in epoch order under the visibility lock; retire only a prefix.
+    writes: VecDeque<crate::native::provenance::Mutation>,
     producers: HashMap<u64, crate::native::provenance::Writers>,
     // Current GPU mutation intervals per live physical backing. Disjoint
     // neighbours do not invalidate a source; this is not mutation history.
@@ -108,6 +108,14 @@ pub(in crate::native) struct CapturedInputPart {
 }
 
 impl Visibility {
+    fn writes_after(
+        &self,
+        epoch: u64,
+    ) -> impl Iterator<Item = &crate::native::provenance::Mutation> {
+        let first = self.writes.partition_point(|event| event.epoch <= epoch);
+        self.writes.range(first..)
+    }
+
     fn written(
         &mut self,
         aliases: &[crate::native::virtual_pool::Span],
@@ -198,7 +206,7 @@ impl Visibility {
             if let Some(packet) = &mut self.active {
                 packet.apply_mutation(&event);
             }
-            self.writes.push(event);
+            self.writes.push_back(event);
         }
         // All aliases of an epoch must be applied before recording progress.
         if let Some(packet) = &mut self.active {

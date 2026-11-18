@@ -17,10 +17,7 @@ impl Packet {
     }
 
     fn reconcile(&mut self, visibility: &Visibility) {
-        let start = visibility
-            .writes
-            .partition_point(|event| event.epoch <= self.applied_epoch);
-        for event in &visibility.writes[start..] {
+        for event in visibility.writes_after(self.applied_epoch) {
             self.apply_mutation(event);
         }
         self.applied_epoch = visibility.epoch;
@@ -170,7 +167,8 @@ impl Runtime {
             .lock()
             .map_err(|_| Error::Argument)?;
         if let Some(epoch) = oldest {
-            v.writes.retain(|w| w.epoch > epoch);
+            let end = v.writes.partition_point(|w| w.epoch <= epoch);
+            v.writes.drain(..end);
         } else {
             v.writes.clear();
         }

@@ -288,11 +288,8 @@ impl Runtime {
         {
             return Ok(Some(false));
         }
-        let first = visibility
-            .writes
-            .partition_point(|event| event.epoch <= checkpoint.epoch);
         let index = index::Index::build(&snapshots);
-        for event in &visibility.writes[first..] {
+        for event in visibility.writes_after(checkpoint.epoch) {
             for i in index.overlapping(event.serial, event.offset, event.size) {
                 snapshots[i].invalidate(event.offset, event.size, false, event.facts());
             }
