@@ -34,8 +34,15 @@ impl Coverage {
 }
 
 impl Seeds {
-    pub(super) fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.queued.is_empty()
+    pub(super) fn extent(&self) -> Option<Range<usize>> {
+        let extent = |layer: &Layer| {
+            let (&start, _) = layer.first_key_value()?;
+            Some(start..layer.last_key_value()?.1.range.end)
+        };
+        match (extent(&self.images), extent(&self.queued)) {
+            (Some(a), Some(b)) => Some(a.start.min(b.start)..a.end.max(b.end)),
+            (a, b) => a.or(b),
+        }
     }
 
     // Image inheritance removes every prior overlap. Later CPU copies retain

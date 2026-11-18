@@ -18,17 +18,38 @@ impl Seed {
 
 impl Shadow {
     pub(super) fn prepare_unclaimed_inputs(&self, state: &mut State) -> Result<(), Error> {
-        if state.seeded_inputs.is_empty() {
+        let Some(extent) = state.seeded_inputs.extent() else {
             return Ok(());
-        }
+        };
         // This is a temporary intersection index under the same Shadow lock,
         // not a replacement for per-publication seeds or writer ownership.
-        let mut occupied: Vec<_> = state
-            .writers
-            .iter()
-            .map(|writer| writer.range.clone())
-            .chain(state.publications.values().map(|p| p.range.clone()))
-            .collect();
+        let clip = |range: &Range<usize>| {
+            let lo = range.start.max(extent.start);
+            let hi = range.end.min(extent.end);
+            (lo < hi).then_some(lo..hi)
+        };
+        let mut occupied = Vec::new();
+        if state.writers.len() > 8 {
+            occupied.extend(
+                state
+                    .writer_index
+                    .overlapping(&state.writers, extent.clone())
+                    .filter_map(|writer| clip(&writer.range)),
+            );
+        } else {
+            occupied.extend(
+                state
+                    .writers
+                    .iter()
+                    .filter_map(|writer| clip(&writer.range)),
+            );
+        }
+        occupied.extend(
+            state
+                .publications
+                .values()
+                .filter_map(|publication| clip(&publication.range)),
+        );
         union(&mut occupied);
         let ready = state.seeded_inputs.take_unclaimed(&occupied);
         // Readonly users may never have a canonical publication. Once input

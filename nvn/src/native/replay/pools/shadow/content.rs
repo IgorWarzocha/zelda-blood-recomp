@@ -274,16 +274,27 @@ impl Shadow {
         // A new body's own producer still needs its initial CPU prologue.
         // Preserve older sealed bytes even if their writer retires before
         // this read's prologue is recorded; do not claim guest writer ownership.
-        let mut cuts = state
-            .writers
-            .iter()
-            .filter(|w| w.sealed || w.submitted)
-            .filter_map(|w| {
-                let lo = range.start.max(w.range.start);
-                let hi = range.end.min(w.range.end);
-                (lo < hi).then_some(lo..hi)
-            })
-            .collect();
+        let State {
+            writers,
+            writer_index,
+            ..
+        } = &mut *state;
+        let sealed = |w: &Writer| {
+            if !(w.sealed || w.submitted) {
+                return None;
+            }
+            let lo = range.start.max(w.range.start);
+            let hi = range.end.min(w.range.end);
+            (lo < hi).then_some(lo..hi)
+        };
+        let mut cuts = if writers.len() > 8 {
+            writer_index
+                .overlapping(writers, range.clone())
+                .filter_map(sealed)
+                .collect()
+        } else {
+            writers.iter().filter_map(sealed).collect()
+        };
         union(&mut cuts);
         state.queued_inputs.protect(scope, &cuts)
     }
