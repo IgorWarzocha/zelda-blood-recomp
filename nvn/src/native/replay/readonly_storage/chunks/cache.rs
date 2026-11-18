@@ -14,7 +14,7 @@ use std::{
 // transfer windows while the actual byte budget still has room.
 const BASE_BYTES: usize = 512 * CHUNK;
 const MAX_BYTES: usize = 768 * CHUNK;
-pub(super) const ENTRIES: usize = 16384;
+pub(super) const ENTRIES: usize = 32768;
 const SOURCES: usize = 64;
 // Slice Weak owners retain their inline payloads. Keep one recent bank owner
 // per native stage, not the much larger capture-allocation history.
