@@ -1,4 +1,5 @@
 //! Independent completed publications share one canonical observation/store pass.
+use super::baseline::{Cause, Traffic};
 use super::*;
 
 struct Merge<'a> {
@@ -99,7 +100,7 @@ impl Shadow {
             }
         }
         for item in group {
-            self.apply_seeded_inputs(state, &item.seeds)?;
+            self.apply_seeded_inputs(state, &item.seeds, Cause::FrozenSeed)?;
         }
         let mut fragments = Vec::new();
         let mut pages = Vec::new();
@@ -178,6 +179,7 @@ impl Shadow {
         state.completed.renew(renewals, completed_renewed)?;
         timing.advance("per-publication-baselines");
         let mut published: Vec<Vec<(u64, u64)>> = (0..group.len()).map(|_| Vec::new()).collect();
+        let mut traffic = Traffic::default();
         for applied in applied.pages {
             let &(owner, page, lo, hi) = fragments.get(applied.index).ok_or(Error::Argument)?;
             let item = &group[owner];
@@ -187,8 +189,11 @@ impl Shadow {
                 lo - page..hi - page,
                 &baseline.gpu[lo - page..hi - page],
                 gpu,
+                &mut traffic,
             )?;
-            baseline.gpu.write(lo - page..hi - page, gpu)?;
+            baseline
+                .gpu
+                .write(lo - page..hi - page, gpu, &mut traffic)?;
             if let Some(proof) = applied.proof {
                 baseline.ownership_proof = Some(proof);
                 state
@@ -206,6 +211,7 @@ impl Shadow {
                 ranges.push((lo as u64, (hi - lo) as u64));
             }
         }
+        traffic.report(Cause::Publication);
         let observed: Vec<_> = group.iter().map(|item| item.range.clone()).collect();
         self.invalidate_page_observations(state, &observed);
         // Publish versions in original destination order before retaining a

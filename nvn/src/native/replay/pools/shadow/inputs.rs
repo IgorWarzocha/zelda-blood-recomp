@@ -1,4 +1,5 @@
 //! Input-copy baselines belong to their publication, never an older ticket.
+use super::baseline::{Adoption, Cause, Traffic};
 use super::*;
 
 impl Seed {
@@ -34,7 +35,7 @@ impl Shadow {
         // pages exist, retain their GPU baseline, not whole historical capture
         // Arcs pinned by tiny vertex slices. No older writer can observe this
         // baseline: overlapping pending writers/publications stayed above.
-        self.apply_seeded_inputs(state, &ready)?;
+        self.apply_seeded_inputs(state, &ready, Cause::ReadySeed)?;
         state.retain_compacted_inputs(&ready)
     }
 
@@ -46,8 +47,10 @@ impl Shadow {
         &self,
         state: &mut State,
         seeds: &[Seed],
+        cause: Cause,
     ) -> Result<(), Error> {
         let mut reused = (0u64, 0u64);
+        let mut traffic = Traffic::default();
         for seed in seeds {
             let end = seed
                 .offset
@@ -59,6 +62,11 @@ impl Shadow {
             let gpu_source = match &seed.authority {
                 SeedAuthority::QueuedCopy => &seed.bytes,
                 SeedAuthority::ImageProducer(source) => &source.gpu_baseline,
+            };
+            let mut canonical_adoption = Adoption::default();
+            let mut gpu_adoption = match seed.authority {
+                SeedAuthority::QueuedCopy => Adoption::dense_seed(seed.range.len()),
+                _ => Adoption::default(),
             };
             let mut copied = 0;
             while copied < seed.range.len() {
@@ -77,14 +85,23 @@ impl Shadow {
                     })?;
                 let size = remaining.min(seed.range.len() - copied);
                 if matches!(seed.authority, SeedAuthority::ImageProducer(_)) {
-                    baseline
-                        .canonical
-                        .copy_seed(lo, &seed.bytes, seed.offset + copied, size)?;
+                    baseline.canonical.copy_seed(
+                        lo,
+                        &seed.bytes,
+                        seed.offset + copied,
+                        size,
+                        &mut canonical_adoption,
+                        &mut traffic,
+                    )?;
                 }
-                if baseline
-                    .gpu
-                    .copy_seed(lo, gpu_source, seed.offset + copied, size)?
-                {
+                if baseline.gpu.copy_seed(
+                    lo,
+                    gpu_source,
+                    seed.offset + copied,
+                    size,
+                    &mut gpu_adoption,
+                    &mut traffic,
+                )? {
                     reused.0 += 1;
                     reused.1 += size as u64;
                 }
@@ -95,6 +112,7 @@ impl Shadow {
         // producer carries its own ORIGINAL canonical witness too. Apply both
         // only at its publication, never across an earlier immutable ticket.
         report_seed_reuse(reused);
+        traffic.report(cause);
         Ok(())
     }
 }

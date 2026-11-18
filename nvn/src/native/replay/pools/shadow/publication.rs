@@ -1,5 +1,5 @@
 //! Touched CPU pages seed this body without overwriting earlier sealed producers.
-use super::baseline::Bytes;
+use super::baseline::{Bytes, Cause, Traffic};
 use super::canonical_input::{Counts, Source, intersects};
 use super::{Arc, BackingLease, Baseline, Error, Shadow, State, union};
 use std::ops::Range;
@@ -57,6 +57,7 @@ impl Shadow {
         }
         timing.advance("CPU-page-read-and-upload-diff");
         let mut counts = Counts::default();
+        let mut traffic = Traffic::default();
         let mut pages = self.pages_to_read(
             state,
             pages,
@@ -125,7 +126,15 @@ impl Shadow {
                 };
                 baseline.proof = next_proof;
                 for part in uncovered(range.clone(), &blocked) {
-                    copy_changed(baseline, &bytes, start, range.start, part, &mut uploads)?;
+                    copy_changed(
+                        baseline,
+                        &bytes,
+                        start,
+                        range.start,
+                        part,
+                        &mut uploads,
+                        &mut traffic,
+                    )?;
                 }
                 let fresh_writer =
                     baseline.ownership_proof.is_none() && intersects(range, &plan.ownership);
@@ -136,7 +145,9 @@ impl Shadow {
                     // Existing writers keep their original canonical witness.
                     if &baseline.canonical[..] != current {
                         report_new_witness(self.span.serial, range.start);
-                        baseline.canonical.write(0..current.len(), current)?;
+                        baseline
+                            .canonical
+                            .write(0..current.len(), current, &mut traffic)?;
                     }
                 }
                 // Only complete equality can name this incoming read. Protected
@@ -175,6 +186,7 @@ impl Shadow {
         let protected = state.queued_inputs.ranges().to_vec();
         self.invalidate_page_observations(state, &protected);
         counts.report();
+        traffic.report(Cause::Prologue);
         Ok(uploads)
     }
 }
@@ -222,6 +234,7 @@ fn copy_changed(
     base: usize,
     range: Range<usize>,
     uploads: &mut Vec<vk::BufferUpload>,
+    traffic: &mut Traffic,
 ) -> Result<(), Error> {
     let part = range.start - base..range.end - base;
     let source = range.start - captured_base..range.end - captured_base;
@@ -258,8 +271,10 @@ fn copy_changed(
     let destination = part.start + first..part.start + end;
     baseline
         .canonical
-        .write(destination.clone(), &bytes[first..end])?;
-    baseline.gpu.write(destination, &bytes[first..end])?;
+        .write(destination.clone(), &bytes[first..end], traffic)?;
+    baseline
+        .gpu
+        .write(destination, &bytes[first..end], traffic)?;
     Ok(())
 }
 

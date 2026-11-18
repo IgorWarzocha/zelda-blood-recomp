@@ -1,7 +1,18 @@
-//! Mutable comparison bytes retain weak immutable value identity, never authority.
+//! Independent comparison values, never source authority.
 use super::{Comparison, Error};
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Weak};
+mod capture;
+pub(super) use capture::Adoption;
+
+enum Value {
+    Owned(Arc<Vec<u8>>),
+    Captured {
+        source: Arc<capture::Lease>,
+        offset: usize,
+        size: usize,
+    },
+}
 
 struct Identity {
     source: Weak<Vec<u8>>,
@@ -10,7 +21,7 @@ struct Identity {
 }
 
 pub(super) struct Bytes {
-    bytes: Arc<Vec<u8>>,
+    value: Value,
     identity: Option<Identity>,
     // Local to this value owner; exhaustion disables equality reuse forever.
     revision: u64,
@@ -19,7 +30,7 @@ pub(super) struct Bytes {
 impl From<Vec<u8>> for Bytes {
     fn from(bytes: Vec<u8>) -> Self {
         Self {
-            bytes: Arc::new(bytes),
+            value: Value::Owned(Arc::new(bytes)),
             identity: None,
             revision: 0,
         }
@@ -31,18 +42,28 @@ impl From<Vec<u8>> for Bytes {
 impl Deref for Bytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.bytes
+        match &self.value {
+            Value::Owned(bytes) => bytes,
+            Value::Captured {
+                source,
+                offset,
+                size,
+            } => &source.bytes[*offset..*offset + *size],
+        }
     }
 }
 
 impl Bytes {
     /// Independent comparison owners may share their initial equal value.
-    /// Every mutation still detaches through Arc::make_mut and clears identity.
+    /// Mutations still detach as needed and clear identity.
     pub(super) fn equal_pair(bytes: Vec<u8>) -> (Self, Self) {
         let size = bytes.len();
         let first = Self::from(bytes);
+        let Value::Owned(bytes) = &first.value else {
+            unreachable!()
+        };
         let second = Self {
-            bytes: Arc::clone(&first.bytes),
+            value: Value::Owned(bytes.clone()),
             identity: None,
             revision: 0,
         };
@@ -60,17 +81,65 @@ impl Bytes {
     }
 
     pub(super) fn capacity(&self) -> usize {
-        self.bytes.capacity()
+        match &self.value {
+            Value::Owned(bytes) => bytes.capacity(),
+            // Reclamation accounts local page payload, not physical release
+            // of a shared capture. Its lease separately charges the full owner.
+            Value::Captured { size, .. } => *size,
+        }
     }
 
-    pub(super) fn write(&mut self, range: Range<usize>, bytes: &[u8]) -> Result<(), Error> {
-        let destination = self.bytes.get(range.clone()).ok_or(Error::Argument)?;
-        if destination.len() != bytes.len() {
+    pub(super) fn write(
+        &mut self,
+        range: Range<usize>,
+        bytes: &[u8],
+        traffic: &mut Traffic,
+    ) -> Result<(), Error> {
+        self.check_write(&range, bytes.len())?;
+        self.changed();
+        if range.len() == self.len()
+            && match &self.value {
+                Value::Owned(old) => Arc::strong_count(old) != 1,
+                Value::Captured { .. } => true,
+            }
+        {
+            // A complete replacement does not consume any old bytes. Keep
+            // existing snapshots alive without cloning this old page first.
+            if matches!(self.value, Value::Owned(_)) {
+                traffic.replaced += bytes.len() as u64;
+            }
+            self.value = Value::Owned(Arc::new(bytes.to_vec()));
+        } else {
+            let (owned, detached) = self.make_mut();
+            owned[range].copy_from_slice(bytes);
+            traffic.detached += detached as u64;
+        }
+        traffic.copied += bytes.len() as u64;
+        Ok(())
+    }
+
+    fn check_write(&self, range: &Range<usize>, size: usize) -> Result<(), Error> {
+        if self.get(range.clone()).is_none_or(|dst| dst.len() != size) {
             return Err(Error::Argument);
         }
-        self.changed();
-        Arc::make_mut(&mut self.bytes)[range].copy_from_slice(bytes);
         Ok(())
+    }
+
+    fn make_mut(&mut self) -> (&mut Vec<u8>, usize) {
+        let mut detached = 0;
+        if let Value::Captured { .. } = self.value {
+            detached = self.len();
+            self.value = Value::Owned(Arc::new(self.to_vec()));
+        }
+        let Value::Owned(bytes) = &mut self.value else {
+            unreachable!()
+        };
+        // Capture the actual clone by comparing payload pointers, not a
+        // racy strong-count sample (the last other strong owner can drop).
+        let before = bytes.as_ptr();
+        let bytes = Arc::make_mut(bytes);
+        detached += usize::from(bytes.as_ptr() != before) * bytes.len();
+        (bytes, detached)
     }
 
     pub(super) fn merge_gpu(
@@ -78,14 +147,13 @@ impl Bytes {
         range: Range<usize>,
         previous: &[u8],
         next: &[u8],
+        traffic: &mut Traffic,
     ) -> Result<(), Error> {
-        self.bytes.get(range.clone()).ok_or(Error::Argument)?;
+        self.get(range.clone()).ok_or(Error::Argument)?;
         self.changed();
-        crate::native::virtual_pool::merge_gpu_bytes(
-            &mut Arc::make_mut(&mut self.bytes)[range],
-            previous,
-            next,
-        )
+        let (bytes, detached) = self.make_mut();
+        traffic.detached += detached as u64;
+        crate::native::virtual_pool::merge_gpu_bytes(&mut bytes[range], previous, next)
     }
 
     // This is literal value identity, not a current-source or ownership proof.
@@ -102,24 +170,10 @@ impl Bytes {
     }
 
     pub(super) fn snapshot(&self, range: &Range<usize>) -> (Arc<Vec<u8>>, usize) {
-        self.shared(range)
-            .unwrap_or_else(|| (self.bytes.clone(), range.start))
-    }
-
-    fn remember(&mut self, range: Range<usize>, source: &Arc<Vec<u8>>, source_offset: usize) {
-        debug_assert!(range.end <= self.bytes.len());
-        debug_assert!(source_offset + range.len() <= source.len());
-        if self
-            .shared(&range)
-            .is_some_and(|(old, offset)| Arc::ptr_eq(&old, source) && offset == source_offset)
-        {
-            return;
-        }
-        self.identity = Some(Identity {
-            source: Arc::downgrade(source),
-            source_offset,
-            destination: range,
-        });
+        self.shared(range).unwrap_or_else(|| match &self.value {
+            Value::Owned(bytes) => (bytes.clone(), range.start),
+            Value::Captured { source, offset, .. } => (source.bytes.clone(), offset + range.start),
+        })
     }
 
     pub(super) fn copy_seed(
@@ -128,11 +182,20 @@ impl Bytes {
         source: &Comparison,
         source_offset: usize,
         size: usize,
+        adoption: &mut Adoption,
+        traffic: &mut Traffic,
     ) -> Result<bool, Error> {
         let end = source_offset.checked_add(size).ok_or(Error::Argument)?;
         let mut reused = true;
         source.visit(source_offset..end, |relative, bytes, offset, len| {
-            reused &= self.copy_shared(at + relative, bytes, offset, len)?;
+            reused &= self.copy_shared(
+                at.checked_add(relative).ok_or(Error::Argument)?,
+                bytes,
+                offset,
+                len,
+                source.same_flat(bytes).then_some(&mut *adoption),
+                traffic,
+            )?;
             Ok(())
         })?;
         Ok(reused)
@@ -144,6 +207,8 @@ impl Bytes {
         source: &Arc<Vec<u8>>,
         source_offset: usize,
         size: usize,
+        adoption: Option<&mut Adoption>,
+        traffic: &mut Traffic,
     ) -> Result<bool, Error> {
         let end = at.checked_add(size).ok_or(Error::Argument)?;
         let source_end = source_offset.checked_add(size).ok_or(Error::Argument)?;
@@ -151,17 +216,105 @@ impl Bytes {
             .get(source_offset..source_end)
             .ok_or(Error::Argument)?;
         let range = at..end;
-        if Arc::ptr_eq(&self.bytes, source) && at == source_offset
+        if end > self.len() {
+            return Err(Error::Argument);
+        }
+        let own_match = match &self.value {
+            Value::Owned(bytes) => Arc::ptr_eq(bytes, source) && at == source_offset,
+            Value::Captured {
+                source: held,
+                offset,
+                ..
+            } => Arc::ptr_eq(&held.bytes, source) && offset + at == source_offset,
+        };
+        if own_match
             || self
                 .shared(&range)
                 .is_some_and(|(old, offset)| Arc::ptr_eq(&old, source) && offset == source_offset)
         {
             return Ok(true);
         }
-        self.write(range.clone(), bytes)?;
-        self.remember(range, source, source_offset);
+        if at == 0 && size == self.len() {
+            traffic.full_seed += size as u64;
+            if source_offset == 0 && size == source.len() && source.capacity() == size {
+                self.changed();
+                self.value = Value::Owned(source.clone());
+                traffic.adopted += size as u64;
+                return Ok(false);
+            }
+            if let Some(lease) = adoption.and_then(|adoption| adoption.lease(source)) {
+                self.changed();
+                self.value = Value::Captured {
+                    source: lease,
+                    offset: source_offset,
+                    size,
+                };
+                traffic.adopted += size as u64;
+                return Ok(false);
+            }
+        }
+        self.write(range.clone(), bytes, traffic)?;
+        self.identity = Some(Identity {
+            source: Arc::downgrade(source),
+            source_offset,
+            destination: range,
+        });
         Ok(false)
     }
+}
+
+#[derive(Default)]
+pub(super) struct Traffic {
+    copied: u64,
+    detached: u64,
+    replaced: u64,
+    full_seed: u64,
+    adopted: u64,
+}
+
+impl Traffic {
+    pub(super) fn report(self, cause: Cause) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        #[derive(Default)]
+        struct Totals {
+            batches: AtomicU64,
+            copied: AtomicU64,
+            detached: AtomicU64,
+            replaced: AtomicU64,
+            full_seed: AtomicU64,
+            adopted: AtomicU64,
+        }
+        static TOTALS: [std::sync::OnceLock<Totals>; 4] = [const { std::sync::OnceLock::new() }; 4];
+        if self.copied == 0 && self.adopted == 0 && self.detached == 0 {
+            return;
+        }
+        let totals = TOTALS[cause as usize].get_or_init(Totals::default);
+        totals.copied.fetch_add(self.copied, Relaxed);
+        totals.detached.fetch_add(self.detached, Relaxed);
+        totals.replaced.fetch_add(self.replaced, Relaxed);
+        totals.full_seed.fetch_add(self.full_seed, Relaxed);
+        totals.adopted.fetch_add(self.adopted, Relaxed);
+        let batches = totals.batches.fetch_add(1, Relaxed) + 1;
+        if batches.is_power_of_two() {
+            eprintln!(
+                "nvn: comparison writes cause={cause:?} batches={batches} copied_bytes={} detached_page_bytes={} full_replacements_of_shared_bytes={} full_seed_bytes={} adopted_seed_bytes={} baseline_capture_charge_bytes={}; CPU comparison copy bytes only, excludes initialization, delta merge stores and uploads",
+                totals.copied.load(Relaxed),
+                totals.detached.load(Relaxed),
+                totals.replaced.load(Relaxed),
+                totals.full_seed.load(Relaxed),
+                totals.adopted.load(Relaxed),
+                capture::charge(),
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Cause {
+    Prologue,
+    ReadySeed,
+    FrozenSeed,
+    Publication,
 }
 
 fn observed_initial_pair(bytes: usize) {
