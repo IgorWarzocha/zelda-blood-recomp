@@ -1,5 +1,6 @@
 //! Immutable consumer membership, separate from fresh replay root proofs.
 use super::*;
+use crate::native::asynchronous::prepare::CapturedRoots;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 mod operands;
 mod selection;
@@ -18,7 +19,10 @@ pub(super) struct Roots {
 }
 
 impl Roots {
-    fn new(entries: Vec<NativeRoot>) -> Self {
+    fn new(captured: CapturedRoots) -> Self {
+        // A captured leaf can be redirected by an earlier GPU operation.
+        // Its recipe still needs the original generation of the new object.
+        let (entries, deferred_targets) = captured.into_packet_parts();
         let mut consumers: HashMap<Consumer, Vec<Range<usize>>> = HashMap::new();
         let key = |root: &NativeRoot| (root.program, root.stage, root.cursor);
         let mut start = 0;
@@ -45,9 +49,6 @@ impl Roots {
                 .values()
                 .map(|membership| membership.retained_bytes())
                 .sum::<usize>();
-        // A captured leaf can be redirected by an earlier GPU operation.
-        // Its recipe still needs the original generation of the new object.
-        let deferred_targets = entries.iter().any(|root| root.deferred.is_some());
         Self {
             entries: Arc::new(entries),
             consumers,
@@ -92,7 +93,7 @@ impl Roots {
 }
 
 impl Packet {
-    pub(in crate::native::asynchronous) fn set_native_roots(&mut self, roots: Vec<NativeRoot>) {
+    pub(in crate::native::asynchronous) fn set_native_roots(&mut self, roots: CapturedRoots) {
         self.native_roots = Roots::new(roots);
     }
 }

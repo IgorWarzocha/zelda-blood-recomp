@@ -1,5 +1,6 @@
 //! Close pointer paths over the immutable packet before returning its submitter.
 use super::*;
+use crate::native::asynchronous::prepare::CapturedRoots;
 use crate::native::{replay::Range, virtual_pool::Span};
 use shader::native as n;
 mod seeds;
@@ -8,18 +9,18 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn complete_native_root_capture(
         &self,
         packet: &mut Packet,
-        roots: &mut Vec<NativeRoot>,
+        captured: &mut CapturedRoots,
     ) -> Result<(), Error> {
-        let Some(seeds) = seeds::Seeds::new(roots) else {
+        let (roots, deferred) = captured.closure_parts();
+        let Some(seeds) = seeds::Seeds::new(roots, deferred) else {
             return Ok(());
         };
         let mut prefixes = Vec::new();
         let mut words = HashMap::new();
         let mut observation = ::memory::CpuWriteObservation::default();
-        for root in roots.iter_mut() {
-            let Some(origin) = root.deferred.clone() else {
-                continue;
-            };
+        for &index in deferred {
+            let root = &mut roots[index];
+            let origin = root.deferred.clone().expect("captured deferred root");
             let Some(seed) = seeds.get(root, &origin) else {
                 continue;
             };
@@ -116,7 +117,9 @@ impl Runtime {
                 receipt.captured_cpu = true;
             }
         }
-        roots.extend(prefixes);
+        for prefix in prefixes {
+            captured.push(prefix);
+        }
         Ok(())
     }
 

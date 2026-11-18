@@ -11,7 +11,7 @@ pub(super) struct Inputs {
     pub(super) uniforms: Vec<Range>,
     pub(super) storage: Vec<Range>,
     pub(super) fixed: Vec<Range>,
-    pub(super) roots: Vec<snapshots::NativeRoot>,
+    pub(super) roots: CapturedRoots,
 }
 
 impl Runtime {
@@ -60,7 +60,7 @@ impl Runtime {
         let mut storage_ranges = Vec::new();
         let mut storage_selection = super::storage::Selection::default();
         let mut fixed = Vec::new();
-        let mut roots = Vec::new();
+        let mut roots = CapturedRoots::default();
         let mut recipes = super::native_roots::Recipes::default();
         for (start, action) in commands.actions() {
             match action {

@@ -30,21 +30,18 @@ impl Key {
 pub(super) struct Seeds(HashMap<Key, Option<NativeRoot>>);
 
 impl Seeds {
-    pub(super) fn new(roots: &[NativeRoot]) -> Option<Self> {
+    pub(super) fn new(roots: &[NativeRoot], deferred: &[usize]) -> Option<Self> {
         let mut seeds: HashMap<Key, Option<NativeRoot>> = HashMap::new();
-        let mut deferred = 0;
-        for root in roots {
-            let Some(origin) = &root.deferred else {
-                continue;
-            };
-            deferred += 1;
+        for &index in deferred {
+            let root = &roots[index];
+            let origin = root.deferred.as_ref().expect("captured deferred root");
             if source_bank(root.stage, origin.bank) {
                 seeds.entry(Key::new(root, origin)).or_insert(None);
             }
         }
         let requested = seeds.len();
         if requested == 0 {
-            statistics::record(roots.len(), deferred, 0, 0);
+            statistics::record(roots.len(), deferred.len(), 0, 0);
             return None;
         }
         let mut retained = 0;
@@ -62,7 +59,7 @@ impl Seeds {
                 retained += 1;
             }
         }
-        statistics::record(roots.len(), deferred, requested, retained);
+        statistics::record(roots.len(), deferred.len(), requested, retained);
         (retained != 0).then_some(Self(seeds))
     }
 

@@ -108,9 +108,8 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn checkpoint_native_targets(
         &self,
         packet: &mut Packet,
-        roots: &[NativeRoot],
     ) -> Result<(), Error> {
-        if !roots.iter().any(|root| root.deferred.is_some()) {
+        if !packet.native_roots.has_deferred_targets() {
             return Ok(());
         }
         self.checkpoint_native_packet(packet)

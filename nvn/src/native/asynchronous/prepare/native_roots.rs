@@ -10,6 +10,32 @@ mod pointers;
 mod recipes;
 pub(super) use recipes::Recipes;
 
+#[derive(Default)]
+pub(in crate::native::asynchronous) struct CapturedRoots {
+    entries: Vec<NativeRoot>,
+    deferred: Vec<usize>,
+}
+
+impl CapturedRoots {
+    pub(in crate::native::asynchronous) fn push(&mut self, root: NativeRoot) {
+        if root.deferred.is_some() {
+            self.deferred.push(self.entries.len());
+        }
+        self.entries.push(root);
+    }
+
+    pub(in crate::native::asynchronous) fn closure_parts(
+        &mut self,
+    ) -> (&mut [NativeRoot], &[usize]) {
+        // Closure may fill proofs and ranges, but not change recipes or order.
+        (&mut self.entries, &self.deferred)
+    }
+
+    pub(in crate::native::asynchronous) fn into_packet_parts(self) -> (Vec<NativeRoot>, bool) {
+        (self.entries, !self.deferred.is_empty())
+    }
+}
+
 fn constant_leaf_range(root: &n::GlobalRoot, pointer: u64, allocation: Range) -> Option<Range> {
     let displacement = root.extent.displacement.as_ref()?;
     if !displacement.terms.is_empty() || root.extent.bytes == 0 {
@@ -96,7 +122,7 @@ impl Runtime {
         storage: &[[Range; 16]; 8],
         inputs: &NativeRootInputs,
         uniform_capture: &mut super::uniforms::Uniforms,
-        captured: &mut Vec<NativeRoot>,
+        captured: &mut CapturedRoots,
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {
         let mut receipt_count = 0;

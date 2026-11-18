@@ -9,7 +9,7 @@ mod native_roots;
 mod state;
 pub use capture::{PreparationCompletion, PreparationWork};
 mod storage;
-pub(super) use native_roots::NativeRootInputs;
+pub(super) use native_roots::{CapturedRoots, NativeRootInputs};
 mod transfers;
 pub(super) use transfers::TransferInputs;
 mod uniforms;

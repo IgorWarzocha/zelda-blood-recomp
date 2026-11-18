@@ -35,9 +35,8 @@ impl PreparationWork {
                     .capture_uniforms(inputs.uniforms, inputs.storage, inputs.fixed)?;
             self.runtime
                 .complete_native_root_capture(&mut packet, &mut inputs.roots)?;
-            self.runtime
-                .checkpoint_native_targets(&mut packet, &inputs.roots)?;
             packet.set_native_roots(inputs.roots);
+            self.runtime.checkpoint_native_targets(&mut packet)?;
             Ok((
                 packet,
                 state::QueueState::capture(&self.runtime, self.preparation.queue),
