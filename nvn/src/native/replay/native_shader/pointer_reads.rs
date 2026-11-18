@@ -1,8 +1,11 @@
 //! Ordered scalar discovery parks the consumer before its guest GPU operation.
 use super::*;
 use crate::native::{ReplayEpoch, virtual_pool::Span};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 mod diagnostics;
+mod retained;
 
 type Command = (u64, u64, usize);
 type Cut = (u64, u64);
@@ -18,7 +21,7 @@ struct Read {
     epoch: ReplayEpoch,
     recorded: Option<vk::RecordedBufferReadback>,
     submitted: Option<vk::BufferReadbackTicket>,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<Arc<[u8]>>,
 }
 
 impl Read {
@@ -86,7 +89,8 @@ impl Read {
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Reads {
-    commands: HashMap<Command, HashMap<(u64, u64), Read>>,
+    commands: RefCell<HashMap<Command, HashMap<(u64, u64), Read>>>,
+    retained: RefCell<retained::Cache>,
     requested: u64,
     resolved: u64,
     unavailable: u64,
@@ -95,6 +99,7 @@ pub(in crate::native::replay) struct Reads {
 impl Reads {
     pub(in crate::native::replay) fn contains_command(&self, command: Command) -> bool {
         self.commands
+            .borrow()
             .get(&command)
             .is_some_and(|reads| !reads.is_empty())
     }
@@ -105,6 +110,7 @@ impl Reads {
     ) -> Result<(), Error> {
         for read in self
             .commands
+            .get_mut()
             .values_mut()
             .flat_map(|reads| reads.values_mut())
         {
@@ -126,7 +132,11 @@ impl Reads {
     }
 
     pub(in crate::native::replay) fn finish(&mut self, command: Command) {
-        self.commands.remove(&command);
+        if let Some(reads) = self.commands.get_mut().remove(&command) {
+            for read in reads.into_values() {
+                self.retained.get_mut().insert(read);
+            }
+        }
     }
 
     pub(in crate::native::replay) fn invalidate_inputs(
@@ -139,7 +149,7 @@ impl Reads {
         // Queued CPU body copies are not guest GPU stores, but they can change
         // a scalar already observed by another suspended queue's consumer.
         let mut restart = false;
-        for (owner, reads) in &mut self.commands {
+        for (owner, reads) in self.commands.get_mut() {
             let mut removed = Vec::new();
             for (key, read) in reads.iter_mut() {
                 let keep = read.copied(copies, before, after)?;
@@ -152,6 +162,7 @@ impl Reads {
                 reads.remove(&key);
             }
         }
+        self.retained.get_mut().copied(copies, before, after)?;
         Ok(restart)
     }
 }
@@ -164,6 +175,7 @@ impl Executor {
         for read in self
             .native_pointer_reads
             .commands
+            .get_mut()
             .values_mut()
             .flat_map(|r| r.values_mut())
         {
@@ -211,27 +223,7 @@ impl Executor {
         runtime: &Runtime,
         range: Range,
     ) -> Result<Option<[u8; N]>, Error> {
-        let Some(command) = self.command_cursor else {
-            return Ok(None);
-        };
-        let Some(read) = self
-            .native_pointer_reads
-            .commands
-            .get(&command)
-            .and_then(|reads| reads.get(&(range.address, range.size)))
-        else {
-            return Ok(None);
-        };
-        let cut = runtime
-            .queued_input_revision()?
-            .map(|(ticket, cpu, _, _)| (ticket, cpu));
-        if !self.native_pointer_read_current(runtime, read, cut)? {
-            return Ok(None);
-        }
-        Ok(read
-            .bytes
-            .as_deref()
-            .and_then(|bytes| bytes.try_into().ok()))
+        self.native_pointer_reads.bytes(self, runtime, range)
     }
 
     pub(in crate::native::replay) fn poll_native_pointer_reads(
@@ -241,7 +233,12 @@ impl Executor {
         let Some(command) = self.command_cursor else {
             return Ok(());
         };
-        let Some(reads) = self.native_pointer_reads.commands.get_mut(&command) else {
+        let Some(reads) = self
+            .native_pointer_reads
+            .commands
+            .get_mut()
+            .get_mut(&command)
+        else {
             return Ok(());
         };
         for read in reads.values_mut().filter(|read| read.bytes.is_none()) {
@@ -259,7 +256,7 @@ impl Executor {
                 .ok_or(Error::Argument)?;
             read.bytes = Some(
                 ticket
-                    .with_ranges(&completed, |ranges| ranges[0].to_vec())
+                    .with_ranges(&completed, |ranges| Arc::from(ranges[0]))
                     .map_err(Error::Renderer)?,
             );
             read.submitted = None;
@@ -283,16 +280,15 @@ impl Executor {
         ranges.dedup_by_key(|range| (range.address, range.size));
         let mut pending = None;
         for range in ranges {
-            if self
+            if let Some(read) = self
                 .native_pointer_reads
                 .commands
+                .get_mut()
                 .get(&command)
                 .and_then(|reads| reads.get(&(range.address, range.size)))
-                .is_some_and(|read| read.bytes.is_none())
+                .filter(|read| read.bytes.is_none())
             {
-                pending = self.native_pointer_reads.commands[&command]
-                    .get(&(range.address, range.size))
-                    .map(|read| read.epoch);
+                pending = Some(read.epoch);
                 continue;
             }
             let Ok(spans) = runtime.gpu_spans(range.address, range.size) else {
@@ -361,6 +357,7 @@ impl Executor {
                 .ok_or(Error::Argument)?;
             self.native_pointer_reads
                 .commands
+                .get_mut()
                 .entry(command)
                 .or_default()
                 .insert(
