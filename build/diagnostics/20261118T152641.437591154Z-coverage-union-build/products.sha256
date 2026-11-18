@@ -1,0 +1,3 @@
+38e7820f1b04a83a75376b220c0f0604b72b644faf6bf0720f2cee199b4edd66  target/release/host
+e1a861dee56843a4add8a8d812cdcb0e096ed0c165e88b715340ef9efcba1e8a  target/release/prepare-shaders
+786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2  build/compiled-guest/native-calls-v16.so

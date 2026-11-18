@@ -1,0 +1,20 @@
+{
+  "source": "1b6d6a825a496e91105bd979410dd037acaaf31d",
+  "build": "20261118T152641.437591154Z-coverage-union-build",
+  "baseline": "20261118T150311.241008Z-performance",
+  "comparison": "Same Kokiri save, compiler and native module. Entire displayed-frame intervals within seconds 67 to 78.1 after Load.",
+  "baseline_then_candidate": {
+    "matched_intervals": [8, 7],
+    "median_forest_interval_ms": [1247, 1329],
+    "replay_thread_leaf_samples_naming_coverage_for_subresources_in_profile": [80, 3]
+  },
+  "last_reported_selection_counters": {
+    "reused": 131072,
+    "rebuilt": 552,
+    "oversize": 0,
+    "cached_plans": 8,
+    "footprints_not_reread": 263239,
+    "sort_input_ranges_skipped": 39827392
+  },
+  "decision": "Keep the exercised CPU overhead cut, not a frame-time win. Candidate had a longer median in this pair. Confirmed visible Kokiri with persistent washout and HUD 0.6 FPS. No trace losses or missing GPU results. Controlled stop, runner exit 0."
+}
