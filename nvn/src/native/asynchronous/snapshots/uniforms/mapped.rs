@@ -1,18 +1,42 @@
 //! Call-local mapping geometry; every source and ownership observation stays fresh.
 use super::*;
-use crate::native::virtual_pool::Span;
+use crate::native::virtual_pool::{ResolvedRange, Span};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub(in crate::native) struct InputGeometry {
     address: u64,
     size: u64,
     generation: u64,
-    spans: Vec<Span>,
+    spans: PhysicalSpans,
+}
+
+enum PhysicalSpans {
+    One(Span),
+    Split(Vec<Span>),
+}
+
+impl PhysicalSpans {
+    fn resolve(range: ResolvedRange<'_>) -> Result<Self, Error> {
+        match range.single_span() {
+            Some(span) => Ok(Self::One(span)),
+            None => range.spans().map(Self::Split),
+        }
+    }
 }
 
 impl InputGeometry {
     pub(in crate::native) fn spans(&self) -> &[Span] {
-        &self.spans
+        match &self.spans {
+            PhysicalSpans::One(span) => std::slice::from_ref(span),
+            PhysicalSpans::Split(spans) => spans,
+        }
+    }
+
+    pub(in crate::native) fn single_witness(&self) -> Option<(u64, Span)> {
+        let [span] = self.spans() else {
+            return None;
+        };
+        (span.size == self.size).then_some((self.generation, *span))
     }
 }
 
@@ -30,7 +54,7 @@ impl Runtime {
             address,
             size,
             generation: catalog.mapping_generation(),
-            spans: range.spans()?,
+            spans: PhysicalSpans::resolve(range)?,
         }))
     }
 
@@ -47,10 +71,16 @@ impl Runtime {
             *generation == catalog.mapping_generation() && span.size == size
         });
         let spans = match current {
-            Some((_, span)) => vec![span],
-            None => catalog.spans(address, size).map_err(|error| {
-                error.context(format!("resolve GPU range {address:#x}+{size:#x}"))
-            })?,
+            Some((_, span)) => PhysicalSpans::One(span),
+            None => {
+                let context = |error: Error| {
+                    error.context(format!("resolve GPU range {address:#x}+{size:#x}"))
+                };
+                catalog
+                    .resolve_range(address, size)
+                    .and_then(PhysicalSpans::resolve)
+                    .map_err(context)?
+            }
         };
         let geometry = InputGeometry {
             address,
@@ -73,7 +103,7 @@ impl Runtime {
     ) -> Result<bool, Error> {
         let contiguous = geometry.address == address
             && geometry.size == size
-            && matches!(geometry.spans.as_slice(), [span] if span.size == size);
+            && matches!(geometry.spans(), [span] if span.size == size);
         let matched =
             contiguous && self.pool_catalog()?.mapping_generation() == geometry.generation;
         observe_pair(contiguous, matched);
@@ -89,7 +119,7 @@ impl Runtime {
         if self.pool_catalog()?.mapping_generation() != geometry.generation {
             return self.captured_input_parts(geometry.address, geometry.size);
         }
-        self.captured_input_parts_in_spans(&geometry.spans)
+        self.captured_input_parts_in_spans(geometry.spans())
             .map(|value| value.0)
     }
 }

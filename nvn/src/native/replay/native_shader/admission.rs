@@ -1,5 +1,5 @@
 //! Complete queued input admissions retain exact copy and comparison proofs.
-use super::super::pools::{InputCopy, InputCopyReuse, SourceRange};
+use super::super::pools::{InputCopy, InputCopyReuse};
 use super::*;
 use crate::native::asynchronous::{CapturedInputPart, NativeInputCut};
 use crate::native::fast_map::FastMap;
@@ -280,12 +280,14 @@ impl Admission {
             }
         }
         timing.advance("fresh-range");
-        let mapping = runtime.pool_catalog()?.mapping_generation();
+        let catalog = runtime.pool_catalog()?;
+        let mapping = catalog.mapping_generation();
         if let Some(original) = original_tail
             && mapped.is_some_and(|(generation, _)| generation != mapping)
         {
             // A changed mapping can change the complete unsized tail. Keep
             // the original declaration instead of admitting the old length.
+            drop(catalog);
             return executor
                 .range_with_queued_inputs(runtime, original, transients)
                 .map(|binding| Outcome {
@@ -294,14 +296,17 @@ impl Admission {
                     reused: false,
                 });
         }
-        let source: SourceRange = match mapped {
-            Some((generation, span)) if generation == mapping => {
-                static REPORTED: std::sync::Once = std::sync::Once::new();
-                REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias and selected physical-consumer checks retained"));
-                executor.range_source_span(runtime, span)?
-            }
-            _ => executor.range_source(runtime, range)?,
+        let prepared = mapped.filter(|(generation, _)| *generation == mapping);
+        let span = match prepared {
+            Some((_, span)) => span,
+            None => Executor::resolve_source_span(&catalog, range)?,
         };
+        drop(catalog);
+        if prepared.is_some() {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias and selected physical-consumer checks retained"));
+        }
+        let source = executor.range_source_span(runtime, span)?;
         // Preserve ordinary pool admission order when no immutable consumer is
         // possible. Readonly selection may defer only its unused physical tail.
         let (binding, source) = if readonly.is_some() {
@@ -313,26 +318,11 @@ impl Admission {
         timing.advance("queued-plan");
         // Use the ACTUAL admitted plan once. Reconstructing raw packet parts
         // before/after this plan repeats its mapping, index and fragment walks.
-        let pool = executor
-            .pools
-            .by_id(binding.0)
-            .ok_or(Error::Object(binding.0))?;
-        let span = Span {
-            offset: binding.1,
-            size: binding.2,
-            cpu_address: pool
-                .shadow
-                .span
-                .cpu_address
-                .map(|base| base.checked_add(binding.1).ok_or(Error::Argument))
-                .transpose()?,
-            ..pool.shadow.span
-        };
         let revision = runtime.queued_input_range_revision(span)?;
-        // The global plan already checked this original logical start and
-        // complete physical run. Reuse only its still-current mapping; queued
-        // source selection below remains fresh after the ordinary source gates.
-        let plan = executor.queued_input_plan_prepared(runtime, range, mapped)?;
+        // Source admission already resolved the exact logical start and run.
+        // Reuse its geometry only while that catalogue generation survives;
+        // source selection remains fresh after the ordinary dependency gates.
+        let plan = executor.queued_input_plan_prepared(runtime, range, Some((mapping, span)))?;
         if let Some(readonly) = readonly
             && let Some(direct) =
                 readonly.binding(executor, runtime, kind, binding, &plan, transients)?

@@ -28,9 +28,14 @@ pub(in crate::native::replay) struct IndexBounds {
     streams: u64,
     declared_bytes: u64,
     prepared_bytes: u64,
+    probe_mapping_hits: u64,
 }
 
 impl IndexBounds {
+    pub(super) fn used_probe_mapping(&mut self, reused: bool) {
+        self.probe_mapping_hits += u64::from(reused);
+    }
+
     pub(super) fn get(
         &mut self,
         part: &CapturedInputPart,
@@ -108,13 +113,14 @@ impl IndexBounds {
         }
         if self.draws.is_power_of_two() {
             eprintln!(
-                "nvn: bounded indexed inputs draws={} streams={} declared_bytes={} prepared_bytes={} index_summary_hits={} decoded_index_bytes={}; exact immutable index source bound, current vertex authority retained, no GPU readback",
+                "nvn: bounded indexed inputs draws={} streams={} declared_bytes={} prepared_bytes={} index_summary_hits={} decoded_index_bytes={} probe_mapping_hits={}; exact immutable index source bound, current vertex authority retained, no GPU readback",
                 self.draws,
                 self.streams,
                 self.declared_bytes,
                 self.prepared_bytes,
                 self.hits,
                 self.decoded_bytes,
+                self.probe_mapping_hits,
             );
         }
     }

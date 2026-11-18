@@ -112,21 +112,27 @@ impl Executor {
         }
         // Probe only for eligibility. GPU owners retain the original
         // vertex-before-index admission; this probe grants no source authority.
-        let Some(probe) = self.probe_queued_input_plan(runtime, range)? else {
+        let Some((probe, prepared)) = self.probe_queued_input_plan_with_witness(runtime, range)?
+        else {
             return Ok(None);
         };
         if probe.single_cpu_input(range.size).is_none() {
             return Ok(None);
         }
         drop(probe);
-        let source = self.range_source(runtime, range)?;
+        let mapping = runtime.pool_catalog()?.mapping_generation();
+        let prepared = prepared.filter(|(generation, _)| *generation == mapping);
+        let source = match prepared {
+            Some((_, span)) => self.range_source_span(runtime, span)?,
+            None => self.range_source(runtime, range)?,
+        };
         let binding = source.binding();
         if binding.2 != range.size {
             return Ok(None);
         }
         // Source gates can install producers or invalidate a CPU capture.
         // Select again afterwards, and bind exactly this admitted selection.
-        let plan = self.queued_input_plan(runtime, range)?;
+        let plan = self.queued_input_plan_prepared(runtime, range, prepared)?;
         let Some(part) = plan.single_cpu_input(binding.2) else {
             return Ok(None);
         };
@@ -136,6 +142,8 @@ impl Executor {
             return Ok(None);
         };
         source.replaced_by_immutable();
+        self.native_index_bounds
+            .used_probe_mapping(prepared.is_some());
         // Only inspect a source after direct binding succeeds. Large,
         // misaligned or aliased index inputs never pay for a futile scan.
         let ranges = self

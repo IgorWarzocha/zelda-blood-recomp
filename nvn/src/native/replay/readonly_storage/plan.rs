@@ -90,13 +90,22 @@ impl Executor {
         runtime: &Runtime,
         range: Range,
     ) -> Result<Option<Plan>, Error> {
+        self.probe_queued_input_plan_with_witness(runtime, range)
+            .map(|probe| probe.map(|(plan, _)| plan))
+    }
+
+    pub(in crate::native::replay) fn probe_queued_input_plan_with_witness(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<Option<(Plan, Option<(u64, Span)>)>, Error> {
         let Some(geometry) = runtime.probe_input_geometry(range.address, range.size)? else {
             return Ok(None);
         };
-        self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
+        let plan = self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
             runtime.captured_input_parts_mapped(&geometry)
-        })
-        .map(Some)
+        })?;
+        Ok(Some((plan, geometry.single_witness())))
     }
 
     pub(in crate::native::replay) fn queued_input_plan(

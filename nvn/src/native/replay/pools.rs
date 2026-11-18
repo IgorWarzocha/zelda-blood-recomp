@@ -18,7 +18,7 @@ pub(in crate::native) use shadow::{GpuGeneration, GpuGenerationFacts};
 pub(super) use shadow::{InputCopy, InputCopyReuse};
 pub(in crate::native) use writeback::{BufferWriteback, RecordedBufferWriteback};
 
-pub(super) use storage::{Pool, SourceRange};
+pub(super) use storage::Pool;
 
 impl Executor {
     fn record_buffer_snapshot(

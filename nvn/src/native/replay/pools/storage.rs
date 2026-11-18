@@ -96,18 +96,37 @@ impl Executor {
         if range.address == 0 {
             return Err(Error::Unsupported("unbound buffer descriptor".into()));
         }
-        let span = if range.size == 0 {
-            runtime.gpu_contiguous(range.address)?
-        } else {
-            let spans = runtime.gpu_spans(range.address, range.size)?;
-            let [span] = spans.as_slice() else {
-                return Err(Error::Unsupported(
-                    "one buffer view crosses distinct guest backing allocations".into(),
-                ));
-            };
-            *span
+        let span = {
+            let catalog = runtime.pool_catalog()?;
+            Self::resolve_source_span(&catalog, range)?
         };
         self.range_source_span(runtime, span)
+    }
+
+    pub(in crate::native::replay) fn resolve_source_span(
+        catalog: &crate::native::virtual_pool::Pools,
+        Range { address, size }: Range,
+    ) -> Result<crate::native::virtual_pool::Span, Error> {
+        if size == 0 {
+            return catalog.contiguous(address).map_err(|error| {
+                error.context(format!("resolve unsized GPU buffer at {address:#x}"))
+            });
+        }
+        let context =
+            |error: Error| error.context(format!("resolve GPU range {address:#x}+{size:#x}"));
+        let resolved = catalog.resolve_range(address, size).map_err(context)?;
+        if let Some(span) = resolved.single_span() {
+            return Ok(span);
+        }
+        // Adjacent extents may coalesce into one physical view. Walk the
+        // complete split mapping before deciding whether it can bind.
+        let spans = resolved.spans().map_err(context)?;
+        match spans.as_slice() {
+            [span] => Ok(*span),
+            _ => Err(Error::Unsupported(
+                "one buffer view crosses distinct guest backing allocations".into(),
+            )),
+        }
     }
 
     // Ordinary callers select a pool consumer immediately. Only a complete
