@@ -5,6 +5,7 @@ use ash::vk;
 use super::memory;
 use crate::error::Error;
 pub(super) mod accounting;
+mod address;
 pub(super) mod address_ledger;
 mod mapping;
 pub(super) mod snapshot_arena;
@@ -15,6 +16,7 @@ pub(super) struct Buffer {
     pub(super) identity: super::resource_identity::Identity,
     pub(in crate::gpu) recorded_use: Option<(u64, u64, u64)>,
     pub(super) buffer: vk::Buffer,
+    device_address: std::sync::OnceLock<vk::DeviceAddress>,
     pub(super) memory: vk::DeviceMemory,
     pub(super) size: vk::DeviceSize,
     pub(super) capacity: vk::DeviceSize,
@@ -179,6 +181,7 @@ impl Buffer {
             identity: super::resource_identity::Identity::new(),
             recorded_use: None,
             buffer,
+            device_address: std::sync::OnceLock::new(),
             memory,
             size,
             capacity: size,
@@ -298,6 +301,7 @@ impl Buffer {
             identity: super::resource_identity::Identity::new(),
             recorded_use: None,
             buffer,
+            device_address: std::sync::OnceLock::new(),
             memory,
             size,
             capacity: size,

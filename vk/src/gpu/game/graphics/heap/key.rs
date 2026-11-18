@@ -68,11 +68,7 @@ impl GameRenderer {
             if owner.buffer != info.buffer || info.range == 0 {
                 return Err(Error::Phase);
             }
-            let base = unsafe {
-                self.logical.device.get_buffer_device_address(
-                    &vk::BufferDeviceAddressInfo::default().buffer(info.buffer),
-                )
-            };
+            let base = owner.device_address(&self.logical.device);
             if base == 0 {
                 return Err(Error::Memory);
             }

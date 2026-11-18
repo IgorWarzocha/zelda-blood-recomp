@@ -1,5 +1,5 @@
 //! Buffer address exposure and comparison-only immutable-input alignment.
-use super::{Error, GameRenderer, vk};
+use super::{Error, GameRenderer};
 
 impl GameRenderer {
     pub fn buffer_device_address(&self, id: u64, offset: u64, size: u64) -> Result<u64, Error> {
@@ -20,8 +20,7 @@ impl GameRenderer {
             );
             return Err(Error::Memory);
         }
-        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
-        let address = unsafe { self.logical.device.get_buffer_device_address(&info) };
+        let address = buffer.device_address(&self.logical.device);
         if address == 0 {
             return Err(Error::Memory);
         }
@@ -54,8 +53,7 @@ impl GameRenderer {
         // VUID-vkGetBufferDeviceAddress-bufferDeviceAddress-03324 permits
         // sparse buffers without fully bound memory. Ordinary non-sparse
         // buffers already own their bound allocation at creation.
-        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
-        let reference = unsafe { self.logical.device.get_buffer_device_address(&info) };
+        let reference = buffer.device_address(&self.logical.device);
         if reference == 0 {
             return Err(Error::Memory);
         }

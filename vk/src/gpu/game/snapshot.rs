@@ -149,8 +149,7 @@ impl GameRenderer {
             Kind::Device
         };
         let buffer = self.pooled_buffer(kind, size)?;
-        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
-        let address = unsafe { self.logical.device.get_buffer_device_address(&info) };
+        let address = buffer.device_address(&self.logical.device);
         if address == 0 {
             self.lifetime.recycle_buffer(kind, buffer);
             return Err(Error::Memory);
