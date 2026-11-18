@@ -136,8 +136,10 @@ impl Executor {
                 }
                 self.note_guest_launch();
                 self.graphics.mesh_indirect = Some((*draw, index + 1, max, bounded));
-                if self.recording_slice_reached(runtime, (index - first + 1) as usize) {
-                    self.recording_budget_yield = true;
+                if let Some(reason) =
+                    self.recording_slice_reason(runtime, (index - first + 1) as usize)
+                {
+                    self.recording_budget_yield = Some(reason);
                     return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
                 }
             }

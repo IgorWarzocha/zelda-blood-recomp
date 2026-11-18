@@ -4,7 +4,7 @@ use super::{Error, Executor, Runtime};
 
 impl Executor {
     pub(in crate::native) fn cpu_release_required(&self, progress: &super::ReplayProgress) -> bool {
-        !matches!(progress, super::ReplayProgress::Yielded)
+        !matches!(progress, super::ReplayProgress::Yielded(_))
             || self.cpu_materialization_required
             || !self.release_events.is_empty()
             || !self.counter_reports.is_empty()
@@ -22,9 +22,10 @@ impl Executor {
     }
 
     /// All driver submission/binding happens in the owned loan, never State.
+    #[track_caller]
     pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
-        let staged = self.detach_recording(false)?;
-        self.flush_staged_replays()?;
+        let staged = self.detach_recording(Some("synchronous-prefix"))?;
+        self.flush_staged_replays("synchronous-prefix")?;
         let parts = staged.bind(self)?;
         self.publications = parts.publications;
         self.storage_faults = parts.faults;
@@ -243,8 +244,8 @@ impl Executor {
         // Canonical texture publication changes backing bytes, not existing
         // native buffer contents. Preserve the image-producer subindex too.
         self.register_recorded_publications(runtime)?;
-        let staged = self.detach_recording(false)?;
-        self.flush_staged_replays()?;
+        let staged = self.detach_recording(Some("deferred-cpu-publication"))?;
+        self.flush_staged_replays("deferred-cpu-publication")?;
         let parts = staged.bind(self)?;
         if parts.token.is_none() && (!parts.publications.is_empty() || !parts.faults.is_empty()) {
             return Err(Error::Argument);

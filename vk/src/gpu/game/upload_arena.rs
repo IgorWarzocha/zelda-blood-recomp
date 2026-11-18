@@ -78,7 +78,9 @@ impl GameRenderer {
         // before the next stage_upload call. Submit that useful prefix before
         // allocating more immutable source bytes; later detiles/consumers keep
         // their normal queue dependencies and resource ownership.
-        let submitted = self.flush_recorded()?.ok_or(Error::Phase)?;
+        let submitted = self
+            .flush_recorded("upload-page-budget")?
+            .ok_or(Error::Phase)?;
         use std::sync::atomic::{AtomicU64, Ordering};
         static PREFIXES: AtomicU64 = AtomicU64::new(0);
         let prefixes = PREFIXES.fetch_add(1, Ordering::Relaxed) + 1;

@@ -159,7 +159,7 @@ impl GameRenderer {
         requests: &[TextureReadback],
     ) -> Result<TextureReadbackTicket, Error> {
         let recorded = self.record_texture_readbacks(requests)?;
-        self.flush_recorded()?
+        self.flush_recorded("texture-readback-ticket")?
             .ok_or(Error::Phase)?
             .bind_readback(recorded)
     }

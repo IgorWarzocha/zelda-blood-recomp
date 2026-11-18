@@ -25,7 +25,7 @@ pub(in crate::native) struct RecordedReplay {
     counters: Option<vk::RecordedCounters>,
     reports: std::collections::VecDeque<counter::Report>,
     parts: SubmittedReplayParts,
-    continue_allowed: bool,
+    boundary: Option<&'static str>,
 }
 
 impl RecordedReplay {
@@ -41,8 +41,24 @@ impl RecordedReplay {
             )
     }
 
-    pub(in crate::native) fn continue_allowed(&self) -> bool {
-        self.continue_allowed
+    pub(in crate::native) fn boundary(&self) -> Option<&'static str> {
+        self.boundary
+    }
+
+    pub(in crate::native) fn recorded(&self) -> Option<vk::Recorded> {
+        self.receipt.as_ref().map(vk::SealedBatch::recorded)
+    }
+
+    pub(in crate::native) fn has_cpu_results(&self) -> bool {
+        !self.publications.is_empty()
+            || !self.parts.publications.is_empty()
+            || !self.parts.events.is_empty()
+            || !self.reports.is_empty()
+            || self
+                .parts
+                .counters
+                .iter()
+                .any(|counters| !counters.reports.is_empty())
     }
 
     /// Binding requires successful hardware acceptance and publication callbacks,
@@ -112,15 +128,19 @@ impl Executor {
         !self.audit.enabled() && self.visual_capture.is_none()
     }
 
-    pub(in crate::native) fn flush_staged_replays(&mut self) -> Result<(), Error> {
-        self.gpu.flush_recorded().map_err(Error::Renderer)?;
+    #[track_caller]
+    pub(in crate::native) fn flush_staged_replays(
+        &mut self,
+        reason: &'static str,
+    ) -> Result<(), Error> {
+        self.gpu.flush_staged(reason).map_err(Error::Renderer)?;
         self.workload.observe_submission(self.gpu.submitted());
         Ok(())
     }
 
     pub(super) fn detach_recording(
         &mut self,
-        continue_allowed: bool,
+        boundary: Option<&'static str>,
     ) -> Result<RecordedReplay, Error> {
         let receipt = self.gpu.seal_recorded().map_err(Error::Renderer)?;
         if let Some(receipt) = &receipt {
@@ -129,7 +149,7 @@ impl Executor {
         // A bodyless job has no native enqueue to amortise. Commit its logical
         // progress before recording another job: an event-only queue can wake
         // guest producers while an unrelated queue prepares its next body.
-        let continue_allowed = continue_allowed && receipt.is_some();
+        let boundary = boundary.or_else(|| receipt.is_none().then_some("bodyless-progress"));
         let predecessor = if receipt.is_none() {
             self.gpu.sealed_batch()
         } else {
@@ -151,7 +171,7 @@ impl Executor {
             counters: self.gpu.take_recorded_counters(),
             reports: std::mem::take(&mut self.counter_reports),
             parts,
-            continue_allowed,
+            boundary,
         })
     }
 
@@ -175,15 +195,24 @@ impl Runtime {
     ) -> Result<RecordedReplay, Error> {
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
         let result = (|| {
-            let mut continue_allowed = matches!(progress, ReplayProgress::Complete)
-                && renderer.release_events.is_empty()
-                && renderer.counter_reports.is_empty()
-                && renderer
-                    .submitted_counters
-                    .iter()
-                    .all(|counters| counters.reports.is_empty())
-                && !renderer.cpu_materialization_required
-                && !renderer.forced_texture_release();
+            let boundary = progress.suspension_reason().or_else(|| {
+                if !renderer.release_events.is_empty() {
+                    Some("event-release")
+                } else if !renderer.counter_reports.is_empty()
+                    || renderer
+                        .submitted_counters
+                        .iter()
+                        .any(|c| !c.reports.is_empty())
+                {
+                    Some("counter-publication")
+                } else if renderer.cpu_materialization_required {
+                    Some("cpu-materialization")
+                } else if renderer.forced_texture_release() {
+                    Some("texture-publication")
+                } else {
+                    None
+                }
+            });
             let release = renderer.cpu_release_required(progress);
             if release {
                 renderer.record_canonical_release(self, false)?;
@@ -191,11 +220,13 @@ impl Runtime {
             // An actual canonical result is a CPU publication boundary. Accept
             // this body before another job can require its non-restartable
             // canonical consumer; GPU-resident jobs still share submit groups.
-            continue_allowed &=
-                renderer.recorded_publications.is_empty() && renderer.publications.is_empty();
+            let boundary = boundary.or_else(|| {
+                (!renderer.recorded_publications.is_empty() || !renderer.publications.is_empty())
+                    .then_some("canonical-publication")
+            });
             renderer.canonical_release_pending = release;
             renderer.register_recorded_publications(self)?;
-            let staged = renderer.detach_recording(continue_allowed)?;
+            let staged = renderer.detach_recording(boundary)?;
             // Unlike an inline physical flush, this ends the preparation loan.
             // Its tail prologue is frozen; a retry must seed its inputs afresh.
             renderer.queued_input_scope = None;

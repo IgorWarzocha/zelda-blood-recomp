@@ -378,7 +378,7 @@ impl GameRenderer {
     }
 
     pub(super) fn wait_last_submission(&mut self) -> Result<(), Error> {
-        self.flush_recorded()?;
+        self.flush_recorded("wait-last-submission")?;
         if let Some(submitted) = self.submitted() {
             self.wait_submitted(submitted)?;
         }

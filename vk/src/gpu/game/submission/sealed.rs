@@ -39,10 +39,13 @@ pub(in crate::gpu::game) struct Sealed {
 }
 
 impl GameRenderer {
+    #[track_caller]
     pub(in crate::gpu::game) fn submit_sealed(
         &mut self,
         acquire: Option<vk::Semaphore>,
         ready: Option<vk::Semaphore>,
+        route: &'static str,
+        reason: &'static str,
     ) -> Result<Option<SubmittedBatch>, Error> {
         self.lifetime.check_device_faults()?;
         if self.submissions.sealed.is_empty() {
@@ -69,8 +72,9 @@ impl GameRenderer {
         let trace = platform::frame_trace::Span::begin(
             "native_enqueue",
             format_args!(
-                "owner={} token={value} first_token={first_value} acquire={acquire:?} ready={ready:?} command_count={command_count}",
+                "owner={} token={value} first_token={first_value} acquire={acquire:?} ready={ready:?} command_count={command_count} route={route} reason={reason} caller={}",
                 self.lifetime.owner,
+                std::panic::Location::caller(),
             ),
         );
         let result = self.lifetime.sparse_wait().and_then(|sparse| {

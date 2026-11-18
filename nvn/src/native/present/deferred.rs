@@ -36,7 +36,10 @@ impl Runtime {
         // together. Retain that exact source boundary while capture is armed.
         if self.frame_dump.is_some() {
             if let Some(epoch) = self.pending_fault_epoch()? {
-                return Ok(Some(super::super::ReplayProgress::Blocked(epoch)));
+                return Ok(Some(super::super::ReplayProgress::Blocked(
+                    epoch,
+                    "present-fault-verdict",
+                )));
             }
         }
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
@@ -76,6 +79,8 @@ impl Runtime {
         }
         // The normal loan submits the copy before detaching this job. No
         // present outcome, guest frame count or completed ticket exists yet.
-        Ok(Some(super::super::ReplayProgress::Yielded))
+        Ok(Some(super::super::ReplayProgress::Yielded(
+            "present-source-captured",
+        )))
     }
 }

@@ -11,8 +11,18 @@ pub enum ReplayProgress {
     /// actual submission before returning. Not physical/canonical completion.
     Complete,
     Waiting(WaitEvent),
-    Yielded,
-    Blocked(crate::native::ReplayEpoch),
+    Yielded(&'static str),
+    Blocked(crate::native::ReplayEpoch, &'static str),
+}
+
+impl ReplayProgress {
+    pub(super) fn suspension_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Complete => None,
+            Self::Waiting(_) => Some("event-wait"),
+            Self::Yielded(reason) | Self::Blocked(_, reason) => Some(*reason),
+        }
+    }
 }
 
 pub(super) struct Pending {
@@ -204,7 +214,7 @@ impl Executor {
                     .as_ref()
                     .is_some_and(|ready| !ready.load(std::sync::atomic::Ordering::Acquire))
                 {
-                    return Ok(ReplayProgress::Yielded);
+                    return Ok(ReplayProgress::Yielded("compilation-still-pending"));
                 }
                 pending.compilation = None;
             }
@@ -217,10 +227,13 @@ impl Executor {
                     // Register programs are bounded to 64 original commands.
                     // Keep the actual command budget and useful-work clock;
                     // every GPU operation/event remains its own replay boundary.
-                    if self.finish_queued_input_operation()
-                        || self.recording_slice_reached(runtime, pending.cursor - first)
+                    if self.finish_queued_input_operation() {
+                        return Ok(ReplayProgress::Yielded("queued-input-tail"));
+                    }
+                    if let Some(reason) =
+                        self.recording_slice_reason(runtime, pending.cursor - first)
                     {
-                        return Ok(ReplayProgress::Yielded);
+                        return Ok(ReplayProgress::Yielded(reason));
                     }
                     continue;
                 }
@@ -233,7 +246,7 @@ impl Executor {
                 let _command_timing =
                     super::phase_profile::Span::begin("replay-command", command.op().name());
                 if Self::bridge_scratch_consumer(command) && !self.admit_bridge_scratch(queue)? {
-                    return Ok(ReplayProgress::Yielded);
+                    return Ok(ReplayProgress::Yielded("bridge-scratch-retirement"));
                 }
                 self.command_cursor = Some((queue, sequence, pending.cursor));
                 // Harvest this continuation's fault-checked observations
@@ -349,13 +362,16 @@ impl Executor {
                 }
                 if let Some(epoch) = self.canonical_pause.take() {
                     pending.blocked = Some(epoch);
-                    return Ok(ReplayProgress::Blocked(epoch));
+                    return Ok(ReplayProgress::Blocked(epoch, "post-operation-publication"));
                 }
-                if self.finish_queued_input_operation()
-                    || release
-                    || self.recording_slice_reached(runtime, pending.cursor - first)
-                {
-                    return Ok(ReplayProgress::Yielded);
+                if self.finish_queued_input_operation() {
+                    return Ok(ReplayProgress::Yielded("queued-input-tail"));
+                }
+                if release {
+                    return Ok(ReplayProgress::Yielded("event-release"));
+                }
+                if let Some(reason) = self.recording_slice_reason(runtime, pending.cursor - first) {
+                    return Ok(ReplayProgress::Yielded(reason));
                 }
             }
             Ok(ReplayProgress::Complete)
@@ -377,15 +393,15 @@ impl Executor {
                         .get(pending.cursor)
                         .map(|command| command.op().name()),
                 );
-                Ok(ReplayProgress::Yielded)
+                Ok(ReplayProgress::Yielded("compilation-pending"))
             }
             Err(error) if error.replay_dependency().is_some() => {
                 let epoch = error.replay_dependency().unwrap();
-                if std::mem::take(&mut self.recording_budget_yield) {
-                    Ok(ReplayProgress::Yielded)
+                if let Some(reason) = self.recording_budget_yield.take() {
+                    Ok(ReplayProgress::Yielded(reason))
                 } else {
                     pending.blocked = Some(epoch);
-                    Ok(ReplayProgress::Blocked(epoch))
+                    Ok(ReplayProgress::Blocked(epoch, "canonical-dependency"))
                 }
             }
             other => other,

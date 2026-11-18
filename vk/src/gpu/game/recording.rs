@@ -232,17 +232,29 @@ impl GameRenderer {
 
     /// End and submit the current recording without waiting for the device.
     /// The caller owns bounded replay/resource budgets and release boundaries.
-    pub fn flush_recorded(&mut self) -> Result<Option<SubmittedBatch>, Error> {
-        self.flush_recorded_sync(None, None)
+    #[track_caller]
+    pub(super) fn flush_recorded(
+        &mut self,
+        reason: &'static str,
+    ) -> Result<Option<SubmittedBatch>, Error> {
+        self.flush_recorded_sync(None, None, "inline", reason)
     }
 
+    #[track_caller]
+    pub fn flush_staged(&mut self, reason: &'static str) -> Result<Option<SubmittedBatch>, Error> {
+        self.flush_recorded_sync(None, None, "staged", reason)
+    }
+
+    #[track_caller]
     pub(super) fn flush_recorded_sync(
         &mut self,
         acquire: Option<vk::Semaphore>,
         ready: Option<vk::Semaphore>,
+        route: &'static str,
+        reason: &'static str,
     ) -> Result<Option<SubmittedBatch>, Error> {
         self.seal_recorded()?;
-        self.submit_sealed(acquire, ready)
+        self.submit_sealed(acquire, ready, route, reason)
     }
 
     /// Freeze this body's CPU publication before adopting another logical job.

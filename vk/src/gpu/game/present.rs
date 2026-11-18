@@ -163,7 +163,7 @@ impl GameRenderer {
             ));
         }
         // This owner's commands and timeline contain host work only.
-        self.flush_recorded()?;
+        self.flush_recorded("pre-wsi-prefix")?;
         if self.graphics.present.as_ref().is_some_and(|p| {
             p.requested != window_extent || srgb_encoded_format(p.format) != source_srgb
         }) {
@@ -282,7 +282,7 @@ impl GameRenderer {
         }
         let ready = self.graphics.present.as_ref().ok_or(Error::Surface)?.ready[index as usize];
         let submitted = self
-            .flush_recorded_sync(Some(acquire), Some(ready))?
+            .flush_recorded_sync(Some(acquire), Some(ready), "inline", "wsi-image")
             .ok_or(Error::Phase)?
             .submitted();
         let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;

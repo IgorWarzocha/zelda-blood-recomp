@@ -236,7 +236,7 @@ impl Executor {
                                 self.texture_cache.gpu_bytes,
                             );
                         }
-                        self.recording_budget_yield = true;
+                        self.recording_budget_yield = Some("image-retirement-budget");
                         return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
                     }
                     break;
@@ -306,7 +306,7 @@ impl Executor {
                 // Submit this prefix and let completion release them; never
                 // reuse their allocations based on a recorded token alone.
                 if runtime.replay_recording {
-                    self.recording_budget_yield = true;
+                    self.recording_budget_yield = Some("image-readback-retirement");
                     return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
                 }
                 // A completion/presentation loan cannot suspend a recording

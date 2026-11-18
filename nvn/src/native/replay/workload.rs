@@ -14,12 +14,21 @@ impl Executor {
         self.workload.event_attention != runtime.event_attention_generation()
     }
 
-    pub(super) fn recording_slice_reached(&mut self, runtime: &Runtime, commands: usize) -> bool {
+    pub(super) fn recording_slice_reason(
+        &mut self,
+        runtime: &Runtime,
+        commands: usize,
+    ) -> Option<&'static str> {
         self.workload.observe_submission(self.gpu.submitted());
-        commands >= COMMAND_LIMIT
-            || self.pending_readback_bytes() >= 32 * 1024 * 1024
-            || self.recording_attention_pending(runtime)
-            || self.workload.reached(self.gpu.recorded())
+        if commands >= COMMAND_LIMIT {
+            Some("command-budget")
+        } else if self.pending_readback_bytes() >= 32 * 1024 * 1024 {
+            Some("readback-budget")
+        } else if self.recording_attention_pending(runtime) {
+            Some("event-attention")
+        } else {
+            self.workload.slice_reason(self.gpu.recorded())
+        }
     }
 
     pub(super) fn note_guest_command(&mut self, command: &Body) {
@@ -95,7 +104,7 @@ impl Workload {
         }
     }
 
-    pub(super) fn reached(&mut self, recorded: Option<vk::Recorded>) -> bool {
+    fn slice_reason(&mut self, recorded: Option<vk::Recorded>) -> Option<&'static str> {
         let operations = recorded.map_or(0, |recorded| recorded.operations());
         if operations != 0 {
             self.recording_started.get_or_insert_with(Instant::now);
@@ -105,12 +114,15 @@ impl Workload {
         // only a completed guest command/mesh launch may cut its owned inputs.
         let recording_time = self.recording_started.map(|started| started.elapsed());
         let feed_due = recording_time.is_some_and(|elapsed| elapsed >= RECORDING_SLICE);
-        if (self.limit == 0 || operations < self.limit)
-            && (self.draw_limit == 0 || self.draws < self.draw_limit)
-            && !feed_due
-        {
-            return false;
-        }
+        let reason = if self.limit != 0 && operations >= self.limit {
+            "operation-budget"
+        } else if self.draw_limit != 0 && self.draws >= self.draw_limit {
+            "launch-budget"
+        } else if feed_due {
+            "feed-time"
+        } else {
+            return None;
+        };
         self.yields += 1;
         if self.yields.is_power_of_two() {
             eprintln!(
@@ -123,6 +135,6 @@ impl Workload {
                 recording_time.map(|elapsed| elapsed.as_micros())
             );
         }
-        true
+        Some(reason)
     }
 }

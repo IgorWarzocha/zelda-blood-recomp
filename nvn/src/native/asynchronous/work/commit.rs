@@ -10,6 +10,7 @@ impl Runtime {
             mut runtime,
             first_epoch,
             mut jobs,
+            ..
         } = work;
         if self.asynchronous.in_flight != Some(first_epoch) {
             self.fault_pending_writes(Error::Argument);
@@ -63,7 +64,7 @@ impl Runtime {
             }
             timing.advance("retain-submitted");
             let complete = matches!(done.progress, ReplayProgress::Complete);
-            progress |= complete || matches!(done.progress, ReplayProgress::Yielded);
+            progress |= complete || matches!(done.progress, ReplayProgress::Yielded(_));
             let epoch = entry.admission.ok_or(Error::Argument)?.epoch;
             let source_ticket = entry.job.ticket;
             let present = complete && matches!(entry.job.kind, Kind::Present(_));

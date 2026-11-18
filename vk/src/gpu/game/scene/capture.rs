@@ -61,7 +61,7 @@ impl GameRenderer {
             };
             if let Some(receipt) = receipt {
                 if receipt.submitted().is_err() {
-                    self.flush_recorded()?;
+                    self.flush_recorded("scene-slot-reuse")?;
                 }
                 // Only this slot's actual N-8 consumer owns CPU-ring/view reuse.
                 self.wait_submitted(receipt.submitted()?.submitted())?;

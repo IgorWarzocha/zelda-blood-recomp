@@ -16,11 +16,11 @@ mod descriptors;
 mod events;
 mod graphics;
 mod image_consumer;
+mod image_receipt;
 mod images;
 mod indirect;
 mod initialization;
 mod live_compilation;
-mod image_receipt;
 pub(in crate::native) mod native_shader;
 mod operation_textures;
 pub(super) mod phase_profile;
@@ -138,7 +138,7 @@ pub(super) struct Executor {
     cpu_materialization_required: bool,
     cpu_buffer_reads: Vec<crate::native::virtual_pool::Span>,
     canonical_release_pending: bool,
-    recording_budget_yield: bool,
+    recording_budget_yield: Option<&'static str>,
     /// Set once this command has recorded its guest GPU operation. Later
     /// materialize must not suspend, or the operation would be issued again.
     guest_operation_recorded: bool,

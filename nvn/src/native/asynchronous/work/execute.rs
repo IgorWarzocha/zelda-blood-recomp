@@ -31,10 +31,12 @@ impl ReplayWork {
             crate::native::replay::phase_profile::Span::begin("replay-loan", "job-admission");
         let mut staged = Vec::new();
         let mut retained_bytes = 0u64;
+        let mut flush_reason = self.selection_end;
         for entry in &mut self.jobs {
             timing.advance("job-admission");
             if entry.admission.is_none() {
                 if self.runtime.cpu_visibility_waiting_for_renderer()? {
+                    flush_reason = "cpu-visibility-admission";
                     break;
                 }
                 // A selected earlier head can still own this queue's Pending
@@ -44,6 +46,7 @@ impl ReplayWork {
                     .runtime
                     .admit_replay_writes(entry.queue, &mut entry.job)?;
                 if entry.admission.is_none() {
+                    flush_reason = "writer-admission";
                     break;
                 }
             }
@@ -83,7 +86,7 @@ impl ReplayWork {
                     Kind::Present(present) => self.runtime.perform_present(entry.queue, present),
                 }?;
                 entry.job.blocked = match progress {
-                    ReplayProgress::Blocked(epoch) => Some(epoch),
+                    ReplayProgress::Blocked(epoch, _) => Some(epoch),
                     _ => None,
                 };
                 timing.advance("prefix-staging");
@@ -95,16 +98,25 @@ impl ReplayWork {
             })();
             timing.advance("packet-release");
             let packet = self.runtime.release_packet();
-            platform::frame_trace::event(
-                "replay_result",
-                format_args!(
-                    "queue={} ticket={} epoch={} progress={:?}",
-                    entry.queue,
-                    entry.job.ticket,
-                    epoch.0,
-                    recorded.as_ref().map(|(progress, _, _)| progress)
-                ),
-            );
+            if platform::frame_trace::event_enabled("replay_result") {
+                let prefix = recorded.as_ref().ok().map(|(_, prefix, _)| prefix);
+                platform::frame_trace::event(
+                    "replay_result",
+                    format_args!(
+                        "queue={} ticket={} epoch={} progress={:?} recorded={:?} boundary={:?} cpu_results={} present_result={}",
+                        entry.queue,
+                        entry.job.ticket,
+                        epoch.0,
+                        recorded.as_ref().map(|(progress, _, _)| progress),
+                        prefix.and_then(|prefix| prefix.recorded()),
+                        prefix.and_then(|prefix| prefix.boundary()),
+                        prefix.is_some_and(|prefix| prefix.has_cpu_results()),
+                        recorded
+                            .as_ref()
+                            .is_ok_and(|(_, _, present)| present.is_some())
+                    ),
+                );
+            }
             drop(trace);
             timing.advance("continuation-bookkeeping");
             let recorded = match packet {
@@ -115,17 +127,26 @@ impl ReplayWork {
                 Err(error) => recorded.and(Err(error)),
             }?;
             retained_bytes = retained_bytes.saturating_add(recorded.1.retained_bytes());
-            let next = recorded.1.continue_allowed()
-                && matches!(entry.job.kind, Kind::Commands { .. })
-                && retained_bytes < MAX_RETAINED_BYTES
-                && !self
-                    .runtime
-                    .renderer
-                    .as_ref()
-                    .ok_or(Error::Argument)?
-                    .recording_attention_pending(&self.runtime);
+            let stop = if let Some(reason) = recorded.1.boundary() {
+                Some(reason)
+            } else if !matches!(entry.job.kind, Kind::Commands { .. }) {
+                Some("present-job")
+            } else if retained_bytes >= MAX_RETAINED_BYTES {
+                Some("batch-retained-budget")
+            } else if self
+                .runtime
+                .renderer
+                .as_ref()
+                .ok_or(Error::Argument)?
+                .recording_attention_pending(&self.runtime)
+            {
+                Some("event-attention")
+            } else {
+                None
+            };
             staged.push(recorded);
-            if !next {
+            if let Some(reason) = stop {
+                flush_reason = reason;
                 break;
             }
         }
@@ -136,7 +157,7 @@ impl ReplayWork {
         let renderer = self.runtime.renderer.as_mut().ok_or(Error::Argument)?;
         // Internal consumers may already have submitted an earlier subset.
         // This flush accepts every remaining sealed body before any binding.
-        renderer.flush_staged_replays()?;
+        renderer.flush_staged_replays(flush_reason)?;
         timing.advance("bind-receipts");
         let mut finished = Vec::with_capacity(staged.len());
         for (progress, prefix, presentation) in staged {

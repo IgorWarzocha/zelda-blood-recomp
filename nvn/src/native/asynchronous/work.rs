@@ -32,6 +32,7 @@ pub struct ReplayWork {
     runtime: Runtime,
     first_epoch: ReplayEpoch,
     jobs: Vec<ReplayJob>,
+    selection_end: &'static str,
 }
 
 struct Finished {

@@ -101,7 +101,7 @@ impl GameRenderer {
             self.copy_present_source(id, copy)?;
             copy
         };
-        self.flush_recorded()?;
+        self.flush_recorded("host-present-handoff")?;
         let image = self.graphics.images.get(&retained).ok_or(Error::Missing)?;
         // Follow this image's actual producer, not a later unrelated submission.
         let submitted = self

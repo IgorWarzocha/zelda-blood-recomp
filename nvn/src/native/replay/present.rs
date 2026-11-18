@@ -16,7 +16,9 @@ impl Executor {
             return Err(Error::Renderer(vk::Error::Device));
         }
         if !self.admit_bridge_scratch(queue)? {
-            return Ok(Some(super::ReplayProgress::Yielded));
+            return Ok(Some(super::ReplayProgress::Yielded(
+                "bridge-scratch-retirement",
+            )));
         }
         self.producer_command = None;
         self.producer_compute_key = None;
@@ -28,10 +30,10 @@ impl Executor {
             Ok(_) => Ok(None),
             Err(error) => match error.replay_dependency() {
                 Some(epoch) => {
-                    let progress = if std::mem::take(&mut self.recording_budget_yield) {
-                        super::ReplayProgress::Yielded
+                    let progress = if let Some(reason) = self.recording_budget_yield.take() {
+                        super::ReplayProgress::Yielded(reason)
                     } else {
-                        super::ReplayProgress::Blocked(epoch)
+                        super::ReplayProgress::Blocked(epoch, "present-canonical-dependency")
                     };
                     static SUSPENSIONS: std::sync::atomic::AtomicU64 =
                         std::sync::atomic::AtomicU64::new(0);

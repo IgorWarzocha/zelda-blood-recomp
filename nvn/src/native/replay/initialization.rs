@@ -87,7 +87,7 @@ impl Executor {
             cpu_materialization_required: false,
             cpu_buffer_reads: Vec::new(),
             canonical_release_pending: false,
-            recording_budget_yield: false,
+            recording_budget_yield: None,
             guest_operation_recorded: false,
             canonical_pause: None,
             deferred_textures: Default::default(),

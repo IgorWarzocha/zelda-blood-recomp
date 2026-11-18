@@ -56,7 +56,13 @@ impl Runtime {
             // Each extra job is only selected, not assigned an epoch or GPU
             // ownership yet. Its actual continuation cursor and CPU conflicts
             // are checked at execution, after earlier selected jobs complete.
-            while batchable && jobs.len() < MAX_JOBS.min(32 - pending) {
+            let selection_end = loop {
+                if !batchable {
+                    break "single-job-loan";
+                }
+                if jobs.len() >= MAX_JOBS.min(32 - pending) {
+                    break "batch-job-budget";
+                }
                 let mut next = None;
                 for head in self.asynchronous.replay_heads() {
                     if self.replay_head_ready(head)? {
@@ -64,10 +70,12 @@ impl Runtime {
                         break;
                     }
                 }
-                let Some(head) = next else { break };
+                let Some(head) = next else {
+                    break "no-ready-head";
+                };
                 let job = self.asynchronous.replay_head(head)?;
                 if !matches!(job.kind, Kind::Commands { .. }) {
-                    break;
+                    break "next-present";
                 }
                 let job = self.asynchronous.take_replay_head(head)?;
                 self.observe_gpu_wait_admission(&job);
@@ -76,7 +84,7 @@ impl Runtime {
                     admission: None,
                     job,
                 });
-            }
+            };
             timing.advance("facade-construction");
             let mut runtime = self.replay_facade();
             timing.advance("renderer-handoff");
@@ -101,6 +109,7 @@ impl Runtime {
                 runtime,
                 first_epoch: epoch,
                 jobs,
+                selection_end,
             }));
         }
         Ok(None)
