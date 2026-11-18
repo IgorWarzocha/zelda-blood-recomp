@@ -6,6 +6,7 @@ mod content;
 mod event_metadata;
 mod events;
 mod index;
+mod invalidation;
 mod packet;
 mod pending;
 mod provenance;
@@ -106,57 +107,6 @@ pub(in crate::native) struct CapturedInputPart {
     pub completed_gpu: bool,
 }
 
-impl Snapshot {
-    fn invalidate(
-        &mut self,
-        offset: u64,
-        size: u64,
-        preserve_cpu_changes: bool,
-        cause: crate::native::provenance::Invalidation,
-    ) {
-        let lo = self.offset.max(offset);
-        let hi = (self.offset + self.bytes.len() as u64).min(offset.saturating_add(size));
-        if lo < hi {
-            let before = self.invalid.len();
-            let range = (lo - self.offset) as usize..(hi - self.offset) as usize;
-            let mut at = range.start;
-            for changed in self.cpu_changed.iter().filter(|_| preserve_cpu_changes) {
-                if changed.end <= at || changed.start >= range.end {
-                    continue;
-                }
-                if at < changed.start {
-                    self.invalid.push(at..changed.start.min(range.end));
-                }
-                at = at.max(changed.end).min(range.end);
-            }
-            if at < range.end {
-                self.invalid.push(at..range.end);
-            }
-            let affected = self.invalid.len() != before;
-            self.invalid.sort_unstable_by_key(|r| r.start);
-            let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(self.invalid.len());
-            for range in self.invalid.drain(..) {
-                if let Some(last) = merged.last_mut() {
-                    if range.start <= last.end {
-                        last.end = last.end.max(range.end);
-                        continue;
-                    }
-                }
-                merged.push(range);
-            }
-            self.invalid = merged;
-            if affected {
-                self.last_invalidation = Some(cause.clone());
-            }
-            if affected
-                && self.first_full_invalidation.is_none()
-                && matches!(self.invalid.as_slice(), [r] if r.start == 0 && r.end == self.bytes.len())
-            {
-                self.first_full_invalidation = Some(cause);
-            }
-        }
-    }
-}
 impl Visibility {
     fn written(
         &mut self,
