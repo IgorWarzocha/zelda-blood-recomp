@@ -32,6 +32,7 @@ pub(super) struct FrameDump {
     pub(in crate::native) inputs: bool,
     producer: Option<[u8; 32]>,
     target: Option<target::Target>,
+    compute_operands: Option<compute::OperandSelection>,
     pub(super) white_match: Option<white::Search>,
 }
 
@@ -113,6 +114,7 @@ impl FrameDump {
         let producer = std::env::var_os("ZELDA_FRAME_DUMP_PRODUCER");
         let matching = std::env::var_os("ZELDA_FRAME_DUMP_MATCH");
         let target = std::env::var_os("ZELDA_FRAME_DUMP_TARGET");
+        let compute_operands = std::env::var_os("ZELDA_FRAME_DUMP_COMPUTE_OPERANDS");
         let min_instances = std::env::var_os("ZELDA_FRAME_DUMP_MIN_INSTANCES");
         let Some(at) = at else {
             if path.is_some()
@@ -124,6 +126,7 @@ impl FrameDump {
                 || producer.is_some()
                 || matching.is_some()
                 || target.is_some()
+                || compute_operands.is_some()
                 || min_instances.is_some()
             {
                 return Err(Error::FrameDump(
@@ -218,6 +221,9 @@ impl FrameDump {
                 "compute-output requires AT=1, COUNT=1, PRODUCER, INPUTS=1 and TARGET".into(),
             ));
         }
+        let compute_operands = compute_operands
+            .map(|value| compute::OperandSelection::parse(value, stage))
+            .transpose()?;
         if matches!(&target, Some(target::Target::FirstOperation)) && count != 1 {
             return Err(Error::FrameDump(
                 "TARGET=first-operation requires COUNT=1".into(),
@@ -271,6 +277,7 @@ impl FrameDump {
             inputs,
             producer,
             target,
+            compute_operands,
             white_match,
         }))
     }

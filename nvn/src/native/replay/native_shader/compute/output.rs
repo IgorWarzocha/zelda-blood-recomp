@@ -1,13 +1,19 @@
 //! Record diagnostic copies without changing the selected operation's ownership.
 use super::*;
-use crate::native::frame_dump::{compute::Output, input};
+use crate::native::{
+    frame_dump::{compute::Output, input},
+    provenance::ImageIdentity,
+    virtual_pool::Span,
+};
 use vk::graphics::{RecordedTextureReadback, TextureReadback, api as v};
+mod operands;
 
 pub(super) struct Selection {
     source: [u8; 32],
     description: String,
     before: Option<vk::Recorded>,
     outputs: Vec<Output>,
+    operands: Option<operands::RecordedInputs>,
 }
 
 pub(super) struct Recorded {
@@ -18,7 +24,7 @@ pub(super) struct Recorded {
 
 impl Executor {
     pub(super) fn prepare_compute_output(
-        &self,
+        &mut self,
         runtime: &Runtime,
         shader: &Prepared,
         pipeline: u64,
@@ -30,6 +36,13 @@ impl Executor {
         };
         let elements = dump.compute_output_elements(shader.identity);
         if elements.is_empty() || (indirect.is_none() && groups.contains(&0)) {
+            return Ok(None);
+        }
+        // An arm marker can appear after preparation began. The next attempt
+        // must own the physical bank observations rather than reconstruct them.
+        if dump.compute_operands().is_some_and(|inputs| {
+            !inputs.banks.is_empty() && !shader.diagnostic_constants.capturing()
+        }) {
             return Ok(None);
         }
         let mut outputs: Vec<Output> = Vec::with_capacity(elements.len());
@@ -78,14 +91,7 @@ impl Executor {
                     "compute output byte budget exceeded".into(),
                 ));
             }
-            let layout = crate::native::texture_layout::layout(&identity.description)
-                .map_err(|e| Error::FrameDump(format!("compute output layout: {e:?}")))?;
-            let backing = runtime.gpu_spans(identity.storage, layout.size)?;
-            if backing.len() > 16 {
-                return Err(Error::FrameDump(
-                    "compute output allocation backing exceeds the span budget".into(),
-                ));
-            }
+            let backing = compute_capture_backing(runtime, &identity)?;
             outputs.push(Output {
                 slot,
                 view,
@@ -97,15 +103,21 @@ impl Executor {
                 generation: prior,
             });
         }
+        let operands = dump
+            .compute_operands()
+            .map(|selection| self.record_compute_operands(runtime, shader, selection, bytes))
+            .transpose()?;
         Ok(Some(Selection {
             source: shader.identity,
             description: format!(
-                "pipeline={pipeline} command={:#x?} epoch={:?} direct_groups_hint={groups:?} indirect={indirect:?}",
+                "pipeline={pipeline} compiler_artifact={:02x?} command={:#x?} epoch={:?} direct_groups_hint={groups:?} indirect={indirect:?}",
+                shader.artifact.fingerprint,
                 self.producer_command,
                 runtime.active_replay_epoch()?,
             ),
             before: self.gpu.recorded(),
             outputs,
+            operands,
         }))
     }
 
@@ -173,6 +185,11 @@ impl Executor {
         self.validate_storage_faults(runtime, &completed)?;
         let planes = ticket.read(&completed).map_err(Error::Renderer)?;
         let selection = output.selection;
+        let operands = selection
+            .operands
+            .map(|inputs| inputs.read(batch, &completed))
+            .transpose()?
+            .unwrap_or_default();
         runtime
             .frame_dump
             .as_ref()
@@ -185,6 +202,22 @@ impl Executor {
                 ),
                 selection.outputs,
                 planes,
+                operands,
             )
     }
+}
+
+fn compute_capture_backing(
+    runtime: &Runtime,
+    identity: &ImageIdentity,
+) -> Result<Vec<Span>, Error> {
+    let layout = crate::native::texture_layout::layout(&identity.description)
+        .map_err(|e| Error::FrameDump(format!("compute capture layout: {e:?}")))?;
+    let backing = runtime.gpu_spans(identity.storage, layout.size)?;
+    if backing.len() > 16 {
+        return Err(Error::FrameDump(
+            "compute capture allocation backing exceeds the span budget".into(),
+        ));
+    }
+    Ok(backing)
 }

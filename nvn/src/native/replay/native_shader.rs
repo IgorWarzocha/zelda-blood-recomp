@@ -221,6 +221,7 @@ impl Executor {
                         binding.0,
                         binding.1,
                         root.constants[bank].bytes,
+                        None,
                     );
                     continue;
                 }
@@ -242,6 +243,7 @@ impl Executor {
                         binding.0,
                         binding.1,
                         root.constants[bank].bytes,
+                        Some(range.address),
                     );
                     continue;
                 }

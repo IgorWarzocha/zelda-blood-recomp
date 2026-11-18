@@ -6,13 +6,34 @@ mod memory;
 #[derive(Default)]
 pub(in crate::native) struct Constants {
     enabled: bool,
-    bindings: Vec<(u8, vk::BufferReadback)>,
+    bindings: Vec<(u8, vk::BufferReadback, Option<u64>)>,
     binding_capture: Option<Box<BindingCapture>>,
     memory_enabled: bool,
     memory: memory::Memory,
 }
 
 impl Constants {
+    pub(in crate::native) fn capturing(&self) -> bool {
+        self.enabled
+    }
+
+    pub(in crate::native) fn exact_prefix(
+        &self,
+        bank: u8,
+        bytes: u64,
+    ) -> Result<(vk::BufferReadback, Option<u64>), Error> {
+        let mut matches = self.bindings.iter().filter(|&&(slot, _, _)| slot == bank);
+        match (matches.next(), matches.next()) {
+            (Some(&(_, mut binding, guest)), None) if binding.size >= bytes => {
+                binding.size = bytes;
+                Ok((binding, guest))
+            }
+            _ => Err(Error::FrameDump(format!(
+                "compute input C{bank} has no unique admitted {bytes}-byte prefix"
+            ))),
+        }
+    }
+
     pub(in crate::native) fn new(runtime: &Runtime, source: [u8; 32]) -> Self {
         Self {
             enabled: runtime
@@ -97,6 +118,7 @@ impl Constants {
         buffer: u64,
         offset: u64,
         bytes: u32,
+        guest: Option<u64>,
     ) {
         if self.enabled {
             self.bindings.push((
@@ -106,6 +128,7 @@ impl Constants {
                     offset,
                     size: u64::from(bytes).min(4096),
                 },
+                guest,
             ));
         }
     }
@@ -127,7 +150,13 @@ impl Constants {
                     .checked_sub(address)
                     .is_some_and(|offset| offset < bytes)
             {
-                self.external(bank, buffer, constant.address - address, constant.bytes);
+                self.external(
+                    bank,
+                    buffer,
+                    constant.address - address,
+                    constant.bytes,
+                    None,
+                );
             }
         }
     }
@@ -178,7 +207,7 @@ impl Plan {
                     size: (shader::native::ROOT_WORDS * 4) as u64,
                 },
             ));
-            for &(bank, mut request) in &stage.constants.bindings {
+            for &(bank, mut request, _) in &stage.constants.bindings {
                 if compute && bank != 0 {
                     continue;
                 }
@@ -234,7 +263,7 @@ impl Plan {
                     .constants
                     .bindings
                     .iter()
-                    .any(|&(bank, request)| bank == 0 && request.size >= 128),
+                    .any(|&(bank, request, _)| bank == 0 && request.size >= 128),
             bytes: Self::byte_size(&requests)?,
             requests,
             pipeline,

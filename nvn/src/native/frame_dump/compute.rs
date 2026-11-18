@@ -2,6 +2,8 @@
 use super::*;
 use crate::native::{provenance::ImageIdentity, virtual_pool::Span};
 use vk::graphics::api as v;
+mod operands;
+pub(in crate::native) use operands::{OperandFile, OperandSelection};
 
 #[derive(Debug)]
 pub(super) struct Selection {
@@ -112,6 +114,7 @@ impl FrameDump {
         dispatch: &str,
         outputs: Vec<Output>,
         planes: Vec<Vec<u8>>,
+        operands: Vec<OperandFile>,
     ) -> Result<(), Error> {
         let mut progress = self
             .operation_progress
@@ -143,9 +146,22 @@ impl FrameDump {
                 std::fs::create_dir_all(parent)?;
             }
             let mut receipt = format!(
-                "compute_output_v1 source={source:02x?} {dispatch}\n{CAPTURE_ALIAS_POLICY}physical_and_fault_validation=true present_observation=false executed_descriptor_selection_proven=false texel_store_coverage_proven=false\n"
+                "compute_output_v1 source={source:02x?} {dispatch}\n{CAPTURE_ALIAS_POLICY}physical_and_fault_validation=true present_observation=false executed_descriptor_selection_proven=false texel_store_coverage_proven=false pre_dispatch_operands={}\n",
+                operands.len()
             );
             use std::fmt::Write as _;
+            for operand in operands {
+                let mut file = open(&operand.suffix)?;
+                file.write_all(&operand.bytes)?;
+                file.sync_all()?;
+                let _ = writeln!(
+                    receipt,
+                    "input {} byte_len={} suffix={}",
+                    operand.description,
+                    operand.bytes.len(),
+                    operand.suffix
+                );
+            }
             for (output, bytes) in outputs.into_iter().zip(planes) {
                 let image = &output.identity;
                 let plane = output.plane;
