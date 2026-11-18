@@ -26,10 +26,11 @@ correctness and benchmark wins are not game acceptance.
   dispatch and memory-access overhead, reuse specialisations and compiled results,
   and invalidate changed dependencies only. Combine AOT, JIT and background
   preparation where useful instead of introducing gameplay compilation stalls.
-- Act on encountered expensive redundant work without waiting for an optimisation
-  assignment. Establish what it protects, then remove, amortise or replace the cost.
-  Coordinate active ownership; do not turn this into an unrelated audit. Finish
-  smaller in-scope gains even when a larger bottleneck remains.
+- Carry diagnosis through to implementation and validation when the evidence
+  supports a safe change. Challenge existing structure while working in it:
+  remove redundant work, amortise necessary checks, and fix adjacent defects
+  without waiting for separate assignments. Coordinate active ownership and
+  finish coherent in-scope improvements without starting an unrelated audit.
 - Separate recording, submission, physical completion and CPU-visible results.
   Express dependencies through queue ordering, barriers and resource ownership,
   not global completion. Keep resources alive until actual completion. Preserve CPU
