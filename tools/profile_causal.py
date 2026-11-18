@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Attach perf, acknowledge enabled events, then trigger one real-game causal window."""
 import argparse
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +11,25 @@ import threading
 import time
 
 from profile_recording import Pressure, Recording, export_recordings
+
+
+def load_edge(run, pid):
+    """Only the runner's third authenticated A press defines the Load cut."""
+    try:
+        rows = (run / "input.log").read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    for line in rows:
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # The final line may still be getting written.
+        if (event.get("host_pid") == pid and event.get("press") == 3
+                and event.get("buttons") == "A"):
+            return event["monotonic_ns"]
+    return None
 
 
 def launch(command):
@@ -67,13 +88,28 @@ def main():
                         help="record the game window during a whole-run capture")
     parser.add_argument("--record-seconds", type=float, default=61,
                         help="stop window recording this many seconds after first present (default: 61)")
-    parser.add_argument("--after-present", type=float, default=10,
+    parser.add_argument("--after-present", type=float,
                         help="seconds after first guest present before capture (default: 10)")
+    parser.add_argument("--after-load", type=float, metavar="SECONDS",
+                        help="arm after the verified third automatic A press, not first present")
+    parser.add_argument("--sample-seconds", type=float, metavar="SECONDS",
+                        help="CPU sample duration with --after-load (default: whole causal duration + 8s)")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
                         help="exact unprivileged run-game command, including --frame-causal-manual")
     args = parser.parse_args()
-    if args.after_present < 0:
+    if args.after_present is not None and (
+            not math.isfinite(args.after_present) or args.after_present < 0):
         parser.error("--after-present must be nonnegative")
+    load_mode = args.after_load is not None
+    if load_mode and (not math.isfinite(args.after_load) or not 0 <= args.after_load <= 245
+                      or args.after_present is not None or args.whole_run or args.wait_evidence
+                      or not args.perf_unprivileged):
+        parser.error("--after-load requires unprivileged bounded sampling and excludes --after-present")
+    if args.sample_seconds is not None and (
+            not load_mode or not math.isfinite(args.sample_seconds)
+            or not 1 <= args.sample_seconds <= 120):
+        parser.error("--sample-seconds requires --after-load and 1..120 seconds")
+    args.after_present = 10 if args.after_present is None and not load_mode else args.after_present
     if args.whole_run and args.wait_evidence:
         parser.error("--whole-run and --wait-evidence are separate captures")
     if args.cpu_only and not args.whole_run:
@@ -96,6 +132,11 @@ def main():
     run = args.run.resolve(strict=True)
     manifest = json.loads((run / "run.json").read_text())
     flags = manifest["flags"]
+    if load_mode and (manifest["mode"] != "performance" or manifest["input_pulses"] != 3
+                      or manifest["frame_capture"] is not None
+                      or flags.get("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER") != "1"
+                      or not flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS")):
+        parser.error("--after-load needs performance --input-pulses 3 and manual whole-on-trigger without frame dumps")
     if args.whole_run and not flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"):
         parser.error("--whole-run requires a configured whole-run frame trace")
     trigger = Path(flags.get("ZELDA_FRAME_CAUSAL_TRIGGER", ""))
@@ -112,6 +153,13 @@ def main():
         parser.error("PID does not own this run's causal trigger")
     if (proc_root / "exe").resolve().name != "host":
         parser.error("PID is not the game host")
+    if load_mode:
+        with (proc_root / "exe").open("rb") as executable:
+            host_sha256 = hashlib.file_digest(executable, "sha256").hexdigest()
+        if host_sha256 != manifest["executable"]["sha256"]:
+            parser.error("live host differs from the recorded executable")
+        if f"DKB_LIVE_INPUT={args.run / 'live-input.txt'}".encode() not in live_flags:
+            parser.error("live host does not own the runner's automatic input route")
     output = run / "cpu-profile-private"
     output.mkdir(mode=0o700, exist_ok=True)
     output.chmod(0o700)
@@ -124,13 +172,19 @@ def main():
                     after_present_seconds=args.after_present, whole_run=args.whole_run,
                     cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
                     perf_stack_bytes=stack)
+    duration = 4
+    if load_mode:
+        duration = args.sample_seconds or min(
+            120, int(flags["ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"]) + 8)
+        evidence.update(host_sha256=host_sha256, after_load_seconds=args.after_load,
+                        sample_seconds=duration)
 
     def save():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
 
     save()
     configurations = [("perf", ["-p", str(args.pid), "-e", "cpu-clock:u",
-                                 "-F", "199" if args.whole_run else "999", "--call-graph", f"dwarf,{stack}"])]
+                                 "-F", "199" if args.whole_run or load_mode else "999", "--call-graph", f"dwarf,{stack}"])]
     if args.perf_unprivileged:
         configurations[0][1].append("--user-callchains")
     if args.whole_run and not args.cpu_only:
@@ -163,16 +217,27 @@ def main():
                 from profile_video import Video
                 video = Video(run, args.pid)
                 video.start()
-        deadline, ready_at = time.monotonic() + 60, None
+        preparation = float(manifest["preparation_seconds"]) + float(manifest["input_delay"]) + 30 if load_mode else 60
+        deadline, ready_at = time.monotonic() + preparation, None
+        if load_mode:
+            deadline += args.after_load
         while ready_at is None or time.monotonic() < ready_at:
             if any(r.process.poll() is not None for r in recordings) or not proc_root.exists() or (run / "result.json").exists():
                 raise RuntimeError("game/perf ended before trigger")
             if time.monotonic() >= deadline:
-                raise TimeoutError("first guest present not observed within 60 seconds")
+                raise TimeoutError("configured capture edge did not arrive within the owned run budget")
             if ready_at is None:
-                checkpoints = run / "checkpoints.jsonl"
-                if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
-                    ready_at = time.monotonic() + args.after_present
+                if load_mode:
+                    if (edge := load_edge(run, args.pid)) is not None:
+                        ready_at = edge / 1e9 + args.after_load
+                        if time.monotonic() - ready_at > 2:
+                            raise RuntimeError("missed the requested Load window; refusing a late arm")
+                        evidence["load_ns"] = edge
+                        save()
+                else:
+                    checkpoints = run / "checkpoints.jsonl"
+                    if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
+                        ready_at = time.monotonic() + args.after_present
             time.sleep(0.05)
         if pressure and not args.whole_run:
             pressure.start()
@@ -180,7 +245,8 @@ def main():
         if not args.whole_run:
             for recording in reversed(recordings):
                 recording.control("enable")
-        time.sleep(0.1)
+        if not load_mode:
+            time.sleep(0.1)
         trigger.touch(exist_ok=False)
         evidence.update(trigger_ns=time.monotonic_ns(), status="triggered")
         save()
@@ -194,8 +260,16 @@ def main():
                     evidence["profiler_ended_before_result"] = True
                     break
                 time.sleep(0.1)
+        elif load_mode:
+            sample_end = time.monotonic() + duration
+            while (remaining := sample_end - time.monotonic()) > 0:
+                if not proc_root.exists() or (run / "result.json").exists():
+                    raise RuntimeError("owned game exited during Load sampling")
+                if any(r.process.poll() is not None for r in recordings):
+                    raise RuntimeError("profiler exited during Load sampling")
+                time.sleep(min(0.1, remaining))
         else:
-            time.sleep(4)
+            time.sleep(duration)
         for recording in recordings:
             if recording.process.poll() is None:
                 try:
