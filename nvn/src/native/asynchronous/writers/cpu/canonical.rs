@@ -71,7 +71,7 @@ impl CpuAccessReservations {
                 return Ok(None);
             }
         }
-        self.coordinator.lock()?.healthy()?;
+        self.coordinator.healthy()?;
         let mut bytes = [0; 16];
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
         self.memory

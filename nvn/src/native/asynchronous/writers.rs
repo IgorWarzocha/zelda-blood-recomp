@@ -265,7 +265,9 @@ impl Runtime {
     }
 
     pub(in crate::native) fn ensure_replay_healthy(&self) -> Result<(), Error> {
-        self.asynchronous.writers.lock()?.healthy()
+        // This gate observes only poison and the shared first-failure latch.
+        // Ownership and completion queries acquire their own metadata loans.
+        self.asynchronous.writers.healthy()
     }
 
     pub(in crate::native) fn compiler_cancellation(&self) -> Arc<std::sync::atomic::AtomicBool> {
