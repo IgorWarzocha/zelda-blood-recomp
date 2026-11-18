@@ -7,6 +7,7 @@ mod image_projection;
 mod pending;
 mod prediction;
 mod rebuild;
+mod stage;
 
 const MAGIC: &[u8; 8] = b"NVNGPS01";
 const PENDING_MAGIC: &[u8; 8] = b"NVNGPS02";
@@ -167,54 +168,83 @@ impl Executor {
             .gpu
             .begin_native_compute_preparation::<Job>()
             .map_err(Error::Renderer)?;
-        let mut pending = HashMap::new();
+        let mut pending = HashMap::<u64, native_shader::pipeline::Key>::new();
         let mut installed = 0;
         let mut skipped = 0;
         let mut families = families::Families::default();
         let mut image_projections = image_projection::Observed::default();
-        for (index, path) in paths.iter().enumerate() {
-            let (record, source) = load_graphics_record(path)?;
-            let interface_pending = record.interface_pending;
-            let requests = record.requests.clone();
-            image_projections.record(path, source, &requests);
-            let Some((job, key, fetch)) = self.rebuild_graphics_recipe(root, record, None)? else {
-                skipped += 1;
-                continue;
-            };
-            if let Some(fetch) = fetch {
-                families.observe(path, source, interface_pending, requests, &key, fetch);
-            }
-            if self.native_pipelines.contains_key(&key) || pending.values().any(|k| k == &key) {
-                continue;
-            }
-            let mut job = Some(job);
-            loop {
-                driver
-                    .poll(&mut self.gpu, |_, id, _, _| {
-                        self.native_pipelines
-                            .insert(pending.remove(&id).expect("retained graphics job"), id);
-                        self.native_pipeline_counts[1] += 1;
-                        installed += 1;
-                        true
-                    })
-                    .map_err(Error::Renderer)?;
-                let candidate = job.take().unwrap();
-                let id = candidate.recipe.id;
-                let words: usize = candidate.recipe.stages.iter().map(|s| s.spirv.len()).sum();
-                job = driver.try_submit(candidate).map_err(Error::Renderer)?;
-                if job.is_none() {
-                    pending.insert(id, key);
-                    eprintln!(
-                        "nvn: retained graphics preparation QUEUED id={id} recipe={} words={words} interface_pending={interface_pending}; ordinary exact key awaits owner installation",
-                        families::hex(&source),
-                    );
-                    break;
+        let poll = |owner: &mut Executor,
+                    driver: &mut vk::NativeComputePreparationSession<Job>,
+                    pending: &mut HashMap<_, _>,
+                    installed: &mut usize| {
+            driver
+                .poll(&mut owner.gpu, |_, id, _, _| {
+                    owner
+                        .native_pipelines
+                        .insert(pending.remove(&id).expect("retained graphics job"), id);
+                    owner.native_pipeline_counts[1] += 1;
+                    *installed += 1;
+                    true
+                })
+                .map_err(Error::Renderer)?;
+            Ok::<(), Error>(())
+        };
+        stage::run(
+            self,
+            root,
+            &paths,
+            |owner, window, index, path, record, source| {
+                poll(owner, &mut driver, &mut pending, &mut installed)?;
+                let interface_pending = record.interface_pending;
+                let requests = record.requests.clone();
+                image_projections.record(path, source, &requests);
+                let mut products = Vec::with_capacity(requests.len());
+                for &request in &requests {
+                    let Some(product) = window.get(owner, request, |owner| {
+                        poll(owner, &mut driver, &mut pending, &mut installed)?;
+                        owner.preparation_progress("GRAPHICS RECIPES", index, paths.len())
+                    })?
+                    else {
+                        skipped += 1;
+                        return owner.preparation_progress(
+                            "GRAPHICS RECIPES",
+                            index + 1,
+                            paths.len(),
+                        );
+                    };
+                    products.push(product);
                 }
-                self.preparation_progress("GRAPHICS RECIPES", index, paths.len())?;
-                std::thread::sleep(std::time::Duration::from_millis(8));
-            }
-            self.preparation_progress("GRAPHICS RECIPES", index + 1, paths.len())?;
-        }
+                let (job, key, fetch) = owner
+                    .build_retained_graphics_recipe(record, &products, None)?
+                    .expect("exact retained recipe cannot decline a qualified stage set");
+                if let Some(fetch) = fetch {
+                    families.observe(path, source, interface_pending, requests, &key, fetch);
+                }
+                if owner.native_pipelines.contains_key(&key) || pending.values().any(|k| k == &key)
+                {
+                    return owner.preparation_progress("GRAPHICS RECIPES", index + 1, paths.len());
+                }
+                let mut job = Some(job);
+                loop {
+                    poll(owner, &mut driver, &mut pending, &mut installed)?;
+                    let candidate = job.take().unwrap();
+                    let id = candidate.recipe.id;
+                    let words: usize = candidate.recipe.stages.iter().map(|s| s.spirv.len()).sum();
+                    job = driver.try_submit(candidate).map_err(Error::Renderer)?;
+                    if job.is_none() {
+                        pending.insert(id, key);
+                        eprintln!(
+                            "nvn: retained graphics preparation QUEUED id={id} recipe={} words={words} interface_pending={interface_pending}; ordinary exact key awaits owner installation",
+                            families::hex(&source),
+                        );
+                        break;
+                    }
+                    owner.preparation_progress("GRAPHICS RECIPES", index, paths.len())?;
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+                owner.preparation_progress("GRAPHICS RECIPES", index + 1, paths.len())
+            },
+        )?;
         // Keep servicing the window while real bounded jobs drain, then join.
         while !pending.is_empty() {
             driver
