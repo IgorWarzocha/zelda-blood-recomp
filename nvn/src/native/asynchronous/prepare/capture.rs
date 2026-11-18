@@ -19,7 +19,12 @@ impl PreparationWork {
     pub fn execute(mut self) -> PreparationCompletion {
         let _trace = platform::frame_trace::Span::begin(
             "packet_capture",
-            format_args!("preparation={} queue={}", self.id, self.preparation.queue),
+            format_args!(
+                "preparation={} queue={} {}",
+                self.id,
+                self.preparation.queue,
+                self.preparation.commands.trace_recipe(),
+            ),
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut inputs = self

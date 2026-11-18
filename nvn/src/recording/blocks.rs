@@ -14,6 +14,7 @@ pub(super) struct Block {
     registers: Vec<OnceLock<Option<Box<super::registers::Run>>>>,
     cpu_writes: Vec<usize>,
     leases: crate::texture_lifetime::Leases,
+    trace_id: OnceLock<u64>,
 }
 
 impl Block {
@@ -27,6 +28,7 @@ impl Block {
             actions: Vec::new(),
             registers: Vec::new(),
             cpu_writes: Vec::new(),
+            trace_id: OnceLock::new(),
         };
         for (index, body) in block.records.iter().enumerate() {
             if matches!(body, Body::Begin | Body::End) {
@@ -153,6 +155,37 @@ impl Commands {
         let commands = self.len();
         let capture = self.segments.iter().map(|s| s.block.actions.len()).sum();
         (self.segments.len(), commands, capture, self.patches.len())
+    }
+    pub(crate) fn trace_recipe(&self) -> impl std::fmt::Display + '_ {
+        struct Recipe<'a>(&'a Commands);
+        impl std::fmt::Display for Recipe<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+                // Only the armed trace formats this value. IDs name the exact
+                // published block, not a recycled address, handle or shape.
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let (blocks, bodies, actions, patched) = self.0.stats();
+                write!(
+                    f,
+                    "blocks={blocks} bodies={bodies} actions={actions} deferred_patches={patched}"
+                )?;
+                if blocks > 48 {
+                    return f.write_str(" recipe=omitted");
+                }
+                f.write_str(" recipe=[")?;
+                for (index, segment) in self.0.segments.iter().enumerate() {
+                    let block = &segment.block;
+                    let id = block.trace_id.get_or_init(|| NEXT.fetch_add(1, Relaxed));
+                    if index != 0 {
+                        f.write_str(",")?;
+                    }
+                    write!(f, "{id}:{}:{}", block.replay.len(), block.actions.len())?;
+                }
+                f.write_str("]")
+            }
+        }
+        Recipe(self)
     }
     pub(crate) fn waits(&self) -> impl Iterator<Item = &Body> {
         self.segments
