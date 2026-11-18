@@ -4,6 +4,8 @@ use crate::{Error, GuestAddr};
 use std::sync::{Arc, Mutex};
 
 impl AddressSpace {
+    pub const SHARED_CPU_COPY_LIMIT: usize = 256 * 1024;
+
     /// Copy already-admitted canonical source bytes to an overwrite-only
     /// destination. The caller owns GPU exclusion for both operands and must
     /// exclude all GPU owners and publications of the destination pages.
@@ -13,18 +15,22 @@ impl AddressSpace {
         &mut self,
         dst: GuestAddr,
         src: GuestAddr,
-        size: u64,
+        size: usize,
     ) -> Result<bool, Error> {
         self.ready()?;
         // Bound the locked copy and leave non-shared, uncommitted and frozen
         // operands to the ordinary pin/thaw/execute path.
-        if size == 0 || size > 256 * 1024 || !self.readable(src, size) || !self.writable(dst, size)
+        let len = size as u64;
+        if size == 0
+            || size > Self::SHARED_CPU_COPY_LIMIT
+            || !self.readable(src, len)
+            || !self.writable(dst, len)
         {
             return Ok(false);
         }
-        self.thaw(dst, size)?;
+        self.thaw(dst, len)?;
         self.host
-            .try_shared_cpu_copy(dst.get(), src.get(), size as usize)
+            .try_shared_cpu_copy(dst.get(), src.get(), size)
             .map_err(|failure| Error::Host {
                 what: "CPU copy generation preservation",
                 addr: failure.addr,

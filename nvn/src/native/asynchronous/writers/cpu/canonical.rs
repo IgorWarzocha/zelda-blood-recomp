@@ -41,7 +41,11 @@ impl CpuAccessReservations {
         if !Arc::ptr_eq(&self.coordinator, &access.coordinator) {
             return Err(Error::Argument);
         }
-        if size == 0
+        let Ok(byte_count) = usize::try_from(size) else {
+            return Ok(Ok(false));
+        };
+        if byte_count == 0
+            || byte_count > ::memory::AddressSpace::SHARED_CPU_COPY_LIMIT
             || access.epoch.is_some()
             || !self.guard.as_ref().is_some_and(|guard| guard.is_active())
         {
@@ -84,14 +88,14 @@ impl CpuAccessReservations {
         }
         self.coordinator.healthy()?;
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-        let mut memory = self
-            .memory
-            .lock()
-            .map_err(|_| Error::Memory { address: dst, size })?;
+        let mut memory = self.memory.lock().map_err(|_| Error::Memory {
+            address: dst,
+            size: byte_count,
+        })?;
         Ok(memory.try_shared_cpu_copy(
             ::memory::GuestAddr::new(dst),
             ::memory::GuestAddr::new(src),
-            size,
+            byte_count,
         ))
     }
 
