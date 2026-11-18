@@ -15,11 +15,7 @@ impl Executor {
     ) -> Result<(), Error> {
         let owners = self.texture_residents.overlapping(&[requested]);
         for owner in owners {
-            let dirty = self.textures[&owner]
-                .resident
-                .as_ref()
-                .is_some_and(|r| !r.dirty.is_empty() && span_overlaps(&r.backing, &requested));
-            if dirty
+            if self.dirty_texture_intersects(runtime, owner, &[requested])?
                 && matches!(
                     self.move_image_to_buffer(runtime, owner)?,
                     Bridge::Unsupported(_)

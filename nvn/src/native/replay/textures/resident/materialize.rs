@@ -29,17 +29,11 @@ impl Executor {
         address: u64,
     ) -> Result<(), Error> {
         let spans = runtime.gpu_spans(address, 16)?;
-        let aliases: Vec<_> = self
-            .texture_residents
-            .overlapping(&spans)
-            .into_iter()
-            .filter(|serial| {
-                self.textures[serial].resident.as_ref().is_some_and(|r| {
-                    !r.dirty.is_empty() && spans.iter().any(|span| span_overlaps(&r.backing, span))
-                })
-            })
-            .collect();
+        let aliases = self.texture_residents.overlapping(&spans);
         for serial in aliases {
+            if !self.dirty_texture_intersects(runtime, serial, &spans)? {
+                continue;
+            }
             let resident = self.textures[&serial].resident.as_ref().unwrap();
             if resident.backing.cpu_address.is_some() {
                 if resident.unsnapshotted {
@@ -113,20 +107,11 @@ impl Executor {
         size: u64,
     ) -> Result<(), Error> {
         let requested = runtime.pool_catalog()?.storage_span(serial, offset, size)?;
-        let owners: Vec<_> = self
-            .texture_residents
-            .overlapping(&[requested])
-            .into_iter()
-            .filter_map(|id| {
-                self.textures[&id]
-                    .resident
-                    .as_ref()
-                    .filter(|r| !r.dirty.is_empty() && span_overlaps(&r.backing, &requested))
-                    .map(|_| id)
-            })
-            .collect();
+        let owners = self.texture_residents.overlapping(&[requested]);
         for owner in owners {
-            self.materialize_texture(runtime, owner)?;
+            if self.dirty_texture_intersects(runtime, owner, &[requested])? {
+                self.materialize_texture(runtime, owner)?;
+            }
         }
         Ok(())
     }
@@ -137,31 +122,44 @@ impl Executor {
         operands: &[Span],
     ) -> Result<(), Error> {
         for owner in self.texture_residents.overlapping(operands) {
-            let native = &self.textures[&owner];
-            let resident = native.resident.as_ref().ok_or(Error::Argument)?;
-            if resident.dirty.is_empty() {
-                continue;
-            }
-            let backing = resident.backing;
-            let dirty = resident.dirty.clone();
-            let coverage = self.texture_write_coverage(runtime, owner, &dirty)?;
-            for operand in operands.iter().filter(|span| span_overlaps(span, &backing)) {
-                // Project only the selected operands, not their intervening
-                // timestamp, sibling texels, or alignment padding.
-                let bytes = usize::try_from(operand.size).map_err(|_| Error::Argument)?;
-                let projected = super::overwrite::project(&[0..bytes], *operand, backing)?;
-                if projected.iter().any(|word| {
-                    let at = coverage.partition_point(|texels| texels.end <= word.start);
-                    coverage
-                        .get(at)
-                        .is_some_and(|texels| texels.start < word.end)
-                }) {
-                    self.materialize_texture(runtime, owner)?;
-                    break;
-                }
+            if self.dirty_texture_intersects(runtime, owner, operands)? {
+                self.materialize_texture(runtime, owner)?;
             }
         }
         Ok(())
+    }
+
+    pub(in crate::native::replay::textures::resident) fn dirty_texture_intersects(
+        &mut self,
+        runtime: &Runtime,
+        owner: u64,
+        operands: &[Span],
+    ) -> Result<bool, Error> {
+        let resident = self.textures[&owner]
+            .resident
+            .as_ref()
+            .ok_or(Error::Argument)?;
+        if resident.dirty.is_empty() {
+            return Ok(false);
+        }
+        let backing = resident.backing;
+        let dirty = resident.dirty.clone();
+        let coverage = self.texture_write_coverage(runtime, owner, &dirty)?;
+        for operand in operands.iter().filter(|span| span_overlaps(span, &backing)) {
+            // Allocation overlap only selects candidates. Padding, untouched
+            // slices and texels owned by another alias need no image handoff.
+            let bytes = usize::try_from(operand.size).map_err(|_| Error::Argument)?;
+            let projected = super::overwrite::project(&[0..bytes], *operand, backing)?;
+            if projected.iter().any(|range| {
+                let at = coverage.partition_point(|texels| texels.end <= range.start);
+                coverage
+                    .get(at)
+                    .is_some_and(|texels| texels.start < range.end)
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(in crate::native) fn materialize_textures(
