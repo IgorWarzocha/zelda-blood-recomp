@@ -10,11 +10,7 @@ impl GameRenderer {
     /// Imported, sparse and shared snapshot owners have separate accounting.
     pub fn buffer_allocation_bytes(&self, id: u64) -> Result<u64, Error> {
         let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if buffer.is_imported()
-            || buffer.is_sparse()
-            || buffer.is_snapshot()
-            || buffer.is_cached_copy_source()
-        {
+        if buffer.is_imported() || buffer.is_sparse() || buffer.is_snapshot() {
             return Err(Error::Unsupported);
         }
         Ok(buffer.allocation_size)
@@ -30,10 +26,12 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if write && buffer.is_cached_copy_source() {
-            return Err(Error::Unsupported);
+        let buffer = if write {
+            self.buffers.get(&id)
+        } else {
+            self.copy_read_buffer(id)
         }
+        .ok_or(Error::Missing)?;
         offset
             .checked_add(size)
             .filter(|&end| end <= buffer.size)

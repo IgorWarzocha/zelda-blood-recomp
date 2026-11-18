@@ -64,10 +64,7 @@ impl Original {
 
     fn bytes<'a>(&'a self, gpu: &'a vk::GameRenderer, id: u64) -> Result<&'a [u8], Error> {
         match self {
-            // Only copy routes consume the primary ID. Direct BDA gets a
-            // distinct device-local snapshot; the mapped lease is never a
-            // destination or an argument to a shader.
-            Self::Mapped(_) => unsafe { gpu.cached_copy_source_bytes(id) }.map_err(Error::Renderer),
+            Self::Mapped(_) => gpu.cached_copy_source_bytes(id).map_err(Error::Renderer),
             Self::Owned(bytes) => Ok(bytes),
         }
     }

@@ -185,7 +185,7 @@ impl GameRenderer {
                 self.submissions.image_uses.insert(image, submitted);
             }
             for buffer in batch.buffers {
-                if self.buffers.contains_key(&buffer) {
+                if self.buffer_id_live(buffer) {
                     self.submissions.buffer_uses.insert(buffer, submitted);
                 }
             }

@@ -30,7 +30,7 @@ impl Drop for GameRenderer {
         for (_, program) in self.programs.drain() {
             program.destroy(&self.logical.device);
         }
-        for (_, buffer) in self.buffers.drain() {
+        for (_, buffer) in self.buffers.drain().chain(self.cached_copy_sources.drain()) {
             buffer.destroy(&self.logical.device);
         }
         if peer {

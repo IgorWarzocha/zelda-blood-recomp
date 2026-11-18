@@ -121,6 +121,8 @@ pub struct GameRenderer {
     memory_budget: memory_budget::Samples,
     lifetime: Arc<submission::DeviceLifetime>,
     buffers: HashMap<u64, Buffer>,
+    // Transfer readers may resolve these; shader and write admission must not.
+    cached_copy_sources: HashMap<u64, Buffer>,
     buffer_publications: HashMap<u64, Arc<dyn BufferPublication>>,
     programs: HashMap<u64, pipeline::Program>,
     graphics: graphics::Graphics,
@@ -146,6 +148,16 @@ pub struct GameRenderer {
 }
 
 impl GameRenderer {
+    fn buffer_id_live(&self, id: u64) -> bool {
+        self.buffers.contains_key(&id) || self.cached_copy_sources.contains_key(&id)
+    }
+
+    fn copy_read_buffer(&self, id: u64) -> Option<&Buffer> {
+        self.buffers
+            .get(&id)
+            .or_else(|| self.cached_copy_sources.get(&id))
+    }
+
     pub fn device_name(&self) -> &str {
         &self.adapter.name
     }
@@ -187,7 +199,7 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if size == 0 || self.buffers.contains_key(&id) {
+        if size == 0 || self.buffer_id_live(id) {
             return Err(Error::Memory);
         }
         let buffer = self.pooled_buffer(buffer_pool::Kind::Device, size)?;
@@ -252,7 +264,7 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if self.buffers.contains_key(&id) {
+        if self.buffer_id_live(id) {
             return Err(Error::Memory);
         }
         let host = self
@@ -292,9 +304,6 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let target = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if target.is_cached_copy_source() {
-            return Err(Error::Unsupported);
-        }
         if offset
             .checked_add(bytes.len() as u64)
             .is_none_or(|end| end > target.size)
@@ -361,7 +370,11 @@ impl GameRenderer {
         if self.has_texel_buffer_views(id) {
             return Err(Error::Phase);
         }
-        let buffer = self.buffers.remove(&id).ok_or(Error::Missing)?;
+        let buffer = self
+            .buffers
+            .remove(&id)
+            .or_else(|| self.cached_copy_sources.remove(&id))
+            .ok_or(Error::Missing)?;
         super::buffer::address_ledger::state(buffer.identity, "retirement-requested");
         self.dependencies
             .forget(dependencies::Resource::Buffer(buffer.buffer));

@@ -118,6 +118,7 @@ impl GameRenderer {
         // No resource destructor may recycle a heap while a failed command
         // reset/idle leaves its reservation or physical execution outstanding.
         std::mem::forget(std::mem::take(&mut self.buffers));
+        std::mem::forget(std::mem::take(&mut self.cached_copy_sources));
         std::mem::forget(std::mem::take(&mut self.buffer_publications));
         std::mem::forget(std::mem::take(&mut self.submissions));
         std::mem::forget(std::mem::take(&mut self.graphics));

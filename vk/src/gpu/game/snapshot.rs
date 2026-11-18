@@ -9,7 +9,7 @@ impl GameRenderer {
     /// cannot serve as a device-address binding or a writable destination.
     /// False means no compatible cached mapping and no ID was installed.
     pub fn create_cached_copy_source(&mut self, id: u64, bytes: &[u8]) -> Result<bool, Error> {
-        if self.buffers.contains_key(&id) || bytes.is_empty() {
+        if self.buffer_id_live(id) || bytes.is_empty() {
             return Err(Error::Memory);
         }
         let kind = Kind::CachedCopySource;
@@ -28,19 +28,17 @@ impl GameRenderer {
             self.lifetime.recycle_buffer(kind, buffer);
             return Err(error);
         }
-        self.buffers.insert(id, buffer);
+        self.cached_copy_sources.insert(id, buffer);
         Ok(true)
     }
 
     /// View the initialized transfer source without a device round trip.
     ///
-    /// # Safety
-    /// The caller must keep this ID on the immutable copy-source route:
-    /// every recorded and future device access is a transfer read, and no
-    /// CPU update occurs between initialization and completion-owned recycle.
-    pub unsafe fn cached_copy_source_bytes(&self, id: u64) -> Result<&[u8], Error> {
-        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        // Shared renderer borrow excludes logical removal/recycling here.
+    pub fn cached_copy_source_bytes(&self, id: u64) -> Result<&[u8], Error> {
+        let buffer = self.cached_copy_sources.get(&id).ok_or(Error::Missing)?;
+        // Only the copy-read registry can resolve this ID for device access.
+        // Its complete logical range was filled before insertion; a shared
+        // renderer borrow excludes removal and completion-owned recycling.
         unsafe { buffer.cached_copy_source_bytes() }
     }
 
@@ -135,7 +133,7 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if size == 0 || self.buffers.contains_key(&id) || !self.logical.buffer_device_address {
+        if size == 0 || self.buffer_id_live(id) || !self.logical.buffer_device_address {
             return Err(Error::Memory);
         }
         let flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
@@ -167,7 +165,7 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if self.buffers.contains_key(&id) {
+        if self.buffer_id_live(id) {
             return Err(Error::Memory);
         }
         let flags = vk::MemoryPropertyFlags::DEVICE_LOCAL

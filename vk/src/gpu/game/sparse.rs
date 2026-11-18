@@ -140,7 +140,7 @@ impl GameRenderer {
         if !self.sparse_buffer_supported() {
             return Err(Error::Unsupported);
         }
-        if size == 0 || self.buffers.contains_key(&id) {
+        if size == 0 || self.buffer_id_live(id) {
             return Err(Error::Memory);
         }
         let buffer = Buffer::sparse(

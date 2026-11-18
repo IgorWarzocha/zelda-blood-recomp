@@ -29,7 +29,7 @@ impl GameRenderer {
         }
         let mut total = 0u64;
         for &(buffer, offset, size) in parts {
-            let source = self.buffers.get(&buffer).ok_or(Error::Missing)?;
+            let source = self.copy_read_buffer(buffer).ok_or(Error::Missing)?;
             if size == 0 || offset.checked_add(size).is_none_or(|end| end > source.size) {
                 return Err(Error::Memory);
             }
@@ -47,7 +47,8 @@ impl GameRenderer {
             if !append(&mut copies, region, &geometry, at, offset, size)? {
                 return Ok(None);
             }
-            groups.push((self.buffers[&buffer].buffer, first..copies.len()));
+            let source = self.copy_read_buffer(buffer).ok_or(Error::Missing)?;
+            groups.push((source.buffer, first..copies.len()));
             at += size;
         }
         // Every byte is covered exactly once in original stream order. Admit the

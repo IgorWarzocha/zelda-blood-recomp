@@ -229,7 +229,12 @@ impl GameRenderer {
         stage: vk::PipelineStageFlags2,
         write: bool,
     ) -> Access {
-        let buffer = &self.buffers[&id];
+        let buffer = if !write && stage == vk::PipelineStageFlags2::COPY {
+            self.copy_read_buffer(id)
+                .expect("validated transfer source")
+        } else {
+            &self.buffers[&id]
+        };
         let end = offset
             .checked_add(size)
             .filter(|&end| end <= buffer.size)

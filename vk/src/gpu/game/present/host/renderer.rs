@@ -48,6 +48,7 @@ impl GameRenderer {
             memory_budget: Default::default(),
             lifetime,
             buffers: HashMap::new(),
+            cached_copy_sources: HashMap::new(),
             buffer_publications: HashMap::new(),
             programs: HashMap::new(),
             graphics: graphics::Graphics::default(),

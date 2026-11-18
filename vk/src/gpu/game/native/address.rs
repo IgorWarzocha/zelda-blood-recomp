@@ -7,9 +7,6 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if buffer.is_cached_copy_source() {
-            return Err(Error::Unsupported);
-        }
         if size == 0 || offset.checked_add(size).is_none_or(|end| end > buffer.size) {
             return Err(Error::Memory);
         }
@@ -51,9 +48,6 @@ impl GameRenderer {
         }
         let (id, offset, size) = reference;
         let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if buffer.is_cached_copy_source() {
-            return Err(Error::Unsupported);
-        }
         if size == 0 || offset.checked_add(size).is_none_or(|end| end > buffer.size) {
             return Err(Error::Memory);
         }

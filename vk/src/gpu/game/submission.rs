@@ -245,7 +245,11 @@ impl GameRenderer {
     pub(super) fn note_buffer_uses(&mut self, buffers: impl IntoIterator<Item = u64>) {
         if let Some(batch) = self.submissions.recording.as_mut() {
             for id in buffers {
-                let Some(buffer) = self.buffers.get_mut(&id) else {
+                let Some(buffer) = self
+                    .buffers
+                    .get_mut(&id)
+                    .or_else(|| self.cached_copy_sources.get_mut(&id))
+                else {
                     batch.buffers.insert(id);
                     continue;
                 };
@@ -298,13 +302,20 @@ impl GameRenderer {
         ranges: impl IntoIterator<Item = (u64, u64, u64)>,
     ) -> Result<(), Error> {
         for (id, offset, size) in ranges {
-            let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+            let buffer = self.copy_read_buffer(id).ok_or(Error::Missing)?;
             let remaining = buffer.size.checked_sub(offset).ok_or(Error::Memory)?;
             let size = if size == vk::WHOLE_SIZE {
                 remaining
             } else {
                 size
             };
+            if buffer.is_cached_copy_source() {
+                if size > remaining {
+                    return Err(Error::Memory);
+                }
+                self.note_buffer_uses([id]);
+                continue;
+            }
             self.ensure_buffer_resident(id, offset, size)?;
             if let Some(source) = self.buffer_publications.get(&id) {
                 source.touch(offset, size)?;
