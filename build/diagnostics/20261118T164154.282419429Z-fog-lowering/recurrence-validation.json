@@ -19,11 +19,19 @@
   "scalar_volume_at_least_0_999_fraction": {"before": 0.418519, "after": 0.0},
   "scalar_volume_p95": {"before": 1.0, "after": 0.450684},
   "scatter_red_volume_p95": {"before": 0.105469, "after": 0.025879},
+  "depth_profile": {
+    "z_slices": [0, 4, 19, 38],
+    "before_xy_median_scalar": [1.0, 1.0, 1.0, 0.994629],
+    "after_xy_median_scalar": [0.079773, 0.139099, 0.376709, 0.006214],
+    "historical_reference_xy_median_scalar": [0.081482, 0.153870, 0.377197, 0.004534],
+    "after_to_reference_red_radiance_median_ratio": [3.89, 3.64, 4.45, 3.61],
+    "comparison_boundary": "Common volume indices, not aligned environment ticks. The same-dispatch recurrence above instead uses the candidate dispatch's own inputs."
+  },
   "fixed_representative_radiance_red": [0.002594, 0.009888, 0.007507],
   "fixed_modeled_maximum_temporal_red_carry": [0.001978, 0.007861, 0.005775],
   "fixed_red_remainder_above_modeled_maximum_carry": [0.000616, 0.002027, 0.001733],
   "physical_scatter_C5_25_r": {"baseline": 67.102814, "fixed": 58.416382, "archived_C_reference_different_tick": 12.713604},
   "red_limit": "History gain is 1 and temporal weight is at most 0.8; at the reconstructed sample locations the outputs require some fresh red. Exact temporal weight also depends on extinction, so the red remainder is not an exact fresh-term measurement. C5[25].r remains 4.6 times the archived C value, but the scenes are not tick-locked and this alone does not locate an exposure defect.",
-  "interpretation": "The false saturation is gone in both the output and settled history. All three representative outputs fall within the intended BC4 plus history filter envelope. Eight of 216 modeled neighbors still exceed the approximate envelope; this does not establish all-ray parity. The red term also fell, but its exposure scale varied between captures, so that change does not isolate exposure or prove complete colour parity.",
+  "interpretation": "The false saturation is gone in both the output and settled history. The settled foreground is markedly clearer, but the distant haze remains too bright. All three representative outputs fall within the intended BC4 plus history filter envelope. Eight of 216 modeled neighbors still exceed the approximate envelope; this does not establish all-ray parity. The red term also fell, but its exposure scale varied between captures, so that change does not isolate exposure or prove complete colour parity.",
   "timing_acceptance": false
 }
