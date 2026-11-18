@@ -195,7 +195,8 @@ impl Session {
     }
 
     pub fn overlay_frame(&self) -> Result<Option<OverlayFrame>, Error> {
-        self.validate_consumer()?;
+        // The independent overlay also paints pipeline preparation, before
+        // the host can configure and validate the scene consumer.
         if !self.menu.open
             && self.timing.overlay() == diag::perf::Overlay::Off
             && self.notice.is_none()
