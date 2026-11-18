@@ -33,4 +33,3 @@ rust-version = "1.99.1"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
