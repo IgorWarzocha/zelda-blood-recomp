@@ -306,7 +306,8 @@ impl HostMap {
         };
         self.record_write_pages(addr, end, canonical);
         if canonical {
-            for mapping in &mut self.maps {
+            let selected = self.overlapping_maps(addr, end);
+            for mapping in &mut self.maps[selected] {
                 let lo = addr.max(mapping.addr);
                 let hi = end.min(mapping.addr + mapping.len);
                 if mapping.native && lo < hi {
@@ -317,7 +318,8 @@ impl HostMap {
     }
 
     fn record_write_pages(&mut self, addr: u64, end: u64, canonical: bool) {
-        for mapping in &mut self.maps {
+        let selected = self.overlapping_maps(addr, end);
+        for mapping in &mut self.maps[selected] {
             let lo = addr.max(mapping.addr);
             let hi = end.min(mapping.addr + mapping.len);
             if lo >= hi {

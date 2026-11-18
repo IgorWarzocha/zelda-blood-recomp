@@ -59,12 +59,11 @@ impl super::HostMap {
             return (HostState::Free, limit);
         }
         let Some((index, page)) = self.locate(addr) else {
-            let mut end = limit;
-            for mapping in &self.maps {
-                if mapping.addr > addr && mapping.addr < end {
-                    end = mapping.addr;
-                }
-            }
+            let next = self.maps.partition_point(|mapping| mapping.addr <= addr);
+            let end = self
+                .maps
+                .get(next)
+                .map_or(limit, |mapping| limit.min(mapping.addr));
             return (HostState::Free, end);
         };
         let mapping = &self.maps[index];
