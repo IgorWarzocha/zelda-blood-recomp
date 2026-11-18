@@ -14,7 +14,6 @@ mod visibility;
 
 use super::*;
 use crate::native::virtual_pool::Span;
-pub(super) use cpu::FAULT_WINDOW;
 pub use cpu::{CpuAccess, CpuAccessReservations};
 use std::sync::{Arc, MutexGuard};
 pub(super) use suffix::WriteIndex;
