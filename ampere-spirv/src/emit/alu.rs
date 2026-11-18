@@ -1,5 +1,6 @@
 //! Scalar arithmetic, comparisons and bitwise arithmetic lowering.
 use super::*;
+mod directed_mul;
 mod logic;
 
 pub(super) fn scale_bits(scale: u32) -> u32 {
@@ -25,6 +26,7 @@ impl Gen {
         sat: bool,
     ) -> Result<u32, Error> {
         let value = match op {
+            Alu::FMulDirected { round, flush } => self.directed_fmul(a, b, round, flush, sat)?,
             Alu::FMul
             | Alu::FMulDnz { .. }
             | Alu::FAdd

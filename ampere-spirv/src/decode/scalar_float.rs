@@ -9,14 +9,16 @@ pub(super) fn float_bin(
     mode: Error,
 ) -> Result<Inst, Error> {
     // SAT is bit 77. Bit 76 on a scaled FMUL is DNZ. Bit 80 is FTZ.
-    // Bits 78-79 are rounding; DNZ is accepted only for round-nearest.
+    // Bits 78-79 are rounding. Directed modes require the unscaled non-DNZ form.
     let scale = word.bits(84, 3);
+    let rounding = word.bits(78, 2);
+    let flush = word.bits(80, 1) != 0;
     let dnz = scaled && word.bits(76, 1) != 0;
     if scaled
         && (scale == 0
             || word.bits(81, 3) != 0
             || word.bits(87, 4) != 0
-            || (dnz && word.bits(78, 2) != 0))
+            || (rounding != 0 && (dnz || scale != 4)))
     {
         return Err(mode);
     }
@@ -24,8 +26,15 @@ pub(super) fn float_bin(
         return Err(mode);
     }
     let op = if dnz {
-        Alu::FMulDnz {
-            flush: word.bits(80, 1) != 0,
+        Alu::FMulDnz { flush }
+    } else if scaled && rounding != 0 {
+        Alu::FMulDirected {
+            round: match rounding {
+                1 => MultiplyRound::Down,
+                2 => MultiplyRound::Up,
+                _ => MultiplyRound::TowardZero,
+            },
+            flush,
         }
     } else {
         op

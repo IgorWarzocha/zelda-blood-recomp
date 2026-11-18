@@ -81,8 +81,19 @@ pub(crate) struct IntToFloat {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum MultiplyRound {
+    Down,
+    Up,
+    TowardZero,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Alu {
     FMul,
+    FMulDirected {
+        round: MultiplyRound,
+        flush: bool,
+    },
     /// FMUL.DNZ. `flush` is instruction-local FTZ on inputs and output.
     FMulDnz {
         flush: bool,
