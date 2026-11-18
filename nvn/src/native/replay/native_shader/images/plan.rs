@@ -20,6 +20,7 @@ static HOLE: Entry = Entry {
 
 #[derive(Default)]
 pub(in crate::native::replay::native_shader) struct Plan {
+    pub(super) bindings: std::sync::Mutex<g::ImageBindings>,
     pub(super) abi: &'static str,
     pub(in crate::native::replay::native_shader) specializations: Vec<n::ImageBinding>,
     pub(in crate::native::replay::native_shader) samplers: Vec<n::SamplerBinding>,

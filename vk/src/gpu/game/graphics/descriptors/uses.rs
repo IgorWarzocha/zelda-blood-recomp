@@ -23,7 +23,7 @@ impl GameRenderer {
             accesses: Vec::with_capacity(resolved.buffers.len() + resolved.images.len()),
             ..Uses::default()
         };
-        for entry in &resolved.buffers {
+        for entry in resolved.buffers.iter() {
             uses.accesses.push(self.buffer_range_access(
                 entry.source,
                 entry.info.offset,
@@ -33,7 +33,7 @@ impl GameRenderer {
             ));
         }
         let mut written = HashSet::new();
-        for entry in &resolved.images {
+        for entry in resolved.images.iter() {
             let kind = entry.slot.2;
             if kind == vk::DescriptorType::SAMPLER {
                 continue;

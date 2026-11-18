@@ -99,6 +99,7 @@ pub(super) struct Invocation<'a> {
     pub roots: &'a NativeRoots,
     pub buffers: &'a [NativeBufferUse],
     pub state: Option<&'a graphics::NativeGraphicsState>,
+    pub images: Option<&'a graphics::ImageBindings>,
 }
 
 pub(super) fn stage_index(stage: vk::ShaderStageFlags) -> Result<usize, Error> {
@@ -352,6 +353,7 @@ impl GameRenderer {
         roots: &NativeRoots,
         uses: &[NativeBufferUse],
         state: Option<&graphics::NativeGraphicsState>,
+        images: Option<&graphics::ImageBindings>,
     ) -> Result<(), Error> {
         self.draw_packet(
             packet,
@@ -360,6 +362,7 @@ impl GameRenderer {
                 roots,
                 buffers: uses,
                 state,
+                images,
             }),
         )
     }
@@ -370,6 +373,7 @@ impl GameRenderer {
         roots: &NativeRoots,
         uses: &[NativeBufferUse],
         state: Option<&graphics::NativeGraphicsState>,
+        images: Option<&graphics::ImageBindings>,
     ) -> Result<(), Error> {
         let dispatch = self.validate_mesh(packet.graphics.pipeline, packet.dispatch)?;
         if matches!(dispatch, graphics::MeshDispatch::Direct(groups) if groups.contains(&0))
@@ -384,6 +388,7 @@ impl GameRenderer {
                 roots,
                 buffers: uses,
                 state,
+                images,
             }),
         )
     }

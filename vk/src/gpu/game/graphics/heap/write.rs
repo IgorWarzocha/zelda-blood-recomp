@@ -111,7 +111,7 @@ impl GameRenderer {
                 .map_err(|_| Error::Memory)?
         ];
         let mut offsets = HashMap::new();
-        for entry in &key.buffers {
+        for entry in key.buffers.iter() {
             let info = &entry.info;
             let (binding, element, kind) = entry.slot;
             let range = descriptor_heap::AddressRange {
@@ -139,7 +139,7 @@ impl GameRenderer {
             )?;
         }
         let mut null_sampled = None;
-        for entry in &key.images {
+        for entry in key.images.iter() {
             let info = &entry.info;
             let (binding, element, kind) = entry.slot;
             let (view, sampler) = entry.source;

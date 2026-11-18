@@ -34,6 +34,7 @@ pub(super) struct ResolvedDraw {
     pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
     pub written: Vec<(u64, u32, u32, vk::ImageAspectFlags)>,
     pub descriptors: ResolvedDescriptors,
+    pub descriptor_recipe: Option<std::sync::Arc<super::super::descriptors::recipe::Prepared>>,
     pub uses: Uses,
     pub set_layout: vk::DescriptorSetLayout,
     pub feedback: Vec<u64>,
@@ -45,6 +46,7 @@ impl GameRenderer {
         &self,
         packet: &DrawPacket<'_>,
         mesh: Option<MeshDispatch>,
+        images: Option<&super::super::ImageBindings>,
     ) -> Result<ResolvedDraw, Error> {
         let mut validation = Validation::default();
         let pipeline = self.graphics.pipelines.get(&packet.pipeline);
@@ -100,13 +102,22 @@ impl GameRenderer {
         // Both consumers observe these same immutable packet/view relationships.
         // Keep the exact result within this preflight and its one draw.
         let feedback = self.feedback_images(packet);
-        let descriptors =
-            self.preflight_bindings(packet, pipeline, &limits, &feedback, &mut validation);
+        let descriptors = self.preflight_bindings(
+            packet,
+            pipeline,
+            &limits,
+            &feedback,
+            images,
+            &mut validation,
+        );
         if let Err(error) = validation.result() {
             self.log_draw_failure(packet, mesh, "preflight", error, &validation, &limits);
             return Err(error);
         }
-        let descriptors = descriptors.ok_or(Error::Missing)?;
+        let super::super::descriptors::recipe::Selected {
+            resolved: descriptors,
+            recipe: descriptor_recipe,
+        } = descriptors.ok_or(Error::Missing)?;
         let uses = self.descriptor_uses(&descriptors)?;
         Ok(ResolvedDraw {
             colors,
@@ -114,6 +125,7 @@ impl GameRenderer {
             stencil,
             written,
             descriptors,
+            descriptor_recipe,
             uses,
             set_layout: pipeline.ok_or(Error::Missing)?.set_layout,
             feedback,

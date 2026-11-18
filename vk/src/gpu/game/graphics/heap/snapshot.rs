@@ -1,5 +1,5 @@
 //! A cached heap owns only immutable descriptors; command uses own its lifetime.
-use super::Bound;
+use super::{Bound, WeakBound};
 use crate::{
     Error,
     gpu::{
@@ -48,6 +48,17 @@ impl Drop for Storage {
 }
 
 impl Bound {
+    pub(in crate::gpu::game::graphics) fn downgrade(&self) -> WeakBound {
+        WeakBound {
+            storage: Arc::downgrade(&self.storage),
+            resource: self.resource,
+            sampler: self.sampler,
+            roots: self.roots,
+            push_base: self.push_base,
+            root_count: self.root_count,
+        }
+    }
+
     pub(super) fn capture(
         &self,
         id: u64,
@@ -60,5 +71,18 @@ impl Bound {
             capture.write(&format!("pipeline-{id}-draw-heap.txt"), details.as_bytes())?;
         }
         Ok(())
+    }
+}
+
+impl WeakBound {
+    pub(in crate::gpu::game::graphics) fn upgrade(&self) -> Option<Bound> {
+        Some(Bound {
+            storage: self.storage.upgrade()?,
+            resource: self.resource,
+            sampler: self.sampler,
+            roots: self.roots,
+            push_base: self.push_base,
+            root_count: self.root_count,
+        })
     }
 }

@@ -10,6 +10,7 @@ pub(super) use features::uses_draw_parameters;
 use features::{requires_sample_shading, writes_sample_mask};
 
 pub(super) struct Pipeline {
+    pub identity: crate::gpu::resource_identity::Identity,
     pub handle: vk::Pipeline,
     pub layout: vk::PipelineLayout,
     pub set_layout: vk::DescriptorSetLayout,
@@ -388,6 +389,7 @@ impl GraphicsCompiler {
             }
         }
         Ok(Pipeline {
+            identity: crate::gpu::resource_identity::Identity::new(),
             handle,
             layout,
             set_layout,

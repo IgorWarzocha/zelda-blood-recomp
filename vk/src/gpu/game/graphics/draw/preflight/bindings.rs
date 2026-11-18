@@ -8,8 +8,9 @@ impl GameRenderer {
         pipeline: Option<&Pipeline>,
         limits: &vk::PhysicalDeviceLimits,
         feedback: &[u64],
+        owner: Option<&super::super::super::ImageBindings>,
         validation: &mut Validation,
-    ) -> Option<ResolvedDescriptors> {
+    ) -> Option<super::super::super::descriptors::recipe::Selected> {
         // Disjoint mip/layer ranges are ordinary simultaneous image use. For
         // overlapping ranges, use the native feedback contract, not an LOD guess.
         if let Some(pipeline) = pipeline {
@@ -62,12 +63,12 @@ impl GameRenderer {
             }
         }
         if let Some(pipeline) = pipeline {
-            Some(self.validate_descriptors(
-                &pipeline.bindings,
+            Some(self.descriptor_recipe(
+                pipeline,
                 packet.buffers,
                 packet.images,
+                owner,
                 limits,
-                pipeline.heap.is_some(),
                 validation,
             ))
         } else {

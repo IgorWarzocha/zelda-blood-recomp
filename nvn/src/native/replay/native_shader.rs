@@ -37,7 +37,7 @@ pub(super) struct Prepared {
     pub state_specialization: vk::NativeStageSpecialization,
     pub state: u64,
     pub uses: Vec<vk::NativeBufferUse>,
-    pub images: Vec<g::ImageBinding>,
+    pub images: g::ImageBindings,
     pub written: Vec<(u64, u64, u64)>,
     pub image_writes: Vec<crate::record::AttachedTexture>,
     pub fault: storage_fault::Check,

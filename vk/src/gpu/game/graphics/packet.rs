@@ -223,6 +223,7 @@ pub struct TextureUpload<'a> {
     pub extent: vk::Extent3D,
     pub bytes: &'a [u8],
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImageBinding {
     pub binding: u32,
     pub element: u32,

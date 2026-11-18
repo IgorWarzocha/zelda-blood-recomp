@@ -2,6 +2,7 @@
 //! not a cross-stage VkPipelineLayout baked into native shader compilation.
 pub(super) mod cache;
 mod key;
+mod recipe;
 mod snapshot;
 pub(super) mod view;
 mod write;
@@ -11,7 +12,7 @@ use ash::vk;
 use std::{
     collections::{BTreeMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -56,6 +57,15 @@ impl Default for Plan {
 #[derive(Clone)]
 pub(in crate::gpu::game) struct Bound {
     storage: Arc<snapshot::Storage>,
+    resource: descriptor_heap::AddressRange,
+    sampler: descriptor_heap::AddressRange,
+    roots: [u64; 8],
+    push_base: u32,
+    root_count: usize,
+}
+/// A recipe cannot keep heap storage alive after the cache and real users retire.
+pub(super) struct WeakBound {
+    storage: Weak<snapshot::Storage>,
     resource: descriptor_heap::AddressRange,
     sampler: descriptor_heap::AddressRange,
     roots: [u64; 8],

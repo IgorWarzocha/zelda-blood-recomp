@@ -82,11 +82,12 @@ impl GameRenderer {
             mut stencil,
             written,
             mut descriptors,
+            descriptor_recipe,
             mut uses,
             set_layout,
             feedback,
             mut validation,
-        } = self.preflight_draw(packet, mesh)?;
+        } = self.preflight_draw(packet, mesh, native.as_ref().and_then(|n| n.images))?;
         let feedback_views: Vec<_> = if feedback.is_empty() {
             Vec::new()
         } else {
@@ -101,7 +102,6 @@ impl GameRenderer {
                 .map(|v| v.handle)
                 .collect()
         };
-        descriptors.feedback_layout(&feedback_views);
         for target in colors
             .iter_mut()
             .chain(depth.iter_mut())
@@ -113,8 +113,15 @@ impl GameRenderer {
         }
         let heap_plan = self.graphics.pipelines[&packet.pipeline].heap.clone();
         let descriptor_result = if let Some(plan) = heap_plan {
-            self.heap_descriptors(packet.pipeline, &plan, descriptors)
-                .map(|heap| (None, vk::DescriptorSet::null(), Some(heap)))
+            self.heap_recipe_descriptors(
+                packet.pipeline,
+                &plan,
+                descriptors,
+                descriptor_recipe.as_deref(),
+                &feedback,
+                &feedback_views,
+            )
+            .map(|heap| (None, vk::DescriptorSet::null(), Some(heap)))
         } else if native.is_some()
             && self.graphics.pipelines[&packet.pipeline]
                 .bindings
@@ -122,6 +129,7 @@ impl GameRenderer {
         {
             Ok((None, vk::DescriptorSet::null(), None))
         } else {
+            descriptors.feedback_layout(&feedback_views);
             self.allocate_descriptors(set_layout, descriptors)
                 .map(|lease| {
                     let set = lease.set;

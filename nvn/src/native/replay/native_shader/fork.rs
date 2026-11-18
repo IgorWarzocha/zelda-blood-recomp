@@ -201,7 +201,7 @@ impl Executor {
             state_specialization,
             state,
             uses,
-            images,
+            images: images.into(),
             written: if private {
                 Vec::new()
             } else {

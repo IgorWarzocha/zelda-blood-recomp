@@ -57,10 +57,16 @@ impl Executor {
         memory: &mut Vec<n::MemorySpan>,
         global_access: u32,
         transients: &mut Vec<u64>,
-    ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
+    ) -> Result<(g::ImageBindings, Vec<AttachedTexture>), Error> {
         if plan.declarations.is_empty() {
             schedule::empty_resources();
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((
+                plan.bindings
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+                Vec::new(),
+            ));
         }
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let receipt = Scope::begin();
@@ -100,12 +106,17 @@ impl Executor {
         global_access: u32,
         transients: &mut Vec<u64>,
         receipt: Option<&Scope>,
-    ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
+    ) -> Result<(g::ImageBindings, Vec<AttachedTexture>), Error> {
         let mut timing = super::super::super::phase_profile::Span::begin(
             "native-image-resources",
             "source-visibility",
         );
-        let mut images = Vec::with_capacity(plan.image_map().len());
+        // Do not hold the plan lock across resource admission or materialization.
+        let mut images = plan
+            .bindings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .update(plan.image_map().len());
         let mut written = Vec::new();
         if stage == n::Stage::Compute {
             self.prepare_texture_source_visibility(
@@ -197,6 +208,8 @@ impl Executor {
                 });
             }
         }
+        let images = images.finish();
+        *plan.bindings.lock().unwrap_or_else(|p| p.into_inner()) = images.clone();
         Ok((images, written))
     }
 

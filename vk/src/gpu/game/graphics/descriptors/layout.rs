@@ -156,9 +156,9 @@ impl GameRenderer {
             }
         }
         ResolvedDescriptors {
-            buffers,
-            images,
-            sizes,
+            buffers: buffers.into(),
+            images: images.into(),
+            sizes: sizes.into(),
         }
     }
 }
