@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
     opcode: u32,
     storage: bool,
@@ -13,14 +13,14 @@ struct Key {
 }
 
 impl Key {
-    fn new(usage: &n::ImageUse, word: handles::Word) -> Self {
+    fn new(usage: &n::ImageUse, word: &handles::Word) -> Self {
         Self {
             opcode: usage.opcode,
             storage: usage.kind == n::ImageKind::Storage,
             dimension: usage.dimension,
             comparison: usage.comparison,
             access: usage.access,
-            word,
+            word: word.clone(),
         }
     }
 }
@@ -51,12 +51,13 @@ impl Receipt {
     pub(super) fn diagnostic(
         &self,
         instruction: u32,
-        word: handles::Word,
+        word: &handles::Word,
     ) -> diagnostics::Admission {
         diagnostics::Admission {
             instruction,
             class: match word {
                 handles::Word::Known(_) => "known",
+                handles::Word::Finite(_) => "finite",
                 handles::Word::Opaque => "opaque",
                 handles::Word::Unavailable => "unavailable",
             },
@@ -70,17 +71,17 @@ impl Receipt {
 pub(super) struct Repeated(HashMap<Key, Receipt>);
 
 impl Repeated {
-    pub(super) fn get(&self, usage: &n::ImageUse, word: handles::Word) -> Option<&Receipt> {
+    pub(super) fn get(&self, usage: &n::ImageUse, word: &handles::Word) -> Option<&Receipt> {
         // An unregistered zero handle rereads mutable null-slot bytes. This
         // walk-local metadata receipt never replaces that live observation.
-        if word == handles::Word::Known(0) {
+        if word.values().contains(&0) {
             return None;
         }
         self.0.get(&Key::new(usage, word))
     }
 
-    pub(super) fn finish(&mut self, usage: &n::ImageUse, word: handles::Word, receipt: Receipt) {
-        if word == handles::Word::Known(0) {
+    pub(super) fn finish(&mut self, usage: &n::ImageUse, word: &handles::Word, receipt: Receipt) {
+        if word.values().contains(&0) {
             return;
         }
         // Only complete successful walks are reusable. The owned directory and

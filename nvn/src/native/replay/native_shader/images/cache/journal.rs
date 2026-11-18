@@ -252,6 +252,12 @@ impl Journal {
             .words
             .len()
             .saturating_mul(size_of::<super::super::handles::Word>())
+            .saturating_add(
+                key.words
+                    .iter()
+                    .map(|word| word.retained_bytes())
+                    .sum::<usize>(),
+            )
             .saturating_add(proof.snapshot_bytes());
         if bytes > MAX_BYTES.saturating_sub(state.base_bytes) {
             state.oversized += 1;

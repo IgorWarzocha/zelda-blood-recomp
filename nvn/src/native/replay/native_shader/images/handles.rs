@@ -2,11 +2,46 @@
 use super::*;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum Word {
+pub(in crate::native::replay::native_shader) const MAX_HANDLES: usize = 64;
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(in crate::native::replay::native_shader) enum Word {
     Known(u32),
+    Finite(Arc<[u32]>),
     Unavailable,
     Opaque,
+}
+
+impl Word {
+    pub(in crate::native::replay::native_shader) fn selected(mut values: Vec<u32>) -> Option<Self> {
+        if values.is_empty() || values.len() > MAX_HANDLES {
+            return None;
+        }
+        values.sort_unstable();
+        values.dedup();
+        Some(if values.len() == 1 {
+            Self::Known(values[0])
+        } else {
+            Self::Finite(values.into())
+        })
+    }
+
+    pub(super) fn values(&self) -> &[u32] {
+        match self {
+            Self::Known(value) => std::slice::from_ref(value),
+            Self::Finite(values) => values,
+            Self::Unavailable | Self::Opaque => &[],
+        }
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Finite(values) => {
+                std::mem::size_of_val(values.as_ref()) + 2 * std::mem::size_of::<usize>()
+            }
+            _ => 0,
+        }
+    }
 }
 
 // Source-only operand sharing is retained with the existing compiler product.
@@ -80,7 +115,7 @@ impl Executor {
             .into_iter()
             .map(|word| match word {
                 Word::Known(handle) => Some(handle),
-                Word::Unavailable | Word::Opaque => None,
+                Word::Finite(_) | Word::Unavailable | Word::Opaque => None,
             })
             .collect())
     }
@@ -107,7 +142,7 @@ impl Executor {
                 if matches!(handle, n::ImageHandle::Register { .. })
                     && let Some(Some(value)) = recovered.get(&instruction)
                 {
-                    return Ok(Word::Known(*value));
+                    return Ok(value.clone());
                 }
                 self.native_image_handle_word(
                     runtime,
@@ -136,7 +171,11 @@ impl Executor {
                 recovered.len() - known,
             );
         }
-        Ok(recipe.slots.iter().map(|&slot| resolved[slot]).collect())
+        Ok(recipe
+            .slots
+            .iter()
+            .map(|&slot| resolved[slot].clone())
+            .collect())
     }
 
     pub(super) fn native_image_handle_word(

@@ -1,4 +1,5 @@
 //! Resolve exact handle words before admitting an entire opaque directory.
+use super::super::images::HandleSelection;
 use super::*;
 use crate::native::replay::image_receipt::Reason;
 use std::collections::BTreeMap;
@@ -9,7 +10,7 @@ pub(in crate::native::replay::native_shader) fn resolve(
     source: &n::Source,
     analysis: &n::Analysis,
     banks: &mut Banks,
-) -> Result<BTreeMap<u32, Option<u32>>, Error> {
+) -> Result<BTreeMap<u32, Option<HandleSelection>>, Error> {
     if analysis.image_handle_sources.is_empty() {
         banks.handle_recovery = Reason::NoFacts;
         return Ok(BTreeMap::new());
@@ -45,7 +46,7 @@ fn recover(
     analysis: &n::Analysis,
     banks: &mut Banks,
     inputs: &super::super::images::HandleRead<'_>,
-) -> Result<(BTreeMap<u32, Option<u32>>, Reason), Error> {
+) -> Result<(BTreeMap<u32, Option<HandleSelection>>, Reason), Error> {
     let revision = runtime
         .queued_input_revision()?
         .map(|(ticket, cpu, writes, _)| (ticket, cpu, writes));
@@ -63,11 +64,11 @@ fn recover(
     let mut result = BTreeMap::new();
     let mut reason = Reason::Resolved;
     let outcome = (|| {
-        let mut resolved = Vec::<(&n::ImageHandleValue, Option<u32>)>::new();
+        let mut resolved = Vec::<(&n::ImageHandleValue, Option<HandleSelection>)>::new();
         for fact in &analysis.image_handle_sources {
             let value =
                 if let Some((_, value)) = resolved.iter().find(|(old, _)| *old == &fact.value) {
-                    *value
+                    value.clone()
                 } else {
                     let value = match values.image_handle(&fact.value)? {
                         Ok(word) => Some(word),
@@ -78,7 +79,7 @@ fn recover(
                             None
                         }
                     };
-                    resolved.push((&fact.value, value));
+                    resolved.push((&fact.value, value.clone()));
                     value
                 };
             // Source-CFG collection must agree even if a consumer was encountered
