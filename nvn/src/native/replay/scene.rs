@@ -22,6 +22,7 @@ pub(super) struct State {
     captured: Option<Captured>,
     resolved: Option<Resolved>,
     cone: Option<cone::Cone>,
+    fork_preparation: cone::ForkPreparation,
     rejected: HashSet<&'static str>,
     trace: graph::Trace,
 }

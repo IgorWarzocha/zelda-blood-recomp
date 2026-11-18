@@ -17,6 +17,13 @@ pub(super) struct PrivateBuffer {
     pub token: u64,
 }
 
+#[derive(Default)]
+pub(super) struct ForkPreparation {
+    stages: u64,
+    retained: u64,
+    shared_driver: u64,
+}
+
 impl Default for Cone {
     fn default() -> Self {
         Self {
@@ -31,6 +38,29 @@ impl Default for Cone {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn note_scene_fork_preparation(
+        &mut self,
+        retained: bool,
+        shared_driver: bool,
+    ) {
+        if self.scene.output.is_none() {
+            return;
+        }
+        let counts = &mut self.scene.fork_preparation;
+        counts.stages += 1;
+        counts.retained += u64::from(retained);
+        counts.shared_driver += u64::from(shared_driver);
+        if counts.stages.is_power_of_two() {
+            eprintln!(
+                "nvn: scene fork preparation stages={} retained={} snapshots_avoided={} private_driver_stages_avoided={}; current companion candidates only, indirect launch patches retained, not executed companions or measured speedup",
+                counts.stages,
+                counts.retained,
+                counts.stages - counts.retained,
+                counts.shared_driver,
+            );
+        }
+    }
+
     pub(in crate::native::replay) fn scene_stage(
         &self,
         source: &n::Source,
