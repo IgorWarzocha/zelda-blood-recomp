@@ -133,7 +133,7 @@ impl<'a> Words<'a> {
         proof: &NativeRootProof,
         range: Range,
     ) -> Result<Option<Range>, Error> {
-        let Ok(pool) = self.runtime.gpu_pool(range.address) else {
+        let Ok(Some(pool)) = self.runtime.probe_gpu_pool(range.address) else {
             return Ok(None);
         };
         if pool.serial != proof.pool.serial || pool.generation != proof.pool.generation {

@@ -58,6 +58,12 @@ impl Runtime {
         self.pool_catalog()?.find(address).map(|(_, info)| info)
     }
 
+    pub(in crate::native) fn probe_gpu_pool(&self, address: u64) -> Result<Option<PoolInfo>, Error> {
+        self.pool_catalog()?
+            .find_optional(address)
+            .map(|pool| pool.map(|(_, info)| info))
+    }
+
     pub(in crate::native) fn gpu_spans(&self, address: u64, size: u64) -> Result<Vec<Span>, Error> {
         self.pool_catalog()?
             .spans(address, size)

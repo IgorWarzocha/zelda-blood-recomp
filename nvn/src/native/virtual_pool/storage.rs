@@ -168,6 +168,23 @@ impl Pools {
     }
 
     pub(in crate::native) fn find(&self, address: u64) -> Result<(u64, PoolInfo), Error> {
+        self.find_optional(address)?.ok_or_else(|| {
+            let describe=|entry:Option<(&u64,&Pool)>|entry.map(|(&object,pool)| {
+                let p=pool.info;
+                format!("object={object:#x}, serial={}, base={:#x}, size={:#x}, flags={:#x}, cpu={:?}",p.serial,p.base,p.size,p.flags,p.cpu_base)
+            });
+            let covering=self.entries.iter().find(|(_,p)|address>=p.info.base && address-p.info.base<p.info.size);
+            let lower=self.entries.iter().filter(|(_,p)|p.info.base<=address).max_by_key(|(_,p)|p.info.base);
+            let upper=self.entries.iter().filter(|(_,p)|p.info.base>address).min_by_key(|(_,p)|p.info.base);
+            missing(address,1).context(format!("no GPU-visible pool; live={}, covering={:?}, nearest_lower={:?}, nearest_upper={:?}",
+                self.entries.len(),describe(covering),describe(lower),describe(upper)))
+        })
+    }
+
+    pub(in crate::native) fn find_optional(
+        &self,
+        address: u64,
+    ) -> Result<Option<(u64, PoolInfo)>, Error> {
         let mut selected = None;
         // Binary search the live GPU ranges, then inspect only possible
         // overlaps. An enclosing earlier range must still make an ambiguous
@@ -188,17 +205,7 @@ impl Pools {
                 selected = Some((range.object, self.entries[&range.object].info));
             }
         }
-        selected.ok_or_else(|| {
-            let describe=|entry:Option<(&u64,&Pool)>|entry.map(|(&object,pool)| {
-                let p=pool.info;
-                format!("object={object:#x}, serial={}, base={:#x}, size={:#x}, flags={:#x}, cpu={:?}",p.serial,p.base,p.size,p.flags,p.cpu_base)
-            });
-            let covering=self.entries.iter().find(|(_,p)|address>=p.info.base && address-p.info.base<p.info.size);
-            let lower=self.entries.iter().filter(|(_,p)|p.info.base<=address).max_by_key(|(_,p)|p.info.base);
-            let upper=self.entries.iter().filter(|(_,p)|p.info.base>address).min_by_key(|(_,p)|p.info.base);
-            missing(address,1).context(format!("no GPU-visible pool; live={}, covering={:?}, nearest_lower={:?}, nearest_upper={:?}",
-                self.entries.len(),describe(covering),describe(lower),describe(upper)))
-        })
+        Ok(selected)
     }
 
     pub(in crate::native) fn storage_span(

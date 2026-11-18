@@ -78,7 +78,7 @@ impl Words<'_> {
     }
 
     fn available_range(&self, range: Range, allow_unchanged: bool) -> Result<Option<Range>, Error> {
-        let Ok(pool) = self.runtime.gpu_pool(range.address) else {
+        let Ok(Some(pool)) = self.runtime.probe_gpu_pool(range.address) else {
             return Ok(None);
         };
         if range
