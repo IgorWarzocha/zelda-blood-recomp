@@ -5,6 +5,7 @@ use crate::native::asynchronous::{CapturedInputPart, NativeInputCut};
 use crate::native::fast_map::FastMap;
 use crate::native::virtual_pool::Span;
 mod direct;
+mod fixed;
 mod inputs;
 mod reuse;
 
@@ -35,6 +36,13 @@ pub(in crate::native::replay) struct Admission {
     mixed_coverage_misses: u64,
     mixed_complement_reused: u64,
     mixed_copied_rejections: u64,
+    fixed: fixed::Counters,
+}
+
+struct Outcome {
+    binding: (u64, u64, u64),
+    coverage: inputs::Coverage,
+    reused: bool,
 }
 
 struct Admitted {
@@ -137,16 +145,21 @@ impl Admission {
         key: (u64, u64),
         delta: u64,
         size: u64,
-    ) -> Result<Option<(u64, u64, u64)>, Error> {
+    ) -> Result<Option<Outcome>, Error> {
         let Some(previous) = self.ranges.get(&key) else {
             return Ok(None);
         };
         match previous.reuse(executor, runtime, delta, size)? {
             Reuse::Ready(result) => {
                 let across_commands = Some(previous.command) != executor.command_cursor;
+                let coverage = previous.inputs.coverage();
                 self.reused(key, across_commands, &result);
                 self.body = executor.gpu.recorded();
-                Ok(Some(result.binding))
+                Ok(Some(Outcome {
+                    binding: result.binding,
+                    coverage,
+                    reused: true,
+                }))
             }
             Reuse::MissingBaseline => {
                 self.baseline_holes += 1;
@@ -197,13 +210,36 @@ impl Admission {
         readonly: Option<&ReadOnlyInputs>,
         kind: InputKind,
     ) -> Result<(u64, u64, u64), Error> {
+        self.range_inner(
+            executor, runtime, range, transients, mapped, readonly, kind, None,
+        )
+        .map(|outcome| outcome.binding)
+    }
+
+    fn range_inner(
+        &mut self,
+        executor: &mut Executor,
+        runtime: &Runtime,
+        range: Range,
+        transients: &mut Vec<u64>,
+        mapped: Option<(u64, Span)>,
+        readonly: Option<&ReadOnlyInputs>,
+        kind: InputKind,
+        original_tail: Option<Range>,
+    ) -> Result<Outcome, Error> {
         let mut timing = super::super::phase_profile::Span::begin(
             "native-input-admission",
             "lookup-reuse-gates",
         );
         if range.address == 0 || range.size == 0 || executor.command_cursor.is_none() {
             timing.advance("fresh-range");
-            return executor.range_with_queued_inputs(runtime, range, transients);
+            return executor
+                .range_with_queued_inputs(runtime, original_tail.unwrap_or(range), transients)
+                .map(|binding| Outcome {
+                    binding,
+                    coverage: inputs::Coverage::Unproven,
+                    reused: false,
+                });
         }
         self.begin(executor, runtime)?;
         let key = (range.address, range.size);
@@ -213,11 +249,15 @@ impl Admission {
                 .reuse(executor, runtime, key, readonly, kind, transients)?
         {
             timing.resource(binding.0, binding.2);
-            return Ok(binding);
+            return Ok(Outcome {
+                binding,
+                coverage: inputs::Coverage::Cpu,
+                reused: true,
+            });
         }
-        if let Some(binding) = self.try_reuse(executor, runtime, key, 0, range.size)? {
-            timing.resource(binding.0, binding.2);
-            return Ok(binding);
+        if let Some(outcome) = self.try_reuse(executor, runtime, key, 0, range.size)? {
+            timing.resource(outcome.binding.0, outcome.binding.2);
+            return Ok(outcome);
         }
         self.ranges.remove(&key);
         // A completely seeded owner also admits its subwindows. Revalidate the
@@ -232,15 +272,28 @@ impl Admission {
             };
             if delta <= size
                 && range.size <= size - delta
-                && let Some(binding) =
+                && let Some(outcome) =
                     self.try_reuse(executor, runtime, (address, size), delta, range.size)?
             {
-                timing.resource(binding.0, binding.2);
-                return Ok(binding);
+                timing.resource(outcome.binding.0, outcome.binding.2);
+                return Ok(outcome);
             }
         }
         timing.advance("fresh-range");
         let mapping = runtime.pool_catalog()?.mapping_generation();
+        if let Some(original) = original_tail
+            && mapped.is_some_and(|(generation, _)| generation != mapping)
+        {
+            // A changed mapping can change the complete unsized tail. Keep
+            // the original declaration instead of admitting the old length.
+            return executor
+                .range_with_queued_inputs(runtime, original, transients)
+                .map(|binding| Outcome {
+                    binding,
+                    coverage: inputs::Coverage::Unproven,
+                    reused: false,
+                });
+        }
         let source: SourceRange = match mapped {
             Some((generation, span)) if generation == mapping => {
                 static REPORTED: std::sync::Once = std::sync::Once::new();
@@ -297,7 +350,11 @@ impl Admission {
             if let Some(source) = source {
                 source.replaced_by_immutable();
             }
-            return Ok(direct);
+            return Ok(Outcome {
+                binding: direct,
+                coverage: inputs::Coverage::Cpu,
+                reused: false,
+            });
         }
         // Plan selection cannot record pool work. On every fallback, install
         // current pool protection and residency BEFORE any queued input copy.
@@ -310,19 +367,26 @@ impl Admission {
         let inputs = inputs::Inputs::admitted(&queued, range.size, complete);
         timing.advance("seeding");
         let binding = executor.seed_pool_inputs(runtime, binding, queued, transients)?;
+        let outcome = Outcome {
+            binding,
+            coverage: inputs
+                .as_ref()
+                .map_or(inputs::Coverage::Unproven, inputs::Inputs::coverage),
+            reused: false,
+        };
         timing.advance("retain-proof");
         // Missing native coverage cannot become a retained source proof.
         if mapping != runtime.pool_catalog()?.mapping_generation() {
-            return Ok(binding);
+            return Ok(outcome);
         }
         let Some(inputs) = inputs else {
-            return Ok(binding);
+            return Ok(outcome);
         };
         let Some(revision) = revision else {
-            return Ok(binding);
+            return Ok(outcome);
         };
         let Some(recorded) = executor.gpu.recorded() else {
-            return Ok(binding);
+            return Ok(outcome);
         };
         let pool = executor
             .pools
@@ -330,10 +394,10 @@ impl Admission {
             .ok_or(Error::Object(binding.0))?;
         let copy = pool.shadow.input_copy_receipt(binding.1, binding.2)?;
         let Some((current_revision, copied_version)) = inputs.observe(runtime, span, None)? else {
-            return Ok(binding);
+            return Ok(outcome);
         };
         if !inputs.same_source(revision, current_revision) {
-            return Ok(binding);
+            return Ok(outcome);
         }
         // Keep bounded metadata without capture payloads. CPU-acquire/packet
         // cuts retire the set. Capture the copied-source maximum only after
@@ -362,6 +426,6 @@ impl Admission {
         if !self.operation_ranges.contains(&key) {
             self.operation_ranges.push(key);
         }
-        Ok(binding)
+        Ok(outcome)
     }
 }

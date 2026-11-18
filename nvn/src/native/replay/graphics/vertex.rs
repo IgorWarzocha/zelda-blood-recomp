@@ -1,5 +1,5 @@
 use super::super::Range;
-use super::super::native_shader::{InputKind, ReadOnlyInputs};
+use super::super::native_shader::{Admission, InputKind, ReadOnlyInputs};
 use super::{Error, Executor, Runtime, state::Snapshot};
 use shader::ScalarType;
 use vk::graphics::{self as g, api as v};
@@ -110,8 +110,12 @@ impl Executor {
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
         kind: InputKind,
+        indirect: bool,
+        admission: &mut Admission,
     ) -> Result<(u64, u64, u64), Error> {
-        self.fixed_buffer_input_declared(runtime, range, range, transients, readonly, kind)
+        self.fixed_buffer_input_declared(
+            runtime, range, range, transients, readonly, kind, indirect, admission,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -123,41 +127,15 @@ impl Executor {
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
         kind: InputKind,
+        indirect: bool,
+        admission: &mut Admission,
     ) -> Result<(u64, u64, u64), Error> {
         // Capture failures belong to the original declared input. A proved
         // fetch prefix does not erase an earlier unavailable-input witness.
         if let Some(error) = runtime.captured_storage_failure(declared)? {
             return Err(error.context("queued fixed-function buffer input"));
         }
-        let source = self.range_source(runtime, range)?;
-        let (binding, source) = if readonly.is_some() {
-            (source.binding(), Some(source))
-        } else {
-            (source.pool(self, runtime)?, None)
-        };
-        let range = Range {
-            size: binding.2,
-            ..range
-        };
-        let plan = self.queued_input_plan(runtime, range)?;
-        if let Some(readonly) = readonly
-            && let Some(direct) =
-                readonly.binding(self, runtime, kind, binding, &plan, transients)?
-        {
-            if let Some(source) = source {
-                source.replaced_by_immutable();
-            }
-            return Ok(direct);
-        }
-        // Writable aliases and incomplete CPU inputs keep their real pool
-        // owner and the exact queued copies before this fixed consumer.
-        static OWNER: std::sync::Once = std::sync::Once::new();
-        OWNER.call_once(|| eprintln!("nvn: vertex/index same-owner input path retained for writable aliases or inputs without queued CPU fragments"));
-        let binding = match source {
-            Some(source) => source.pool(self, runtime)?,
-            None => binding,
-        };
-        self.seed_pool_inputs(runtime, binding, plan.copies, transients)
+        admission.fixed_buffer(self, runtime, range, transients, readonly, kind, indirect)
     }
 
     pub(super) fn graphics_vertices_layout(
@@ -169,6 +147,8 @@ impl Executor {
         readonly: Option<&ReadOnlyInputs>,
         known_vertices: bool,
         indexed_ranges: Option<&[Option<u64>; 16]>,
+        indirect: bool,
+        admission: &mut Admission,
     ) -> Result<Vertices, Error> {
         let mut out = Vertices {
             bindings: layout.bindings,
@@ -205,6 +185,8 @@ impl Executor {
                     transients,
                     readonly.filter(|_| known_vertices || indexed_size.is_some()),
                     InputKind::Vertex,
+                    indirect,
+                    admission,
                 )
                 .map_err(|error| {
                     error.context(format!(

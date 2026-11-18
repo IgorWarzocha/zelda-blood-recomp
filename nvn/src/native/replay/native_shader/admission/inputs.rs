@@ -4,6 +4,14 @@ use std::ops::Range;
 
 const MAX_COPY_INTERVALS: usize = 128;
 
+#[derive(Clone, Copy)]
+pub(super) enum Coverage {
+    Cpu,
+    Gpu,
+    Mixed,
+    Unproven,
+}
+
 pub(super) enum Inputs {
     Cpu,
     // Request-relative intervals whose immutable inputs were actually seeded
@@ -12,6 +20,16 @@ pub(super) enum Inputs {
 }
 
 impl Inputs {
+    // Classify the original complete receipt, including on subwindow reuse.
+    // A mixed parent's subwindow does not become a new CPU/GPU source proof.
+    pub(super) fn coverage(&self) -> Coverage {
+        match self {
+            Self::Cpu => Coverage::Cpu,
+            Self::Mixed(copies) if copies.is_empty() => Coverage::Gpu,
+            Self::Mixed(_) => Coverage::Mixed,
+        }
+    }
+
     pub(super) fn admitted(
         parts: &[CapturedInputPart],
         size: u64,

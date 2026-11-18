@@ -42,7 +42,7 @@ impl Executor {
         }
         let mut transients = Vec::new();
         let binding =
-            self.range_with_queued_inputs(runtime, Range { address, size }, &mut transients);
+            self.retained_indirect_input(runtime, Range { address, size }, &mut transients);
         if !binding
             .as_ref()
             .is_err_and(|error| error.renderer_failure())
