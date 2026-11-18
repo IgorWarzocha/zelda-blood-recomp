@@ -81,7 +81,13 @@ impl ScalarEvaluator {
     fn finite_variable(&mut self, id: usize) -> Option<Vec<u32>> {
         match self.plan.variables[id] {
             Variable::Builtin(builtin) => {
-                let (min, max) = self.builtin(builtin)?;
+                // Graphics has no dispatch geometry, but guest lane IDs still
+                // lie in 0..32, including on wave64. A complete candidate set
+                // may include inactive lanes. Keep the exact-domain evaluator
+                // dependent on geometry, where reachable extrema matter.
+                let (min, max) = self
+                    .builtin(builtin)
+                    .or_else(|| matches!(builtin, ScalarBuiltin::Lane).then_some((0, 31)))?;
                 self.finite_range(min, max)
             }
             Variable::FirstActive(source) => Some(self.finite_node(source)?.to_vec()),
