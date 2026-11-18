@@ -48,6 +48,7 @@ impl GameRenderer {
                                 info,
                                 slot: (binding.binding, element, binding.kind),
                                 source: bound.buffer,
+                                stages: binding.stages,
                             });
                         }
                     }
@@ -79,6 +80,8 @@ impl GameRenderer {
                             slot: (binding.binding, element, binding.kind),
                             source: (bound.view, bound.sampler),
                             texel,
+                            stages: binding.stages,
+                            storage_write: bound.writes_storage(binding.kind),
                         });
                     }
                 }

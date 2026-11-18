@@ -77,14 +77,14 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let declarations = program.bindings.clone();
-        let lease =
+        let (lease, mut uses) =
             self.resource_descriptors(program.set_layout, &declarations, buffers, images)?;
         let set = lease.set;
-        let accesses = self.descriptor_accesses(&declarations, buffers, images);
+        let accesses = std::mem::take(&mut uses.accesses);
         let result = self.record_dispatch(program_id, groups, indirect, set, accesses);
         self.retain_descriptor_set(lease);
         result?;
-        self.note_texel_bindings(images, &declarations)?;
+        uses.note_texels(self)?;
         self.note_buffer_ranges(
             buffers
                 .iter()
@@ -93,7 +93,7 @@ impl GameRenderer {
         if let Some(args) = indirect {
             self.note_buffer_ranges([(args.buffer, args.offset, 12)])?;
         }
-        self.compute_written_images(images, &declarations)
+        uses.written_images(self)
     }
 
     fn record_dispatch(

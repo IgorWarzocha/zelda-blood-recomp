@@ -3,7 +3,7 @@ mod bindings;
 mod diagnostics;
 mod state;
 
-use super::super::descriptors::ResolvedDescriptors;
+use super::super::descriptors::{ResolvedDescriptors, Uses};
 use super::*;
 use std::fmt;
 
@@ -34,6 +34,7 @@ pub(super) struct ResolvedDraw {
     pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
     pub written: Vec<(u64, u32, u32, vk::ImageAspectFlags)>,
     pub descriptors: ResolvedDescriptors,
+    pub uses: Uses,
     pub set_layout: vk::DescriptorSetLayout,
     pub feedback: Vec<u64>,
     pub validation: Validation,
@@ -105,12 +106,15 @@ impl GameRenderer {
             self.log_draw_failure(packet, mesh, "preflight", error, &validation, &limits);
             return Err(error);
         }
+        let descriptors = descriptors.ok_or(Error::Missing)?;
+        let uses = self.descriptor_uses(&descriptors)?;
         Ok(ResolvedDraw {
             colors,
             depth,
             stencil,
             written,
-            descriptors: descriptors.ok_or(Error::Missing)?,
+            descriptors,
+            uses,
             set_layout: pipeline.ok_or(Error::Missing)?.set_layout,
             feedback,
             validation,

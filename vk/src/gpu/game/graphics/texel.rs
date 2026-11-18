@@ -1,5 +1,5 @@
 //! Typed buffer textures retain their exact native buffer, format and range.
-use super::{super::GameRenderer, DescriptorBinding, ImageBinding};
+use super::{super::GameRenderer, ImageBinding};
 use crate::{Error, gpu::descriptor_heap};
 use ash::vk;
 
@@ -205,22 +205,5 @@ impl GameRenderer {
             format_args!("texel binding={} has sampler", bound.binding),
         );
         view.handle
-    }
-
-    pub(in crate::gpu::game) fn note_texel_bindings(
-        &mut self,
-        images: &[ImageBinding],
-        declared: &[DescriptorBinding],
-    ) -> Result<(), Error> {
-        let mut ranges = Vec::new();
-        for binding in images {
-            if declared
-                .iter()
-                .any(|d| d.binding == binding.binding && is_texel(d.kind))
-            {
-                ranges.push(self.texel_buffer_range(binding.view.ok_or(Error::Missing)?)?);
-            }
-        }
-        self.note_buffer_ranges(ranges)
     }
 }
