@@ -1,10 +1,4 @@
-Device capabilities describe enabled features and their qualified semantics.
-
-- Native dynamic colour output requires all four extended-dynamic-state3 blend/equation/write-mask/logic-enable features plus extended-dynamic-state2 logic-op, queried and enabled together. A missing feature retains baked output PSOs without disabling the existing native heap or raster/depth dynamic-state route. The extension loaders and advertised GameRenderer capability must match the enabled feature chain.
-
-- `Logical.fsr` is `Some` only after all FSR prerequisites are enabled together on this device. Support-only `fsr::features::Requirements` facts are not a borrowed-context enablement certificate. Preserve the single core/1.2/1.3 chain when merging requirements; unavailable FSR must not disable unrelated native capabilities.
-
-- Physical limits and format-query results belong to the selected Logical device. Runtime validation reuses those immutable facts, including exact image format/type/tiling/usage/create-flag keys. Only success and `ERROR_FORMAT_NOT_SUPPORTED` are retained. Surface state, memory budgets, device faults and guest resource generations are dynamic and must not enter this cache. Extended startup properties retain values, never their temporary `pNext` links.
-
-- `float_controls.rs` qualifies ordinary preserved F16 ALU independently of cooperative matrices and subgroup width. Require enabled `shaderFloat16`, `shaderDenormPreserveFloat16`, `shaderRoundingModeRTEFloat16` and denorm/rounding independence other than `NONE`. Native packed arithmetic changes only F16 execution modes. `32_BIT_ONLY` is sufficient while the native emitter has no F64. Extending F64 emission requires revisiting that coupling. The same query sets `denorm_flush_32` when `shaderDenormFlushToZeroFloat32` is set and denorm independence is `32_BIT_ONLY` or `ALL`.
-- Propagate preserved F16 and `denorm_flush_32` through `NativeCapabilities` and the complete compiler specialization. Pipeline creation rejects F16 preservation/rounding modes, and `DenormFlushToZero` 32, without that device contract. Other F32 FTZ stays instruction-local. Matrix tile qualification remains separate, including its compute/wave32 and memory-model requirements.
+- Advertise enabled features, not queried support. Missing dynamic colour features fall back to baked colour without disabling other native routes.
+- `Logical.fsr` certifies enablement, not support. Merge prerequisites into the single core/1.2/1.3 chain without disabling unrelated capabilities.
+- Cache only selected-device immutable properties and exact format results. Never retain transient pNext links, budget, surface or fault state.
+- In `float_controls.rs`, qualify preserved F16 and F32 FTZ independently of matrix tiles and subgroup width. Revisit `32_BIT_ONLY` independence before emitting F64. Carry both facts through compiler specialisation and pipeline validation.
