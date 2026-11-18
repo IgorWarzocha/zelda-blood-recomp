@@ -1,0 +1,24 @@
+{
+  "runtime_source": "a8afe6b3deee380d5c18478cb6e274baae4184f1",
+  "build": "20261118T150211.558466512Z-hybrid-ledger-build",
+  "baseline": "20261118T144428.854349Z-performance",
+  "comparison": "Same first Kokiri save, native module and compiler. Displayed forest intervals entirely within seconds 67 to 78.1 after Load. Paired change, not isolated attribution.",
+  "baseline_then_candidate": {
+    "matched_displayed_intervals": [6, 8],
+    "median_displayed_forest_interval_ms": [1545, 1247],
+    "full_mixed_trace_intervals": [17, 22],
+    "full_trace_median_guest_interval_ms": [1685, 1330],
+    "exact_epoch_probes_at_16777216_queries": [50220449, 12882489]
+  },
+  "candidate": {
+    "suffix_ranges_on_already_built_index": 6800848,
+    "index_reuses": 7918,
+    "plan_searches_at_same_query_milestone": 16954226,
+    "key_builds_elided_at_131072_packet_checks": 34766,
+    "key_words_elided": 283865,
+    "frame_3857": "In the 1.248 s wall interval, owner 1 issued 240 native enqueues attributed to feed-time and 275 to deferred CPU publication. These are not proven individually avoidable or all dependencies of that frame.",
+    "trace_records_dropped": 0,
+    "gpu_results_missing": 0
+  },
+  "decision": "Keep the balanced ledger and exercised image packet reuse. Runtime still severely washed out, HUD 0.6 FPS at A+90s, last frame 1243.5ms including 760.1ms replay. No playable-game acceptance."
+}
