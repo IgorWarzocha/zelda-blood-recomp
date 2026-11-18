@@ -12,7 +12,6 @@ impl Executor {
     ) -> Result<(), Error> {
         let mut pending = Vec::new();
         let mut selected = 0u64;
-        let mut deferred = 0u64;
         for pool in self.pools.overlapping_cpu(ranges) {
             let Some(base) = pool.shadow.span.cpu_address else {
                 continue;
@@ -32,25 +31,13 @@ impl Executor {
                 }
             }
             shadow::union(&mut requested);
-            for dirty in pool.shadow.dirty_ranges()? {
-                let mut kept = 0u64;
-                for request in requested.iter().skip_while(|r| r.end <= dirty.start) {
-                    if request.start >= dirty.end {
-                        break;
-                    }
-                    let lo = request.start.max(dirty.start);
-                    let hi = request.end.min(dirty.end);
-                    if lo < hi {
-                        kept += (hi - lo) as u64;
-                        pending.push((pool.id, pool.shadow.clone(), lo..hi));
-                    }
-                }
-                selected += kept;
-                deferred += dirty.len() as u64 - kept;
+            for range in pool.shadow.dirty_ranges_in(&requested)? {
+                selected += range.len() as u64;
+                pending.push((pool.id, pool.shadow.clone(), range));
             }
         }
         self.record_buffer_publications(runtime, pending)?;
-        report(selected, deferred);
+        report(selected);
         Ok(())
     }
 
@@ -83,19 +70,16 @@ impl Executor {
     }
 }
 
-fn report(selected: u64, deferred: u64) {
+fn report(selected: u64) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static CALLS: AtomicU64 = AtomicU64::new(0);
     static SELECTED: AtomicU64 = AtomicU64::new(0);
-    static DEFERRED: AtomicU64 = AtomicU64::new(0);
     SELECTED.fetch_add(selected, Relaxed);
-    DEFERRED.fetch_add(deferred, Relaxed);
     let calls = CALLS.fetch_add(1, Relaxed) + 1;
     if calls.is_power_of_two() {
         eprintln!(
-            "nvn: guarded CPU buffer consumers={calls} selected_bytes={} deferred_same_pool_bytes={}; indexed exact physical pages across aliases, unrelated GPU owners and CPU guards retained",
+            "nvn: guarded CPU buffer consumers={calls} selected_bytes={}; indexed exact requested writer intersections across aliases, unrelated dirty bytes not enumerated; GPU owners and CPU guards retained",
             SELECTED.load(Relaxed),
-            DEFERRED.load(Relaxed),
         );
     }
 }

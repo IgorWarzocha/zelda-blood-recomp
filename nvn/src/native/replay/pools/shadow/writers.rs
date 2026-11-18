@@ -76,6 +76,35 @@ impl Shadow {
         Ok(ranges)
     }
 
+    pub(in crate::native::replay) fn dirty_ranges_in(
+        &self,
+        requested: &[Range<usize>],
+    ) -> Result<Vec<Range<usize>>, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let State {
+            writers,
+            writer_index,
+            ..
+        } = &mut *state;
+        let mut ranges = Vec::new();
+        for request in requested.iter().filter(|range| !range.is_empty()) {
+            for writer in writer_index.overlapping(writers, request.clone()) {
+                if writer.publication.is_none() {
+                    ranges.push(
+                        request.start.max(writer.range.start)..request.end.min(writer.range.end),
+                    );
+                }
+            }
+        }
+        // Overlapping requests and producers may name the same bytes. Publish
+        // their exact union once, keeping frozen tickets out of this new cut.
+        union(&mut ranges);
+        Ok(ranges)
+    }
+
     pub(in crate::native::replay::pools) fn freeze(
         &self,
         runtime: &Runtime,
