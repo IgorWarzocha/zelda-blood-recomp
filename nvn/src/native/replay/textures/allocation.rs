@@ -5,7 +5,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         serial: u64,
-        desc: layout::TexDesc,
+        definition: &std::sync::Arc<crate::native::texture::Texture>,
         geometry: layout::Layout,
         extent: v::Extent3D,
         backend_format: v::Format,
@@ -18,6 +18,7 @@ impl Executor {
         used_at: u64,
     ) -> Result<(), Error> {
         if !self.textures.contains_key(&serial) {
+            let desc = definition.desc;
             let id = self.id()?;
             // Registered NVN views can reinterpret the same texel bits (e.g.
             // RGBA8 attachment storage later used as an R32_UINT compute image).
@@ -83,6 +84,7 @@ impl Executor {
             self.textures.insert(
                 serial,
                 Texture {
+                    definition: definition.clone(),
                     id,
                     native_format: backend_format,
                     allocation_bytes,

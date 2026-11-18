@@ -304,7 +304,9 @@ impl Executor {
         padding: Option<PaddingBoundary>,
     ) -> Result<Prepared, Error> {
         self.sync_source_observation(runtime);
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .texture_definition(runtime, serial)
+            .ok_or(Error::Object(serial))?;
         let spans = runtime.gpu_spans(texture.storage, size)?;
         runtime.counter_span_dependency(&spans)?;
         let previous = self

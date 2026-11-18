@@ -77,7 +77,7 @@ impl Executor {
             cpu_source_stamp: None,
             overwritten: Vec::new(),
         });
-        self.texture_residents.insert(clear.serial, clear.backing);
+        self.track_exact_texture_resident(clear.serial, clear.backing);
         if let Some(buffer) = clear.buffer {
             buffer.commit()?;
         }

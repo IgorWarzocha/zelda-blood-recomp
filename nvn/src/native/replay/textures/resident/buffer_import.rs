@@ -197,7 +197,7 @@ impl Executor {
             cpu_source_stamp: None,
             overwritten: Vec::new(),
         });
-        self.texture_residents.insert(serial, backing);
+        self.track_exact_texture_resident(serial, backing);
         runtime.track_resident_texture(serial, Some(backing))?;
         shadow.relinquish_ranges(&projected)?;
         super::super::traffic::resident_edge(

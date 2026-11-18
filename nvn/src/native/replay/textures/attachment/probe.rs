@@ -37,7 +37,7 @@ impl Executor {
         if self.texture_alias_blocked(runtime, serial) {
             return None;
         }
-        let target = runtime.textures.get(&serial)?;
+        let target = self.texture_definition(runtime, serial)?;
         let geometry = target.layout;
         let spans = runtime
             .pool_catalog()
@@ -49,31 +49,22 @@ impl Executor {
         };
         // Match only resident candidates of the skipped shared-owner route.
         // No source/CPU proof is evaluated and no resident is refreshed here.
-        let owner = self
-            .texture_residents
-            .exact_physical(*backing)
-            .filter(|&owner| {
-                if owner == serial || self.image_consumers.pinned(owner) {
-                    return false;
-                }
-                let Some(native) = self.textures.get(&owner) else {
-                    return false;
-                };
-                let Some(source) = runtime.textures.get(&owner) else {
-                    return false;
-                };
-                !native.progress.pending()
-                    && native.resident.as_ref().is_some_and(|resident| {
-                        resident.overwritten.is_empty()
-                            && resident.backing.serial == backing.serial
-                            && resident.backing.offset == backing.offset
-                            && resident.backing.size == backing.size
-                    })
-                    && target.desc.format == source.desc.format
-                    && target.swizzle == source.swizzle
-                    && resident::same_layout(&target.desc, &source.desc).is_ok_and(|same| same)
-            })
-            .min()?;
+        let candidates = self.texture_residents.exact(*backing, &target)?;
+        let owner = candidates.iter().copied().find(|&owner| {
+            if owner == serial || self.image_consumers.pinned(owner) {
+                return false;
+            }
+            let Some(native) = self.textures.get(&owner) else {
+                return false;
+            };
+            !native.progress.pending()
+                && native.resident.as_ref().is_some_and(|resident| {
+                    resident.overwritten.is_empty()
+                        && resident.backing.serial == backing.serial
+                        && resident.backing.offset == backing.offset
+                        && resident.backing.size == backing.size
+                })
+        })?;
         static CANDIDATES: AtomicU64 = AtomicU64::new(0);
         let number = CANDIDATES.fetch_add(1, Relaxed) + 1;
         // Eight examples, then logarithmic receipts; no per-view event stream.

@@ -8,7 +8,7 @@ pub use copy::{block_linear_offset, detile, retile, retile_ranges};
 pub use format::{Block, Conversion, FormatInfo, block_geometry, format_info};
 pub use storage::{layout, level_geometry, level_offset, linear_stride};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct TexDesc {
     pub target: u32,
     pub format: u32,

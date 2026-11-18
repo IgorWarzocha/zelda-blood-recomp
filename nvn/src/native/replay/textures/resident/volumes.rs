@@ -107,7 +107,7 @@ impl Executor {
             cpu_source_stamp: None,
             overwritten: Vec::new(),
         });
-        self.texture_residents.insert(serial, *backing);
+        self.track_exact_texture_resident(serial, *backing);
         static REPORTED: std::sync::Once = std::sync::Once::new();
         REPORTED.call_once(|| eprintln!("nvn: eligible 3D writes use tracked GPU ownership and one prefix snapshot; CPU/alias consumers, cache pressure and mapping retirement retain real dependencies"));
         Ok(())

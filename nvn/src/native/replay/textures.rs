@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use vk::graphics::{self as g, api as v};
 
 pub(super) struct Texture {
+    definition: std::sync::Arc<crate::native::texture::Texture>,
     pub(super) id: u64,
     pub(super) native_format: v::Format,
     pub(super) allocation_bytes: u64,
@@ -168,7 +169,8 @@ impl Executor {
         let (texture, source_reusable) = match admission.checked {
             Some((texture, reusable)) => (texture, Some(reusable)),
             None => (
-                runtime.textures.get(&serial).ok_or(Error::Object(serial))?,
+                self.texture_definition(runtime, serial)
+                    .ok_or(Error::Object(serial))?,
                 None,
             ),
         };
@@ -301,7 +303,7 @@ impl Executor {
             self.ensure_texture_allocation(
                 runtime,
                 serial,
-                desc,
+                &texture,
                 geometry,
                 extent,
                 backend_format,
@@ -356,7 +358,7 @@ impl Executor {
             if !overwrite {
                 self.textures.get_mut(&serial).unwrap().source = source.proof;
                 if let Some(backing) = self.textures[&serial].source_backing() {
-                    self.texture_cache.source_backings.insert(serial, backing);
+                    self.track_exact_texture_source(serial, backing);
                 } else {
                     self.texture_cache.source_backings.remove(&serial);
                 }

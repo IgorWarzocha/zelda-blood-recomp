@@ -17,10 +17,7 @@ fn same_storage(a: &Span, b: &Span) -> bool {
                 .is_some_and(|(a, b)| a == b))
 }
 
-pub(in crate::native::replay::textures) fn same_layout(
-    a: &layout::TexDesc,
-    b: &layout::TexDesc,
-) -> Result<bool, Error> {
+fn same_layout(a: &layout::TexDesc, b: &layout::TexDesc) -> Result<bool, Error> {
     // Compare every address/layout input, not just dimensions or byte count.
     if (
         a.target, a.flags, a.samples, a.width, a.height, a.depth, a.levels, a.stride, a.packaged,
@@ -55,6 +52,40 @@ pub(in crate::native::replay::textures) fn same_layout(
 }
 
 impl Executor {
+    pub(in crate::native::replay::textures) fn texture_definition(
+        &self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Option<Arc<crate::native::texture::Texture>> {
+        // Texture serials are never rebound. Semantic retirement removes its
+        // native allocation and memberships before removing the definition.
+        self.textures
+            .get(&serial)
+            .map(|texture| texture.definition.clone())
+            .or_else(|| runtime.textures.get(&serial))
+    }
+
+    pub(in crate::native::replay::textures) fn track_exact_texture_source(
+        &mut self,
+        serial: u64,
+        backing: Span,
+    ) {
+        self.texture_cache.source_backings.insert(
+            serial,
+            backing,
+            &self.textures[&serial].definition,
+        );
+    }
+
+    pub(in crate::native::replay::textures) fn track_exact_texture_resident(
+        &mut self,
+        serial: u64,
+        backing: Span,
+    ) {
+        self.texture_residents
+            .insert(serial, backing, &self.textures[&serial].definition);
+    }
+
     pub(in crate::native::replay::textures) fn texture_alias_blocked(
         &self,
         runtime: &Runtime,
@@ -101,7 +132,9 @@ impl Executor {
         if self.texture_alias_blocked(runtime, serial) {
             return Ok(Admission::default());
         }
-        let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let target = self
+            .texture_definition(runtime, serial)
+            .ok_or(Error::Object(serial))?;
         let (geometry, spans) = self.texture_source_geometry(
             runtime,
             serial,
@@ -147,17 +180,15 @@ impl Executor {
         if self.texture_alias_blocked(runtime, serial) {
             return Ok(None);
         }
-        let desc = target.desc;
-        let swizzle = target.swizzle;
         let spans = search.spans();
         let [backing] = spans else {
             return Ok(None);
         };
-        let mut candidates: Vec<_> = self.texture_residents.exact_physical(*backing).collect();
-        candidates.extend(self.texture_cache.source_backings.exact_physical(*backing));
-        candidates.sort_unstable();
-        candidates.dedup();
-        for owner in candidates {
+        let residents = self.texture_residents.exact(*backing, target);
+        let sources = self.texture_cache.source_backings.exact(*backing, target);
+        let residents = residents.as_deref().map_or(&[][..], Vec::as_slice);
+        let sources = sources.as_deref().map_or(&[][..], Vec::as_slice);
+        for owner in ordered_union(residents, sources) {
             if owner == serial || self.image_consumers.pinned(owner) {
                 continue;
             }
@@ -167,15 +198,7 @@ impl Executor {
             if texture.progress.pending() {
                 continue;
             }
-            let Some(source) = runtime.textures.get(&owner) else {
-                continue;
-            };
-            if desc.format != source.desc.format
-                || swizzle != source.swizzle
-                || !same_layout(&desc, &source.desc)?
-            {
-                continue;
-            }
+            let source = &texture.definition;
             let owner_backing = match &texture.resident {
                 Some(resident) if resident.overwritten.is_empty() => Some(resident.backing),
                 Some(_) => None,
@@ -278,13 +301,15 @@ impl Executor {
         {
             return Ok(false);
         }
-        let old = runtime.textures.get(&owner).ok_or_else(|| {
+        let old = self.texture_definition(runtime, owner).ok_or_else(|| {
             Error::Object(owner).context(format!(
                 "image alias owner logical definition missing: owner={owner} target={serial} native_owner_present={}",
                 self.textures.contains_key(&owner),
             ))
         })?;
-        let new = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let new = self
+            .texture_definition(runtime, serial)
+            .ok_or(Error::Object(serial))?;
         let resident = self.textures[&owner]
             .resident
             .as_ref()
@@ -329,10 +354,11 @@ impl Executor {
         // The proof names the former pool wrapper. Dirty native bytes remain
         // resident; a later clean CPU source consumer obtains a fresh proof.
         texture.source = None;
+        texture.definition = new;
         self.textures.insert(serial, texture);
         self.texture_residents.remove(&owner);
         self.texture_cache.source_backings.remove(&owner);
-        self.texture_residents.insert(serial, *backing);
+        self.track_exact_texture_resident(serial, *backing);
         static ADOPTIONS: AtomicU64 = AtomicU64::new(0);
         let count = ADOPTIONS.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() && count <= 65536 {
@@ -343,4 +369,18 @@ impl Executor {
         }
         Ok(true)
     }
+}
+
+fn ordered_union<'a>(residents: &'a [u64], sources: &'a [u64]) -> impl Iterator<Item = u64> + 'a {
+    let mut residents = residents.iter().copied().peekable();
+    let mut sources = sources.iter().copied().peekable();
+    std::iter::from_fn(move || match (residents.peek(), sources.peek()) {
+        (Some(a), Some(b)) if a == b => {
+            sources.next();
+            residents.next()
+        }
+        (Some(a), Some(b)) if a > b => sources.next(),
+        (None, _) => sources.next(),
+        _ => residents.next(),
+    })
 }

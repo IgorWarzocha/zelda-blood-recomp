@@ -43,7 +43,9 @@ impl Executor {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("image-alias-admission", "mapping");
         timing.resource(serial, size);
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .texture_definition(runtime, serial)
+            .ok_or(Error::Object(serial))?;
         // Exact aliases retain one image owner. Other layouts merge through
         // the actual native pool writer or an explicit canonical fallback.
         let spans = runtime.gpu_spans(texture.storage, size)?;
@@ -211,7 +213,9 @@ impl Executor {
         drop(memory);
         timing.advance("pending-coverage");
         let coverage = self.texture_write_coverage(runtime, serial, &pending_writes)?;
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .texture_definition(runtime, serial)
+            .ok_or(Error::Object(serial))?;
         let mut baseline = shadow.lock().map_err(|_| Error::Argument)?;
         timing.advance("canonical-read");
         let current = self
@@ -383,9 +387,11 @@ impl Executor {
             texture.resident = None;
             texture.source = proof;
             if let Some(proof) = &texture.source {
-                self.texture_cache
-                    .source_backings
-                    .insert(serial, proof.backing());
+                self.texture_cache.source_backings.insert(
+                    serial,
+                    proof.backing(),
+                    &texture.definition,
+                );
             } else {
                 self.texture_cache.source_backings.remove(&serial);
             }
@@ -403,7 +409,9 @@ impl Executor {
         if self.textures[&serial].resident.is_some() {
             return Ok(());
         }
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .texture_definition(runtime, serial)
+            .ok_or(Error::Object(serial))?;
         let spans = runtime.gpu_spans(texture.storage, size)?;
         let [span] = spans.as_slice() else {
             eager(1, "noncontiguous backing");
@@ -465,7 +473,7 @@ impl Executor {
             cpu_source_stamp: None,
             overwritten: Vec::new(),
         });
-        self.texture_residents.insert(serial, *span);
+        self.track_exact_texture_resident(serial, *span);
         Ok(())
     }
 }

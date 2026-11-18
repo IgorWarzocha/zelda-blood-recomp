@@ -1,7 +1,8 @@
 //! Physical and CPU aliases share one owner registry. Prefix maxima retain
 //! nested intervals; inspecting only neighbouring starts would miss aliases.
-use crate::native::fast_map::FastMap;
 use crate::native::virtual_pool::Span;
+use crate::native::{fast_map::FastMap, texture::Texture, texture_layout::TexDesc};
+use std::sync::Arc;
 
 const INLINE_OWNERS: usize = 4;
 
@@ -117,32 +118,56 @@ impl Ranges {
     }
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct Exact {
+    backing: (u64, u64, u64),
+    desc: TexDesc,
+    swizzle: [u8; 4],
+}
+
+impl Exact {
+    fn new(span: Span, texture: &Texture) -> Self {
+        Self {
+            backing: (span.serial, span.offset, span.size),
+            desc: texture.desc,
+            swizzle: texture.swizzle,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct BackingIndex {
-    owners: FastMap<u64, Span>,
+    owners: FastMap<u64, (Span, Exact)>,
     physical: FastMap<u64, Ranges>,
-    exact_physical: FastMap<(u64, u64, u64), Vec<u64>>,
+    exact: FastMap<Exact, Arc<Vec<u64>>>,
     cpu: Ranges,
 }
 
 impl BackingIndex {
-    pub(super) fn insert(&mut self, owner: u64, span: Span) {
+    pub(super) fn insert(&mut self, owner: u64, span: Span, texture: &Texture) {
+        let key = Exact::new(span, texture);
+        if self.owners.get(&owner).is_some_and(|(old, existing)| {
+            *existing == key
+                && old.cpu_address == span.cpu_address
+                && old.pool == span.pool
+                && old.storage_size == span.storage_size
+        }) {
+            return;
+        }
         self.remove(&owner);
         self.physical
             .entry(span.serial)
             .or_default()
             .insert(owner, span.offset, span.size);
-        self.exact_physical
-            .entry((span.serial, span.offset, span.size))
-            .or_default()
-            .push(owner);
+        let exact = Arc::make_mut(self.exact.entry(key).or_default());
+        exact.insert(exact.binary_search(&owner).unwrap_err(), owner);
         if let Some(address) = span.cpu_address {
             self.cpu.insert(owner, address, span.size);
         }
-        self.owners.insert(owner, span);
+        self.owners.insert(owner, (span, key));
     }
     pub(super) fn remove(&mut self, owner: &u64) {
-        let Some(span) = self.owners.remove(owner) else {
+        let Some((span, key)) = self.owners.remove(owner) else {
             return;
         };
         let ranges = self.physical.get_mut(&span.serial).unwrap();
@@ -150,16 +175,10 @@ impl BackingIndex {
         if ranges.0.is_empty() {
             self.physical.remove(&span.serial);
         }
-        let key = (span.serial, span.offset, span.size);
-        let exact = self.exact_physical.get_mut(&key).unwrap();
-        exact.swap_remove(
-            exact
-                .iter()
-                .position(|candidate| candidate == owner)
-                .unwrap(),
-        );
+        let exact = Arc::make_mut(self.exact.get_mut(&key).unwrap());
+        exact.remove(exact.binary_search(owner).unwrap());
         if exact.is_empty() {
-            self.exact_physical.remove(&key);
+            self.exact.remove(&key);
         }
         if let Some(address) = span.cpu_address {
             self.cpu.remove(*owner, address);
@@ -168,11 +187,10 @@ impl BackingIndex {
     pub(super) fn iter(&self) -> impl Iterator<Item = &u64> {
         self.owners.keys()
     }
-    pub(super) fn exact_physical(&self, span: Span) -> impl Iterator<Item = u64> + '_ {
-        self.exact_physical
-            .get(&(span.serial, span.offset, span.size))
-            .into_iter()
-            .flat_map(|owners| owners.iter().copied())
+    /// Borrow just the sorted structural bucket across live admission. No
+    /// current mapping, pin, progress or source validity is proved here.
+    pub(super) fn exact(&self, span: Span, texture: &Texture) -> Option<Arc<Vec<u64>>> {
+        self.exact.get(&Exact::new(span, texture)).cloned()
     }
     pub(super) fn has_overlap(&self, spans: &[Span]) -> bool {
         spans.iter().any(|span| {

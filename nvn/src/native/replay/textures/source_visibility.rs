@@ -36,7 +36,9 @@ impl Executor {
                 continue;
             }
             self.pools.ensure_healthy(runtime)?;
-            let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let texture = self
+                .texture_definition(runtime, serial)
+                .ok_or(Error::Object(serial))?;
             let (geometry, spans) =
                 self.remember_texture_source_geometry(runtime, serial, &texture)?;
             runtime.counter_span_dependency(&spans)?;

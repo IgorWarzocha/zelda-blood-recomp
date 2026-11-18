@@ -209,7 +209,9 @@ impl Executor {
             })
             .collect();
         for serial in prepared {
-            let definition = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let definition = self
+                .texture_definition(runtime, serial)
+                .ok_or(Error::Object(serial))?;
             let desc = definition.desc;
             let geometry = definition.layout;
             if self.reuse_gpu_texture_source(runtime, serial, geometry.size)? {
@@ -256,7 +258,7 @@ impl Executor {
                 native.source = source.proof;
                 native.gpu_source = None;
                 if let Some(backing) = native.source_backing() {
-                    self.texture_cache.source_backings.insert(serial, backing);
+                    self.track_exact_texture_source(serial, backing);
                 } else {
                     self.texture_cache.source_backings.remove(&serial);
                 }
@@ -336,7 +338,7 @@ impl Executor {
         native.gpu_source = Some(proof);
         self.texture_residents.remove(&serial);
         runtime.track_resident_texture(serial, None)?;
-        self.texture_cache.source_backings.insert(serial, backing);
+        self.track_exact_texture_source(serial, backing);
         super::super::traffic::resident_edge(
             self.gpu.recorded().ok_or(Error::Argument)?,
             backing.size,
