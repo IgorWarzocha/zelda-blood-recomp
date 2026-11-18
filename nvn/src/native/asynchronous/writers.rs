@@ -32,6 +32,10 @@ impl Default for Coordinator {
         Self {
             state: Mutex::new(Writers {
                 failure: failure.clone(),
+                interval_observation: (std::env::var_os("ZELDA_WRITER_INTERVAL_PROFILE")
+                    .as_deref()
+                    == Some(std::ffi::OsStr::new("1")))
+                .then_some((0, 0)),
                 ..Default::default()
             }),
             failure,
@@ -91,6 +95,7 @@ pub(super) struct Writers {
     fault_checks: std::collections::BTreeMap<u64, u64>,
     failure: Arc<std::sync::OnceLock<Error>>,
     intervals: intervals::Intervals,
+    interval_observation: Option<(u64, u64)>,
     // Actual GPU byte destinations differ from page-rounded PTE admission.
     destinations: intervals::Intervals,
     // Future host-published event/counter/present results still exclude CPU
@@ -128,7 +133,14 @@ impl Writers {
     }
 
     fn insert(&mut self, epoch: ReplayEpoch, start: u64, end: u64) {
-        self.intervals.insert(epoch.0, start, end);
+        let contained = self.intervals.insert(epoch.0, start, end);
+        if let Some((total, hits)) = &mut self.interval_observation {
+            *total += 1;
+            *hits += u64::from(contained);
+            if *total >= 4096 && total.is_power_of_two() {
+                eprintln!("nvn: canonical writer intervals total={total} contained={hits}");
+            }
+        }
     }
 }
 
