@@ -95,6 +95,27 @@ impl Index {
         self.prefix_maxima(output);
     }
 
+    // Reductions such as dependency epochs or transfer eligibility need no
+    // sorted, deduplicated list of writer ordinals. Keep original writer
+    // records authoritative while visiting only the exact indexed overlap.
+    pub(super) fn overlapping<'a>(
+        &'a mut self,
+        writers: &'a [Writer],
+        range: Range<usize>,
+    ) -> impl Iterator<Item = &'a Writer> {
+        self.refresh(writers);
+        let start = range.start;
+        let end = self
+            .entries
+            .partition_point(|entry| entry.range.start < range.end);
+        self.entries[..end]
+            .iter()
+            .rev()
+            .take_while(move |entry| entry.prefix_end > start)
+            .filter(move |entry| entry.range.end > start)
+            .map(move |entry| &writers[entry.writer])
+    }
+
     fn matching(&mut self, writers: &[Writer], ranges: &[Range<usize>]) -> Vec<usize> {
         if ranges.is_empty() {
             return Vec::new();
@@ -119,27 +140,47 @@ impl Index {
 }
 
 impl Shadow {
-    pub(super) fn matching_writers(&self, state: &mut State, spans: &[Span]) -> Vec<usize> {
-        let mut ranges = Vec::new();
-        for span in spans {
-            let range = if span.serial == self.span.serial {
-                Some((span.offset, span.offset + span.size))
-            } else {
-                self.span
-                    .cpu_address
-                    .zip(span.cpu_address)
-                    .map(|(base, address)| {
-                        let lo = base.max(address);
-                        let hi = (base + self.span.size).min(address + span.size);
-                        (lo.saturating_sub(base), hi.saturating_sub(base))
-                    })
-            };
-            if let Some((lo, hi)) = range
-                && lo < hi
-            {
-                ranges.push(lo as usize..hi as usize);
+    fn writer_range(&self, span: &Span) -> Option<Range<usize>> {
+        let (lo, hi) = if span.serial == self.span.serial {
+            (span.offset, span.offset + span.size)
+        } else {
+            let (base, address) = self.span.cpu_address.zip(span.cpu_address)?;
+            let lo = base.max(address);
+            let hi = (base + self.span.size).min(address + span.size);
+            (lo.saturating_sub(base), hi.saturating_sub(base))
+        };
+        (lo < hi).then_some(lo as usize..hi as usize)
+    }
+
+    pub(in crate::native::replay) fn pending_epoch(
+        &self,
+        spans: &[Span],
+    ) -> Result<Option<ReplayEpoch>, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let State {
+            writers,
+            writer_index,
+            ..
+        } = &mut *state;
+        let mut latest = None;
+        for range in spans.iter().filter_map(|span| self.writer_range(span)) {
+            for writer in writer_index.overlapping(writers, range) {
+                if latest.is_none_or(|epoch: ReplayEpoch| epoch.0 < writer.epoch.0) {
+                    latest = Some(writer.epoch);
+                }
             }
         }
+        Ok(latest)
+    }
+
+    pub(super) fn matching_writers(&self, state: &mut State, spans: &[Span]) -> Vec<usize> {
+        let ranges: Vec<_> = spans
+            .iter()
+            .filter_map(|span| self.writer_range(span))
+            .collect();
         let State {
             writers,
             writer_index,
