@@ -140,6 +140,7 @@ fn module_inner(
     } else {
         code.dispatch_flow(guest, insts, dispatch)?;
     }
+    code.native_cbuf_ranges_finish();
     code.module.function_end();
     code.native_outlined_spans_emit();
     code.native_constant_loads_emit();

@@ -167,9 +167,7 @@ impl Gen {
     pub(super) fn native_image_handle(&mut self, usage: ImageUse) -> u32 {
         match usage.handle {
             ImageHandle::Constant { bank, byte } => {
-                let bank = self.uconst(u32::from(bank));
-                let byte = self.uconst(byte);
-                self.native_cbuf(bank, byte, usage.instruction)
+                self.native_cbuf_literal(u32::from(bank), byte, usage.instruction)
             }
             ImageHandle::Register { index, uniform } => {
                 if uniform {

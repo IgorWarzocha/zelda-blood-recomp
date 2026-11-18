@@ -150,9 +150,11 @@ impl Gen {
                 if word.bits(91, 1) != 0 {
                     return Err(self.native_mode(word));
                 }
-                let bank = self.uconst(word.bits(54, 5));
-                let byte = self.uconst(word.bits(38, 16));
-                self.native_cbuf(bank, byte, self.native.as_ref().unwrap().site)
+                self.native_cbuf_literal(
+                    word.bits(54, 5),
+                    word.bits(38, 16),
+                    self.native.as_ref().unwrap().site,
+                )
             }
             0xc10 | 0xc12 => self.native_uniform(word.bits(32, 6)),
             _ if uniform => self.native_uniform(word.bits(32, 6)),

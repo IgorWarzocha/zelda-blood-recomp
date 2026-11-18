@@ -275,6 +275,16 @@ impl Module {
         put(&mut self.code, opcode, operands);
     }
 
+    pub(crate) fn code_position(&self) -> usize {
+        self.code.len()
+    }
+
+    /// Move the code just emitted to an earlier instruction boundary.
+    pub(crate) fn move_code_tail(&mut self, from: usize, to: usize) {
+        let count = self.code.len() - from;
+        self.code[to..].rotate_right(count);
+    }
+
     pub(crate) fn with_id(&mut self, opcode: u32, ty: u32, rest: &[u32]) -> u32 {
         let id = self.id();
         let mut operands = vec![ty, id];

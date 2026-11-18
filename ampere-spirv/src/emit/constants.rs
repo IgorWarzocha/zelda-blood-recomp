@@ -76,9 +76,7 @@ impl Gen {
             if bank == 24 {
                 return Ok(self.zero);
             }
-            let bank = self.uconst(bank);
-            let byte = self.uconst(word * 4);
-            return Ok(self.native_cbuf(bank, byte, site));
+            return Ok(self.native_cbuf_literal(bank, word * 4, site));
         }
         let index = self.uconst(bank * 16384 + word);
         let pointer = self

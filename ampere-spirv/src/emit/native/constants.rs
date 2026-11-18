@@ -3,8 +3,10 @@ use super::*;
 mod bounds;
 mod load;
 mod outlined;
+mod static_range;
 mod vector;
 pub(super) use outlined::Load;
+pub(super) use static_range::StaticRanges;
 
 impl Gen {
     pub(in crate::emit) fn native_cbuf(&mut self, bank: u32, byte: u32, site: u32) -> u32 {

@@ -33,9 +33,11 @@ impl Gen {
         );
     }
     fn native_address_cbuf(&mut self, word: Word, extra: u32) -> u32 {
-        let bank = self.uconst(word.bits(54, 5));
-        let byte = self.uconst(word.bits(38, 16) + extra);
-        self.native_cbuf(bank, byte, self.native.as_ref().unwrap().site)
+        self.native_cbuf_literal(
+            word.bits(54, 5),
+            word.bits(38, 16) + extra,
+            self.native.as_ref().unwrap().site,
+        )
     }
     fn native_address_carry(&mut self, target: u32, uniform: bool, value: u32) {
         if target < 7 {
