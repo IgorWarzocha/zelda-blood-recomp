@@ -11,6 +11,7 @@ pub(super) struct Membership {
     ranges: Box<[Range<usize>]>,
     operands: operands::Operands,
     prepared: Option<Box<PreparedGlobals>>,
+    mixed: Option<Box<PreparedMixedGlobals>>,
     len: usize,
 }
 
@@ -26,6 +27,7 @@ impl Membership {
             ranges: ranges.into_boxed_slice(),
             operands,
             prepared: None,
+            mixed: None,
             len,
         }
     }
@@ -39,8 +41,25 @@ impl Membership {
         bounds: Box<[crate::native::replay::Range]>,
         failures: &StorageFailures,
     ) {
-        let Ok(keys) = self.operands.get(analysis.unresolved_global_access) else {
-            return;
+        let keys = match self.operands.get(analysis.unresolved_global_access) {
+            Ok(keys) => keys,
+            Err(NativeRootFallback::ScalarBounds) => {
+                if let Some(keys) = self.operands.scalar_operands() {
+                    self.mixed = PreparedMixedGlobals::capture(
+                        runtime,
+                        source,
+                        analysis,
+                        self.ranges
+                            .iter()
+                            .flat_map(|range| entries[range.clone()].iter()),
+                        keys,
+                        failures,
+                    )
+                    .map(Box::new);
+                }
+                return;
+            }
+            Err(_) => return,
         };
         self.prepared = PreparedGlobals::capture(
             runtime,
@@ -65,6 +84,10 @@ impl Membership {
                 .prepared
                 .as_deref()
                 .map_or(0, PreparedGlobals::retained_bytes)
+            + self
+                .mixed
+                .as_deref()
+                .map_or(0, PreparedMixedGlobals::retained_bytes)
     }
 }
 
@@ -108,5 +131,13 @@ impl NativeRootSelection {
 
     pub(in crate::native) fn prepared_globals(&self) -> Option<&PreparedGlobals> {
         self.membership.prepared.as_deref()
+    }
+
+    pub(in crate::native) fn prepared_mixed_globals(&self) -> Option<&PreparedMixedGlobals> {
+        self.membership.mixed.as_deref()
+    }
+
+    pub(in crate::native) fn scalar_operands(&self) -> Option<&[(u8, u32)]> {
+        self.membership.operands.scalar_operands()
     }
 }

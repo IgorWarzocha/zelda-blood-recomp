@@ -93,6 +93,12 @@ impl Operands {
         Ok(&self.keys)
     }
 
+    pub(super) fn scalar_operands(&self) -> Option<&[(u8, u32)]> {
+        // Only scalar-bound rejection may be split. In particular, a scalar
+        // predicate preceding an unconditional fallback does not qualify it.
+        (self.failure.is_none() && self.scalar_access != 0).then_some(&self.keys)
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         self.keys.len() * std::mem::size_of::<(u8, u32)>()
     }

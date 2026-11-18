@@ -15,7 +15,24 @@ pub(super) enum Candidates {
     Captured(Arc<[Candidate]>),
 }
 
+pub(super) struct Updates(Box<[(usize, Candidate)]>);
+
+impl Updates {
+    pub(super) fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.0)
+    }
+}
+
 impl Candidates {
+    pub(super) fn updates(self) -> Updates {
+        Updates(
+            self.iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, value)| !matches!(value, Candidate::Unknown))
+                .collect(),
+        )
+    }
     pub(super) fn share(&mut self) {
         if let Self::Fresh(values) = self {
             *self = Self::Captured(std::mem::take(values).into());
@@ -76,6 +93,22 @@ impl<'a> Hints<'a> {
             }
             _ => Candidate::Conflict,
         };
+    }
+
+    pub(super) fn apply(&mut self, updates: &Updates) {
+        let candidates: &mut [Candidate] = match &mut self.candidates {
+            Candidates::Fresh(values) => values,
+            Candidates::Captured(values) => Arc::make_mut(values),
+        };
+        for &(slot, incoming) in &updates.0 {
+            // Unknown is an unobserved slot, not a missing pointer. Missing
+            // observations are Conflict and remain absorbing across runs.
+            candidates[slot] = match (candidates[slot], incoming) {
+                (Candidate::Unknown, value) => value,
+                (Candidate::Pointer(a), Candidate::Pointer(b)) if a == b => incoming,
+                _ => Candidate::Conflict,
+            };
+        }
     }
 
     pub(in crate::native::replay::native_shader) fn resolve(

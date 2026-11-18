@@ -10,7 +10,7 @@ pub(super) use hints::Hints;
 pub(super) use image_handles::resolve as image_handle_values;
 mod deferred;
 mod direct;
-pub(in crate::native) use direct::PreparedGlobals;
+pub(in crate::native) use direct::{PreparedGlobals, PreparedMixedGlobals};
 mod local;
 mod plan;
 mod planning;
@@ -70,19 +70,38 @@ impl Executor {
                 timing.advance("diagnostics-hints");
                 direct::record(Some(reason), 0, false);
                 timing.advance("logical-plan");
-                let roots = snapshot
-                    .as_ref()
-                    .map_or_else(Vec::new, |snapshot| snapshot.roots.materialise());
-                direct::Selected::Fresh(self.build_global_plan(
-                    runtime,
-                    source,
-                    source_plan,
-                    banks,
-                    roots,
-                    transients,
-                    fault_context,
-                    &failures,
-                )?)
+                let mixed = if matches!(reason, direct::Fallback::ScalarBounds)
+                    && let Some(snapshot) = &snapshot
+                {
+                    self.mixed_global_plan(
+                        runtime,
+                        source,
+                        source_plan,
+                        banks,
+                        snapshot,
+                        &failures,
+                    )?
+                } else {
+                    None
+                };
+                let plan = if let Some(plan) = mixed {
+                    plan
+                } else {
+                    let roots = snapshot
+                        .as_ref()
+                        .map_or_else(Vec::new, |snapshot| snapshot.roots.materialise());
+                    self.build_global_plan(
+                        runtime,
+                        source,
+                        source_plan,
+                        banks,
+                        roots,
+                        transients,
+                        fault_context,
+                        &failures,
+                    )?
+                };
+                direct::Selected::Fresh(plan)
             }
         };
         timing.advance("binding-input-admission");

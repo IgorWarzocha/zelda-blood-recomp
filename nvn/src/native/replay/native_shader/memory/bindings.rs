@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::virtual_pool::{RangeCursor, ResolvedRange, Span};
 
+#[derive(Clone)]
 pub(super) struct Binding {
     pub range: Range,
     pub access: u32,
@@ -17,6 +18,18 @@ struct Candidate<'a> {
 }
 
 impl Binding {
+    fn same_geometry(&self, other: &Self) -> bool {
+        self.range.address == other.range.address
+            && self.range.size == other.range.size
+            && self.logical == other.logical
+            && self.mapping == other.mapping
+            && self.physical.serial == other.physical.serial
+            && self.physical.pool == other.physical.pool
+            && self.physical.storage_size == other.physical.storage_size
+            && self.physical.offset == other.physical.offset
+            && self.physical.cpu_address == other.physical.cpu_address
+    }
+
     fn merge(&mut self, next: &Self) -> Result<bool, Error> {
         if self.access != next.access
             || self.logical != next.logical
@@ -55,16 +68,28 @@ impl Binding {
 pub(super) fn coalesced(
     runtime: &Runtime,
     failures: &crate::native::asynchronous::StorageFailures,
-    mut ranges: Vec<(Range, u32)>,
+    ranges: Vec<(Range, u32)>,
 ) -> Result<(Vec<Binding>, u64, u64), Error> {
+    Ok(with_prepared(runtime, failures, ranges, Vec::new(), None)?.unwrap())
+}
+
+pub(super) fn with_prepared(
+    runtime: &Runtime,
+    failures: &crate::native::asynchronous::StorageFailures,
+    mut ranges: Vec<(Range, u32)>,
+    mut mapped: Vec<Binding>,
+    expected_mapping: Option<u64>,
+) -> Result<Option<(Vec<Binding>, u64, u64)>, Error> {
     ranges.retain(|(range, _)| {
         range.address != 0 && range.size != 0 && !failures.unavailable(*range)
     });
-    let mut mapped = Vec::new();
     let (parts, mapping) = {
         // Every original start keeps its ambiguity and complete logical-bounds
         // check. The loans and their unions stay inside this catalogue read.
         let catalog = runtime.pool_catalog()?;
+        if expected_mapping.is_some_and(|expected| expected != catalog.mapping_generation()) {
+            return Ok(None);
+        }
         let mut cursor = RangeCursor::new(&catalog);
         let mut candidates = Vec::with_capacity(ranges.len());
         for (range, access) in ranges {
@@ -91,6 +116,30 @@ pub(super) fn coalesced(
         let mapping = catalog.mapping_generation();
         (map_unions(&candidates, mapping, &mut mapped)?, mapping)
     };
+    // Exact duplicate intervals may arrive from separate static/dynamic runs.
+    // Their complete logical and physical identities were proved in this same
+    // catalogue generation. Union permissions only for identical geometry.
+    if expected_mapping.is_some() {
+        mapped.sort_unstable_by_key(|binding| {
+            (
+                binding.range.address,
+                binding.range.size,
+                binding.logical,
+                binding.physical.serial,
+                binding.physical.pool,
+                binding.physical.offset,
+            )
+        });
+        mapped.dedup_by(|next, previous| {
+            if previous.same_geometry(next) {
+                previous.access |= next.access;
+                previous.start_checked |= next.start_checked;
+                true
+            } else {
+                false
+            }
+        });
+    }
     mapped.sort_unstable_by_key(|binding| {
         (
             binding.access,
@@ -120,7 +169,7 @@ pub(super) fn coalesced(
     mapped.sort_unstable_by_key(|binding| {
         (binding.range.address, binding.range.size, binding.access)
     });
-    Ok((mapped, parts, mapping))
+    Ok(Some((mapped, parts, mapping)))
 }
 
 fn map_unions(

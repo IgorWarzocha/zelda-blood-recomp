@@ -8,6 +8,13 @@ pub(super) struct Pointers<'a> {
 }
 
 impl<'a> Pointers<'a> {
+    pub(super) fn from_keys(keys: &'a [(u8, u32)]) -> Self {
+        Self {
+            keys,
+            values: vec![0; keys.len()],
+        }
+    }
+
     pub(super) fn collect(
         roots: Option<&'a NativeRootSelection>,
         unresolved: u32,
@@ -24,10 +31,7 @@ impl<'a> Pointers<'a> {
                 })?,
             None => &[],
         };
-        Ok(Self {
-            keys,
-            values: vec![0; keys.len()],
-        })
+        Ok(Self::from_keys(keys))
     }
 
     pub(super) fn resolve(
