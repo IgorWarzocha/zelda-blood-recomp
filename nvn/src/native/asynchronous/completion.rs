@@ -31,10 +31,22 @@ pub struct CompletionWork {
 pub struct CompletionResult {
     work: CompletionWork,
     result: Result<bool, Error>,
+    cpu_publications: bool,
 }
 
 impl CompletionWork {
     pub fn execute(mut self) -> CompletionResult {
+        // Counters are consumed by execute; discover CPU registry owners
+        // before that. GPU-only prefixes still need physical and fault proof.
+        let cpu_publications = self.submitted.cpu_publication.is_some()
+            || !self.submitted.publications.is_empty()
+            || !self.submitted.events.is_empty()
+            || self.submitted.presentation.is_some()
+            || self
+                .submitted
+                .counters
+                .iter()
+                .any(|counter| !counter.reports.is_empty());
         let _trace = platform::frame_trace::Span::begin(
             "completion",
             format_args!(
@@ -198,7 +210,11 @@ impl CompletionWork {
                 self.submitted.source_ticket, self.submitted.epoch.0
             ),
         );
-        CompletionResult { work: self, result }
+        CompletionResult {
+            work: self,
+            result,
+            cpu_publications,
+        }
     }
 }
 
@@ -262,7 +278,11 @@ impl Runtime {
     }
 
     pub fn commit_completion_work(&mut self, completion: CompletionResult) -> Result<bool, Error> {
-        let CompletionResult { work, result } = completion;
+        let CompletionResult {
+            work,
+            result,
+            cpu_publications,
+        } = completion;
         let submitted = work.submitted;
         if self.asynchronous.completion_in_flight != Some(submitted.epoch) {
             self.fault_replay_with(&Error::Argument);
@@ -299,7 +319,14 @@ impl Runtime {
                 return Err(error);
             }
         }
-        self.retire_cpu_publications(submitted.epoch)?;
+        if cpu_publications {
+            self.retire_cpu_publications(submitted.epoch)?;
+        } else if let Err(error) = self.ensure_replay_healthy() {
+            // The empty-publication path still observes a fault latched
+            // after execution and before this commit.
+            self.asynchronous.submitted.push_front(submitted);
+            return Err(error);
+        }
         if !submitted.publications.is_empty() {
             self.asynchronous.reclamation_generation =
                 self.asynchronous.reclamation_generation.wrapping_add(1);

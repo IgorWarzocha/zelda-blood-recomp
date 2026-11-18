@@ -37,7 +37,12 @@ impl Runtime {
             let address = window.checked_add(80).ok_or(Error::Argument)?;
             ranges.push((address, address.checked_add(8).ok_or(Error::Argument)?));
         }
-        self.register_canonical_publications(epoch, &spans, &images)?;
+        if spans.is_empty() && ranges.is_empty() {
+            return Ok(());
+        }
+        if !spans.is_empty() {
+            self.register_canonical_publications(epoch, &spans, &images)?;
+        }
         self.register_cpu_publications(epoch, &ranges)
     }
 }

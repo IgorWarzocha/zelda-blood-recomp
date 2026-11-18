@@ -121,6 +121,9 @@ impl Executor {
                 images.extend_from_slice(publication.spans());
             }
         }
+        if spans.is_empty() {
+            return Ok(());
+        }
         runtime.register_canonical_publications(runtime.active_replay_epoch()?, &spans, &images)
     }
 
