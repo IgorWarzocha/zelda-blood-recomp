@@ -9,6 +9,7 @@ mod native;
 mod pipeline;
 mod record;
 mod registers;
+mod render_gate;
 mod shading_rate;
 mod state;
 mod targets;

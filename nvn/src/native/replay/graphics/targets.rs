@@ -128,6 +128,9 @@ impl Executor {
         if clear.mask == 0 {
             return Ok(());
         }
+        if !self.attachment_render_gate(runtime)? {
+            return Ok(());
+        }
         if clear.mask != 15 {
             return Err(Error::Unsupported(
                 "NVN masked color attachment clear".into(),
@@ -165,6 +168,9 @@ impl Executor {
     ) -> Result<(), Error> {
         let stencil_mask = clear.stencil_mask as u32 & 255;
         if clear.depth_mask == 0 && stencil_mask == 0 {
+            return Ok(());
+        }
+        if !self.attachment_render_gate(runtime)? {
             return Ok(());
         }
         if stencil_mask != 0 && stencil_mask != 255 {

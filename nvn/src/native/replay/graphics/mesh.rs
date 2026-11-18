@@ -1,5 +1,5 @@
 use super::{Error, Executor, Runtime};
-use crate::record::{CounterCompare, DrawMesh, DrawMeshIndirect};
+use crate::record::{DrawMesh, DrawMeshIndirect};
 use vk::graphics as g;
 
 impl Executor {
@@ -8,26 +8,7 @@ impl Executor {
         runtime: &Runtime,
         state: &super::state::Snapshot,
     ) -> Result<bool, Error> {
-        if let Some(condition) = state.condition {
-            self.materialize_texture_address(runtime, condition.address.value(), 24)?;
-            let a = runtime.gpu_read(condition.address.value(), 8)?;
-            let b = runtime.gpu_read(
-                condition
-                    .address
-                    .value()
-                    .checked_add(16)
-                    .ok_or(Error::Argument)?,
-                8,
-            )?;
-            let enabled = match condition.compare {
-                CounterCompare::Equal => a == b,
-                CounterCompare::NotEqual => a != b,
-            };
-            if !enabled {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        self.graphics_render_gate(runtime, state.render, state.condition)
     }
 
     pub(super) fn graphics_mesh(
@@ -40,10 +21,7 @@ impl Executor {
             self.graphics.mesh_dim = draw.count;
         }
         let state = self.graphics.snapshot.clone();
-        if (draw.is_3d && draw.count.contains(&0))
-            || (!draw.is_3d && draw.count[0] == 0)
-            || !state.render
-        {
+        if (draw.is_3d && draw.count.contains(&0)) || (!draw.is_3d && draw.count[0] == 0) {
             return Ok(());
         }
         if !self.graphics_mesh_condition(runtime, &state)? {

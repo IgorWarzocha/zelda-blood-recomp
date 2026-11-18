@@ -1,6 +1,6 @@
 use super::super::Range;
 use super::{Error, Executor, Runtime, enums};
-use crate::record::{Body, CounterCompare};
+use crate::record::Body;
 use vk::graphics::{self as g, api as v};
 
 #[derive(Debug)]
@@ -191,28 +191,11 @@ impl Executor {
         }
         let state = self.graphics.snapshot.clone();
         self.graphics.base_instance = draw.first_instance;
-        if !state.render {
-            return Ok(());
-        }
-        if let Some(condition) = state.condition {
+        if state.render && state.condition.is_some() {
             timing.mark(phase, "conditional-render-read");
-            self.materialize_texture_address(runtime, condition.address.value(), 24)?;
-            let a = runtime.gpu_read(condition.address.value(), 8)?;
-            let b = runtime.gpu_read(
-                condition
-                    .address
-                    .value()
-                    .checked_add(16)
-                    .ok_or(Error::Argument)?,
-                8,
-            )?;
-            let enabled = match condition.compare {
-                CounterCompare::Equal => a == b,
-                CounterCompare::NotEqual => a != b,
-            };
-            if !enabled {
-                return Ok(());
-            }
+        }
+        if !self.graphics_render_gate(runtime, state.render, state.condition)? {
+            return Ok(());
         }
         if state.restart.is_some() && draw.index.is_none() {
             timing.mark(phase, "nonindexed-primitive-restart");
