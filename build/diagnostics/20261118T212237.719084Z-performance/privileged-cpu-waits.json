@@ -1,0 +1,19 @@
+{
+  "source_revision": "d96f9205ff4fa706eb264390dd5ca1069fdc03a6",
+  "host_sha256": "ea69338efcb6d9e2e537f765c781bec54c442254e85a301aabedf7c503dabbf4",
+  "guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "capture": "Privileged perf CPU sampling, game-process futex syscalls, filtered wait stacks and system scheduler switches and wakeups. Unprivileged game, default FSR Quality. Kokiri verified in the owned window. Diagnostic run, not an FPS comparison.",
+  "coverage": "Two displayed intervals in sealed causal trace, zero dropped trace records and zero missing GPU results. The first interval lies fully inside all four acknowledged perf windows. Runner exit 0. All perf streams exported. Only the wait-stack stream reported losses (7367 events); its stacks identify callers but are not a complete census.",
+  "fully_covered_display_interval": {
+    "from_frame": 3873,
+    "to_frame": 3874,
+    "duration_ms": 1512.899,
+    "nvn_replay_ms": {"running": 1056.465, "sleeping": 450.057, "runnable_not_running": 6.377},
+    "nvn_completion_ms": {"running": 89.864, "sleeping": 1415.195, "runnable_not_running": 7.840},
+    "guest_futex_wait_or_wait_bitset_attempts_all_game_threads": 84512,
+    "attempts_on_most_contended_word": 21172,
+    "attribution": "Same futex word in retained mutex::lock_contended stacks from graphics frontend state admission, guest CPU visibility reservation and graphics completion. Attempts include immediate returns. They do not establish time blocked or ownership."
+  },
+  "scheduler_method": "Clip sched_switch and successful wakeup state transitions to guest completion timestamps on the monotonic clock. Preemption switches remain runnable. These numbers describe one profiled interval, not average game performance."
+}
