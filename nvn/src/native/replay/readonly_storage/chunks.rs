@@ -113,7 +113,7 @@ impl Executor {
             let first = offset / grain;
             let last = end.div_ceil(grain);
             let coverage = (last - first).checked_mul(grain).ok_or(Error::Argument)?;
-            cache.budget = cache.budget.max(coverage);
+            cache.reserve_window(coverage);
             if let Some(buffers) =
                 self.prepare_source_chunk_window(capture, first, last, grain, transients)?
             {
@@ -268,7 +268,7 @@ fn report(cache: &cache::Chunks) {
     let operations = cache.hits + cache.uploads;
     if operations.is_power_of_two() {
         eprintln!(
-            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} mapped_copy_source_bytes={} direct_snapshot_bytes={} host_bank_bindings={} host_bank_reuses={} host_bank_reused_bytes={} narrow_mapped_uploads={} narrow_mapped_bytes={}; content equality only, exact source intervals and caller-owned authority retained",
+            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} mapped_copy_source_bytes={} direct_snapshot_bytes={} host_bank_bindings={} host_bank_reuses={} host_bank_reused_bytes={} narrow_mapped_uploads={} narrow_mapped_bytes={} byte_evictions={} slot_evictions={}; content equality only, exact source intervals and caller-owned authority retained",
             cache.hits,
             cache.uploads,
             cache.bytes,
@@ -283,6 +283,8 @@ fn report(cache: &cache::Chunks) {
             cache.host_reused_bytes,
             cache.narrow_uploads,
             cache.narrow_upload_bytes,
+            cache.byte_evictions,
+            cache.slot_evictions,
         );
     }
 }

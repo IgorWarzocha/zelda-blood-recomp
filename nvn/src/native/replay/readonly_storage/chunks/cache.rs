@@ -9,8 +9,12 @@ use std::{
     sync::Arc,
 };
 
-const BASE_BYTES: usize = 128 * CHUNK;
-pub(super) const ENTRIES: usize = 4096;
+// Forest packets revisit several hundred MiB of immutable sources, including
+// many page-sized buffers. Do not let their slot count evict the large stable
+// transfer windows while the actual byte budget still has room.
+const BASE_BYTES: usize = 512 * CHUNK;
+const MAX_BYTES: usize = 768 * CHUNK;
+pub(super) const ENTRIES: usize = 16384;
 const SOURCES: usize = 64;
 // Slice Weak owners retain their inline payloads. Keep one recent bank owner
 // per native stage, not the much larger capture-allocation history.
@@ -69,6 +73,8 @@ pub(in crate::native::replay::readonly_storage) struct Chunks {
     pub(super) budget: usize,
     pub(super) hits: u64,
     pub(super) uploads: u64,
+    pub(super) byte_evictions: u64,
+    pub(super) slot_evictions: u64,
     pub(super) window: super::window::Window,
     pub(super) generation: u64,
     pub(super) window_hits: u64,
@@ -95,6 +101,8 @@ impl Default for Chunks {
             budget: BASE_BYTES,
             hits: 0,
             uploads: 0,
+            byte_evictions: 0,
+            slot_evictions: 0,
             window: Default::default(),
             generation: 0,
             window_hits: 0,
@@ -112,6 +120,10 @@ impl Default for Chunks {
 }
 
 impl Chunks {
+    pub(super) fn reserve_window(&mut self, bytes: usize) {
+        self.budget = self.budget.max(bytes.min(MAX_BYTES));
+    }
+
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -180,6 +192,11 @@ impl Chunks {
         let bytes = original.bytes(gpu, buffer)?;
         while self.bytes + bytes.len() > self.budget || self.entries.len() >= ENTRIES {
             let Some(old) = self.oldest else { break };
+            if self.bytes + bytes.len() > self.budget {
+                self.byte_evictions += 1;
+            } else {
+                self.slot_evictions += 1;
+            }
             self.unlink(old);
             let entry = self
                 .entries
