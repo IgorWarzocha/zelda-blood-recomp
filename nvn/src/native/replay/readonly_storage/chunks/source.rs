@@ -12,8 +12,8 @@ pub(in crate::native::replay::readonly_storage) enum Bytes<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Identity {
-    Capture(usize, usize),
-    Host(usize, usize),
+    Capture(usize, usize, usize),
+    Host(usize, usize, usize),
 }
 
 pub(super) enum Allocation {
@@ -29,10 +29,12 @@ impl<'a> Bytes<'a> {
         }
     }
 
-    pub(super) fn identity(self, offset: usize) -> Identity {
+    pub(super) fn identity(self, offset: usize, len: usize) -> Identity {
         match self {
-            Self::Capture(bytes) => Identity::Capture(Arc::as_ptr(bytes) as usize, offset),
-            Self::Host(bytes) => Identity::Host(Arc::as_ptr(bytes).cast::<u8>() as usize, offset),
+            Self::Capture(bytes) => Identity::Capture(Arc::as_ptr(bytes) as usize, offset, len),
+            Self::Host(bytes) => {
+                Identity::Host(Arc::as_ptr(bytes).cast::<u8>() as usize, offset, len)
+            }
         }
     }
 

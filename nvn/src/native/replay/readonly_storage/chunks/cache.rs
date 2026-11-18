@@ -74,6 +74,8 @@ pub(in crate::native::replay::readonly_storage) struct Chunks {
     pub(super) window_hits: u64,
     pub(super) window_chunks: u64,
     pub(super) mapped_upload_bytes: u64,
+    pub(super) narrow_uploads: u64,
+    pub(super) narrow_upload_bytes: u64,
     pub(super) direct_upload_bytes: u64,
     pub(super) host_bindings: u64,
     pub(super) host_reuses: u64,
@@ -98,6 +100,8 @@ impl Default for Chunks {
             window_hits: 0,
             window_chunks: 0,
             mapped_upload_bytes: 0,
+            narrow_uploads: 0,
+            narrow_upload_bytes: 0,
             direct_upload_bytes: 0,
             host_bindings: 0,
             host_reuses: 0,
@@ -112,15 +116,14 @@ impl Chunks {
         self.entries.len()
     }
 
-    pub(super) fn source(&mut self, bytes: Bytes<'_>, offset: usize) -> Option<u64> {
-        let buffer = self.sources.get(&bytes.identity(offset))?.buffer;
+    pub(super) fn source(&mut self, source: Identity) -> Option<u64> {
+        let buffer = self.sources.get(&source)?.buffer;
         self.touch(buffer);
         self.hits += 1;
         Some(buffer)
     }
 
-    pub(super) fn remember(&mut self, buffer: u64, bytes: Bytes<'_>, offset: usize) {
-        let source = bytes.identity(offset);
+    pub(super) fn remember(&mut self, buffer: u64, bytes: Bytes<'_>, source: Identity) {
         let entry = self
             .entries
             .get_mut(&buffer)
@@ -237,9 +240,9 @@ impl Chunks {
         }
     }
 
-    pub(super) fn last_direct(&mut self, capture: Bytes<'_>, start: usize) -> Option<u64> {
+    pub(super) fn last_direct(&mut self, source: Identity) -> Option<u64> {
         let direct = self.direct_window.as_ref()?;
-        if direct.source != capture.identity(start) {
+        if direct.source != source {
             return None;
         }
         self.hits += 1;
@@ -248,9 +251,14 @@ impl Chunks {
         Some(direct.witness.buffer)
     }
 
-    pub(super) fn remember_direct_window(&mut self, capture: Bytes<'_>, start: usize, buffer: u64) {
+    pub(super) fn remember_direct_window(
+        &mut self,
+        capture: Bytes<'_>,
+        source: Identity,
+        buffer: u64,
+    ) {
         self.direct_window = Some(DirectWindow {
-            source: capture.identity(start),
+            source,
             witness: Witness {
                 _allocation: capture.allocation(),
                 buffer,

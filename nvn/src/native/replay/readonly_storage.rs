@@ -70,7 +70,7 @@ impl Executor {
             return Err(Error::Argument);
         }
         let start = part.offset / chunks::CHUNK * chunks::CHUNK;
-        let buffer = self.prepare_source_chunk((&part.bytes).into(), start, true, transients)?;
+        let buffer = self.prepare_direct_chunk((&part.bytes).into(), start, transients)?;
         let operation = &mut self.readonly_storage.operation;
         operation.bindings.insert(buffer);
         Ok(Some((buffer, (part.offset - start) as u64, size)))
@@ -89,7 +89,7 @@ impl Executor {
         {
             return Err(Error::Argument);
         }
-        let buffer = self.prepare_source_chunk(chunks::Bytes::Host(bytes), 0, true, transients)?;
+        let buffer = self.prepare_direct_chunk(chunks::Bytes::Host(bytes), 0, transients)?;
         self.readonly_storage.operation.bindings.insert(buffer);
         Ok((buffer, 0, bytes.len() as u64))
     }

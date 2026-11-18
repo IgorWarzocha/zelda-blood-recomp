@@ -98,21 +98,28 @@ impl Executor {
         }
         // Retain one admitted working capture's chunks, rather than allocating
         // another full-size snapshot when one page or its Arc identity changes.
-        let first = offset / CHUNK;
-        let last = end.div_ceil(CHUNK);
-        let coverage = (last - first).checked_mul(CHUNK).ok_or(Error::Argument)?;
-        self.readonly_storage.chunks.budget = self.readonly_storage.chunks.budget.max(coverage);
-        let cache = &self.readonly_storage.chunks;
-        if cache.window.covers(capture, first, last, cache.generation) {
-            let cache = &mut self.readonly_storage.chunks;
-            cache.hits += (last - first) as u64;
+        let cache = &mut self.readonly_storage.chunks;
+        if cache.window.covers(capture, offset, end, cache.generation) {
+            let count = cache.window.copies(offset, end).len() as u64;
+            cache.hits += count;
             cache.window_hits += 1;
-            cache.window_chunks += (last - first) as u64;
-        } else if let Some(buffers) =
-            self.prepare_source_chunk_window(capture, first, last, transients)?
-        {
-            report(&self.readonly_storage.chunks);
-            return Ok(Copies::owned(buffers, first, offset, end));
+            cache.window_chunks += count;
+        } else {
+            // Size transfer-only owners for the consumer. A short seed from
+            // a large capture must not initialise a whole MiB on each miss.
+            let grain = size
+                .clamp(::memory::PAGE_SIZE as usize, CHUNK)
+                .next_power_of_two();
+            let first = offset / grain;
+            let last = end.div_ceil(grain);
+            let coverage = (last - first).checked_mul(grain).ok_or(Error::Argument)?;
+            cache.budget = cache.budget.max(coverage);
+            if let Some(buffers) =
+                self.prepare_source_chunk_window(capture, first, last, grain, transients)?
+            {
+                report(&self.readonly_storage.chunks);
+                return Ok(Copies::owned(buffers, first, grain, offset, end));
+            }
         }
         report(&self.readonly_storage.chunks);
         Ok(self.readonly_storage.chunks.window.copies(offset, end))
@@ -123,14 +130,21 @@ impl Executor {
         capture: &Arc<Vec<u8>>,
         first: usize,
         last: usize,
+        grain: usize,
         transients: &mut Vec<u64>,
     ) -> Result<Option<Vec<u64>>, Error> {
         let generation = self.readonly_storage.chunks.generation;
         let mut buffers = self.readonly_storage.chunks.window.take();
         buffers.reserve(last - first);
         for chunk in first..last {
-            let start = chunk * CHUNK;
-            buffers.push(self.prepare_source_chunk(capture.into(), start, false, transients)?);
+            let start = chunk * grain;
+            buffers.push(self.prepare_source_chunk(
+                capture.into(),
+                start,
+                grain,
+                false,
+                transients,
+            )?);
         }
         if buffers.len() > cache::ENTRIES {
             // An oversized admitted operation still copies every exact piece,
@@ -140,33 +154,43 @@ impl Executor {
         self.readonly_storage
             .chunks
             .window
-            .remember(capture, first, generation, buffers);
+            .remember(capture, first, grain, generation, buffers);
         Ok(None)
     }
 
-    pub(super) fn prepare_source_chunk(
+    pub(super) fn prepare_direct_chunk(
         &mut self,
         capture: Bytes<'_>,
         start: usize,
+        transients: &mut Vec<u64>,
+    ) -> Result<u64, Error> {
+        self.prepare_source_chunk(capture, start, CHUNK, true, transients)
+    }
+
+    fn prepare_source_chunk(
+        &mut self,
+        capture: Bytes<'_>,
+        start: usize,
+        grain: usize,
         direct: bool,
         transients: &mut Vec<u64>,
     ) -> Result<u64, Error> {
-        if direct && let Some(buffer) = self.readonly_storage.chunks.last_direct(capture, start) {
-            let bytes = capture.bytes().len().saturating_sub(start).min(CHUNK);
-            self.readonly_storage
-                .chunks
-                .host_binding(capture, bytes, false);
-            report(&self.readonly_storage.chunks);
-            return Ok(buffer);
-        }
-        let limit = start.saturating_add(CHUNK).min(capture.bytes().len());
+        let limit = start.saturating_add(grain).min(capture.bytes().len());
         let bytes = capture
             .bytes()
             .get(start..limit)
             .filter(|s| !s.is_empty())
             .ok_or(Error::Argument)?;
+        let identity = capture.identity(start, bytes.len());
+        if direct && let Some(buffer) = self.readonly_storage.chunks.last_direct(identity) {
+            self.readonly_storage
+                .chunks
+                .host_binding(capture, bytes.len(), false);
+            report(&self.readonly_storage.chunks);
+            return Ok(buffer);
+        }
         let mut uploaded = false;
-        let primary = if let Some(buffer) = self.readonly_storage.chunks.source(capture, start) {
+        let primary = if let Some(buffer) = self.readonly_storage.chunks.source(identity) {
             buffer
         } else {
             let (key, cached) = self.readonly_storage.chunks.lookup(&self.gpu, bytes)?;
@@ -198,11 +222,17 @@ impl Executor {
                     transients.push(buffer);
                     return Err(error);
                 }
+                if mapped
+                    && bytes.len() < (capture.bytes().len() - (start / CHUNK * CHUNK)).min(CHUNK)
+                {
+                    self.readonly_storage.chunks.narrow_uploads += 1;
+                    self.readonly_storage.chunks.narrow_upload_bytes += bytes.len() as u64;
+                }
                 buffer
             };
             self.readonly_storage
                 .chunks
-                .remember(buffer, capture, start);
+                .remember(buffer, capture, identity);
             buffer
         };
         if !direct {
@@ -225,7 +255,7 @@ impl Executor {
         };
         self.readonly_storage
             .chunks
-            .remember_direct_window(capture, start, buffer);
+            .remember_direct_window(capture, identity, buffer);
         self.readonly_storage
             .chunks
             .host_binding(capture, bytes.len(), uploaded);
@@ -238,7 +268,7 @@ fn report(cache: &cache::Chunks) {
     let operations = cache.hits + cache.uploads;
     if operations.is_power_of_two() {
         eprintln!(
-            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} mapped_copy_source_bytes={} direct_snapshot_bytes={} host_bank_bindings={} host_bank_reuses={} host_bank_reused_bytes={}; content equality only, exact source intervals and caller-owned authority retained",
+            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} mapped_copy_source_bytes={} direct_snapshot_bytes={} host_bank_bindings={} host_bank_reuses={} host_bank_reused_bytes={} narrow_mapped_uploads={} narrow_mapped_bytes={}; content equality only, exact source intervals and caller-owned authority retained",
             cache.hits,
             cache.uploads,
             cache.bytes,
@@ -251,6 +281,8 @@ fn report(cache: &cache::Chunks) {
             cache.host_bindings,
             cache.host_reuses,
             cache.host_reused_bytes,
+            cache.narrow_uploads,
+            cache.narrow_upload_bytes,
         );
     }
 }
