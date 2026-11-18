@@ -6,6 +6,7 @@ use super::{
 use crate::{Error, gpu::resource_identity::Identity};
 use ash::vk;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 #[derive(Eq, PartialEq, Hash)]
 struct BufferKey {
@@ -57,8 +58,8 @@ impl From<&ResolvedImage> for ImageKey {
 
 pub(super) struct Key {
     plan: Plan,
-    pub(super) buffers: Vec<ResolvedBuffer>,
-    pub(super) images: Vec<ResolvedImage>,
+    pub(super) buffers: Arc<[ResolvedBuffer]>,
+    pub(super) images: Arc<[ResolvedImage]>,
 }
 
 impl PartialEq for Key {
@@ -84,11 +85,11 @@ impl Hash for Key {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.plan.hash(state);
         self.buffers.len().hash(state);
-        for entry in &self.buffers {
+        for entry in self.buffers.iter() {
             BufferKey::from(entry).hash(state);
         }
         self.images.len().hash(state);
-        for entry in &self.images {
+        for entry in self.images.iter() {
             ImageKey::from(entry).hash(state);
         }
     }
@@ -112,8 +113,8 @@ impl Key {
 
     pub(super) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.buffers.capacity() * std::mem::size_of::<ResolvedBuffer>()
-            + self.images.capacity() * std::mem::size_of::<ResolvedImage>()
+            + std::mem::size_of_val(self.buffers.as_ref())
+            + std::mem::size_of_val(self.images.as_ref())
             + self
                 .plan
                 .stages

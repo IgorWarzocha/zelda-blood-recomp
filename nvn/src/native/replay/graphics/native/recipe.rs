@@ -25,6 +25,7 @@ fn portable_scalar(scalar: n::Scalar) -> shader::ScalarType {
 }
 
 pub(super) struct Recipe {
+    pub images: std::sync::Mutex<g::ImageBindingGroups>,
     pub products: Vec<Arc<metadata::Product>>,
     pub stages: Arc<[p::Stage]>,
     pub flags: v::ShaderStageFlags,
@@ -115,6 +116,7 @@ impl Recipes {
                 }
             }
             let recipe = Arc::new(Recipe {
+                images: std::sync::Mutex::default(),
                 products: stages.clone().cloned().collect(),
                 stages: stages
                     .clone()

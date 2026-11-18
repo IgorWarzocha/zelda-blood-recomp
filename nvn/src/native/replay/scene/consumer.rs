@@ -321,7 +321,7 @@ impl Executor {
             uses.extend_from_slice(&stage.uses);
         }
         self.gpu
-            .draw_native(&packet, &roots, &uses, fixed)
+            .draw_native(&packet, &roots, &uses, fixed, None)
             .map_err(Error::Renderer)?;
         let facts = std::sync::Arc::new(super::super::storage_fault::GraphicsLaunch::new(
             &packet, primitive, None,

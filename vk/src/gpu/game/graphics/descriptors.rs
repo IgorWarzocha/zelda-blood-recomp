@@ -2,6 +2,7 @@ mod bindings;
 mod index;
 mod layout;
 mod lifetime;
+pub(super) mod recipe;
 pub(super) mod runtime;
 mod uses;
 mod write;
@@ -14,9 +15,11 @@ use super::{
 };
 use crate::{Error, gpu::resource_identity::Identity};
 use ash::vk;
+use std::sync::Arc;
 
 /// Each validated entry owns its slot, current source and driver facts together.
 /// Heap hits consume these entries directly; set writes marshal contiguous driver arrays.
+#[derive(Clone)]
 pub(super) struct ResolvedBuffer {
     pub(super) info: vk::DescriptorBufferInfo,
     pub(super) slot: (u32, u32, vk::DescriptorType),
@@ -26,6 +29,7 @@ pub(super) struct ResolvedBuffer {
     pub(super) heap_address: Option<u64>,
 }
 
+#[derive(Clone)]
 pub(super) struct ResolvedImage {
     pub(super) info: vk::DescriptorImageInfo,
     pub(super) slot: (u32, u32, vk::DescriptorType),
@@ -38,15 +42,19 @@ pub(super) struct ResolvedImage {
 }
 
 /// Resolved once, before descriptor pool allocation or GPU command recording.
+#[derive(Clone)]
 pub(super) struct ResolvedDescriptors {
-    pub(super) buffers: Vec<ResolvedBuffer>,
-    pub(super) images: Vec<ResolvedImage>,
-    sizes: Vec<vk::DescriptorPoolSize>,
+    pub(super) buffers: Arc<[ResolvedBuffer]>,
+    pub(super) images: Arc<[ResolvedImage]>,
+    sizes: Arc<[vk::DescriptorPoolSize]>,
 }
 
 impl ResolvedDescriptors {
     pub(super) fn feedback_layout(&mut self, views: &[vk::ImageView]) {
-        for image in &mut self.images {
+        if views.is_empty() {
+            return;
+        }
+        for image in Arc::make_mut(&mut self.images) {
             if views.contains(&image.info.image_view) {
                 image.info.image_layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
             }

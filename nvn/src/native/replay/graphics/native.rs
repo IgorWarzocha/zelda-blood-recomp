@@ -215,18 +215,15 @@ impl Executor {
             if let Some(capture) = &invocations {
                 uses.push(capture.usage());
             }
-            let mut images = Vec::new();
+            let images = recipe
+                .images
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(stages.iter().map(|stage| &stage.images));
             let mut written = Vec::new();
             for stage in &stages {
                 roots[stage.artifact.stage.native_index()] = stage.root;
                 uses.extend_from_slice(&stage.uses);
-                images.extend(stage.images.iter().map(|image| g::ImageBinding {
-                    binding: image.binding,
-                    element: image.element,
-                    view: image.view,
-                    sampler: image.sampler,
-                    storage_write: image.storage_write,
-                }));
                 written.extend_from_slice(&stage.written);
                 if let (Some(args), Some((buffer, offset, _))) = (indirect, stage.driver) {
                     self.gpu
@@ -423,11 +420,12 @@ impl Executor {
                         &roots,
                         &uses,
                         fixed_state.as_ref(),
+                        Some(&images),
                     )
                     .map_err(Error::Renderer)?;
             } else {
                 self.gpu
-                    .draw_native(&packet, &roots, &uses, fixed_state.as_ref())
+                    .draw_native(&packet, &roots, &uses, fixed_state.as_ref(), Some(&images))
                     .map_err(Error::Renderer)?;
                 if let Some(composite) = scene_composite {
                     self.guest_operation_recorded = true;

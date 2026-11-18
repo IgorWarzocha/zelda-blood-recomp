@@ -17,6 +17,8 @@ pub use download::{RecordedTextureReadback, RgbaImage, TextureReadback, TextureR
 mod draw;
 pub(in crate::gpu::game) use draw::state::DrawState;
 mod dynamic;
+mod image_bindings;
+pub use image_bindings::{ImageBindingGroups, ImageBindingUpdate, ImageBindings};
 mod mesh;
 mod multisample;
 pub use multisample::{SampleComponent, SamplePlaneLayout};
