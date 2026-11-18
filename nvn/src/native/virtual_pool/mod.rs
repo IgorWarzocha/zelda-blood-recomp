@@ -24,6 +24,7 @@ mod values;
 pub(in crate::native) use values::{invoke as invoke_cpu, operand as cpu_operand};
 
 use super::{Error, fast_map::FastMap};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 const PAGE: u64 = 65536;

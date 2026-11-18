@@ -114,7 +114,7 @@ impl Runs {
 
     fn update(&mut self, start: u64, end: u64, object: u64, insert: bool) {
         self.revision = NEXT_REVISION
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .expect("GPU ownership revision exhausted");
         let first = self.runs.partition_point(|run| run.end <= start);
         let last = first + self.runs[first..].partition_point(|run| run.start < end);
