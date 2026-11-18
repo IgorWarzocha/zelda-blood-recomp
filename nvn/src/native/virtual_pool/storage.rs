@@ -177,7 +177,10 @@ impl Pools {
             .ok_or_else(|| self.describe_missing(address))
     }
 
-    fn find_owner_optional(&self, address: u64) -> Result<Option<(u64, &Pool, u64)>, Error> {
+    pub(super) fn find_owner_optional(
+        &self,
+        address: u64,
+    ) -> Result<Option<(u64, &Pool, u64)>, Error> {
         let Some((object, end)) = self.gpu_runs.owner(address)? else {
             return Ok(None);
         };

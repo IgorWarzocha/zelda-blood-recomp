@@ -28,9 +28,9 @@ impl Runtime {
             let Some(seed_range) = seed.range else {
                 continue;
             };
-            if !self.gpu_pool(seed_range.address).is_ok_and(|pool| {
-                pool.serial == proof.pool.serial && pool.generation == proof.pool.generation
-            }) {
+            if !matches!(self.probe_gpu_pool(seed_range.address), Ok(Some(pool))
+                if pool.serial == proof.pool.serial && pool.generation == proof.pool.generation)
+            {
                 continue;
             }
             let Some(offsets) = origin.path.offsets.get(..usize::from(origin.path.depth)) else {
@@ -129,7 +129,7 @@ impl Runtime {
         range: Range,
         observation: &mut ::memory::CpuWriteObservation,
     ) -> Result<bool, Error> {
-        let Ok(pool) = self.gpu_pool(range.address) else {
+        let Ok(Some(pool)) = self.probe_gpu_pool(range.address) else {
             return Ok(false);
         };
         if pool.cpu_base.is_none() || pool.flags & 0x309 != 0 {

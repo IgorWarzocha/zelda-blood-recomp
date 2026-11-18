@@ -50,6 +50,15 @@ impl Runtime {
             .map_err(|error| error.context(format!("resolve unsized GPU buffer at {address:#x}")))
     }
 
+    /// Only an absent logical pool is optional; an ambiguous owner or missing
+    /// physical extent still fails the same checks as ordinary resolution.
+    pub(in crate::native) fn probe_gpu_contiguous(
+        &self,
+        address: u64,
+    ) -> Result<Option<Span>, Error> {
+        self.pool_catalog()?.probe_contiguous(address)
+    }
+
     pub(in crate::native) fn pool_info(&self, object: u64) -> Result<PoolInfo, Error> {
         self.pool_catalog()?.info(object)
     }
@@ -58,7 +67,10 @@ impl Runtime {
         self.pool_catalog()?.find(address).map(|(_, info)| info)
     }
 
-    pub(in crate::native) fn probe_gpu_pool(&self, address: u64) -> Result<Option<PoolInfo>, Error> {
+    pub(in crate::native) fn probe_gpu_pool(
+        &self,
+        address: u64,
+    ) -> Result<Option<PoolInfo>, Error> {
         self.pool_catalog()?
             .find_optional(address)
             .map(|pool| pool.map(|(_, info)| info))

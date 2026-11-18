@@ -136,6 +136,15 @@ impl Pools {
             .ok_or_else(|| missing(address, 1))
     }
 
+    pub(super) fn probe_contiguous(&self, address: u64) -> Result<Option<Span>, Error> {
+        let Some((object, pool, _)) = self.find_owner_optional(address)? else {
+            return Ok(None);
+        };
+        self.first_extent(address, object, pool)
+            .map(Some)
+            .ok_or_else(|| missing(address, 1))
+    }
+
     /// One catalogue observation retains the original virtual allocation even
     /// when its first backing extent is missing. The optional span is no proof
     /// that the remainder of an arbitrary consumer range is mapped.
@@ -144,12 +153,15 @@ impl Pools {
         address: u64,
     ) -> Result<(PoolInfo, Option<Span>), Error> {
         let (object, pool, _) = self.find_owner(address)?;
-        let info = pool.info;
-        let offset = address - info.base;
+        Ok((pool.info, self.first_extent(address, object, pool)))
+    }
+
+    fn first_extent(&self, address: u64, object: u64, pool: &Pool) -> Option<Span> {
+        let offset = address - pool.info.base;
         // Extents are already maximal linear runs. Keep the original catalogue
         // resolution through the physical serial check, without a second lookup
         // and a temporary one-element span vector.
-        Ok((info, self.span_at(object, pool, offset, info.size - offset)))
+        self.span_at(object, pool, offset, pool.info.size - offset)
     }
 
     fn span_at(&self, object: u64, pool: &Pool, offset: u64, size: u64) -> Option<Span> {

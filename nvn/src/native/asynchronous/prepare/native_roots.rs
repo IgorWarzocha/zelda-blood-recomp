@@ -229,7 +229,7 @@ impl Runtime {
                     let (range, declared) = if let Some(range) = known {
                         (range, true)
                     } else {
-                        let Ok(span) = self.gpu_contiguous(pointer) else {
+                        let Ok(Some(span)) = self.probe_gpu_contiguous(pointer) else {
                             if let Some(evidence) = &mut evidence {
                                 evidence.capture = "no-contiguous-mapping";
                             }
@@ -243,7 +243,7 @@ impl Runtime {
                             false,
                         )
                     };
-                    let Ok(pool) = self.gpu_pool(range.address) else {
+                    let Ok(Some(pool)) = self.probe_gpu_pool(range.address) else {
                         if let Some(evidence) = &mut evidence {
                             evidence.capture = "pool-unavailable";
                         }

@@ -124,7 +124,7 @@ impl Runtime {
         {
             return Ok((None, "pointer-outside-bound-range"));
         }
-        let Ok(pool) = self.gpu_pool(address) else {
+        let Ok(Some(pool)) = self.probe_gpu_pool(address) else {
             return Ok((None, "pointer-pool-unavailable"));
         };
         let Some(base) = pool.cpu_base.filter(|_| pool.flags & 0x309 == 0) else {
@@ -177,9 +177,9 @@ impl Runtime {
                 return Ok((None, "pointer-canonical-generation-changed"));
             }
         }
-        if !self.gpu_pool(address).is_ok_and(|current| {
-            current.serial == pool.serial && current.generation == pool.generation
-        }) {
+        if !matches!(self.probe_gpu_pool(address), Ok(Some(current))
+            if current.serial == pool.serial && current.generation == pool.generation)
+        {
             return Ok((None, "pointer-pool-generation-changed"));
         }
         Ok((Some(u64::from_le_bytes(bytes)), "pointer-read"))
