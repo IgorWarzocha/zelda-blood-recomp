@@ -104,25 +104,8 @@ impl Executor {
         let workspace = self.tiled_image_workspace((capacity + 3) & !3, (allocation + 3) & !3)?;
         let (linear, tiled) = (workspace.linear, workspace.tiled.ok_or(Error::Argument)?);
         let result = (|| {
-            // Narrow rows can insert bytes into a shared word atomically. The
-            // consumer must exclude every padding/unwritten byte.
-            self.gpu
-                .fill_buffer(tiled, 0, (allocation + 3) & !3, 0)
-                .map_err(Error::Renderer)?;
-            for (layer, level, geometry) in levels {
-                self.copy_image_level_to_buffer(id, linear, description, layer, level)?;
-                self.gpu
-                    .retile_texture_buffer(
-                        linear,
-                        allocation,
-                        tiled,
-                        &parameters(description, &geometry)?,
-                    )
-                    .map_err(Error::Renderer)?;
-            }
-            // Both consumers capture the output here through the ordinary
-            // range ledger: a pool scatter or a private readback staging copy.
-            // No caller retains mutable workspace bytes beyond this callback.
+            self.record_tiled_levels(id, description, allocation, levels, linear, tiled)?;
+            // A readback or scatter records its use before workspace reuse.
             consume(self, tiled)
         })();
         let retired = self.finish_tiled_image_workspace(workspace);
@@ -130,6 +113,74 @@ impl Executor {
             retired?;
         }
         result
+    }
+
+    pub(in crate::native::replay::textures) fn with_gpu_tiled_replica<T>(
+        &mut self,
+        source: resident::TiledSource,
+        description: layout::TexDesc,
+        allocation: layout::Layout,
+        consume: impl FnOnce(&mut Self, u64) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let bytes = (allocation.size + 3) & !3;
+        let Some((tiled, reused)) = self.tiled_replica_buffer(&source, bytes)? else {
+            return self.with_gpu_tiled_image(
+                source.owner,
+                description,
+                allocation,
+                &source.levels,
+                consume,
+            );
+        };
+        if !reused {
+            let levels = levels(description, allocation, &source.levels)?;
+            let capacity = linear_capacity(&levels)?;
+            let workspace = self.linear_image_workspace((capacity + 3) & !3)?;
+            let recorded = self.record_tiled_levels(
+                source.image,
+                description,
+                allocation.size,
+                levels,
+                workspace.linear,
+                tiled,
+            );
+            let retired = self.finish_tiled_image_workspace(workspace);
+            recorded?;
+            retired?;
+            self.commit_tiled_replica_source(source, bytes);
+        }
+        // Never lend the buffer beyond the current recording operation.
+        // Every detile captures an ordinary range read before the slot can
+        // record a replacement; the retained key proves contents, not use.
+        consume(self, tiled)
+    }
+
+    fn record_tiled_levels(
+        &mut self,
+        image: u64,
+        description: layout::TexDesc,
+        allocation: u64,
+        levels: Vec<Level>,
+        linear: u64,
+        tiled: u64,
+    ) -> Result<(), Error> {
+        // Narrow rows can insert bytes into a shared word atomically. The
+        // consumer must exclude every padding/unwritten byte.
+        self.gpu
+            .fill_buffer(tiled, 0, (allocation + 3) & !3, 0)
+            .map_err(Error::Renderer)?;
+        for (layer, level, geometry) in levels {
+            self.copy_image_level_to_buffer(image, linear, description, layer, level)?;
+            self.gpu
+                .retile_texture_buffer(
+                    linear,
+                    allocation,
+                    tiled,
+                    &parameters(description, &geometry)?,
+                )
+                .map_err(Error::Renderer)?;
+        }
+        Ok(())
     }
 
     fn copy_image_level_to_buffer(

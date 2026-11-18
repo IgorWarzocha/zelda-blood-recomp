@@ -7,6 +7,8 @@ use std::sync::{
 };
 
 const BUDGET: u64 = 64 * 1024 * 1024;
+mod tiled_source;
+pub(in crate::native::replay::textures) use tiled_source::TiledSource;
 mod workspace;
 
 struct Lease {
@@ -26,13 +28,17 @@ impl Drop for Retirement {
 #[derive(Default)]
 pub(in crate::native::replay) struct Scratch {
     workspace: workspace::Workspace,
+    tiled_source: tiled_source::Slot,
     leases: Vec<Lease>,
     waiting: std::collections::HashMap<u64, vk::Recorded>,
 }
 
 impl Scratch {
     pub(in crate::native::replay) fn bytes(&self) -> u64 {
-        self.workspace.bytes().saturating_add(self.pending_bytes())
+        self.workspace
+            .bytes()
+            .saturating_add(self.tiled_source.bytes())
+            .saturating_add(self.pending_bytes())
     }
 
     pub(in crate::native::replay) fn pending_bytes(&self) -> u64 {

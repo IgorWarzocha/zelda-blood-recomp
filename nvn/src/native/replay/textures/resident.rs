@@ -6,10 +6,11 @@ mod buffer_import;
 mod buffer_read;
 mod consumer_owner;
 mod image_read;
-pub(super) use image_read::{ImageRead, ImageReplica};
+pub(super) use image_read::ImageRead;
 mod scratch;
 use crate::native::virtual_pool::Span;
 pub(in crate::native::replay) use scratch::Scratch;
+pub(super) use scratch::TiledSource;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn eager(reason: u32, explanation: &str) {
