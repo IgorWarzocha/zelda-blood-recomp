@@ -14,6 +14,7 @@ pub use image_family::{
     ImagePreparationProjection, ImagePreparationRejection, image_preparation_family,
     image_preparation_projection,
 };
+pub use source_analysis::{PacketSourceObserver, PacketSourceSample};
 pub use vertex::{
     AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
     asset_vertex_candidate,

@@ -9,6 +9,9 @@ use std::{
     },
     time::Instant,
 };
+mod demand;
+use demand::Demand;
+pub use demand::{PacketSourceObserver, PacketSourceSample};
 
 const BACKLOG: usize = 64;
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -41,8 +44,9 @@ struct Job {
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
+    demand: Option<Arc<Demand>>,
+    running: Vec<[u8; 32]>,
     bytes: usize,
-    active: usize,
     entries: HashMap<[u8; 32], Entry>,
     submitted: u64,
     completed: u64,
@@ -90,7 +94,7 @@ impl Queue {
             completed: self.completed,
             queued: self.jobs.len(),
             input_bytes: self.bytes,
-            active: self.active,
+            active: self.running.len(),
             ready: self.entries.values().filter(|entry| entry.finished).count(),
             coalesced: self.coalesced,
             superseded: self.superseded,
@@ -182,7 +186,7 @@ impl Pool {
 
     fn report(&self, p: &Progress) {
         eprintln!(
-            "native.source_analysis_progress submitted={} completed={} queued={} input_bytes={} active={} ready_receipts={} coalesced={} superseded={} retired_unused_receipts={} pressure={} expired={} failures={} requests={} observed={} shared_analysis={} evicted_before_use={} pending_requests={} enqueue_skipped={} workers={}; newest recorded program binds first; unused IR owned only by ordinary byte-accounted Ampere cache, not Source OnceLocks",
+            "native.source_analysis_progress submitted={} completed={} queued={} input_bytes={} active={} ready_receipts={} coalesced={} superseded={} retired_unused_receipts={} pressure={} expired={} failures={} requests={} observed={} shared_analysis={} evicted_before_use={} pending_requests={} enqueue_skipped={} workers={}; speculative recorded-bind jobs only, after exact packet demand",
             p.submitted,
             p.completed,
             p.queued,
@@ -209,16 +213,28 @@ impl Pool {
         loop {
             let job = {
                 let mut queue = self.queue.lock().expect("source analysis queue poisoned");
-                while queue.jobs.is_empty() {
+                loop {
+                    if let Some(demand) = &queue.demand {
+                        if demand.admit_helper() {
+                            break Err(demand.clone());
+                        }
+                    } else if let Some(job) = queue.jobs.pop_back() {
+                        queue.bytes -= job.bytes;
+                        queue.running.push(job.identity);
+                        break Ok(job);
+                    }
                     queue = self
                         .wake
                         .wait(queue)
                         .expect("source analysis queue poisoned");
                 }
-                let job = queue.jobs.pop_back().unwrap();
-                queue.bytes -= job.bytes;
-                queue.active += 1;
-                job
+            };
+            let job = match job {
+                Ok(job) => job,
+                Err(demand) => {
+                    demand.help();
+                    continue;
+                }
             };
             job.timing.started.store(self.now(), Ordering::Release);
             let source = job.source.upgrade();
@@ -239,7 +255,12 @@ impl Pool {
             job.timing.ready.store(ready, Ordering::Release);
             let progress = {
                 let mut queue = self.queue.lock().expect("source analysis queue poisoned");
-                queue.active -= 1;
+                let position = queue
+                    .running
+                    .iter()
+                    .position(|id| *id == job.identity)
+                    .unwrap();
+                queue.running.swap_remove(position);
                 queue.completed += 1;
                 queue.expired += u64::from(expired);
                 queue.pressure += u64::from(!expired && !admitted);
@@ -287,13 +308,13 @@ impl Pool {
 impl Source {
     /// A result is already present on this exact Source. A miss here does not
     /// identify the owner or readiness of the shared Ampere decoding entry.
-    pub fn analysis_result_ready(&self) -> bool {
+    fn analysis_result_ready(&self) -> bool {
         self.decoded.get().is_some()
     }
 
     /// Enqueue after a recorded bind; no analysis, I/O or waiting under frontend ownership.
     pub fn queue_analysis(self: &Arc<Self>) {
-        if self.decoded.get().is_some() {
+        if self.analysis_result_ready() {
             return;
         }
         let pool = pool();

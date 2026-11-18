@@ -2,8 +2,9 @@
 use super::*;
 use crate::recording::PreparationAction as Action;
 use platform::frame_trace;
+use shader::native::{PacketSourceObserver, PacketSourceSample};
 use std::sync::{
-    Arc, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
@@ -27,27 +28,36 @@ impl PreparationAnalysis {
             format_args!("preparation={} queue={}", self.id, self.preparation.queue),
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut receipt = AnalysisReceipt::begin(self.sources.len());
-            for (ordinal, source) in self.sources.into_iter().enumerate() {
-                let observation = receipt.as_ref().map(|_| SourceObservation::begin(&source));
-                // Preserve decode failures for the ordinary root/compiler path.
-                // Source's OnceLock shares the exact result with later consumers.
-                let _ = source.analysis();
-                if let (Some(receipt), Some(observation)) = (&mut receipt, observation) {
-                    receipt.record(ordinal, &source, observation);
-                }
+            let receipt = AnalysisReceipt::begin(self.sources.len())
+                .map(|receipt| Arc::new(Mutex::new(Some(receipt))));
+            let observer = receipt.as_ref().map(|receipt| {
+                let receipt = receipt.clone();
+                let callback: PacketSourceObserver = Arc::new(move |sample| {
+                    if let Some(receipt) = &mut *receipt.lock().unwrap() {
+                        receipt.record(sample);
+                    }
+                });
+                callback
+            });
+            let mode = shader::native::Source::analyze_packet(self.sources, observer)
+                .ok_or_else(analysis_panicked)?;
+            if let Some(receipt) = receipt
+                && let Some(receipt) = receipt.lock().unwrap().take()
+            {
+                receipt.report(self.id, self.preparation.queue, mode);
             }
-            if let Some(receipt) = receipt {
-                receipt.report(self.id, self.preparation.queue);
-            }
-            self.preparation
+            Ok(self.preparation)
         }))
-        .map_err(|_| Error::Unsupported("queued source analysis panicked".into()));
+        .unwrap_or_else(|_| Err(analysis_panicked()));
         PreparationAnalyzed {
             id: self.id,
             preparation: result,
         }
     }
+}
+
+fn analysis_panicked() -> Error {
+    Error::Unsupported("queued source analysis panicked".into())
 }
 
 // Do not make all-game source tracing part of packet preparation. Time calls
@@ -80,34 +90,19 @@ impl AnalysisClock {
     }
 }
 
-struct SourceObservation {
-    start: AnalysisClock,
-    ready: bool,
-}
-
-impl SourceObservation {
-    fn begin(source: &shader::native::Source) -> Self {
-        Self {
-            ready: source.analysis_result_ready(),
-            start: AnalysisClock::now(),
-        }
-    }
-}
-
 struct SourceReceipt {
-    ordinal: usize,
-    identity: [u8; 32],
-    begin_ns: u64,
-    end_ns: u64,
     wall_ns: u64,
-    cpu_ns: Option<u64>,
-    ready: bool,
+    sample: PacketSourceSample,
 }
 
 struct AnalysisReceipt {
     start: AnalysisClock,
+    tid: Option<u32>,
     sources: usize,
     ready: usize,
+    helper_calls: usize,
+    helper_cpu_ns: u64,
+    helper_cpu_unknown: usize,
     rows: Vec<SourceReceipt>,
 }
 
@@ -125,42 +120,40 @@ impl AnalysisReceipt {
         }
         Some(Self {
             start: AnalysisClock::now(),
+            tid: platform::thread::thread_id().ok(),
             sources,
             ready: 0,
+            helper_calls: 0,
+            helper_cpu_ns: 0,
+            helper_cpu_unknown: 0,
             rows: Vec::with_capacity(sources.min(MAX_SOURCES)),
         })
     }
 
-    fn record(
-        &mut self,
-        ordinal: usize,
-        source: &shader::native::Source,
-        observation: SourceObservation,
-    ) {
-        let end = AnalysisClock::now();
-        self.ready += usize::from(observation.ready);
-        let Some(wall_ns) = end.wall_since(&observation.start) else {
+    fn record(&mut self, sample: PacketSourceSample) {
+        self.ready += usize::from(sample.source_ready);
+        if self.tid.zip(sample.tid).is_some_and(|(a, b)| a != b) {
+            self.helper_calls += 1;
+            self.helper_cpu_ns += sample.cpu_ns.unwrap_or(0);
+            self.helper_cpu_unknown += usize::from(sample.cpu_ns.is_none());
+        }
+        if sample.begin_ns == 0 {
             return;
         };
-        let row = || SourceReceipt {
-            ordinal,
-            identity: source.identity(),
-            begin_ns: observation.start.mono,
-            end_ns: end.mono,
-            wall_ns,
-            cpu_ns: end.cpu_since(&observation.start),
-            ready: observation.ready,
+        let Some(wall_ns) = sample.end_ns.checked_sub(sample.begin_ns) else {
+            return;
         };
+        let row = SourceReceipt { wall_ns, sample };
         if self.rows.len() < MAX_SOURCES {
-            self.rows.push(row());
+            self.rows.push(row);
         } else if let Some(smallest) = self.rows.iter_mut().min_by_key(|row| row.wall_ns)
             && wall_ns > smallest.wall_ns
         {
-            *smallest = row();
+            *smallest = row;
         }
     }
 
-    fn report(mut self, preparation: u64, queue: u64) {
+    fn report(mut self, preparation: u64, queue: u64, mode: &'static str) {
         let end = AnalysisClock::now();
         let Some(wall_ns) = end
             .wall_since(&self.start)
@@ -169,32 +162,43 @@ impl AnalysisReceipt {
             return;
         };
         if REPORTED
-            .fetch_update(Relaxed, Relaxed, |count| {
+            .try_update(Relaxed, Relaxed, |count| {
                 (count < MAX_PACKETS).then_some(count + 1)
             })
             .is_err()
         {
             return;
         }
-        self.rows.sort_unstable_by_key(|row| row.ordinal);
+        self.rows.sort_unstable_by_key(|row| row.sample.ordinal);
         let cpu_ns = end.cpu_since(&self.start);
-        let tid = platform::thread::thread_id().ok();
+        let tid = self.tid;
         let omitted = self.sources - self.rows.len();
         eprintln!(
-            "nvn.packet_analysis_receipt preparation={preparation} queue={queue} tid={tid:?} begin_ns={} end_ns={} wall_ns={wall_ns} cpu_ns={cpu_ns:?} sources={} source_ready={} omitted={omitted}",
-            self.start.mono, end.mono, self.sources, self.ready,
+            "nvn.packet_analysis_receipt preparation={preparation} queue={queue} tid={tid:?} begin_ns={} end_ns={} wall_ns={wall_ns} cpu_ns={cpu_ns:?} sources={} source_ready={} omitted={omitted} mode={mode} helper_calls={} helper_cpu_ns={} helper_cpu_unknown={}",
+            self.start.mono,
+            end.mono,
+            self.sources,
+            self.ready,
+            self.helper_calls,
+            self.helper_cpu_ns,
+            self.helper_cpu_unknown,
         );
         for row in self.rows {
-            let SourceReceipt {
+            let SourceReceipt { wall_ns, sample } = row;
+            let PacketSourceSample {
                 ordinal,
                 identity,
+                tid,
                 begin_ns,
                 end_ns,
-                wall_ns,
                 cpu_ns,
-                ready,
-            } = row;
-            let ownership = if ready { "source_ready" } else { "unknown" };
+                source_ready,
+            } = sample;
+            let ownership = if source_ready {
+                "source_ready"
+            } else {
+                "unknown"
+            };
             eprintln!(
                 "nvn.packet_analysis_source preparation={preparation} queue={queue} tid={tid:?} ordinal={ordinal} source={identity:02x?} begin_ns={begin_ns} end_ns={end_ns} wall_ns={wall_ns} cpu_ns={cpu_ns:?} ownership={ownership}",
             );
