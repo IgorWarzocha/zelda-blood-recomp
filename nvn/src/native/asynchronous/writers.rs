@@ -32,6 +32,9 @@ impl Default for Coordinator {
         Self {
             state: Mutex::new(Writers {
                 failure: failure.clone(),
+                intervals: intervals::Intervals::pending("intervals"),
+                destinations: intervals::Intervals::pending("destinations"),
+                reserved_results: intervals::Intervals::pending("reserved_results"),
                 interval_observation: (std::env::var_os("ZELDA_WRITER_INTERVAL_PROFILE")
                     .as_deref()
                     == Some(std::ffi::OsStr::new("1")))
