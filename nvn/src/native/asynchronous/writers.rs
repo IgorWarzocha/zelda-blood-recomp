@@ -36,6 +36,10 @@ impl Default for Coordinator {
                     .as_deref()
                     == Some(std::ffi::OsStr::new("1")))
                 .then_some((0, 0)),
+                mapped_admission_observation: (std::env::var_os("ZELDA_MAPPED_ADMISSION_PROFILE")
+                    .as_deref()
+                    == Some(std::ffi::OsStr::new("1")))
+                .then_some((0, 0, 0)),
                 ..Default::default()
             }),
             failure,
@@ -96,6 +100,7 @@ pub(super) struct Writers {
     failure: Arc<std::sync::OnceLock<Error>>,
     intervals: intervals::Intervals,
     interval_observation: Option<(u64, u64)>,
+    mapped_admission_observation: Option<(u64, u64, u64)>,
     // Actual GPU byte destinations differ from page-rounded PTE admission.
     destinations: intervals::Intervals,
     // Future host-published event/counter/present results still exclude CPU

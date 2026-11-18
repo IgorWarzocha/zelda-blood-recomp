@@ -190,34 +190,77 @@ impl Runtime {
             return Ok(());
         }
         let guarded = self.native_gpu_guard_active();
-        let destinations = spans
-            .iter()
-            .filter_map(|span| {
-                span.cpu_address
-                    .map(|base| Ok((base, base.checked_add(span.size).ok_or(Error::Argument)?)))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        let ranges: Vec<_> = spans
-            .iter()
-            .filter_map(|span| {
-                span.cpu_address.map(|base| {
-                    let end = base.checked_add(span.size).ok_or(Error::Argument)?;
-                    if guarded && span.size != 0 {
-                        Ok((
-                            base & !(::memory::PAGE_SIZE - 1),
-                            end.checked_add(::memory::PAGE_SIZE - 1)
-                                .ok_or(Error::Argument)?
-                                & !(::memory::PAGE_SIZE - 1),
-                        ))
-                    } else {
-                        Ok((base, end))
-                    }
-                })
-            })
-            .collect::<Result<_, Error>>()?;
+        // The per-range native guard path always admits one mapped span.
+        // Keep its geometry on the stack; the admission and PTE boundaries
+        // below remain identical to the general multi-span route.
+        let single = match spans {
+            [span] => span.cpu_address.map(|base| (base, span.size)),
+            _ => None,
+        };
+        let single_destination;
+        let single_range;
+        let destinations: std::borrow::Cow<'_, [(u64, u64)]>;
+        let ranges: std::borrow::Cow<'_, [(u64, u64)]>;
+        if let Some((base, size)) = single {
+            let end = base.checked_add(size).ok_or(Error::Argument)?;
+            single_destination = [(base, end)];
+            single_range = [if guarded && size != 0 {
+                (
+                    base & !(::memory::PAGE_SIZE - 1),
+                    end.checked_add(::memory::PAGE_SIZE - 1)
+                        .ok_or(Error::Argument)?
+                        & !(::memory::PAGE_SIZE - 1),
+                )
+            } else {
+                (base, end)
+            }];
+            destinations = std::borrow::Cow::Borrowed(&single_destination);
+            ranges = std::borrow::Cow::Borrowed(&single_range);
+        } else {
+            destinations = std::borrow::Cow::Owned(
+                spans
+                    .iter()
+                    .filter_map(|span| {
+                        span.cpu_address.map(|base| {
+                            Ok((base, base.checked_add(span.size).ok_or(Error::Argument)?))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?,
+            );
+            ranges = std::borrow::Cow::Owned(
+                spans
+                    .iter()
+                    .filter_map(|span| {
+                        span.cpu_address.map(|base| {
+                            let end = base.checked_add(span.size).ok_or(Error::Argument)?;
+                            if guarded && span.size != 0 {
+                                Ok((
+                                    base & !(::memory::PAGE_SIZE - 1),
+                                    end.checked_add(::memory::PAGE_SIZE - 1)
+                                        .ok_or(Error::Argument)?
+                                        & !(::memory::PAGE_SIZE - 1),
+                                ))
+                            } else {
+                                Ok((base, end))
+                            }
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?,
+            );
+        }
         let coordinator = &self.asynchronous.writers;
         let mut writers = coordinator.lock()?;
         writers.healthy()?;
+        if let Some((calls, singles, mapped)) = &mut writers.mapped_admission_observation {
+            *calls += 1;
+            *singles += u64::from(single.is_some());
+            *mapped += destinations.len() as u64;
+            if *calls >= 4096 && calls.is_power_of_two() {
+                eprintln!(
+                    "nvn: mapped GPU admission calls={calls} single_stack={singles} mapped_spans={mapped}; original reservation and PTE boundaries retained"
+                );
+            }
+        }
         let Some(epoch) = writers.active else {
             return Ok(());
         };
@@ -246,13 +289,13 @@ impl Runtime {
             // admitted as if that semantic write had already happened.
             return Err(Error::ReplayDependency(epoch));
         }
-        for &(base, end) in &ranges {
+        for &(base, end) in ranges.iter() {
             // Physical/virtual/import aliases all resolve to these same
             // canonical CPU coordinates, with their actual slice offsets.
             // Device-only spans have no CPU destination or invented RAM.
             writers.insert(epoch, base, end);
         }
-        for &(base, end) in &destinations {
+        for &(base, end) in destinations.iter() {
             writers.destinations.insert(epoch.0, base, end);
         }
         // Publish BEFORE waiting: a later CPU access must queue behind this
