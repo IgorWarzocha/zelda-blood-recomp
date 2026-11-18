@@ -236,7 +236,7 @@ impl Executor {
         if !self.try_direct_image_to_buffer(
             serial,
             description,
-            allocation.size,
+            allocation,
             &subresources,
             &coverage,
             pool,
@@ -250,7 +250,7 @@ impl Executor {
             self.with_gpu_tiled_image(
                 serial,
                 description,
-                allocation.size,
+                allocation,
                 &subresources,
                 |executor, tiled| {
                     executor

@@ -107,14 +107,15 @@ impl Executor {
         &mut self,
         serial: u64,
         description: layout::TexDesc,
-        allocation: u64,
+        allocation: layout::Layout,
         subresources: &std::collections::BTreeSet<(u32, u32)>,
         owned: &[std::ops::Range<usize>],
         target: u64,
         offset: u64,
     ) -> Result<bool, Error> {
         let bytes = owned.iter().map(|r| (r.end - r.start) as u64).sum();
-        let levels = levels(description, subresources)?;
+        let levels = levels(description, allocation, subresources)?;
+        let allocation = allocation.size;
         let parameters = levels
             .iter()
             .map(|(_, _, geometry)| parameters(description, geometry))

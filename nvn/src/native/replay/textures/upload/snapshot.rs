@@ -31,8 +31,9 @@ impl Executor {
             && canonical.bytes.len() == bytes.len();
         for layer in 0..allocation.layers {
             for level in 0..desc.level_count() {
-                let geometry =
-                    layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
+                let geometry = allocation
+                    .level_geometry(&desc, level, layer)
+                    .map_err(texture_error)?;
                 if comparable {
                     let coverage =
                         self.texture_coverage(serial, desc, layer, level, 0..geometry.slices)?;
@@ -47,7 +48,8 @@ impl Executor {
                 // including GOB/row padding. Detile word loads stay within an
                 // initialized mip even when neighbouring mips were not staged.
                 let end = if level + 1 < desc.level_count() {
-                    layout::level_geometry(&desc, level + 1, layer)
+                    allocation
+                        .level_geometry(&desc, level + 1, layer)
                         .map_err(texture_error)?
                         .base
                 } else {

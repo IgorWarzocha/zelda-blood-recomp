@@ -42,7 +42,7 @@ impl RecordedImageWriteback {
             generation: self.generation,
             image_generation: self.image_generation,
             written_ranges: self.written_ranges,
-            description: self.description,
+            definition: self.definition,
             info: self.info,
             raw_format: self.raw_format,
             subresources: self.subresources,
@@ -77,6 +77,8 @@ impl ImageWriteback {
         if let Ticket::Tiled(ticket) = &self.ticket {
             return self.apply_tiled(runtime, completed, ticket);
         }
+        let description = self.definition.desc;
+        let allocation = self.definition.layout;
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "image-canonical",
             "baseline-and-generation",
@@ -99,11 +101,7 @@ impl ImageWriteback {
                         for ((layer, aspect, spec), raw) in self.sample_planes.iter().zip(ranges) {
                             samples.insert(
                                 (*layer, aspect.as_raw()),
-                                super::super::multisample::planes_to_grid(
-                                    self.description,
-                                    *spec,
-                                    raw,
-                                )?,
+                                super::super::multisample::planes_to_grid(description, *spec, raw)?,
                             );
                         }
                         for &(layer, level) in &self.subresources {
@@ -128,17 +126,19 @@ impl ImageWriteback {
                                     .ok_or(Error::Argument)?;
                                 crate::native::replay::texels::download(self.info, &raw)?
                             };
-                            let geometry = layout::level_geometry(&self.description, 0, layer)
+                            let geometry = allocation
+                                .level_geometry(&description, 0, layer)
                                 .map_err(texture_error)?;
-                            layout::retile(
-                                &self.description,
-                                0,
-                                layer,
-                                &bytes,
-                                geometry.row_bytes as usize,
-                                &mut storage,
-                            )
-                            .map_err(texture_error)?;
+                            allocation
+                                .retile(
+                                    &description,
+                                    0,
+                                    layer,
+                                    &bytes,
+                                    geometry.row_bytes as usize,
+                                    &mut storage,
+                                )
+                                .map_err(texture_error)?;
                         }
                         if !samples.is_empty() {
                             return Err(Error::Argument);
@@ -171,12 +171,14 @@ impl ImageWriteback {
         mut audit: Option<&mut crate::native::replay::audit::Audit>,
     ) -> Result<(), Error> {
         let mut downloaded = ranges.iter().copied();
-        let description = self.description;
+        let description = self.definition.desc;
+        let allocation = self.definition.layout;
         let info = self.info;
         let started = audit.as_deref().and_then(|a| a.readback_start());
         for &(layer, level) in &self.subresources {
-            let geometry =
-                layout::level_geometry(&description, level, layer).map_err(texture_error)?;
+            let geometry = allocation
+                .level_geometry(&description, level, layer)
+                .map_err(texture_error)?;
             let extent = [
                 (description.width >> level).max(1),
                 (description.height >> level).max(1),
@@ -236,15 +238,16 @@ impl ImageWriteback {
                 }
                 crate::native::replay::texels::download(info, raw)?
             };
-            layout::retile(
-                &description,
-                level,
-                layer,
-                &bytes,
-                geometry.row_bytes as usize,
-                storage,
-            )
-            .map_err(texture_error)?;
+            allocation
+                .retile(
+                    &description,
+                    level,
+                    layer,
+                    &bytes,
+                    geometry.row_bytes as usize,
+                    storage,
+                )
+                .map_err(texture_error)?;
         }
         if downloaded.next().is_some() {
             return Err(Error::Argument);

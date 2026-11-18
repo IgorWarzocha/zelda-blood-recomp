@@ -213,8 +213,10 @@ impl Runtime {
             } else {
                 plan.layer + z
             };
-            let geo =
-                layout::level_geometry(&plan.desc, plan.level, layer).map_err(layout_error)?;
+            let geo = texture
+                .layout
+                .level_geometry(&texture.desc, plan.level, layer)
+                .map_err(layout_error)?;
             let full_row = geo.row_bytes as usize;
             let full_image = full_row
                 .checked_mul(geo.rows as usize)
@@ -225,15 +227,17 @@ impl Runtime {
                     .checked_mul(geo.slices as usize)
                     .ok_or(Error::Argument)?
             ];
-            layout::detile(
-                &plan.desc,
-                plan.level,
-                layer,
-                &storage,
-                &mut linear,
-                full_row,
-            )
-            .map_err(layout_error)?;
+            texture
+                .layout
+                .detile(
+                    &plan.desc,
+                    plan.level,
+                    layer,
+                    &storage,
+                    &mut linear,
+                    full_row,
+                )
+                .map_err(layout_error)?;
             let base = if plan.desc.target == 2 {
                 z as usize * full_image
             } else {
@@ -252,15 +256,17 @@ impl Runtime {
                 }
             }
             if source.is_some() {
-                layout::retile(
-                    &plan.desc,
-                    plan.level,
-                    layer,
-                    &linear,
-                    full_row,
-                    &mut storage,
-                )
-                .map_err(layout_error)?;
+                texture
+                    .layout
+                    .retile(
+                        &plan.desc,
+                        plan.level,
+                        layer,
+                        &linear,
+                        full_row,
+                        &mut storage,
+                    )
+                    .map_err(layout_error)?;
             }
         }
         if source.is_some() {

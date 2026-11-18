@@ -219,7 +219,7 @@ impl Executor {
             RecordedTicket::Tiled(self.record_tiled_image(
                 serial,
                 description,
-                allocation.size,
+                allocation,
                 &subresources,
             )?)
         } else {
@@ -246,7 +246,6 @@ impl Executor {
             generation,
             image_generation,
             written_ranges,
-            description,
             info,
             raw_format,
             subresources,
@@ -263,6 +262,7 @@ impl Executor {
             serial,
             gpu: gpu_id,
             world,
+            definition: texture,
         })
     }
     pub(in crate::native::replay::textures) fn texture_write_coverage(
