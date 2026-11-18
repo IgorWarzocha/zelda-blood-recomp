@@ -1,5 +1,6 @@
 //! Coverage algebra depends on interval count, never guest descriptor length.
 use super::*;
+use crate::native::asynchronous::InputGeometry;
 use crate::native::virtual_pool::Span;
 use std::ops::Range as Interval;
 mod coverage;
@@ -99,13 +100,15 @@ impl Executor {
         runtime: &Runtime,
         range: Range,
     ) -> Result<Option<(Plan, Option<(u64, Span)>)>, Error> {
-        let Some(geometry) = runtime.probe_input_geometry(range.address, range.size)? else {
-            return Ok(None);
-        };
-        let plan = self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
-            runtime.captured_input_parts_mapped(&geometry)
-        })?;
-        Ok(Some((plan, geometry.single_witness())))
+        for _ in 0..2 {
+            let Some(geometry) = runtime.probe_input_geometry(range.address, range.size)? else {
+                return Ok(None);
+            };
+            if let Some(plan) = self.queued_input_plan_in_geometry(runtime, range, &geometry)? {
+                return Ok(Some((plan, geometry.single_witness())));
+            }
+        }
+        Err(mapping_changed(range))
     }
 
     pub(in crate::native::replay) fn queued_input_plan(
@@ -122,10 +125,14 @@ impl Executor {
         range: Range,
         mapped: Option<(u64, Span)>,
     ) -> Result<Plan, Error> {
-        let geometry = runtime.input_geometry(range.address, range.size, mapped)?;
-        self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
-            runtime.captured_input_parts_mapped(&geometry)
-        })
+        let mut mapped = mapped;
+        for _ in 0..2 {
+            let geometry = runtime.input_geometry(range.address, range.size, mapped.take())?;
+            if let Some(plan) = self.queued_input_plan_in_geometry(runtime, range, &geometry)? {
+                return Ok(plan);
+            }
+        }
+        Err(mapping_changed(range))
     }
 
     pub(in crate::native::replay) fn complete_queued_input_range(
@@ -135,33 +142,34 @@ impl Executor {
         mut capture: impl FnMut(Range) -> Result<bool, Error>,
     ) -> Result<bool, Error> {
         let geometry = runtime.input_geometry(range.address, range.size, None)?;
-        for missing in self
-            .queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
-                runtime.captured_input_parts_mapped(&geometry)
-            })?
-            .missing_cpu_ranges(range)
-        {
+        let observe = || self.queued_input_plan_in_geometry(runtime, range, &geometry);
+        let first = match observe()? {
+            Some(plan) => plan,
+            None => self.queued_input_plan(runtime, range)?,
+        };
+        for missing in first.missing_cpu_ranges(range) {
             capture(missing)?;
         }
         // Even with no holes, ownership and packet validity need a fresh
         // observation. Only exact contiguous mapping geometry crosses the gap.
         let plan = if runtime.reuse_paired_input_geometry(range.address, range.size, &geometry)? {
-            self.queued_input_plan_in_spans(runtime, range, geometry.spans(), || {
-                runtime.captured_input_parts_mapped(&geometry)
-            })?
+            match observe()? {
+                Some(plan) => plan,
+                None => self.queued_input_plan(runtime, range)?,
+            }
         } else {
             self.queued_input_plan(runtime, range)?
         };
         Ok(plan.gpu_fully_owned())
     }
 
-    fn queued_input_plan_in_spans(
+    fn queued_input_plan_in_geometry(
         &self,
         runtime: &Runtime,
         range: Range,
-        spans: &[Span],
-        captured_parts: impl FnOnce() -> Result<Vec<CapturedInputPart>, Error>,
-    ) -> Result<Plan, Error> {
+        geometry: &InputGeometry,
+    ) -> Result<Option<Plan>, Error> {
+        let spans = geometry.spans();
         let cut = runtime.queued_native_input_cut()?;
         let mut owners = Vec::new();
         // Captures made after recording can still contain old canonical RAM.
@@ -181,61 +189,22 @@ impl Executor {
         // vice versa: a completed owner may remain conservatively included,
         // but a retired owner can never pair with its stale valid CPU capture.
         // No other thread records new GPU writers during this renderer loan.
-        let captured = captured_parts()?;
-        if owners.is_empty()
-            && range.size != 0
-            && let [part] = captured.as_slice()
-            && !part.completed_gpu
-            && part.output == (0..range.size)
-        {
-            // No live owner or uncovered byte remains for the fallback algebra.
-            // Keep the freshly selected vector and immutable byte owner intact.
-            return Ok(Plan {
-                copies: captured,
+        let Some(mut cpu) = runtime.captured_input_parts_mapped(geometry, &owners)? else {
+            return Ok(None);
+        };
+        if owners.is_empty() && complete_cpu_coverage(&cpu, range.size) {
+            // Immutable CPU coverage may span many adjacent original parts.
+            // Keep the one selected vector and its exact sources as-is.
+            return Ok(Some(Plan {
+                copies: cpu,
                 gpu: Vec::new(),
                 owners,
-            });
-        }
-        let mut cpu = Vec::new();
-        for part in captured {
-            if part.cpu_changed {
-                // This exact immutable CPU delta was queued after the older
-                // writer. A descriptor-sized ownership mask is not evidence
-                // that an earlier GPU producer supersedes this new CPU input.
-                cpu.push(part);
-                continue;
-            }
-            let mut at = part.output.start;
-            let mut append = |start: u64, end: u64| {
-                if start < end {
-                    cpu.push(CapturedInputPart {
-                        output: start..end,
-                        bytes: part.bytes.clone(),
-                        offset: part.offset + (start - part.output.start) as usize,
-                        cpu_changed: false,
-                        completed_gpu: false,
-                    });
-                }
-            };
-            let first = owners.partition_point(|owner| owner.end <= part.output.start);
-            for owner in owners[first..]
-                .iter()
-                .take_while(|owner| owner.start < part.output.end)
-            {
-                if owner.end <= at {
-                    continue;
-                }
-                append(at, owner.start.min(part.output.end));
-                at = at.max(owner.end).min(part.output.end);
-            }
-            append(at, part.output.end);
+            }));
         }
         // Retired output supplies only otherwise missing bytes. Unlike live
         // ownership it never masks an authoritative queued CPU capture, and
         // it cannot replace a newer still-pending native producer.
-        let mut covered = owners.clone();
-        covered.extend(cpu.iter().map(|part| part.output.clone()));
-        union(&mut covered);
+        let mut covered = merge_coverage(&owners, &cpu);
         let mut completed = Vec::new();
         if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
             // These bytes were retained for THIS packet while their original
@@ -264,27 +233,30 @@ impl Executor {
                 });
             }
             covered = claimed.into_ranges();
+            cpu.sort_unstable_by_key(|part| part.output.start);
         }
-        cpu.sort_unstable_by_key(|part| part.output.start);
         // Resident native bytes are a fallback source, NOT live ownership:
         // every captured CPU interval above keeps priority, including equal
         // values and captures without a cpu_changed claim.
         // Earlier sources already own covered bytes. Proving their resident
         // fallback again cannot contribute an input, even for a huge binding.
-        let gaps = gaps::Gaps::new(spans, &covered)?;
-        for pool in self.pools.overlapping(&gaps.spans) {
-            let mut coverage = pool.shadow.resident_ranges(runtime, &gaps.spans)?;
-            if let Some(cut) = &cut {
-                pool.shadow
-                    .remember_packet_capture(runtime, cut, &gaps.spans, &coverage)?;
-                coverage.extend(
+        if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
+            let gaps = gaps::Gaps::new(spans, &covered)?;
+            for pool in self.pools.overlapping(&gaps.spans) {
+                let mut coverage = pool.shadow.resident_ranges(runtime, &gaps.spans)?;
+                if let Some(cut) = &cut {
                     pool.shadow
-                        .packet_capture_ranges(runtime, cut, &gaps.spans)?,
-                );
+                        .remember_packet_capture(runtime, cut, &gaps.spans, &coverage)?;
+                    coverage.extend(pool.shadow.packet_capture_ranges(
+                        runtime,
+                        cut,
+                        &gaps.spans,
+                    )?);
+                }
+                gaps.append_original(&coverage, &mut owners)?;
             }
-            gaps.append_original(&coverage, &mut owners)?;
+            union(&mut owners);
         }
-        union(&mut owners);
         let mut gpu = Vec::new();
         let mut at = 0u64;
         for part in &cpu {
@@ -299,10 +271,53 @@ impl Executor {
         if at < range.size {
             gpu.push(at..range.size);
         }
-        Ok(Plan {
+        Ok(Some(Plan {
             copies: cpu,
             gpu,
             owners,
-        })
+        }))
     }
+}
+
+fn mapping_changed(range: Range) -> Error {
+    Error::Argument.context(format!(
+        "GPU mapping changed repeatedly during queued input selection {:#x}+{:#x}",
+        range.address, range.size,
+    ))
+}
+
+fn complete_cpu_coverage(parts: &[CapturedInputPart], size: u64) -> bool {
+    if size == 0 {
+        return false;
+    }
+    let mut at = 0;
+    for part in parts {
+        if part.completed_gpu || part.output.start != at || part.output.end <= at {
+            return false;
+        }
+        at = part.output.end;
+    }
+    at == size
+}
+
+fn merge_coverage(owners: &[Interval<u64>], cpu: &[CapturedInputPart]) -> Vec<Interval<u64>> {
+    let mut covered: Vec<Interval<u64>> = Vec::new();
+    let mut owners = owners.iter().peekable();
+    let mut cpu = cpu.iter().map(|part| &part.output).peekable();
+    loop {
+        let next = match (owners.peek(), cpu.peek()) {
+            (Some(owner), Some(part)) if part.start < owner.start => cpu.next(),
+            (Some(_), _) => owners.next(),
+            (None, _) => cpu.next(),
+        };
+        let Some(range) = next else { break };
+        if let Some(last) = covered.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            covered.push(range.clone());
+        }
+    }
+    covered
 }

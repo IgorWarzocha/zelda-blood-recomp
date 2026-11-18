@@ -2,6 +2,8 @@
 use super::*;
 mod geometry;
 mod mapped;
+pub(in crate::native) use mapped::InputGeometry;
+mod selection;
 
 impl Runtime {
     pub(in crate::native) fn queued_native_input_cut(
@@ -115,12 +117,13 @@ impl Runtime {
         size: u64,
     ) -> Result<(Vec<CapturedInputPart>, bool), Error> {
         let spans = self.gpu_spans(address, size)?;
-        self.captured_input_parts_in_spans(&spans)
+        self.captured_input_parts_in_spans(&spans, None)
     }
 
     fn captured_input_parts_in_spans(
         &self,
         spans: &[crate::native::virtual_pool::Span],
+        owners: Option<&[std::ops::Range<u64>]>,
     ) -> Result<(Vec<CapturedInputPart>, bool), Error> {
         let visibility = self
             .asynchronous
@@ -134,53 +137,34 @@ impl Runtime {
         };
         let mut base = 0u64;
         for span in spans {
-            for i in packet
-                .index
-                .overlapping(span.serial, span.offset, span.size)
-            {
-                let snapshot = &packet.ranges[i];
-                let lo = span.offset.max(snapshot.offset);
-                let hi =
-                    (span.offset + span.size).min(snapshot.offset + snapshot.bytes.len() as u64);
-                if lo < hi {
-                    covered = true;
-                    let mut at =
-                        usize::try_from(lo - snapshot.offset).map_err(|_| Error::Argument)?;
-                    let end = usize::try_from(hi - snapshot.offset).map_err(|_| Error::Argument)?;
-                    let mut append = |start: usize, end: usize| {
-                        let mut at = start;
-                        let mut push = |lo: usize, hi: usize, cpu_changed: bool| {
-                            if lo >= hi {
-                                return;
-                            }
-                            let output = base + snapshot.offset + lo as u64 - span.offset;
-                            parts.push(CapturedInputPart {
-                                output: output..output + (hi - lo) as u64,
-                                bytes: snapshot.bytes.bytes.clone(),
-                                offset: snapshot.bytes.offset + lo,
-                                cpu_changed,
-                                completed_gpu: false,
-                            });
-                        };
-                        for changed in invalidation::overlapping(&snapshot.cpu_changed, start, end)
-                        {
-                            push(at, changed.start.min(end), false);
-                            let lo = at.max(changed.start);
-                            let hi = end.min(changed.end);
-                            push(lo, hi, true);
-                            at = hi;
-                        }
-                        push(at, end, false);
-                    };
-                    for cut in invalidation::overlapping(&snapshot.invalid, at, end) {
-                        append(at, cut.start.min(end));
-                        at = at.max(cut.end).min(end);
-                    }
-                    append(at, end);
+            let mut visit = |i: usize| {
+                covered |= selection::append_snapshot(
+                    &mut parts,
+                    &packet.ranges[i],
+                    *span,
+                    base,
+                    owners.unwrap_or_default(),
+                );
+            };
+            if owners.is_some() {
+                // A plan rejects overlapping surviving CPU fragments, so
+                // capture order cannot affect its final sorted input.
+                packet
+                    .index
+                    .visit_overlapping(span.serial, span.offset, span.size, &mut visit);
+            } else {
+                // Raw overlay readers still retain the original capture
+                // indices and the pre-invalidation coverage bit.
+                for i in packet
+                    .index
+                    .overlapping(span.serial, span.offset, span.size)
+                {
+                    visit(i);
                 }
             }
             base += span.size;
         }
+        drop(visibility);
         parts.sort_unstable_by_key(|p| p.output.start);
         Ok((parts, covered))
     }

@@ -113,14 +113,16 @@ impl Runtime {
     pub(in crate::native) fn captured_input_parts_mapped(
         &self,
         geometry: &InputGeometry,
-    ) -> Result<Vec<CapturedInputPart>, Error> {
-        // A remap retains ordinary fresh resolution and its typed failures.
+        owners: &[std::ops::Range<u64>],
+    ) -> Result<Option<Vec<CapturedInputPart>>, Error> {
+        // CPU selection and its live writer mask must share physical geometry.
+        // The caller restarts both observations after a remap.
         // No catalogue guard crosses the following visibility observation.
         if self.pool_catalog()?.mapping_generation() != geometry.generation {
-            return self.captured_input_parts(geometry.address, geometry.size);
+            return Ok(None);
         }
-        self.captured_input_parts_in_spans(geometry.spans())
-            .map(|value| value.0)
+        self.captured_input_parts_in_spans(geometry.spans(), Some(owners))
+            .map(|value| Some(value.0))
     }
 }
 

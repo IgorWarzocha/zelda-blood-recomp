@@ -21,6 +21,7 @@ mod source;
 pub(super) mod storage;
 pub(in crate::native) use storage::StorageFailures;
 mod uniforms;
+pub(in crate::native) use uniforms::InputGeometry;
 mod version_batch;
 use super::*;
 use renewal::CpuProof;
