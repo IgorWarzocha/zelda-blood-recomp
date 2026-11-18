@@ -7,7 +7,63 @@ pub(super) enum Bridge {
     Unsupported(&'static str),
 }
 
+pub(super) struct RawSource {
+    pub(super) description: layout::TexDesc,
+    pub(super) allocation: layout::Layout,
+}
+
+pub(super) fn raw_source(description: layout::TexDesc) -> Result<Option<RawSource>, Error> {
+    let allocation = layout::layout(&description).map_err(texture_error)?;
+    let info = layout::format_info(description.format).map_err(texture_error)?;
+    Ok((description.samples <= 1
+        && allocation.size <= 128 * 1024 * 1024
+        && super::super::readback::raw_tiled_aspect(description, info).is_some())
+    .then_some(RawSource {
+        description,
+        allocation,
+    }))
+}
+
+fn current_backing(backing: Span, current: Span) -> bool {
+    (
+        current.serial,
+        current.offset,
+        current.size,
+        current.cpu_address,
+    ) == (
+        backing.serial,
+        backing.offset,
+        backing.size,
+        backing.cpu_address,
+    )
+}
+
 impl Executor {
+    /// Candidate screening for an already-batchable device-only owner. Never
+    /// records a transfer and does not bypass the real view's pending checks.
+    pub(super) fn can_route_device_image(
+        &self,
+        runtime: &Runtime,
+        serial: u64,
+        backing: Span,
+    ) -> Result<bool, Error> {
+        if !runtime.replay_recording
+            || self.audit.enabled()
+            || runtime.frame_dump.is_some()
+            || self.image_consumers.pinned(serial)
+            || self.scene.protects(serial)
+            || self.operation_textures.view_prepared(serial)
+        {
+            return Ok(false);
+        }
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let Some(source) = raw_source(texture.desc)? else {
+            return Ok(false);
+        };
+        let spans = runtime.gpu_spans(texture.storage, source.allocation.size)?;
+        Ok(matches!(spans.as_slice(), [current] if current_backing(backing, *current)))
+    }
+
     pub(in crate::native::replay) fn admit_texture_buffer_consumer(
         &mut self,
         runtime: &Runtime,
@@ -87,6 +143,8 @@ impl Executor {
             Some("pending-canonical-ticket")
         } else if self.image_consumers.pinned(serial) {
             Some("image-consumer-pin")
+        } else if self.scene.protects(serial) {
+            Some("scene-image-pin")
         } else if self.operation_textures.view_prepared(serial) {
             Some("prepared-operation-view")
         } else {
@@ -102,34 +160,22 @@ impl Executor {
         let backing = resident.backing;
         let writes = resident.pending_writes.clone();
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let description = texture.desc;
-        let allocation = layout::layout(&description).map_err(texture_error)?;
-        let info = layout::format_info(description.format).map_err(texture_error)?;
-        if description.samples > 1
-            || allocation.size > 128 * 1024 * 1024
-            || super::super::readback::raw_tiled_aspect(description, info).is_none()
-        {
+        let Some(RawSource {
+            description,
+            allocation,
+        }) = raw_source(texture.desc)?
+        else {
             eager(
                 262144,
                 "GPU image-to-buffer path retains multisample, converted/combined-depth-stencil/ASTC or oversized canonical consumers",
             );
             return Ok(Bridge::Unsupported("unsupported-storage-conversion"));
-        }
+        };
         let spans = runtime.gpu_spans(texture.storage, allocation.size)?;
         let [current] = spans.as_slice() else {
             return Ok(Bridge::Unsupported("split-current-backing"));
         };
-        if (
-            current.serial,
-            current.offset,
-            current.size,
-            current.cpu_address,
-        ) != (
-            backing.serial,
-            backing.offset,
-            backing.size,
-            backing.cpu_address,
-        ) {
+        if !current_backing(backing, *current) {
             return Ok(Bridge::Unsupported("current-backing-changed"));
         }
         runtime.counter_span_dependency(&[backing])?;

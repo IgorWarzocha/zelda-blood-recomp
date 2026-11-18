@@ -14,6 +14,7 @@ pub(in crate::native::replay::textures) use captures::Captures;
 pub(super) struct Proof {
     backing: Span,
     gpu_version: u64,
+    texels_only: bool,
     // None is constructed only for CPU-invisible physical storage, never for
     // an untracked CPU mapping.
     pub(super) stamp: Option<::memory::CpuWriteStamp>,
@@ -25,15 +26,14 @@ impl Proof {
     }
 
     pub(super) fn traffic_key(&self) -> Option<super::traffic::Content> {
-        self.backing
-            .cpu_address
-            .is_none()
-            .then_some(super::traffic::Content {
+        (!self.texels_only && self.backing.cpu_address.is_none()).then_some(
+            super::traffic::Content {
                 serial: self.backing.serial,
                 offset: self.backing.offset,
                 size: self.backing.size,
                 version: self.gpu_version,
-            })
+            },
+        )
     }
 
     fn unchanged(
@@ -108,6 +108,7 @@ impl Proof {
         Ok(Some(Self {
             backing,
             gpu_version,
+            texels_only: false,
             stamp,
         }))
     }
@@ -124,6 +125,7 @@ impl Proof {
         Some(Self {
             backing,
             gpu_version,
+            texels_only: false,
             stamp,
         })
     }
@@ -131,9 +133,27 @@ impl Proof {
 
 #[derive(Default)]
 pub(super) struct Prepared {
-    pub(super) reuse: bool,
     pub(super) proof: Option<Proof>,
     pub(super) bytes: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PaddingBoundary {
+    pub(super) backing: Span,
+    pub(super) mapping: u64,
+}
+
+impl PaddingBoundary {
+    pub(super) fn validate(self, backing: Span, mapping: u64) -> Result<(), Error> {
+        if self.mapping != mapping
+            || (self.backing.serial, self.backing.offset, self.backing.size)
+                != (backing.serial, backing.offset, backing.size)
+            || backing.cpu_address.is_some()
+        {
+            return Err(Error::Argument.context("texture padding route lost original mapping"));
+        }
+        Ok(())
+    }
 }
 
 /// One alias search has one immutable physical consumer boundary. Its canonical
@@ -263,6 +283,26 @@ impl Executor {
         serial: u64,
         size: u64,
     ) -> Result<Prepared, Error> {
+        self.prepare_texture_source_inner(runtime, serial, size, None)
+    }
+
+    pub(super) fn prepare_padding_independent_source(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        size: u64,
+        boundary: PaddingBoundary,
+    ) -> Result<Prepared, Error> {
+        self.prepare_texture_source_inner(runtime, serial, size, Some(boundary))
+    }
+
+    fn prepare_texture_source_inner(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        size: u64,
+        padding: Option<PaddingBoundary>,
+    ) -> Result<Prepared, Error> {
         self.sync_source_observation(runtime);
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let spans = runtime.gpu_spans(texture.storage, size)?;
@@ -272,20 +312,31 @@ impl Executor {
             .get_mut(&serial)
             .and_then(|texture| texture.source.take());
         let [backing] = spans.as_slice() else {
+            if padding.is_some() {
+                return Err(
+                    Error::Argument.context("texture padding route lost contiguous mapping")
+                );
+            }
             let bytes = std::sync::Arc::new(runtime.gpu_read(texture.storage, size as usize)?);
             return Ok(Prepared {
-                reuse: false,
                 proof: None,
                 bytes: Some(bytes),
             });
         };
+        if let Some(boundary) = padding {
+            boundary.validate(
+                *backing,
+                runtime
+                    .pool_catalog()?
+                    .mapping_version(&[(texture.storage, size)])?,
+            )?;
+        }
         let gpu_version =
             runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
         if let Some(previous) = &previous
             && previous.unchanged(runtime, *backing, gpu_version, &mut self.source_observation)?
         {
             return Ok(Prepared {
-                reuse: true,
                 proof: Some(previous.clone()),
                 bytes: None,
             });
@@ -303,10 +354,23 @@ impl Executor {
         } else {
             Default::default()
         };
-        let snapshot = self.capture_texture_source(runtime, texture.storage, size, baseline)?;
+        let snapshot = if let Some(boundary) = padding {
+            self.capture_padding_independent_bytes(
+                runtime,
+                texture.storage,
+                size,
+                baseline,
+                boundary,
+            )?
+        } else {
+            self.capture_texture_source(runtime, texture.storage, size, baseline)?
+        };
+        let mut proof = snapshot.proof;
+        if let Some(proof) = &mut proof {
+            proof.texels_only = padding.is_some();
+        }
         Ok(Prepared {
-            reuse: false,
-            proof: snapshot.proof,
+            proof,
             bytes: Some(snapshot.bytes),
         })
     }

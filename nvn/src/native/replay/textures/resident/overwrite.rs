@@ -125,9 +125,6 @@ impl Executor {
             .ok_or(Error::Object(serial))?
             .desc;
         let geometry = layout::layout(&d).map_err(texture_error)?;
-        if !matches!(d.target, 1 | 7) || d.level_count() != 1 || geometry.layers != 1 {
-            return Ok(true);
-        }
         let texture = &self.textures[&owner];
         let resident = texture.resident.as_ref().ok_or(Error::Argument)?;
         let backing = resident.backing;
@@ -139,10 +136,11 @@ impl Executor {
             Vec::new()
         };
         let live = self.texture_write_coverage(runtime, owner, &dirty)?;
+        let live = self.owned_texture_coverage(owner, live);
         if live.is_empty() {
             return Ok(false);
         }
-        let requested_texels = self.texture_coverage(serial, d, 0, 0, 0..1)?;
+        let requested_texels = self.full_texture_coverage(serial, d, geometry)?;
         let requested = project(&requested_texels, *requested, backing)?;
         // Allocation overlap alone is not a dependency: none of this image's
         // texels reads the historical owner's remaining dirty bytes. Keep the

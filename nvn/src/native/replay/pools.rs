@@ -12,6 +12,7 @@ mod visibility;
 mod writeback;
 mod writes;
 pub(super) use shadow::InputScope;
+pub(super) use shadow::OrderedTextureRead;
 pub(super) use shadow::Shadow;
 pub(in crate::native) use shadow::{GpuGeneration, GpuGenerationFacts};
 pub(super) use shadow::{InputCopy, InputCopyReuse};

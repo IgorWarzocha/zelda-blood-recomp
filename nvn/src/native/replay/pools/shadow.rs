@@ -20,6 +20,7 @@ mod resident;
 mod seed_batch;
 mod seed_store;
 mod transfer;
+pub(in crate::native::replay) use transfer::OrderedTextureRead;
 mod writer_batch;
 mod writer_index;
 mod writers;

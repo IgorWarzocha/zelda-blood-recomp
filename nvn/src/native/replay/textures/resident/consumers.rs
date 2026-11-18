@@ -68,6 +68,12 @@ impl Executor {
                 {
                     continue;
                 }
+                // Catalogue protection is not a prepared Vulkan view. A
+                // convertible device image can still hand off through the
+                // native pool; batch only actual canonical fallbacks.
+                if self.can_route_device_image(runtime, owner, resident.backing)? {
+                    continue;
+                }
                 let bytes = resident.backing.size.saturating_mul(2);
                 if bytes > MAX_ESTIMATED_RETAINED_BYTES {
                     continue;
@@ -80,6 +86,9 @@ impl Executor {
                 }
                 if shared == Some(Some(owner))
                     || !self.cut_owner_needed(runtime, owner, serial, &spans)?
+                    || self
+                        .plan_prepared_image_read(runtime, serial, owner, &spans)?
+                        .is_some()
                 {
                     continue;
                 }

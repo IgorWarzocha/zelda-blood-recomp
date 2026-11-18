@@ -3,7 +3,10 @@
 use super::*;
 mod buffer_bridge;
 mod buffer_import;
+mod buffer_read;
 mod consumer_owner;
+mod image_read;
+pub(super) use image_read::ImageRead;
 mod scratch;
 use crate::native::virtual_pool::Span;
 pub(in crate::native::replay) use scratch::Scratch;

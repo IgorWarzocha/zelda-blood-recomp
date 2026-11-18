@@ -260,9 +260,11 @@ impl Executor {
                 self.begin_source_observation(runtime);
             }
             timing.advance("alias-residency");
-            if !overwrite {
-                self.prepare_texture_residency(runtime, serial, geometry.size)?;
-            }
+            let image_read = if overwrite {
+                None
+            } else {
+                self.prepare_texture_residency(runtime, serial, geometry.size, !write)?
+            };
             timing.advance("cpu-owner-refresh");
             if !overwrite {
                 self.refresh_mapped_owner(runtime, serial)?;
@@ -304,30 +306,23 @@ impl Executor {
                 info,
                 used_at,
             )?;
-            let gpu_imported = !resident_dirty
-                && !overwrite
-                && self
-                    .import_buffer_texture(runtime, serial, geometry, extent, info, astc, write)?;
-            let resident_dirty = resident_dirty || gpu_imported;
-            if !resident_dirty {
-                timing.advance("buffer-materialization");
-                self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
-            }
-            timing.advance("source-proof");
-            let mut source = if resident_dirty {
-                source::Prepared::default()
-            } else {
-                self.prepare_texture_source(runtime, serial, geometry.size)?
-            };
-            timing.advance("canonical-read");
-            let bytes = if resident_dirty || source.reuse {
+            timing.advance("source-admission");
+            let source = if let Some(read) = image_read {
+                self.record_prepared_image_read(
+                    runtime, serial, geometry, extent, info, astc, read,
+                )?;
+                None
+            } else if resident_dirty {
                 None
             } else {
-                Some(source.bytes.take().ok_or(Error::Argument)?)
+                self.prepare_view_texture_source(
+                    runtime, serial, geometry, extent, info, astc, write,
+                )?
             };
+            let source = source.unwrap_or_default();
             let id = self.textures[&serial].id;
             timing.advance("source-upload");
-            if let Some(bytes) = bytes {
+            if let Some(bytes) = source.bytes {
                 self.upload_texture_storage(
                     serial,
                     id,

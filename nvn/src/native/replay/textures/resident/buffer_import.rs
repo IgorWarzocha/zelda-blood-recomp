@@ -100,6 +100,11 @@ impl Executor {
         }
         if !write && runtime.frame_dump.is_none() {
             timing.advance("readonly-source");
+            // The mapped path validated the original CPU ownership stamp.
+            // Protect sealed native inputs before the actual body detile;
+            // the device-only reader selects and pins them atomically itself.
+            let scope = self.queued_input_scope.get_or_insert_with(Default::default);
+            shadow.protect_gpu_read(backing.offset, backing.size, scope)?;
             self.cache_buffer_texture_source(
                 runtime, serial, backing, geometry, extent, info, astc, stamp,
             )?;

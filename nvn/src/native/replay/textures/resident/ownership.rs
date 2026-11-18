@@ -38,7 +38,8 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
         size: u64,
-    ) -> Result<(), Error> {
+        allow_read_replica: bool,
+    ) -> Result<Option<ImageRead>, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("image-alias-admission", "mapping");
         timing.resource(serial, size);
@@ -66,6 +67,12 @@ impl Executor {
                 timing.advance("cut-owner-selection");
                 if !self.cut_owner_needed(runtime, owner, serial, &spans)? {
                     continue;
+                }
+                if allow_read_replica
+                    && let Some(read) =
+                        self.plan_prepared_image_read(runtime, serial, owner, &spans)?
+                {
+                    return Ok(Some(read));
                 }
                 timing.advance("image-to-buffer");
                 if matches!(
@@ -122,7 +129,7 @@ impl Executor {
                 self.texture_residents.remove(&serial);
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(in crate::native::replay::textures) fn refresh_mapped_owner(

@@ -223,7 +223,7 @@ impl Executor {
             // source after an earlier image was prepared. Refresh the SAME
             // native image before any consuming operation, not stale bindings.
             let id = self.textures[&serial].id;
-            self.prepare_texture_residency(runtime, serial, geometry.size)?;
+            let _ = self.prepare_texture_residency(runtime, serial, geometry.size, false)?;
             self.refresh_mapped_owner(runtime, serial)?;
             let info = layout::format_info(desc.format).map_err(texture_error)?;
             let extent = v::Extent3D {
@@ -240,9 +240,9 @@ impl Executor {
                 },
             };
             let astc = (0x79..=0x94).contains(&desc.format);
-            if !self.import_buffer_texture(runtime, serial, geometry, extent, info, astc, false)? {
-                self.materialize_buffer_address(runtime, definition.storage, geometry.size)?;
-                let source = self.prepare_texture_source(runtime, serial, geometry.size)?;
+            if let Some(source) = self
+                .prepare_view_texture_source(runtime, serial, geometry, extent, info, astc, false)?
+            {
                 if let Some(bytes) = source.bytes {
                     self.upload_texture_storage(
                         serial,
@@ -293,10 +293,6 @@ impl Executor {
         timing.resource(serial, backing.size);
         let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
         let buffer = pool.id;
-        timing.advance("read-protection");
-        let scope = self.queued_input_scope.get_or_insert_with(Default::default);
-        pool.shadow
-            .protect_gpu_read(backing.offset, backing.size, scope)?;
         timing.advance("source-proof");
         let proof = Proof {
             backing,

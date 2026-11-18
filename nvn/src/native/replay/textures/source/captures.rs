@@ -7,6 +7,12 @@ use std::sync::{Arc, Weak};
 
 const MAX_CAPTURE_ATTEMPTS: usize = 3;
 
+enum CopyKind {
+    Source,
+    Baseline,
+    PaddingIndependent(PaddingBoundary),
+}
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Key(u64, u64, u64, u64, Option<u64>);
 impl From<Span> for Key {
@@ -152,7 +158,7 @@ impl Executor {
         size: u64,
         baseline: Comparison,
     ) -> Result<Snapshot, Error> {
-        self.capture_texture_bytes(runtime, address, size, baseline, false)
+        self.capture_texture_bytes(runtime, address, size, baseline, CopyKind::Source)
     }
 
     pub(in crate::native::replay::textures) fn capture_texture_baseline(
@@ -162,7 +168,24 @@ impl Executor {
         size: u64,
         baseline: Comparison,
     ) -> Result<Snapshot, Error> {
-        self.capture_texture_bytes(runtime, address, size, baseline, true)
+        self.capture_texture_bytes(runtime, address, size, baseline, CopyKind::Baseline)
+    }
+
+    pub(super) fn capture_padding_independent_bytes(
+        &mut self,
+        runtime: &Runtime,
+        address: u64,
+        size: u64,
+        baseline: Comparison,
+        boundary: PaddingBoundary,
+    ) -> Result<Snapshot, Error> {
+        self.capture_texture_bytes(
+            runtime,
+            address,
+            size,
+            baseline,
+            CopyKind::PaddingIndependent(boundary),
+        )
     }
 
     fn capture_texture_bytes(
@@ -171,7 +194,7 @@ impl Executor {
         address: u64,
         size: u64,
         baseline: Comparison,
-        canonical_only: bool,
+        kind: CopyKind,
     ) -> Result<Snapshot, Error> {
         self.sync_source_observation(runtime);
         let length = usize::try_from(size).map_err(|_| Error::Argument)?;
@@ -184,11 +207,19 @@ impl Executor {
         };
         runtime.counter_span_dependency(&spans)?;
         let [backing] = spans.as_slice() else {
+            if matches!(kind, CopyKind::PaddingIndependent(_)) {
+                return Err(
+                    Error::Argument.context("texture padding capture lost contiguous mapping")
+                );
+            }
             return Ok(Snapshot {
                 proof: None,
                 bytes: Arc::new(runtime.gpu_read(address, length)?),
             });
         };
+        if let CopyKind::PaddingIndependent(boundary) = &kind {
+            boundary.validate(*backing, mapping)?;
+        }
         let version =
             runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
         let key = Key::from(*backing);
@@ -202,7 +233,8 @@ impl Executor {
             // witness. It proves baseline contents only, never GPU lineage.
             let canonical_stable =
                 canonical_version.is_some() && canonical_version == previous.canonical_version;
-            let expected = if canonical_only && (backing.cpu_address.is_some() || canonical_stable)
+            let expected = if matches!(kind, CopyKind::Baseline)
+                && (backing.cpu_address.is_some() || canonical_stable)
             {
                 previous.proof.gpu_version
             } else {
@@ -275,6 +307,14 @@ impl Executor {
                     && canonical_after == canonical_version
                     && mapping_after == mapping;
                 if !stable || !identity_stable {
+                    if matches!(kind, CopyKind::PaddingIndependent(_)) && mapping_after == mapping {
+                        // This exclusive renderer loan admitted all actual
+                        // sampled texels before the physical backing read.
+                        // Completion can still publish independent padding.
+                        // Use the locked read for this upload only: a raced
+                        // envelope proves no stable complete capture.
+                        break (None, bytes);
+                    }
                     if !stable && identity_stable && attempt < MAX_CAPTURE_ATTEMPTS {
                         // These bytes never become a cache entry or an upload.
                         // The next iteration rereads under a new exact stamp.

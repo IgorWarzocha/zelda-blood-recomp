@@ -62,6 +62,13 @@ impl Executor {
             // Their real view route resolves native owners when needed; only
             // conclusively CPU-backed sources enter this publication union.
             if !self.texture_residents.overlapping(&spans).is_empty()
+                || self.ordered_texture_source_candidate(
+                    runtime,
+                    serial,
+                    texture.desc,
+                    geometry,
+                    &spans,
+                )?
                 || self
                     .buffer_texture_producer(runtime, serial, geometry)?
                     .is_some()
