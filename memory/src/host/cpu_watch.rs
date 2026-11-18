@@ -19,7 +19,7 @@ pub struct CpuWriteStamp {
     identity: Arc<()>,
     addr: u64,
     len: u64,
-    epochs: epochs::Stamp,
+    clock: u64,
 }
 
 /// First-touch native-store observations within a caller-owned source period.
@@ -34,6 +34,23 @@ struct ObservedMapping {
     identity: Arc<()>,
     topology: u64,
     covered: Vec<(u64, u64)>,
+}
+
+struct ObservedSpan<'a> {
+    mapping: &'a Mapping,
+    addr: u64,
+    len: u64,
+}
+
+impl ObservedSpan<'_> {
+    fn stamp(&self, clock: u64) -> CpuWriteStamp {
+        CpuWriteStamp {
+            identity: self.mapping.identity.clone(),
+            addr: self.addr,
+            len: self.len,
+            clock,
+        }
+    }
 }
 
 impl Mapping {
@@ -117,44 +134,39 @@ impl HostMap {
         len: u64,
         observation: &mut CpuWriteObservation,
     ) -> Result<Option<CpuWriteStamp>, Fail> {
-        self.write_stamp_observed(addr, len, observation, false)
+        Ok(self
+            .observed_span(addr, len, observation)?
+            .map(|span| span.stamp(span.mapping.cpu_epochs.checkpoint())))
     }
 
-    fn write_stamp_observed(
+    fn observed_span(
         &mut self,
         addr: u64,
         len: u64,
         observation: &mut CpuWriteObservation,
-        source: bool,
-    ) -> Result<Option<CpuWriteStamp>, Fail> {
-        if len == 0 || !self.is_readable(addr, len) {
+    ) -> Result<Option<ObservedSpan<'_>>, Fail> {
+        if len == 0 {
             return Ok(None);
         }
         let Some(end) = addr
             .checked_add(len)
             .and_then(|v| v.checked_add(PAGE_SIZE - 1))
         else {
-            return Err(Fail { addr, size: len });
+            return Ok(None);
         };
         let start = addr & !(PAGE_SIZE - 1);
         let size = (end & !(PAGE_SIZE - 1)) - start;
         let Ok((index, first, count)) = self.find_span(start, size) else {
             return Ok(None);
         };
-        if !self.maps[index].native {
+        if !self.maps[index].native || !self.maps[index].state.allow(first, count, false) {
             return Ok(None);
         }
         self.observe_cpu_range(index, start, size, observation)?;
-        let mapping = &self.maps[index];
-        Ok(Some(CpuWriteStamp {
-            identity: mapping.identity.clone(),
+        Ok(Some(ObservedSpan {
+            mapping: &self.maps[index],
             addr: start,
             len: size,
-            epochs: if source {
-                mapping.source_epochs.stamp(first, count)
-            } else {
-                mapping.cpu_epochs.stamp(first, count)
-            },
         }))
     }
 
@@ -167,28 +179,19 @@ impl HostMap {
         stamp: &CpuWriteStamp,
         observation: &mut CpuWriteObservation,
     ) -> Result<bool, Fail> {
-        let Some(index) = self.observe_stamp(stamp, observation)? else {
+        let Ok((index, first, count)) = self.find_span(stamp.addr, stamp.len) else {
             return Ok(false);
-        };
-        Ok(self.maps[index].cpu_epochs.unchanged(&stamp.epochs))
-    }
-
-    fn observe_stamp(
-        &mut self,
-        stamp: &CpuWriteStamp,
-        observation: &mut CpuWriteObservation,
-    ) -> Result<Option<usize>, Fail> {
-        let Ok((index, _, _)) = self.find_span(stamp.addr, stamp.len) else {
-            return Ok(None);
         };
         if !self.maps[index].native
             || !Arc::ptr_eq(&self.maps[index].identity, &stamp.identity)
-            || !self.is_readable(stamp.addr, stamp.len)
+            || !self.maps[index].state.allow(first, count, false)
         {
-            return Ok(None);
+            return Ok(false);
         }
         self.observe_cpu_range(index, stamp.addr, stamp.len, observation)?;
-        Ok(Some(index))
+        Ok(self.maps[index]
+            .cpu_epochs
+            .unchanged_since(first, count, stamp.clock))
     }
 
     fn observe_cpu_range(

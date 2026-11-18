@@ -112,16 +112,14 @@ impl HostMap {
         len: u64,
         observation: &mut CpuWriteObservation,
     ) -> Result<Option<CpuSourceStamp>, Fail> {
-        let Some(native) = self.write_stamp_observed(addr, len, observation, true)? else {
+        let Some(span) = self.observed_span(addr, len, observation)? else {
             return Ok(None);
         };
-        let (index, _, _) = self.find_span(native.addr, native.len)?;
-        let mapping = &self.maps[index];
         Ok(Some(CpuSourceStamp {
-            native,
+            native: span.stamp(span.mapping.source_epochs.checkpoint()),
             addr,
             len,
-            canonical: mapping.canonical_epochs.clock,
+            canonical: span.mapping.canonical_epochs.clock,
         }))
     }
 
@@ -174,7 +172,7 @@ impl HostMap {
         let mapping = &self.maps[index];
         if !mapping.native
             || !Arc::ptr_eq(&mapping.identity, &stamp.native.identity)
-            || !self.is_readable(addr, len)
+            || !mapping.state.allow(first, count, false)
         {
             return Ok(CpuSourceStatus::MappingChanged);
         }
@@ -182,7 +180,7 @@ impl HostMap {
         let mapping = &self.maps[index];
         let native = mapping
             .source_epochs
-            .unchanged_subset(&stamp.native.epochs, first, count);
+            .unchanged_since(first, count, stamp.native.clock);
         // The original capture owns a mapping-wide mutation watermark. No
         // later write can be at or below it, including same-value stores.
         // Only a changed mapping clock requires an exact interval query.

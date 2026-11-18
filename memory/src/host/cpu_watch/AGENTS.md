@@ -1,5 +1,5 @@
 - Check mapping identity, readability, topology, sticky failure and native writes before epoch reuse. Same-value stores still advance epochs. Observation coverage skips only already-satisfied harvest work within the same ownership period.
-- For clipped GPU sources use `cpu_source_status_observed` on the original stamp and exact selected range. Keep native page epochs, canonical interval watermark and GPU lineage distinct. Never renew from fresh equal RAM or widen a block hint from a partial check.
+- For clipped GPU sources use `cpu_source_status_observed` on the original stamp and exact selected range. Keep native page epochs, canonical interval watermark and GPU lineage distinct. A newer enclosing block can reject only if the query covers it; otherwise check the selected pages.
 - Preserve original pages before any mutation. Exact capture coverage does not grow with COW page rounding. Publish saved bytes and remove pending pages only after a complete read batch, never fall back to current RAM.
 - Keep synchronous dirtiness separate from writable PTEs. Record both before releasing WP. Clear dirtiness only for successfully reprotected harvest intersections. PTE eviction is not harvest.
 - Re-arm intersecting writable pages at each new capture under the history lock. On partial ioctl failure retain history and conservative ledger state.
