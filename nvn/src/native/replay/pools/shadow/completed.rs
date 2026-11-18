@@ -102,18 +102,14 @@ impl Shadow {
             .get(&writer)
             .ok_or(Error::Argument)?
             .resident_overwrites;
-        let resident: Vec<_> = fragments
-            .iter()
-            .flat_map(|fragment| {
-                super::publication::uncovered(fragment.range.clone(), overwritten)
-                    .into_iter()
-                    .map(|range| Fragment {
-                        range,
-                        ..fragment.clone()
-                    })
+        state.resident.retain(fragments.iter().flat_map(|fragment| {
+            super::publication::uncovered(fragment.range.clone(), overwritten).map(move |range| {
+                Fragment {
+                    range,
+                    ..fragment.clone()
+                }
             })
-            .collect();
-        state.resident.retain(&resident);
+        }));
         let pages: Vec<_> = fragments
             .iter()
             .map(|f| self.page_start(f.range.start))

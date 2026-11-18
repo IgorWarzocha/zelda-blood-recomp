@@ -8,7 +8,8 @@ mod access;
 mod aliases;
 mod lease;
 pub(in crate::native) use lease::{
-    BackingLease, PublishPage, PublishRenewal, PublishedSource, merge_gpu_bytes, verify_gpu_bytes,
+    BackingLease, PublishPage, PublishPlan, PublishRenewal, PublishedSource, merge_gpu_bytes,
+    verify_gpu_bytes,
 };
 mod api;
 mod extents;

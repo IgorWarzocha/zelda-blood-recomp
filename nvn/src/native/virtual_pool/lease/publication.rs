@@ -42,15 +42,18 @@ pub(in crate::native) struct PublishRenewal {
     pub proof: ::memory::CpuSourceStamp,
 }
 
-impl BackingLease {
-    pub(in crate::native) fn publish_gpu_pages(
-        &self,
-        pages: &[PublishPage<'_>],
-        renewals: &[PublishRenewal],
-    ) -> Result<PublishedPages, Error> {
-        let mut timing =
+/// One immutable GPU comparison for both renewal discovery and publication.
+/// This is byte geometry only: backing and CPU ownership are checked at use.
+pub(in crate::native) struct PublishPlan<'p, 'bytes> {
+    pages: &'p [PublishPage<'bytes>],
+    changed: Vec<PublishedPage>,
+}
+
+impl<'p, 'bytes> PublishPlan<'p, 'bytes> {
+    pub(in crate::native) fn new(pages: &'p [PublishPage<'bytes>]) -> Result<Self, Error> {
+        let _timing =
             crate::native::replay::phase_profile::Span::begin("buffer-publication", "page-diff");
-        let mut plans = Vec::new();
+        let mut changed = Vec::new();
         let mut previous_end = 0;
         for (index, page) in pages.iter().enumerate() {
             if page.expected.len() != page.gpu.len()
@@ -65,9 +68,27 @@ impl BackingLease {
                 .checked_add(page.gpu.len() as u64)
                 .ok_or(Error::Argument)?;
             if page.gpu != page.previous_gpu {
-                plans.push(PublishedPage { index, proof: None });
+                changed.push(PublishedPage { index, proof: None });
             }
         }
+        Ok(Self { pages, changed })
+    }
+
+    pub(in crate::native) fn changed_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.changed.iter().map(|page| page.index)
+    }
+}
+
+impl BackingLease {
+    pub(in crate::native) fn publish_gpu_pages(
+        &self,
+        plan: PublishPlan<'_, '_>,
+        renewals: &[PublishRenewal],
+    ) -> Result<PublishedPages, Error> {
+        let PublishPlan {
+            pages,
+            changed: mut plans,
+        } = plan;
         if plans.is_empty() {
             return Ok(PublishedPages {
                 pages: plans,
@@ -75,6 +96,10 @@ impl BackingLease {
                 renewed: Vec::new(),
             });
         }
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "buffer-publication",
+            "changed-coverage",
+        );
         let mut coverage: Vec<Range<u64>> = Vec::new();
         for plan in &plans {
             let page = &pages[plan.index];

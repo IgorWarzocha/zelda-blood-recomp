@@ -1,7 +1,6 @@
 //! Carry old CPU proofs only through our own checked canonical store boundary.
 use super::*;
-use crate::native::virtual_pool::{PublishPage, PublishRenewal};
-use std::collections::BTreeSet;
+use crate::native::virtual_pool::PublishRenewal;
 
 #[derive(Default)]
 pub(in crate::native::replay::pools::shadow) struct Renewals {
@@ -12,25 +11,12 @@ pub(in crate::native::replay::pools::shadow) struct Renewals {
 impl Cache {
     pub(in crate::native::replay::pools::shadow) fn renewals(
         &self,
-        shadow: &Shadow,
-        pages: &[PublishPage<'_>],
+        changed_pages: &[usize],
     ) -> Result<Renewals, Error> {
-        // Physical storage has no native CPU mapping or CPU source stamps.
-        // Its retired payloads still supply native lineage, but cannot need a
-        // CPU proof handoff at a canonical store. Do not walk their history.
-        if matches!(shadow.backing, BackingLease::Physical(_)) {
-            return Ok(Renewals::default());
-        }
-        let changed: BTreeSet<_> = pages
-            .iter()
-            .filter(|p| p.gpu != p.previous_gpu)
-            .map(|p| shadow.page_start(p.offset as usize))
-            .collect();
-        let ids: BTreeSet<_> = changed
+        let ids = changed_pages
             .iter()
             .filter_map(|page| self.pages.get(page))
-            .flat_map(|ids| ids.iter().copied())
-            .collect();
+            .flat_map(|ids| ids.iter().copied());
         let mut result = Renewals::default();
         for (id, index) in ids {
             let envelope = self.entries.get(&id).ok_or(Error::Argument)?;

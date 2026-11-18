@@ -1,119 +1,88 @@
 //! Checked native contents survive canonical publication, not actual overwrites.
 use super::completed::Fragment;
 use super::*;
-use crate::native::virtual_pool::{PublishPage, PublishRenewal};
+use crate::native::virtual_pool::PublishRenewal;
 
 #[derive(Default)]
-pub(super) struct Lineage(Vec<Fragment>);
+pub(super) struct Lineage(BTreeMap<usize, Fragment>);
 
 type SourceMiss = (u64, u64, u64, u64, ::memory::CpuSourceStatus);
 
 impl Lineage {
     pub(super) fn remove(&mut self, cuts: &[Range<usize>]) {
-        if self.0.is_empty() || cuts.is_empty() {
-            return;
+        for cut in cuts {
+            self.remove_range(cut);
         }
-        if cuts.iter().any(|cut| cut.start >= cut.end)
-            || cuts.windows(2).any(|pair| pair[0].end > pair[1].start)
-        {
-            // Other callers retain their original arbitrary-cut semantics.
-            self.0 = std::mem::take(&mut self.0)
-                .into_iter()
-                .flat_map(|fragment| {
-                    super::publication::uncovered(fragment.range.clone(), cuts)
-                        .into_iter()
-                        .map(move |range| Fragment {
-                            range,
-                            ..fragment.clone()
-                        })
-                })
-                .collect();
-            return;
-        }
-        let old = std::mem::take(&mut self.0);
-        let mut retained = Vec::with_capacity(old.len());
-        let mut first = 0;
-        for fragment in old {
-            while first < cuts.len() && cuts[first].end <= fragment.range.start {
-                first += 1;
-            }
-            let mut at = fragment.range.start;
-            for cut in cuts[first..]
-                .iter()
-                .take_while(|cut| cut.start < fragment.range.end)
-            {
-                if at < cut.start {
-                    retained.push(Fragment {
-                        range: at..cut.start,
-                        ..fragment.clone()
-                    });
-                }
-                at = at.max(cut.end).min(fragment.range.end);
-            }
-            if at < fragment.range.end {
-                retained.push(Fragment {
-                    range: at..fragment.range.end,
-                    ..fragment
-                });
-            }
-        }
-        self.0 = if retained.is_empty() {
-            Vec::new()
-        } else {
-            retained
-        };
     }
 
-    pub(super) fn retain(&mut self, segments: &[Fragment]) {
-        let mut cuts: Vec<_> = segments.iter().map(|s| s.range.clone()).collect();
-        union(&mut cuts);
-        self.remove(&cuts);
-        self.0.extend_from_slice(segments);
-        self.0.sort_unstable_by_key(|s| s.range.start);
+    fn remove_range(&mut self, cut: &Range<usize>) {
+        if cut.is_empty() {
+            return;
+        }
+        // Disjoint fragments permit at most one crossing predecessor and one
+        // right remainder. Clipping never renews the original source proof.
+        let mut right = None;
+        if let Some((_, left)) = self.0.range_mut(..cut.start).next_back()
+            && left.range.end > cut.start
+        {
+            if left.range.end > cut.end {
+                right = Some(Fragment {
+                    range: cut.end..left.range.end,
+                    ..left.clone()
+                });
+            }
+            left.range.end = cut.start;
+        }
+        for (_, mut removed) in self.0.extract_if(cut.clone(), |_, _| true) {
+            if removed.range.end > cut.end {
+                removed.range.start = cut.end;
+                right = Some(removed);
+            }
+        }
+        if let Some(right) = right {
+            self.0.insert(right.range.start, right);
+        }
+    }
+
+    pub(super) fn retain(&mut self, segments: impl IntoIterator<Item = Fragment>) {
+        for segment in segments {
+            self.remove_range(&segment.range);
+            self.0.insert(segment.range.start, segment);
+        }
     }
 
     pub(super) fn renewals(
         &self,
         shadow: &Shadow,
-        pages: &[PublishPage<'_>],
+        changed_pages: &[usize],
     ) -> Vec<(usize, PublishRenewal)> {
-        // Device-only lineage is checked by native versions, not CPU stamps.
-        // Canonical publication still runs; only impossible stamp renewal is
-        // absent, including its page comparisons and historical lineage walk.
-        if matches!(shadow.backing, BackingLease::Physical(_)) {
-            return Vec::new();
-        }
-        let changed: std::collections::BTreeSet<_> = pages
+        changed_pages
             .iter()
-            .filter(|p| p.gpu != p.previous_gpu)
-            .map(|p| shadow.page_start(p.offset as usize))
-            .collect();
-        self.0
-            .iter()
-            .enumerate()
-            .filter_map(|(index, fragment)| {
+            .flat_map(|&page| {
+                self.0
+                    .range(page..)
+                    .take_while(move |&(&start, _)| shadow.page_start(start) == page)
+            })
+            .filter_map(|(&start, fragment)| {
                 let proof = fragment.proof.as_ref()?;
-                let page = shadow.page_start(fragment.range.start);
-                changed.contains(&page).then(|| {
-                    (
-                        index,
-                        PublishRenewal {
-                            offset: fragment.range.start as u64,
-                            size: fragment.range.len() as u64,
-                            proof: proof.clone(),
-                        },
-                    )
-                })
+                Some((
+                    start,
+                    PublishRenewal {
+                        offset: start as u64,
+                        size: fragment.range.len() as u64,
+                        proof: proof.clone(),
+                    },
+                ))
             })
             .collect()
     }
 
     pub(super) fn renew(
         &mut self,
-        index: usize,
+        start: usize,
         proof: ::memory::CpuSourceStamp,
     ) -> Result<(), Error> {
-        self.0.get_mut(index).ok_or(Error::Argument)?.proof = Some(proof);
+        self.0.get_mut(&start).ok_or(Error::Argument)?.proof = Some(proof);
         Ok(())
     }
 }
@@ -149,15 +118,17 @@ impl Shadow {
         for span in spans {
             // Cross-backing aliases require their own actual transfer. An
             // address overlap alone does not prove the same physical buffer.
-            if span.serial == self.span.serial {
+            if span.serial == self.span.serial && span.size != 0 {
+                let offset = span.offset as usize;
+                let end = (span.offset + span.size) as usize;
                 let start = state
                     .resident
                     .0
-                    .partition_point(|f| f.range.end as u64 <= span.offset);
-                for fragment in state.resident.0[start..]
-                    .iter()
-                    .take_while(|f| (f.range.start as u64) < span.offset + span.size)
-                {
+                    .range(..offset)
+                    .next_back()
+                    .filter(|(_, f)| f.range.end > offset)
+                    .map_or(offset, |(&start, _)| start);
+                for fragment in state.resident.0.range(start..end).map(|(_, value)| value) {
                     let lo = (fragment.range.start as u64).max(span.offset);
                     let hi = (fragment.range.end as u64).min(span.offset + span.size);
                     if lo < hi {

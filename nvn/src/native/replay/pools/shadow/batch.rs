@@ -126,9 +126,20 @@ impl Shadow {
         }
         // Existing backing implementation validates every changed page's
         // original proof and all current bytes before any group store.
-        let renewals = state.completed.renewals(self, &pages)?;
-        let resident_renewals = state.resident.renewals(self, &pages);
-        let resident_indices: Vec<_> = resident_renewals.iter().map(|r| r.0).collect();
+        let plan = crate::native::virtual_pool::PublishPlan::new(&pages)?;
+        let changed_pages = if matches!(self.backing, BackingLease::Guest { .. }) {
+            // Ascending disjoint publication groups hold only one fragment per
+            // page. Use the same plan for both proof stores; physical backing
+            // carries no native CPU proof to renew.
+            plan.changed_indices()
+                .map(|index| fragments[index].1)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let renewals = state.completed.renewals(&changed_pages)?;
+        let resident_renewals = state.resident.renewals(self, &changed_pages);
+        let resident_keys: Vec<_> = resident_renewals.iter().map(|r| r.0).collect();
         let completed_count = renewals.sources.len();
         let requests: Vec<_> = renewals
             .sources
@@ -140,7 +151,7 @@ impl Shadow {
             })
             .chain(resident_renewals.into_iter().map(|r| r.1))
             .collect();
-        let applied = self.backing.publish_gpu_pages(&pages, &requests).map_err(|error| {
+        let applied = self.backing.publish_gpu_pages(plan, &requests).map_err(|error| {
             let publications: Vec<_> = group.iter().take(4)
                 .map(|item| (item.writer, item.range.clone(), item.seeds.len()))
                 .collect();
@@ -158,10 +169,10 @@ impl Shadow {
             if index < completed_count {
                 completed_renewed.push((index, proof));
             } else {
-                let index = *resident_indices
+                let key = *resident_keys
                     .get(index - completed_count)
                     .ok_or(Error::Argument)?;
-                state.resident.renew(index, proof)?;
+                state.resident.renew(key, proof)?;
             }
         }
         state.completed.renew(renewals, completed_renewed)?;
