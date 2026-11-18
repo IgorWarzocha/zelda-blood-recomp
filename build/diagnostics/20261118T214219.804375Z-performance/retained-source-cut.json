@@ -1,0 +1,205 @@
+{
+  "baseline": {
+    "run": "20261118T213614.677100Z-performance",
+    "source": "ce950ed715dbf9075a70fc72c26c80969ade709e",
+    "executable": "a8567a6820692cc0942042cc472cb287f5f107379fa6c37b055871167a1432c6",
+    "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "interval_count": 20,
+    "non_displayed_boundaries": 0,
+    "seconds": 23.735883,
+    "fps": 0.842606,
+    "median_ms": {
+      "interval": 1182.996,
+      "replay": 815.957,
+      "packet": 150.707,
+      "enqueue": 23.914,
+      "video": 0.0,
+      "wsi": 0.983,
+      "gpu_envelope": 415.656
+    },
+    "joined_gpu_gap_ms": 15377.003,
+    "pre_native_enqueue_ms": 14653.956,
+    "per_interval_native_enqueue_lower_bound_ms": 732.698,
+    "median_boundary_to_first_command_enqueue_ms": 126.771,
+    "native_enqueue_by_route": {
+      "deferred-cpu-publication": 4932,
+      "wsi-image": 245,
+      "no-ready-head": 47,
+      "event-wait": 80,
+      "event-release": 293,
+      "event-attention": 40,
+      "canonical-dependency": 649,
+      "feed-time": 4606,
+      "counter-publication": 19,
+      "present-source-captured": 20,
+      "cpu-visibility-admission": 1
+    },
+    "exact_completed_spans": {
+      "packet_analysis": 120,
+      "packet_capture": 120
+    },
+    "slow_packet_spans": 40,
+    "median_slow_packet_capture_ms": 68.334,
+    "perf_covers_display_window": true,
+    "footer": "# capture_end frames=20 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00"
+  },
+  "candidate": {
+    "run": "20261118T214219.804375Z-performance",
+    "source": "91f443495c550895a41cc2f7b2f2add57e2e5fff",
+    "executable": "b6fdec35b0b38512acf6ef394d2336e5fd52b0be97a2d5a42b81dda8a550b614",
+    "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "interval_count": 7,
+    "non_displayed_boundaries": 0,
+    "seconds": 7.791409,
+    "fps": 0.898425,
+    "median_ms": {
+      "interval": 1085.089,
+      "replay": 769.038,
+      "packet": 95.498,
+      "enqueue": 23.512,
+      "video": 0.0,
+      "wsi": 0.881,
+      "gpu_envelope": 405.665
+    },
+    "joined_gpu_gap_ms": 4882.505,
+    "pre_native_enqueue_ms": 4598.414,
+    "per_interval_native_enqueue_lower_bound_ms": 656.916,
+    "median_boundary_to_first_command_enqueue_ms": 126.058,
+    "native_enqueue_by_route": {
+      "deferred-cpu-publication": 1779,
+      "wsi-image": 82,
+      "no-ready-head": 17,
+      "event-wait": 28,
+      "event-release": 104,
+      "event-attention": 14,
+      "canonical-dependency": 230,
+      "feed-time": 1600,
+      "counter-publication": 6,
+      "present-source-captured": 7
+    },
+    "exact_completed_spans": {
+      "packet_analysis": 42,
+      "packet_capture": 42
+    },
+    "slow_packet_spans": 14,
+    "median_slow_packet_capture_ms": 42.66,
+    "perf_covers_display_window": true,
+    "footer": "# capture_end frames=7 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00"
+  },
+  "packet_samples": {
+    "baseline": {
+      "about_230MB": {
+        "n": 21,
+        "median": {
+          "logical_bytes": 229819648,
+          "declared_fresh_bytes": 229634564,
+          "closure_fresh_bytes": 0,
+          "inputs_wall_us": 8188,
+          "inputs_cpu_us": 7988,
+          "capture_wall_us": 37452,
+          "capture_cpu_us": 37136,
+          "closure_roots_wall_us": 2889,
+          "closure_roots_cpu_us": 2847,
+          "checkpoint_wall_us": 18981,
+          "checkpoint_cpu_us": 18885
+        },
+        "fresh_bytes_range": [
+          229488392,
+          229862400
+        ]
+      },
+      "above_250MB": {
+        "n": 21,
+        "median": {
+          "logical_bytes": 279346432,
+          "declared_fresh_bytes": 65214976,
+          "closure_fresh_bytes": 0,
+          "inputs_wall_us": 16508,
+          "inputs_cpu_us": 16410,
+          "capture_wall_us": 16191,
+          "capture_cpu_us": 15967,
+          "closure_roots_wall_us": 15004,
+          "closure_roots_cpu_us": 14938,
+          "checkpoint_wall_us": 15681,
+          "checkpoint_cpu_us": 15548
+        },
+        "fresh_bytes_range": [
+          62190080,
+          81146752
+        ]
+      }
+    },
+    "candidate": {
+      "about_230MB": {
+        "n": 8,
+        "median": {
+          "logical_bytes": 229821696.0,
+          "declared_fresh_bytes": 10705036.0,
+          "closure_fresh_bytes": 0.0,
+          "inputs_wall_us": 8113.0,
+          "inputs_cpu_us": 7898.0,
+          "capture_wall_us": 5162.5,
+          "capture_cpu_us": 5065.5,
+          "closure_roots_wall_us": 2487.0,
+          "closure_roots_cpu_us": 2474.5,
+          "checkpoint_wall_us": 18654.5,
+          "checkpoint_cpu_us": 18562.5
+        },
+        "fresh_bytes_range": [
+          6314008,
+          53472856
+        ]
+      },
+      "above_250MB": {
+        "n": 8,
+        "median": {
+          "logical_bytes": 280401408.0,
+          "declared_fresh_bytes": 41155840.0,
+          "closure_fresh_bytes": 0.0,
+          "inputs_wall_us": 19455.0,
+          "inputs_cpu_us": 19325.0,
+          "capture_wall_us": 12055.5,
+          "capture_cpu_us": 11846.0,
+          "closure_roots_wall_us": 15415.0,
+          "closure_roots_cpu_us": 15326.0,
+          "checkpoint_wall_us": 15826.5,
+          "checkpoint_cpu_us": 15697.5
+        },
+        "fresh_bytes_range": [
+          1439488,
+          183868160
+        ]
+      }
+    }
+  },
+  "active_large_source_spans": {
+    "rows": 15,
+    "summed_bytes": {
+      "logical_bytes": 2352777984,
+      "fresh_bytes": 319992832,
+      "index_missing_bytes": 311607296,
+      "expired_bytes": 0,
+      "canonical_or_address_changed_bytes": 0,
+      "native_or_closing_changed_bytes": 8385536,
+      "fresh_without_proof_bytes": 0
+    },
+    "max_registry_charge_bytes": 379149672
+  },
+  "cgroup_sampled_peak": {
+    "baseline": {
+      "memory.current": 13573140480,
+      "memory.peak": 13578903552
+    },
+    "candidate": {
+      "memory.current": 15423340544,
+      "memory.peak": 15423860736
+    }
+  },
+  "method": {
+    "workload": "Warm Kokiri save, same FSR Quality, Load+82s. Actual display boundaries. Targeted 8s candidate trace against existing 24s baseline; this is validation of the byte-copy mechanism, not a repeat FPS benchmark.",
+    "packet_samples": "Trace-active slow packet log rows can straddle either capture edge; they are repeated naturally occurring gameplay packets, not paired by packet ID.",
+    "large_source_spans": "Miss attribution for declared storage spans of at least 32 MiB, not all packet storage or historical COW reads. Closing-proof failure includes native source/permission/incarnation changes; not exact confirmed writes."
+  }
+}
