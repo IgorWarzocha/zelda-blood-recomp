@@ -33,7 +33,6 @@ impl Entry {
             epoch: read.epoch,
             pending: None,
             bytes: read.bytes,
-            relocated: false,
             issued: Cell::new(None),
         }
     }
@@ -68,7 +67,6 @@ impl Cache {
         // checked canonical completion and consumed the physical read ticket.
         // Keep only scalar payloads, with their ORIGINAL frozen copy lineage.
         if !matches!(read.span.size, 4 | 8)
-            || read.relocated
             || read.copies.is_none()
             || read.pending.is_some()
             || read.payload().is_none()
@@ -239,14 +237,6 @@ impl Reads {
                 trace.borrow_mut().observed(command, read, issued);
             }
             return Ok(bytes);
-        }
-        if N == 8
-            && matches!(caller, Caller::ShaderMemory)
-            && let Some(bytes) = self.relocated(executor, runtime, command, range)?
-        {
-            return Ok(Some(
-                bytes.as_slice().try_into().map_err(|_| Error::Argument)?,
-            ));
         }
         let mut cache = self.retained.borrow_mut();
         if cache.entries.is_empty() {
