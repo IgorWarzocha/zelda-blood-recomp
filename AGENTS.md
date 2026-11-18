@@ -106,7 +106,8 @@ correctness and benchmark wins are not game acceptance.
   compiler and input identities. Publish relevant bounded logs and metadata, not a
   parallel running evidence diary. Keep game inputs, binary caches, raw sampled
   stack bytes and private visibility data private.
-- At handoff, update nested `AGENTS.md` only with durable local boundaries, pitfalls
-  and benchmark entry points, not a task diary. Save a completion checkpoint and
+- Leave nested `AGENTS.md` alone at handoff unless the next agent would make a
+  specific mistake without the rule. Replace the nearest stale rule instead of
+  appending a feature summary. Keep run results with captures. Save a completion checkpoint and
   end naturally; completion delivery is automatic, not a parent message. If nothing
   changed, save one short note and stop without duplicate no-update reports.
