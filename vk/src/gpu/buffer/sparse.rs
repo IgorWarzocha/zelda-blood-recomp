@@ -20,6 +20,9 @@ pub(in crate::gpu) struct Pages {
     requirements: vk::MemoryRequirements,
     chunk: u64,
     allocations: BTreeMap<u64, (vk::DeviceMemory, u64)>,
+    // Exact half-open chunk runs. Allocations only grow until destruction;
+    // this indexes owned backing, not bind acceptance or GPU completion.
+    coverage: BTreeMap<u64, u64>,
     statistics: Arc<Statistics>,
     logical: u64,
     physical: u64,
@@ -64,6 +67,7 @@ impl Buffer {
                 requirements,
                 chunk: requirements.alignment.max(4 * 1024 * 1024),
                 allocations: BTreeMap::new(),
+                coverage: BTreeMap::new(),
                 statistics,
                 logical: size,
                 physical: 0,
@@ -100,8 +104,31 @@ impl Pages {
         if size == 0 {
             return true;
         }
-        (offset / self.chunk..=(end - 1) / self.chunk)
-            .all(|page| self.allocations.contains_key(&page))
+        self.covered_until(offset / self.chunk)
+            .is_some_and(|covered| (end - 1) / self.chunk < covered)
+    }
+
+    fn covered_until(&self, page: u64) -> Option<u64> {
+        self.coverage
+            .range(..=page)
+            .next_back()
+            .map(|(_, &end)| end)
+            .filter(|&end| page < end)
+    }
+
+    fn include_page(&mut self, page: u64) {
+        let mut start = page;
+        let mut end = page + 1;
+        if let Some((&before, &until)) = self.coverage.range(..=page).next_back() {
+            if until == page {
+                start = before;
+                self.coverage.remove(&before);
+            }
+        }
+        if let Some(until) = self.coverage.remove(&end) {
+            end = until;
+        }
+        self.coverage.insert(start, end);
     }
 
     pub(in crate::gpu) fn prepare(
@@ -119,8 +146,11 @@ impl Pages {
             return Ok(Vec::new());
         }
         let mut binds = Vec::new();
-        for page in offset / self.chunk..=(end - 1) / self.chunk {
-            if self.allocations.contains_key(&page) {
+        let mut page = offset / self.chunk;
+        let last = (end - 1) / self.chunk;
+        while page <= last {
+            if let Some(covered) = self.covered_until(page) {
+                page = covered;
                 continue;
             }
             let at = page * self.chunk;
@@ -141,6 +171,7 @@ impl Pages {
             // Keep even a failed bind's allocations owned until device teardown;
             // the caller latches the renderer fault instead of reusing this map.
             self.allocations.insert(page, (memory, bytes));
+            self.include_page(page);
             self.physical += bytes;
             self.statistics.physical.fetch_add(bytes, Ordering::Relaxed);
             binds.push(
@@ -149,6 +180,7 @@ impl Pages {
                     .size(bytes)
                     .memory(memory),
             );
+            page += 1;
         }
         Ok(binds)
     }
