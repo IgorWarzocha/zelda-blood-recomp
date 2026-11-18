@@ -34,7 +34,7 @@ impl Executor {
             && backing.cpu_address.is_none()
             && backing.size == geometry.size
             && self.texture_detile_range_supported(backing.offset, backing.size)
-            && self.pools.contains_key(&backing.serial))
+            && self.pools.get(&backing.serial).is_some())
         .then_some(*backing)
     }
 
