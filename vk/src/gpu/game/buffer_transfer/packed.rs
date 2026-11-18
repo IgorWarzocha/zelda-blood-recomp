@@ -47,8 +47,8 @@ impl GameRenderer {
         let mut imported_owner = None;
         let mut packed_end = 0;
         for &(id, offset, at, size) in pieces {
-            let owner = self.transfer_buffer(id, offset, size)?;
-            let storage = self.transfer_buffer(packed, at, size)?;
+            let owner = self.transfer_buffer(id, offset, size, !to_packed)?;
+            let storage = self.transfer_buffer(packed, at, size, to_packed)?;
             if owner == storage {
                 return Err(Error::Unsupported);
             }
@@ -184,8 +184,8 @@ impl GameRenderer {
         (id, offset, at, size): (u64, u64, u64, u64),
         to_packed: bool,
     ) -> Result<(), Error> {
-        let owner = self.transfer_buffer(id, offset, size)?;
-        let storage = self.transfer_buffer(packed, at, size)?;
+        let owner = self.transfer_buffer(id, offset, size, !to_packed)?;
+        let storage = self.transfer_buffer(packed, at, size, to_packed)?;
         if owner == storage {
             return Err(Error::Unsupported);
         }

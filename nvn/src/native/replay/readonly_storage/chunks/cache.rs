@@ -1,6 +1,6 @@
 //! Indexed immutable content ownership with constant-time source hits and LRU.
 use super::{
-    CHUNK,
+    CHUNK, Error,
     content::{Content, Key},
 };
 use std::{
@@ -34,12 +34,43 @@ struct Witness {
     buffer: u64,
 }
 
+struct DirectWindow {
+    capture: Weak<Vec<u8>>,
+    start: usize,
+    buffer: u64,
+}
+
 struct Entry {
     content: u64,
-    bytes: Vec<u8>,
+    original: Original,
+    direct: Option<u64>,
     sources: VecDeque<Source>,
     previous: Option<u64>,
     next: Option<u64>,
+}
+
+enum Original {
+    Mapped(usize),
+    Owned(Vec<u8>),
+}
+
+impl Original {
+    fn len(&self) -> usize {
+        match self {
+            Self::Mapped(len) => *len,
+            Self::Owned(bytes) => bytes.len(),
+        }
+    }
+
+    fn bytes<'a>(&'a self, gpu: &'a vk::GameRenderer, id: u64) -> Result<&'a [u8], Error> {
+        match self {
+            // Only copy routes consume the primary ID. Direct BDA gets a
+            // distinct device-local snapshot; the mapped lease is never a
+            // destination or an argument to a shader.
+            Self::Mapped(_) => unsafe { gpu.cached_copy_source_bytes(id) }.map_err(Error::Renderer),
+            Self::Owned(bytes) => Ok(bytes),
+        }
+    }
 }
 
 pub(in crate::native::replay::readonly_storage) struct Chunks {
@@ -56,6 +87,9 @@ pub(in crate::native::replay::readonly_storage) struct Chunks {
     pub(super) generation: u64,
     pub(super) window_hits: u64,
     pub(super) window_chunks: u64,
+    pub(super) mapped_upload_bytes: u64,
+    pub(super) direct_upload_bytes: u64,
+    direct_window: Option<DirectWindow>,
 }
 
 impl Default for Chunks {
@@ -74,6 +108,9 @@ impl Default for Chunks {
             generation: 0,
             window_hits: 0,
             window_chunks: 0,
+            mapped_upload_bytes: 0,
+            direct_upload_bytes: 0,
+            direct_window: None,
         }
     }
 }
@@ -111,29 +148,36 @@ impl Chunks {
         );
     }
 
-    pub(super) fn lookup(&mut self, bytes: &[u8]) -> (Key, Option<u64>) {
+    pub(super) fn lookup(
+        &mut self,
+        gpu: &vk::GameRenderer,
+        bytes: &[u8],
+    ) -> Result<(Key, Option<u64>), Error> {
         // Content keys only select candidates; exact original bytes decide reuse.
         let entries = &self.entries;
         let (key, buffer) = self.content.lookup(bytes, |id| {
-            &entries
+            entries
                 .get(&id)
                 .expect("immutable chunk candidate retained")
-                .bytes
-        });
+                .original
+                .bytes(gpu, id)
+        })?;
         if let Some(buffer) = buffer {
             self.touch(buffer);
             self.hits += 1;
         }
-        (key, buffer)
+        Ok((key, buffer))
     }
 
     pub(super) fn insert(
         &mut self,
+        gpu: &vk::GameRenderer,
         key: Key,
         bytes: &[u8],
         buffer: u64,
+        mapped: bool,
         transients: &mut Vec<u64>,
-    ) {
+    ) -> Result<(), Error> {
         while self.bytes + bytes.len() > self.budget || self.entries.len() >= ENTRIES {
             let Some(old) = self.oldest else { break };
             self.unlink(old);
@@ -147,34 +191,89 @@ impl Chunks {
                 .generation
                 .checked_add(1)
                 .expect("immutable chunk eviction generation exhausted");
-            self.bytes -= entry.bytes.len();
+            self.direct_window = None;
+            self.bytes -= entry.original.len();
             for source in entry.sources {
                 self.sources.remove(&source);
             }
             self.content.remove(entry.content, old);
             // Cache eviction still joins this command's physical retirement.
             transients.push(old);
+            if let Some(direct) = entry.direct {
+                transients.push(direct);
+            }
         }
+        let entries = &self.entries;
+        self.content.insert(key, buffer, bytes, |id| {
+            entries
+                .get(&id)
+                .expect("immutable chunk candidate retained")
+                .original
+                .bytes(gpu, id)
+        })?;
+        let original = if mapped {
+            self.mapped_upload_bytes += bytes.len() as u64;
+            Original::Mapped(bytes.len())
+        } else {
+            Original::Owned(bytes.to_vec())
+        };
         self.bytes += bytes.len();
         self.uploads += 1;
         self.entries.insert(
             buffer,
             Entry {
                 content: key.sampled,
-                bytes: bytes.to_vec(),
+                original,
+                direct: None,
                 sources: VecDeque::new(),
                 previous: self.newest,
                 next: None,
             },
         );
-        let entries = &self.entries;
-        self.content.insert(key, buffer, bytes, |id| {
-            &entries
-                .get(&id)
-                .expect("immutable chunk candidate retained")
-                .bytes
-        });
         self.append(buffer);
+        Ok(())
+    }
+
+    pub(super) fn direct(&self, primary: u64) -> Option<u64> {
+        let entry = &self.entries[&primary];
+        match &entry.original {
+            Original::Owned(_) => Some(primary),
+            Original::Mapped(_) => entry.direct,
+        }
+    }
+
+    pub(super) fn last_direct(&mut self, capture: &Arc<Vec<u8>>, start: usize) -> Option<u64> {
+        let direct = self.direct_window.as_ref()?;
+        if direct.start != start || direct.capture.as_ptr() != Arc::as_ptr(capture) {
+            return None;
+        }
+        self.hits += 1;
+        self.window_hits += 1;
+        self.window_chunks += 1;
+        Some(direct.buffer)
+    }
+
+    pub(super) fn remember_direct_window(
+        &mut self,
+        capture: &Arc<Vec<u8>>,
+        start: usize,
+        buffer: u64,
+    ) {
+        self.direct_window = Some(DirectWindow {
+            capture: Arc::downgrade(capture),
+            start,
+            buffer,
+        });
+    }
+
+    pub(super) fn remember_direct(&mut self, primary: u64, direct: u64) {
+        let entry = self
+            .entries
+            .get_mut(&primary)
+            .expect("primary chunk retained");
+        debug_assert!(entry.direct.is_none() && matches!(entry.original, Original::Mapped(_)));
+        self.direct_upload_bytes += entry.original.len() as u64;
+        entry.direct = Some(direct);
     }
 
     fn unlink(&mut self, buffer: u64) {

@@ -1,4 +1,5 @@
 //! Bounded candidate selection; only full original byte equality proves reuse.
+use super::Error;
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::Hasher,
@@ -40,8 +41,8 @@ impl Content {
     pub(super) fn lookup<'a>(
         &mut self,
         bytes: &[u8],
-        mut original: impl FnMut(u64) -> &'a [u8],
-    ) -> (Key, Option<u64>) {
+        mut original: impl FnMut(u64) -> Result<&'a [u8], Error>,
+    ) -> Result<(Key, Option<u64>), Error> {
         let (sampled, read) = fingerprint(bytes);
         self.lookups += 1;
         self.sampled_bytes += read as u64;
@@ -65,13 +66,16 @@ impl Content {
                 }
             }
         };
-        let comparisons = &mut self.comparisons;
-        let found = candidates.iter().copied().find(|&id| {
-            *comparisons += 1;
-            original(id) == bytes
-        });
+        let mut found = None;
+        for &id in candidates {
+            self.comparisons += 1;
+            if original(id)? == bytes {
+                found = Some(id);
+                break;
+            }
+        }
         self.report();
-        (key, found)
+        Ok((key, found))
     }
 
     pub(super) fn insert<'a>(
@@ -79,8 +83,8 @@ impl Content {
         key: Key,
         id: u64,
         bytes: &[u8],
-        mut original: impl FnMut(u64) -> &'a [u8],
-    ) {
+        mut original: impl FnMut(u64) -> Result<&'a [u8], Error>,
+    ) -> Result<(), Error> {
         let bucket = self
             .buckets
             .entry(key.sampled)
@@ -93,7 +97,7 @@ impl Content {
             let mut hashes: HashMap<u64, Vec<u64>> = HashMap::new();
             let mut keys = HashMap::new();
             for &old in ids.iter() {
-                let value = original(old);
+                let value = original(old)?;
                 let hash = full_hash(value);
                 self.full_hash_bytes += value.len() as u64;
                 hashes.entry(hash).or_default().push(old);
@@ -115,6 +119,7 @@ impl Content {
             }
         }
         self.entries += 1;
+        Ok(())
     }
 
     pub(super) fn remove(&mut self, sampled: u64, id: u64) {

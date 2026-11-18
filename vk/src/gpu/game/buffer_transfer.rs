@@ -10,17 +10,30 @@ impl GameRenderer {
     /// Imported, sparse and shared snapshot owners have separate accounting.
     pub fn buffer_allocation_bytes(&self, id: u64) -> Result<u64, Error> {
         let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if buffer.is_imported() || buffer.is_sparse() || buffer.is_snapshot() {
+        if buffer.is_imported()
+            || buffer.is_sparse()
+            || buffer.is_snapshot()
+            || buffer.is_cached_copy_source()
+        {
             return Err(Error::Unsupported);
         }
         Ok(buffer.allocation_size)
     }
 
-    fn transfer_buffer(&self, id: u64, offset: u64, size: u64) -> Result<vk::Buffer, Error> {
+    fn transfer_buffer(
+        &self,
+        id: u64,
+        offset: u64,
+        size: u64,
+        write: bool,
+    ) -> Result<vk::Buffer, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
         let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+        if write && buffer.is_cached_copy_source() {
+            return Err(Error::Unsupported);
+        }
         offset
             .checked_add(size)
             .filter(|&end| end <= buffer.size)
@@ -38,8 +51,8 @@ impl GameRenderer {
         dst_offset: u64,
         size: u64,
     ) -> Result<(), Error> {
-        let source = self.transfer_buffer(src, src_offset, size)?;
-        let target = self.transfer_buffer(dst, dst_offset, size)?;
+        let source = self.transfer_buffer(src, src_offset, size, false)?;
+        let target = self.transfer_buffer(dst, dst_offset, size, true)?;
         if size == 0 {
             return Ok(());
         }
@@ -178,7 +191,7 @@ impl GameRenderer {
         size: u64,
         value: u32,
     ) -> Result<(), Error> {
-        let target = self.transfer_buffer(id, offset, size)?;
+        let target = self.transfer_buffer(id, offset, size, true)?;
         if offset % 4 != 0 || size % 4 != 0 {
             return Err(Error::Unsupported);
         }

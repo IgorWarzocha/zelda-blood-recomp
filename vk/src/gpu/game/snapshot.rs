@@ -5,6 +5,45 @@ use ash::vk;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 impl GameRenderer {
+    /// Publish a private, host-cached coherent transfer source. The buffer
+    /// cannot serve as a device-address binding or a writable destination.
+    /// False means no compatible cached mapping and no ID was installed.
+    pub fn create_cached_copy_source(&mut self, id: u64, bytes: &[u8]) -> Result<bool, Error> {
+        if self.buffers.contains_key(&id) || bytes.is_empty() {
+            return Err(Error::Memory);
+        }
+        let kind = Kind::CachedCopySource;
+        let buffer = match self.pooled_buffer(kind, bytes.len() as u64) {
+            Ok(buffer) => buffer,
+            Err(Error::Unsupported) => {
+                static FALLBACK: std::sync::Once = std::sync::Once::new();
+                FALLBACK.call_once(|| {
+                    eprintln!("vk: immutable chunk copies lack a coherent host-cached transfer source; retaining ordinary snapshots and CPU originals")
+                });
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = buffer.upload(&self.logical.device, 0, bytes) {
+            self.lifetime.recycle_buffer(kind, buffer);
+            return Err(error);
+        }
+        self.buffers.insert(id, buffer);
+        Ok(true)
+    }
+
+    /// View the initialized transfer source without a device round trip.
+    ///
+    /// # Safety
+    /// The caller must keep this ID on the immutable copy-source route:
+    /// every recorded and future device access is a transfer read, and no
+    /// CPU update occurs between initialization and completion-owned recycle.
+    pub unsafe fn cached_copy_source_bytes(&self, id: u64) -> Result<&[u8], Error> {
+        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+        // Shared renderer borrow excludes logical removal/recycling here.
+        unsafe { buffer.cached_copy_source_bytes() }
+    }
+
     /// Build one fresh native state arena containing internal physical pointers.
     /// The closure observes this allocation's BDA before any GPU use or public
     /// insertion; it cannot patch an older in-flight snapshot.

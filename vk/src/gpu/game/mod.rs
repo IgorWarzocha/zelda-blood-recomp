@@ -292,6 +292,9 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let target = self.buffers.get(&id).ok_or(Error::Missing)?;
+        if target.is_cached_copy_source() {
+            return Err(Error::Unsupported);
+        }
         if offset
             .checked_add(bytes.len() as u64)
             .is_none_or(|end| end > target.size)
@@ -362,7 +365,9 @@ impl GameRenderer {
         super::buffer::address_ledger::state(buffer.identity, "retirement-requested");
         self.dependencies
             .forget(dependencies::Resource::Buffer(buffer.buffer));
-        let kind = if buffer.is_snapshot() {
+        let kind = if buffer.is_cached_copy_source() {
+            buffer_pool::Kind::CachedCopySource
+        } else if buffer.is_snapshot() {
             buffer_pool::Kind::Snapshot
         } else {
             buffer_pool::Kind::Device

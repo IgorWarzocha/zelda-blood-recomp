@@ -2,6 +2,17 @@
 use super::*;
 
 impl Buffer {
+    /// The owning registry keeps this initialized lease live. No GPU or host
+    /// writes may have been queued after the initial fill.
+    pub(in crate::gpu) unsafe fn cached_copy_source_bytes(&self) -> Result<&[u8], Error> {
+        if !self.is_cached_copy_source() {
+            return Err(Error::Unsupported);
+        }
+        let pointer = self.host_mapping.ok_or(Error::Memory)?;
+        let range = self.checked_range(0, self.size)?;
+        Ok(unsafe { std::slice::from_raw_parts(pointer as *const u8, range.len()) })
+    }
+
     pub(in crate::gpu) fn bytes_range(
         &self,
         device: &ash::Device,

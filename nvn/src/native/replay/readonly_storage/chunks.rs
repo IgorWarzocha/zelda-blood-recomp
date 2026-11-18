@@ -128,30 +128,7 @@ impl Executor {
         buffers.reserve(last - first);
         for chunk in first..last {
             let start = chunk * CHUNK;
-            let limit = start.saturating_add(CHUNK).min(capture.len());
-            let bytes = &capture[start..limit];
-            let buffer = if let Some(buffer) = self.readonly_storage.chunks.source(capture, start) {
-                buffer
-            } else {
-                let (key, cached) = self.readonly_storage.chunks.lookup(bytes);
-                let buffer = if let Some(buffer) = cached {
-                    buffer
-                } else {
-                    let buffer = self.id()?;
-                    self.gpu
-                        .create_snapshot_buffer(buffer, bytes)
-                        .map_err(Error::Renderer)?;
-                    self.readonly_storage
-                        .chunks
-                        .insert(key, bytes, buffer, transients);
-                    buffer
-                };
-                self.readonly_storage
-                    .chunks
-                    .remember(buffer, capture, start);
-                buffer
-            };
-            buffers.push(buffer);
+            buffers.push(self.prepare_source_chunk(capture, start, false, transients)?);
         }
         if buffers.len() > cache::ENTRIES {
             // An oversized admitted operation still copies every exact piece,
@@ -164,13 +141,86 @@ impl Executor {
             .remember(capture, first, generation, buffers);
         Ok(None)
     }
+
+    pub(super) fn prepare_source_chunk(
+        &mut self,
+        capture: &Arc<Vec<u8>>,
+        start: usize,
+        direct: bool,
+        transients: &mut Vec<u64>,
+    ) -> Result<u64, Error> {
+        if direct && let Some(buffer) = self.readonly_storage.chunks.last_direct(capture, start) {
+            report(&self.readonly_storage.chunks);
+            return Ok(buffer);
+        }
+        let limit = start.saturating_add(CHUNK).min(capture.len());
+        let bytes = capture
+            .get(start..limit)
+            .filter(|s| !s.is_empty())
+            .ok_or(Error::Argument)?;
+        let primary = if let Some(buffer) = self.readonly_storage.chunks.source(capture, start) {
+            buffer
+        } else {
+            let (key, cached) = self.readonly_storage.chunks.lookup(&self.gpu, bytes)?;
+            let buffer = if let Some(buffer) = cached {
+                buffer
+            } else {
+                let buffer = self.id()?;
+                let mapped = !direct
+                    && self
+                        .gpu
+                        .create_cached_copy_source(buffer, bytes)
+                        .map_err(Error::Renderer)?;
+                if !mapped {
+                    self.gpu
+                        .create_snapshot_buffer(buffer, bytes)
+                        .map_err(Error::Renderer)?;
+                }
+                if let Err(error) = self
+                    .readonly_storage
+                    .chunks
+                    .insert(&self.gpu, key, bytes, buffer, mapped, transients)
+                {
+                    transients.push(buffer);
+                    return Err(error);
+                }
+                buffer
+            };
+            self.readonly_storage
+                .chunks
+                .remember(buffer, capture, start);
+            buffer
+        };
+        if !direct {
+            return Ok(primary);
+        }
+        let buffer = if let Some(buffer) = self.readonly_storage.chunks.direct(primary) {
+            buffer
+        } else {
+            // Only real BDA consumers pay for device-local residency. Use the
+            // current equal immutable bytes rather than CPU reads from VRAM.
+            let buffer = self.id()?;
+            self.gpu
+                .create_snapshot_buffer(buffer, bytes)
+                .map_err(Error::Renderer)?;
+            self.readonly_storage
+                .chunks
+                .remember_direct(primary, buffer);
+            buffer
+        };
+        self.readonly_storage
+            .chunks
+            .remember_direct_window(capture, start, buffer);
+        report(&self.readonly_storage.chunks);
+        Ok(buffer)
+    }
 }
 
 fn report(cache: &cache::Chunks) {
     let operations = cache.hits + cache.uploads;
     if operations.is_power_of_two() {
         eprintln!(
-            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={}; content equality only, exact source intervals and caller-owned authority retained",
+            "nvn: queued immutable source chunks hits={} uploads={} retained_bytes={} working_capture_bytes={} entries={} window_hits={} window_chunk_lookups_avoided={} mapped_copy_source_bytes={} direct_snapshot_bytes={}; content equality only, exact source intervals and caller-owned authority retained",
             cache.hits,
             cache.uploads,
             cache.bytes,
@@ -178,6 +228,8 @@ fn report(cache: &cache::Chunks) {
             cache.len(),
             cache.window_hits,
             cache.window_chunks,
+            cache.mapped_upload_bytes,
+            cache.direct_upload_bytes,
         );
     }
 }

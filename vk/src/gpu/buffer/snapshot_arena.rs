@@ -13,6 +13,7 @@ pub(in crate::gpu) const MAX_SLICE: u64 = 1024 * 1024;
 pub(in crate::gpu) enum Kind {
     Snapshot,
     Upload,
+    CachedCopySource,
     Readback,
     DescriptorHeap,
 }
@@ -22,6 +23,7 @@ impl Kind {
         match self {
             Self::Snapshot => 16 * 1024 * 1024,
             Self::Upload => 64 * 1024 * 1024,
+            Self::CachedCopySource => 16 * 1024 * 1024,
             Self::Readback => 4 * 1024 * 1024,
             Self::DescriptorHeap => 4 * 1024 * 1024,
         }
@@ -30,7 +32,7 @@ impl Kind {
     pub(in crate::gpu) fn role(self) -> accounting::Role {
         match self {
             Self::Snapshot => accounting::Role::Snapshot,
-            Self::Upload => accounting::Role::Upload,
+            Self::Upload | Self::CachedCopySource => accounting::Role::Upload,
             Self::Readback => accounting::Role::Readback,
             Self::DescriptorHeap => accounting::Role::DescriptorHeap,
         }
@@ -40,6 +42,7 @@ impl Kind {
         match self {
             Self::Snapshot => "snapshot",
             Self::Upload => "upload",
+            Self::CachedCopySource => "cached-copy-source",
             Self::Readback => "readback",
             Self::DescriptorHeap => "descriptor-heap",
         }
@@ -88,6 +91,7 @@ impl Arena {
         let flags = match kind {
             Kind::Snapshot | Kind::DescriptorHeap => flags | vk::MemoryPropertyFlags::DEVICE_LOCAL,
             Kind::Upload | Kind::Readback => flags,
+            Kind::CachedCopySource => flags | vk::MemoryPropertyFlags::HOST_CACHED,
         };
         let preferred = if kind == Kind::Readback {
             vk::MemoryPropertyFlags::HOST_CACHED
@@ -118,7 +122,11 @@ impl Arena {
             None
         }
         .or_else(|| (0..props.memory_type_count.min(32)).find(|&i| compatible(i)))
-        .ok_or(Error::Memory)?;
+        .ok_or(if kind == Kind::CachedCopySource {
+            Error::Unsupported
+        } else {
+            Error::Memory
+        })?;
         if kind == Kind::Upload {
             report_upload_type(props, index);
         }

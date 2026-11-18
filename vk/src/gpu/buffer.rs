@@ -24,6 +24,7 @@ pub(super) struct Buffer {
     // reuse. Imported guest pages keep PinnedHostRange's watched access.
     host_mapping: Option<usize>,
     snapshot: bool,
+    cached_copy_source: bool,
     // Explicit destruction alone releases snapshot/upload leases. Failed-idle
     // Buffer drops retain the page just as they retain dedicated allocations.
     shared_snapshot: std::mem::ManuallyDrop<Option<snapshot_arena::Lease>>,
@@ -185,6 +186,7 @@ impl Buffer {
             host_access: flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
             host_mapping: None,
             snapshot: false,
+            cached_copy_source: false,
             shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: None,
             sparse: None,
@@ -303,6 +305,7 @@ impl Buffer {
             host_access: true,
             host_mapping: None,
             snapshot: false,
+            cached_copy_source: false,
             shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: Some(range),
             sparse: None,
@@ -317,6 +320,10 @@ impl Buffer {
 
     pub(super) fn is_snapshot(&self) -> bool {
         self.snapshot
+    }
+
+    pub(super) fn is_cached_copy_source(&self) -> bool {
+        self.cached_copy_source
     }
 
     pub(super) fn is_sparse(&self) -> bool {

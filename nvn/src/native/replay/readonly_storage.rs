@@ -66,19 +66,14 @@ impl Executor {
         if size == 0 || part.offset / chunks::CHUNK != (end - 1) / chunks::CHUNK {
             return Ok(None);
         }
-        let mut chunks = self.queued_source_chunks(part, transients)?;
-        let Some((0, buffer, offset, bytes)) = chunks.next() else {
-            return Err(Error::Argument);
-        };
-        if bytes != size || chunks.next().is_some() {
+        if end > part.bytes.len() || !self.readonly_storage.operation.active {
             return Err(Error::Argument);
         }
+        let start = part.offset / chunks::CHUNK * chunks::CHUNK;
+        let buffer = self.prepare_source_chunk(&part.bytes, start, true, transients)?;
         let operation = &mut self.readonly_storage.operation;
-        if !operation.active {
-            return Err(Error::Argument);
-        }
         operation.bindings.insert(buffer);
-        Ok(Some((buffer, offset, bytes)))
+        Ok(Some((buffer, (part.offset - start) as u64, size)))
     }
 
     pub(super) fn queued_pool_inputs(

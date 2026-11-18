@@ -32,6 +32,22 @@ impl Buffer {
         )
     }
 
+    pub(in crate::gpu) fn cached_copy_source_in(
+        arena: &mut snapshot_arena::Arena,
+        device: &ash::Device,
+        props: &vk::PhysicalDeviceMemoryProperties,
+        size: u64,
+    ) -> Result<Self, Error> {
+        Self::mapped_slice_in(
+            arena,
+            device,
+            props,
+            size,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            Kind::CachedCopySource,
+        )
+    }
+
     pub(in crate::gpu) fn descriptor_heap_in(
         arena: &mut snapshot_arena::Arena,
         device: &ash::Device,
@@ -124,6 +140,7 @@ impl Buffer {
             host_access: true,
             host_mapping: Some(lease.pointer()),
             snapshot: matches!(kind, Kind::Snapshot | Kind::DescriptorHeap),
+            cached_copy_source: kind == Kind::CachedCopySource,
             shared_snapshot: std::mem::ManuallyDrop::new(Some(lease)),
             imported: None,
             sparse: None,

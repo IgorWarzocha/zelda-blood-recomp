@@ -14,6 +14,7 @@ pub(super) enum Kind {
     Snapshot,
     Transfer,
     Upload,
+    CachedCopySource,
     Readback,
     DescriptorHeap,
 }
@@ -22,6 +23,7 @@ pub(super) enum Kind {
 pub(super) struct BufferPool {
     snapshot_arena: super::super::buffer::snapshot_arena::Arena,
     upload_arena: super::super::buffer::snapshot_arena::Arena,
+    cached_copy_arena: super::super::buffer::snapshot_arena::Arena,
     readback_arena: super::super::buffer::snapshot_arena::Arena,
     descriptor_heap_arena: super::super::buffer::snapshot_arena::Arena,
     bins: HashMap<(Kind, u64), VecDeque<(u64, Buffer)>>,
@@ -105,6 +107,7 @@ impl BufferPool {
         self.idle_order.clear();
         self.snapshot_arena.clear();
         self.upload_arena.clear();
+        self.cached_copy_arena.clear();
         self.readback_arena.clear();
         self.descriptor_heap_arena.clear();
     }
@@ -206,6 +209,17 @@ impl GameRenderer {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .upload_arena,
+                    device,
+                    props,
+                    capacity,
+                )?,
+                Kind::CachedCopySource => Buffer::cached_copy_source_in(
+                    &mut self
+                        .lifetime
+                        .buffer_pool
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .cached_copy_arena,
                     device,
                     props,
                     capacity,
