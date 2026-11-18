@@ -44,7 +44,7 @@ impl Runtime {
         ranges: Vec<crate::native::replay::Range>,
         storage: Vec<crate::native::replay::Range>,
         fixed: Vec<crate::native::replay::Range>,
-    ) -> Result<Packet, Error> {
+    ) -> Result<(Packet, u64), Error> {
         let visibility = self
             .asynchronous
             .visibility
@@ -65,11 +65,13 @@ impl Runtime {
         drop(visibility);
         let mapped = geometry::prepare(self, &mut packet, ranges, storage, fixed)?;
         let mut observation = ::memory::CpuWriteObservation::default();
+        let mut read_bytes = 0;
         for geometry::Capture { spans, storage } in mapped {
             for span in spans? {
                 span.cpu_address.ok_or(Error::Argument)?;
-                let (mut captured, _) =
+                let (mut captured, fresh) =
                     self.capture_storage_sources(span, &mut observation, "cpu-input-capture")?;
+                read_bytes += fresh;
                 if !storage {
                     for snapshot in &mut captured {
                         snapshot.cpu_changed.clear();
@@ -79,7 +81,7 @@ impl Runtime {
             }
         }
         packet.index = index::Index::build(&packet.ranges);
-        Ok(packet)
+        Ok((packet, read_bytes))
     }
 
     pub(in crate::native) fn uniform_read(

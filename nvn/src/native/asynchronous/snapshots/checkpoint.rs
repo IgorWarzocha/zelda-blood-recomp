@@ -124,10 +124,6 @@ impl Runtime {
         let epoch = self.input_capture_epoch()?;
         let pools = self.pool_catalog()?.imported_gpu_pools();
         timing.resource(0, pools.iter().map(|pool| pool.size).sum());
-        let ranges: Vec<_> = pools
-            .iter()
-            .map(|pool| (::memory::GuestAddr::new(pool.cpu_base.unwrap()), pool.size))
-            .collect();
         // Subscribe while each real owner still holds its pending writers.
         // Completion may then retire those writers before CPU scopes exclude
         // their bytes; the original packet still retains their GPU generation.
@@ -175,6 +171,10 @@ impl Runtime {
                 ));
             }
         }
+        let ranges: Vec<_> = pools
+            .iter()
+            .map(|pool| (::memory::GuestAddr::new(pool.cpu_base.unwrap()), pool.size))
+            .collect();
         let native = self
             .memory
             .lock()

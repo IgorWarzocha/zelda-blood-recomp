@@ -1,5 +1,6 @@
 //! Immutable input capture lends no renderer and never holds frontend State.
 use super::*;
+mod statistics;
 
 #[must_use = "execute and commit before returning the submitting guest"]
 pub struct PreparationWork {
@@ -27,16 +28,23 @@ impl PreparationWork {
             ),
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut timing = statistics::Capture::begin();
             let mut inputs = self
                 .runtime
                 .prepare_inputs(self.preparation.queue, &self.preparation.commands)?;
-            let mut packet =
+            timing.mark(0);
+            let (mut packet, input_reads) =
                 self.runtime
                     .capture_uniforms(inputs.uniforms, inputs.storage, inputs.fixed)?;
-            self.runtime
+            timing.mark(1);
+            let closure_reads = self
+                .runtime
                 .complete_native_root_capture(&mut packet, &mut inputs.roots)?;
             packet.set_native_roots(&self.runtime, inputs.roots);
+            timing.mark(2);
             self.runtime.checkpoint_native_targets(&mut packet)?;
+            timing.mark(3);
+            timing.report(self.id, &packet, input_reads, closure_reads);
             Ok((
                 packet,
                 state::QueueState::capture(&self.runtime, self.preparation.queue),

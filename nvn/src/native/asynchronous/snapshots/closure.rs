@@ -5,19 +5,25 @@ use crate::native::{replay::Range, virtual_pool::Span};
 use shader::native as n;
 mod seeds;
 
+#[derive(Default)]
+struct Reads {
+    observation: ::memory::CpuWriteObservation,
+    bytes: u64,
+}
+
 impl Runtime {
     pub(in crate::native::asynchronous) fn complete_native_root_capture(
         &self,
         packet: &mut Packet,
         captured: &mut CapturedRoots,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let (roots, deferred) = captured.closure_parts();
         let Some(seeds) = seeds::Seeds::new(roots, deferred) else {
-            return Ok(());
+            return Ok(0);
         };
         let mut prefixes = Vec::new();
         let mut words = HashMap::new();
-        let mut observation = ::memory::CpuWriteObservation::default();
+        let mut reads = Reads::default();
         for &index in deferred {
             let root = &mut roots[index];
             let origin = root.deferred.clone().expect("captured deferred root");
@@ -48,7 +54,7 @@ impl Runtime {
                 pointer = if let Some(&value) = words.get(&key) {
                     value
                 } else {
-                    let value = self.packet_pointer_word(packet, word, &mut observation)?;
+                    let value = self.packet_pointer_word(packet, word, &mut reads)?;
                     words.insert(key, value);
                     value
                 };
@@ -94,9 +100,9 @@ impl Runtime {
                 address,
                 size: u64::from(origin.extent.bytes),
             };
-            if !self.capture_packet_range(packet, range, &mut observation)? {
+            let Some(pool) = self.capture_packet_range(packet, range, &mut reads)? else {
                 continue;
-            }
+            };
             root.range = Some(range);
             root.captured_cpu = true;
             root.declared = false;
@@ -105,14 +111,14 @@ impl Runtime {
                 origin: origin.clone(),
                 pointer,
                 leaf: true,
-                pool: self.gpu_pool(address)?,
+                pool,
             });
             if let Some(receipt) = &mut root.receipt {
                 receipt.capture = "immutable-queued-pointer-closure";
                 receipt.hop = origin.path.depth;
                 receipt.pointer = Some(pointer);
                 receipt.range = Some((range.address, range.size));
-                receipt.pool = Some(self.gpu_pool(address)?);
+                receipt.pool = Some(pool);
                 receipt.declared = false;
                 receipt.captured_cpu = true;
             }
@@ -120,20 +126,25 @@ impl Runtime {
         for prefix in prefixes {
             captured.push(prefix);
         }
-        Ok(())
+        Ok(reads.bytes)
     }
 
     fn capture_packet_range(
         &self,
         packet: &mut Packet,
         range: Range,
-        observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<bool, Error> {
-        let Ok(Some(pool)) = self.probe_gpu_pool(range.address) else {
-            return Ok(false);
+        reads: &mut Reads,
+    ) -> Result<Option<crate::native::virtual_pool::PoolInfo>, Error> {
+        let Ok(catalog) = self.pool_catalog() else {
+            return Ok(None);
         };
+        let mut cursor = crate::native::virtual_pool::RangeCursor::new(&catalog);
+        let Ok(base) = cursor.resolve(range.address, 0) else {
+            return Ok(None);
+        };
+        let pool = base.info();
         if pool.cpu_base.is_none() || pool.flags & 0x309 != 0 {
-            return Ok(false);
+            return Ok(None);
         }
         if range
             .address
@@ -141,13 +152,22 @@ impl Runtime {
             .and_then(|offset| offset.checked_add(range.size))
             .is_none_or(|end| end > pool.size)
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let spans = match self.gpu_spans(range.address, range.size) {
+        let spans = match cursor
+            .resolve(range.address, range.size)
+            .and_then(|resolved| resolved.spans())
+            .map_err(|error| {
+                error.context(format!(
+                    "resolve GPU range {:#x}+{:#x}",
+                    range.address, range.size
+                ))
+            }) {
             Ok(spans) => spans,
-            Err(error) if storage::missing_memory(&error) => return Ok(false),
+            Err(error) if storage::missing_memory(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
+        drop(catalog);
         let before = packet.ranges.len();
         for span in &spans {
             let mut intervals: Vec<_> = packet
@@ -174,8 +194,12 @@ impl Runtime {
                         cpu_address: span.cpu_address.map(|base| base + at - span.offset),
                         ..*span
                     };
-                    let (captured, _) =
-                        self.capture_storage_sources(part, observation, "cpu-pointer-closure")?;
+                    let (captured, fresh) = self.capture_storage_sources(
+                        part,
+                        &mut reads.observation,
+                        "cpu-pointer-closure",
+                    )?;
+                    reads.bytes += fresh;
                     packet.ranges.extend(captured);
                 }
                 at = at.max(hi).min(end);
@@ -184,6 +208,11 @@ impl Runtime {
         if packet.ranges.len() != before {
             packet.index.append(&packet.ranges);
         }
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
         for span in spans {
             for i in packet
                 .index
@@ -192,34 +221,30 @@ impl Runtime {
                 let snapshot = &packet.ranges[i];
                 if snapshot.cpu_proof.is_none()
                     || !snapshot.invalid.is_empty()
-                    || self.canonical_source_version(
-                        snapshot.serial,
-                        snapshot.offset,
-                        snapshot.bytes.len() as u64,
-                    )? != snapshot.canonical_version
+                    || !canonical_matches(&visibility, snapshot)?
                 {
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
         }
-        Ok(true)
+        Ok(Some(pool))
     }
 
     fn packet_pointer_word(
         &self,
         packet: &mut Packet,
         range: Range,
-        observation: &mut ::memory::CpuWriteObservation,
+        reads: &mut Reads,
     ) -> Result<Option<u64>, Error> {
         let Ok(spans) = self.gpu_spans(range.address, 8) else {
             return Ok(None);
         };
         // A missing CPU word may be captured here, while its submitting guest
         // is still stopped. GPU-opaque words must retain ordered discovery.
-        if self.pointer_capture_cpu_owned(&spans)? {
-            if !self.capture_packet_range(packet, range, observation)? {
-                return Ok(None);
-            }
+        if self.pointer_capture_cpu_owned(&spans)?
+            && self.capture_packet_range(packet, range, reads)?.is_none()
+        {
+            return Ok(None);
         }
         let mut bytes = [0; 8];
         let mut covered = [false; 8];
@@ -273,14 +298,13 @@ impl Runtime {
                     return Ok(false);
                 }
             }
+            let visibility = self
+                .asynchronous
+                .visibility
+                .lock()
+                .map_err(|_| Error::Argument)?;
             for &i in &witnesses {
-                let snapshot = &packet.ranges[i];
-                if self.canonical_source_version(
-                    snapshot.serial,
-                    snapshot.offset,
-                    snapshot.bytes.len() as u64,
-                )? != snapshot.canonical_version
-                {
+                if !canonical_matches(&visibility, &packet.ranges[i])? {
                     return Ok(false);
                 }
             }
@@ -291,4 +315,14 @@ impl Runtime {
         }
         Ok(Some(u64::from_le_bytes(bytes)))
     }
+}
+
+fn canonical_matches(visibility: &Visibility, snapshot: &Snapshot) -> Result<bool, Error> {
+    let version = visibility
+        .canonical_sources
+        .get(&snapshot.serial)
+        .map_or(Ok(0), |versions| {
+            versions.version(snapshot.offset, snapshot.bytes.len() as u64)
+        })?;
+    Ok(version == snapshot.canonical_version)
 }
