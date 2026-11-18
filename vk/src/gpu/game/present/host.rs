@@ -115,6 +115,7 @@ impl GameRenderer {
         self.dependencies
             .forget(crate::gpu::game::dependencies::Resource::Image(
                 texture.handle,
+                texture.aspect,
             ));
         self.submissions.image_uses.remove(&texture.handle);
         platform::frame_trace::event(

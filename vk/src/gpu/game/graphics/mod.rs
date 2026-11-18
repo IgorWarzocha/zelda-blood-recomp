@@ -73,7 +73,11 @@ impl Graphics {
     }
 
     pub(super) fn dependency_image(&self, view: u64) -> vk::Image {
-        self.images[&self.views[&view].image].handle
+        self.dependency_texture(view).handle
+    }
+
+    pub(super) fn dependency_texture(&self, view: u64) -> &texture::Texture {
+        &self.images[&self.views[&view].image]
     }
 
     pub(super) fn destroy(&mut self, device: &ash::Device) {

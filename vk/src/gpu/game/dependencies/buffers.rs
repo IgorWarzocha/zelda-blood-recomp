@@ -1,5 +1,5 @@
 //! Private VkBuffer hazards retain byte precision across queue submissions.
-use super::{Access, Barrier, State};
+use super::{Access, State, barriers::BufferBarriers};
 use ash::vk;
 mod batch;
 
@@ -47,7 +47,7 @@ impl Buffer {
     pub(super) fn record(
         &mut self,
         accesses: &mut [Access],
-        barrier: &mut Barrier,
+        barriers: &mut BufferBarriers<'_>,
         replacement: &mut Vec<Span>,
     ) {
         // Dependencies::record already orders each resource group by range.
@@ -90,7 +90,7 @@ impl Buffer {
                         return;
                     }
                     Self::Single(span) if span.start == start && span.end == end => {
-                        barrier.include(span.state.record(access.stage, access.write));
+                        barriers.push(start, end, span.state.record(access.stage, access.write));
                         return;
                     }
                     Self::Single(span)
@@ -121,11 +121,11 @@ impl Buffer {
             }
         };
         if accesses.windows(2).all(|a| a[0].range.1 <= a[1].range.0) {
-            ranges.record_disjoint(accesses, barrier, replacement);
+            ranges.record_disjoint(accesses, barriers, replacement);
         } else {
             // Canonicalise the whole command first. Updating the ledger for
             // each binding would invent hazards between aliases in that command.
-            ranges.record_overlapping(accesses, barrier, replacement);
+            ranges.record_overlapping(accesses, barriers, replacement);
         }
         ranges.compact();
     }
@@ -135,7 +135,7 @@ impl Ranges {
     fn record_overlapping(
         &mut self,
         accesses: &[Access],
-        barrier: &mut Barrier,
+        barriers: &mut BufferBarriers<'_>,
         replacement: &mut Vec<Span>,
     ) {
         let mut events = Vec::with_capacity(accesses.len() * 2);
@@ -191,7 +191,7 @@ impl Ranges {
             }
             at = position;
         }
-        self.record_disjoint(&disjoint, barrier, replacement);
+        self.record_disjoint(&disjoint, barriers, replacement);
     }
 
     fn record_span(
@@ -199,7 +199,7 @@ impl Ranges {
         (start, end): (u64, u64),
         stage: vk::PipelineStageFlags2,
         write: bool,
-        barrier: &mut Barrier,
+        barriers: &mut BufferBarriers<'_>,
     ) {
         if self.ranges.is_empty() {
             self.insert_fresh(start, end, stage, write);
@@ -208,12 +208,12 @@ impl Ranges {
         if self.ranges.len() == 1 {
             let span = &mut self.ranges[0];
             if span.start == start && span.end == end {
-                barrier.include(span.state.record(stage, write));
+                barriers.push(start, end, span.state.record(stage, write));
                 return;
             }
         }
         if write {
-            self.record_write(start, end, stage, barrier);
+            self.record_write(start, end, stage, barriers);
             return;
         }
         if self.read_covered(start, end, stage) {
@@ -241,7 +241,7 @@ impl Ranges {
                 cursor = next;
             } else {
                 let span = &mut self.ranges[index];
-                barrier.include(span.state.record(stage, write));
+                barriers.push(span.start, span.end, span.state.record(stage, write));
                 cursor = span.end;
             }
             index += 1;
@@ -254,7 +254,7 @@ impl Ranges {
         start: u64,
         end: u64,
         stage: vk::PipelineStageFlags2,
-        barrier: &mut Barrier,
+        barriers: &mut BufferBarriers<'_>,
     ) {
         let first = self.ranges.partition_point(|span| span.end <= start);
         let last = self.ranges.partition_point(|span| span.start < end);
@@ -263,7 +263,11 @@ impl Ranges {
         // boundary split, gap insertion or transient history is needed.
         for span in &self.ranges[first..last] {
             let mut previous = span.state;
-            barrier.include(previous.record(stage, true));
+            barriers.push(
+                start.max(span.start),
+                end.min(span.end),
+                previous.record(stage, true),
+            );
         }
         let mut state = State::default();
         state.record(stage, true);

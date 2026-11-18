@@ -38,6 +38,7 @@ impl GameRenderer {
         self.dependencies
             .forget(super::super::super::dependencies::Resource::Image(
                 image.handle,
+                image.aspect,
             ));
         // A presentation handoff changes the renderer/ID, not this allocation's
         // accounting owner. Charge exactly once until its deferred use retires.

@@ -1,11 +1,11 @@
 //! Overlay one command's disjoint accesses without shifting the ledger per binding.
-use super::{Access, Barrier, Ranges, Span, State};
+use super::{Access, BufferBarriers, Ranges, Span, State};
 
 impl Ranges {
     pub(super) fn record_disjoint(
         &mut self,
         accesses: &[Access],
-        barrier: &mut Barrier,
+        barriers: &mut BufferBarriers<'_>,
         replacement: &mut Vec<Span>,
     ) {
         let Some(first_access) = accesses.first() else {
@@ -16,7 +16,7 @@ impl Ranges {
                 first_access.range,
                 first_access.stage,
                 first_access.write,
-                barrier,
+                barriers,
             );
             return;
         }
@@ -69,7 +69,11 @@ impl Ranges {
                 let end = access.range.1;
                 while let Some(span) = pending.filter(|span| span.start < end) {
                     let mut previous = span.state;
-                    barrier.include(previous.record(access.stage, true));
+                    barriers.push(
+                        access.range.0.max(span.start),
+                        end.min(span.end),
+                        previous.record(access.stage, true),
+                    );
                     pending = if span.end <= end {
                         pop(&mut old)
                     } else {
@@ -110,7 +114,7 @@ impl Ranges {
                         State::default(),
                     ),
                 };
-                barrier.include(state.record(access.stage, false));
+                barriers.push(cursor, until, state.record(access.stage, false));
                 push(
                     replacement,
                     Span {
