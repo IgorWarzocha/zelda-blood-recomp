@@ -1,0 +1,17 @@
+{
+  "revision": "df158d9f2019f5241d5dc93053e2e8ee24bd0b98",
+  "host_sha256": "bb1de62f370645ab2ca9430773dfbffc6661ccd02dc9033907c627731bfa5ff5",
+  "compiler_id": "1968465a5b0d3b887019fa7108a80e5be29526ae8376456b3c2ea0d175a19f8a",
+  "guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "release_build": "passed",
+  "runner_exit": 0,
+  "scene": "Verified Link and NPC in the owned Kokiri window at first present +107.0s, same save and settings.",
+  "activation": {
+    "alias_geometry_uses": 1048576,
+    "canonical_batch_geometry_uses": 1294634,
+    "definition_fallbacks": 0,
+    "mapping_fallbacks": 15829,
+    "scope": "Cumulative diagnostic milestone from startup into Kokiri. A use bypasses one layout and physical-span reconstruction; it is not a count of distinct textures or completed draws."
+  },
+  "timing_boundary": "The compared diagnostic windows contain different view counts and publication paths. Keep the demonstrated work removal and exercised remap fallback; do not assign a frame rate gain."
+}
