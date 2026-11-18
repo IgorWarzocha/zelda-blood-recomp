@@ -258,21 +258,6 @@ impl Shadow {
         Ok(())
     }
 
-    pub(in crate::native::replay) fn pending_epoch(
-        &self,
-        spans: &[Span],
-    ) -> Result<Option<ReplayEpoch>, Error> {
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
-        if state.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
-        Ok(self
-            .matching_writers(&mut state, spans)
-            .into_iter()
-            .map(|index| state.writers[index].epoch)
-            .max_by_key(|epoch| epoch.0))
-    }
-
     /// A capture can postdate recording yet still contain stale canonical GPU
     /// output. Exclude only the actual owned bytes, including frozen releases.
     pub(in crate::native::replay) fn owned_capture_ranges(

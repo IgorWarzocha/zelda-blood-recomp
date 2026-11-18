@@ -18,7 +18,7 @@ impl Shadow {
         {
             return Err(Error::Argument);
         }
-        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
@@ -29,21 +29,25 @@ impl Shadow {
         {
             return Ok(false);
         }
-        if !state
-            .writers
-            .iter()
-            .any(|w| w.range.start < range.end && range.start < w.range.end)
-        {
+        // A backing can retain many unrelated writers. Use its existing
+        // geometry index, then inspect original publication and texel facts.
+        let State {
+            writers,
+            writer_index,
+            ..
+        } = &mut *state;
+        let mut writers = writer_index.overlapping(writers, range.clone()).peekable();
+        if writers.peek().is_none() {
             return Ok(false);
         }
         // An allocation may retain GPU writers in padding after every texel
         // was transferred. Importing on those writers would dirty the image
         // again on each replay without consuming any new image bytes.
-        if !state.writers.iter().any(|w| {
-            let first = texels.partition_point(|r| r.end + range.start <= w.range.start);
+        if !writers.any(|writer| {
+            let first = texels.partition_point(|r| r.end + range.start <= writer.range.start);
             texels
                 .get(first)
-                .is_some_and(|r| r.start + range.start < w.range.end)
+                .is_some_and(|r| r.start + range.start < writer.range.end)
         }) {
             static PADDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = PADDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -56,12 +60,12 @@ impl Shadow {
             }
             return Ok(false);
         }
+        drop(writers);
         if let BackingLease::Guest { memory, .. } = &self.backing {
             let mut memory = memory.lock().map_err(|_| Error::Argument)?;
-            for (&page, baseline) in &state.pages {
-                if page >= range.end || page + baseline.canonical.len() <= range.start {
-                    continue;
-                }
+            // Baselines are page keyed, including a possible short leading
+            // page. Include the start's page without walking unrelated pages.
+            for (_, baseline) in state.pages.range(self.page_start(range.start)..range.end) {
                 if let Some(proof) = &baseline.ownership_proof
                     && !memory
                         .cpu_write_unchanged(proof)
