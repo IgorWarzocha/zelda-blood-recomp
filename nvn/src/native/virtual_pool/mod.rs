@@ -13,6 +13,7 @@ pub(in crate::native) use lease::{
 };
 mod api;
 mod extents;
+mod gpu_runs;
 mod mapping;
 pub(in crate::native) use mapping::{RangeCursor, ResolvedRange};
 mod physical;
@@ -80,7 +81,7 @@ struct AddressRange {
 #[derive(Default)]
 pub(in crate::native) struct Pools {
     entries: BTreeMap<u64, Pool>,
-    address_ranges: Vec<AddressRange>,
+    gpu_runs: gpu_runs::Runs,
     cpu_ranges: Vec<AddressRange>,
     imported: std::sync::Arc<[PoolInfo]>,
     serial_objects: BTreeMap<u64, u64>,

@@ -94,6 +94,7 @@ impl Pools {
             .write(pool.info.base, pool.info.size, pool.info.generation)?;
         self.serial = pool.info.serial;
         self.generation = pool.info.generation;
+        self.gpu_runs.insert(pool.info, object);
         self.entries.insert(object, pool);
         self.rebuild_indexes();
         Ok(())
@@ -103,6 +104,7 @@ impl Pools {
         let Some(old) = self.entries.remove(&object) else {
             return Ok(());
         };
+        self.gpu_runs.remove(old.info, object);
         self.mapping_changes
             .write(old.info.base, old.info.size, generation)?;
         // Retirement cannot leave a page attached to a new allocation at the
@@ -122,7 +124,6 @@ impl Pools {
     }
 
     fn rebuild_indexes(&mut self) {
-        self.address_ranges.clear();
         self.cpu_ranges.clear();
         self.serial_objects.clear();
         let mut imported = Vec::new();
@@ -146,66 +147,79 @@ impl Pools {
                     prefix_end: 0,
                 });
             }
-            if info.flags & GPU_NO_ACCESS == 0 {
-                self.address_ranges.push(AddressRange {
-                    base: info.base,
-                    end: info.base + info.size,
-                    object,
-                    prefix_end: 0,
-                });
-            }
         }
         imported.sort_unstable_by_key(|pool| pool.serial);
         self.imported = imported.into();
-        for ranges in [&mut self.address_ranges, &mut self.cpu_ranges] {
-            ranges.sort_unstable_by_key(|range| range.base);
-            let mut end = 0;
-            for range in ranges {
-                end = end.max(range.end);
-                range.prefix_end = end;
-            }
+        self.cpu_ranges.sort_unstable_by_key(|range| range.base);
+        let mut end = 0;
+        for range in &mut self.cpu_ranges {
+            end = end.max(range.end);
+            range.prefix_end = end;
         }
     }
 
     pub(in crate::native) fn find(&self, address: u64) -> Result<(u64, PoolInfo), Error> {
-        self.find_optional(address)?.ok_or_else(|| {
-            let describe=|entry:Option<(&u64,&Pool)>|entry.map(|(&object,pool)| {
-                let p=pool.info;
-                format!("object={object:#x}, serial={}, base={:#x}, size={:#x}, flags={:#x}, cpu={:?}",p.serial,p.base,p.size,p.flags,p.cpu_base)
-            });
-            let covering=self.entries.iter().find(|(_,p)|address>=p.info.base && address-p.info.base<p.info.size);
-            let lower=self.entries.iter().filter(|(_,p)|p.info.base<=address).max_by_key(|(_,p)|p.info.base);
-            let upper=self.entries.iter().filter(|(_,p)|p.info.base>address).min_by_key(|(_,p)|p.info.base);
-            missing(address,1).context(format!("no GPU-visible pool; live={}, covering={:?}, nearest_lower={:?}, nearest_upper={:?}",
-                self.entries.len(),describe(covering),describe(lower),describe(upper)))
-        })
+        self.find_owner(address)
+            .map(|(object, pool, _)| (object, pool.info))
     }
 
     pub(in crate::native) fn find_optional(
         &self,
         address: u64,
     ) -> Result<Option<(u64, PoolInfo)>, Error> {
-        let mut selected = None;
-        // Binary search the live GPU ranges, then inspect only possible
-        // overlaps. An enclosing earlier range must still make an ambiguous
-        // address fail, rather than silently selecting its smaller neighbour.
-        let mut index = self
-            .address_ranges
-            .partition_point(|range| range.base <= address);
-        while index != 0 {
-            index -= 1;
-            let range = &self.address_ranges[index];
-            if range.prefix_end <= address {
-                break;
-            }
-            if address < range.end {
-                if selected.is_some() {
-                    return Err(Error::Unsupported("overlapping GPU pool ranges".into()));
+        Ok(self
+            .find_owner_optional(address)?
+            .map(|(object, pool, _)| (object, pool.info)))
+    }
+
+    pub(super) fn find_owner(&self, address: u64) -> Result<(u64, &Pool, u64), Error> {
+        self.find_owner_optional(address)?
+            .ok_or_else(|| self.describe_missing(address))
+    }
+
+    fn find_owner_optional(&self, address: u64) -> Result<Option<(u64, &Pool, u64)>, Error> {
+        let Some((object, end)) = self.gpu_runs.owner(address)? else {
+            return Ok(None);
+        };
+        let pool = self.entries.get(&object).ok_or(Error::Object(object))?;
+        Ok(Some((object, pool, end)))
+    }
+
+    #[cold]
+    fn describe_missing(&self, address: u64) -> Error {
+        let mut covering = None;
+        let mut lower: Option<(u64, PoolInfo)> = None;
+        let mut upper: Option<(u64, PoolInfo)> = None;
+        for (&object, pool) in &self.entries {
+            let p = pool.info;
+            if p.base <= address {
+                if covering.is_none() && address - p.base < p.size {
+                    covering = Some((object, p));
                 }
-                selected = Some((range.object, self.entries[&range.object].info));
+                // max_by_key chose the last object on a tied lower base.
+                if lower.is_none_or(|(_, old)| old.base <= p.base) {
+                    lower = Some((object, p));
+                }
+            } else if upper.is_none_or(|(_, old)| p.base < old.base) {
+                // min_by_key chose the first object on a tied upper base.
+                upper = Some((object, p));
             }
         }
-        Ok(selected)
+        let describe = |entry: Option<(u64, PoolInfo)>| {
+            entry.map(|(object, p)| {
+                format!(
+                    "object={object:#x}, serial={}, base={:#x}, size={:#x}, flags={:#x}, cpu={:?}",
+                    p.serial, p.base, p.size, p.flags, p.cpu_base
+                )
+            })
+        };
+        missing(address, 1).context(format!(
+            "no GPU-visible pool; live={}, covering={:?}, nearest_lower={:?}, nearest_upper={:?}",
+            self.entries.len(),
+            describe(covering),
+            describe(lower),
+            describe(upper)
+        ))
     }
 
     pub(in crate::native) fn storage_span(

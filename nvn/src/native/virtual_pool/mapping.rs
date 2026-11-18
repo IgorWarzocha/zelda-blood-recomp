@@ -17,6 +17,7 @@ pub(in crate::native) struct ResolvedRange<'a> {
     pool: &'a Pool,
     start: u64,
     end: u64,
+    unique_until: u64,
 }
 
 impl ResolvedRange<'_> {
@@ -83,7 +84,6 @@ impl ResolvedRange<'_> {
 pub(in crate::native) struct RangeCursor<'a> {
     catalog: &'a Pools,
     previous: Option<ResolvedRange<'a>>,
-    limit: Option<u64>,
 }
 
 impl<'a> RangeCursor<'a> {
@@ -91,7 +91,6 @@ impl<'a> RangeCursor<'a> {
         Self {
             catalog,
             previous: None,
-            limit: None,
         }
     }
 
@@ -102,34 +101,15 @@ impl<'a> RangeCursor<'a> {
     ) -> Result<ResolvedRange<'a>, Error> {
         if let Some(previous) = self.previous
             && address >= previous.start
-            && let Some(pool_end) = previous.pool.info.base.checked_add(previous.pool.info.size)
-            && address < pool_end
+            && address < previous.unique_until
+            && let Ok(range) = previous.at(address, size)
         {
-            // Equal starts retain the exact find. Only a second distinct start
-            // needs the next-allocation boundary. An earlier interval that did
-            // not cover the original start cannot begin covering a later one.
-            let admitted = address == previous.start || {
-                let catalog = self.catalog;
-                let limit = self.limit.get_or_insert_with(|| {
-                    let next = catalog
-                        .address_ranges
-                        .partition_point(|range| range.base <= previous.start);
-                    catalog
-                        .address_ranges
-                        .get(next)
-                        .map_or(pool_end, |range| pool_end.min(range.base))
-                });
-                address < *limit
-            };
-            if admitted && let Ok(range) = previous.at(address, size) {
-                self.previous = Some(range);
-                return Ok(range);
-            }
+            self.previous = Some(range);
+            return Ok(range);
         }
         // A decreasing start, competing allocation, pool end or bounds failure
         // retains the ordinary exact lookup and original error path.
         self.previous = None;
-        self.limit = None;
         let range = self.catalog.resolve_range(address, size)?;
         self.previous = Some(range);
         Ok(range)
@@ -150,15 +130,13 @@ impl Pools {
         &self,
         address: u64,
     ) -> Result<(PoolInfo, Option<Span>), Error> {
-        let (object, info) = self.find(address)?;
+        let (object, pool, _) = self.find_owner(address)?;
+        let info = pool.info;
         let offset = address - info.base;
         // Extents are already maximal linear runs. Keep the original catalogue
         // resolution through the physical serial check, without a second lookup
         // and a temporary one-element span vector.
-        Ok((
-            info,
-            self.span_at(object, &self.entries[&object], offset, info.size - offset),
-        ))
+        Ok((info, self.span_at(object, pool, offset, info.size - offset)))
     }
 
     fn span_at(&self, object: u64, pool: &Pool, offset: u64, size: u64) -> Option<Span> {
@@ -277,14 +255,16 @@ impl Pools {
         address: u64,
         size: u64,
     ) -> Result<ResolvedRange<'_>, Error> {
-        let (object, info) = self.find(address)?;
+        let (object, pool, unique_until) = self.find_owner(address)?;
+        let info = pool.info;
         bounds(address - info.base, size, info.size)?;
         Ok(ResolvedRange {
             catalog: self,
             object,
-            pool: &self.entries[&object],
+            pool,
             start: address,
             end: address.checked_add(size).ok_or(Error::Argument)?,
+            unique_until,
         })
     }
 }
