@@ -1,7 +1,8 @@
 //! Thread priority, core mask, id, and preemption-synchronize SVCs.
 
+use crate::core::{CoreMaskUpdate, IdealCoreArg};
 use crate::handle::Handle;
-use crate::id::{AffinityMask, Fault, KernelError, KernelResult, Priority, ThreadId};
+use crate::id::{AffinityMask, CoreId, Fault, KernelError, KernelResult, Priority, ThreadId};
 use crate::phase::Finish;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
@@ -70,17 +71,21 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::BadHandle.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         };
-        let ideal = regs.x[1] as u32 as i32;
+        let update = CoreMaskUpdate::from_guest(regs.x[1] as u32 as i32, regs.x[2]);
         let before = self.thread(id)?.affinity;
         {
             let thread = self.thread_mut(id)?;
-            if ideal >= 0 {
-                thread.ideal_core = ideal;
-            } else if ideal == -1 {
-                thread.ideal_core = 0;
+            match update.ideal {
+                IdealCoreArg::Index(core) => thread.ideal_core = core as i32,
+                IdealCoreArg::ProcessDefault => thread.ideal_core = i32::from(CoreId::MAIN.index()),
+                IdealCoreArg::ProcessIdeal => {
+                    thread.ideal_core = i32::from(CoreId::MAIN.index());
+                    thread.affinity = AffinityMask::single(CoreId::MAIN);
+                }
+                IdealCoreArg::Keep => {}
             }
-            if regs.x[2] != 0 {
-                thread.affinity = AffinityMask::new(regs.x[2]);
+            if !matches!(update.ideal, IdealCoreArg::ProcessIdeal) && update.affinity != 0 {
+                thread.affinity = AffinityMask::new(update.affinity);
             }
         }
         self.cores.reindex(id, before, self.thread(id)?.affinity);

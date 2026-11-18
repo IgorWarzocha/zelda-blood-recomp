@@ -11,9 +11,12 @@ use crate::id::{AffinityMask, CORE_COUNT, CoreId, ThreadId};
 pub enum IdealCoreArg {
     /// Non-negative ideal core, stored as given.
     Index(u32),
-    /// `-1`. The kernel stores core 0.
+    /// `-1` (`IdealCoreDontCare`). The kernel stores core 0.
     ProcessDefault,
-    /// Any other negative. The ideal core stays unchanged.
+    /// `-2` (`IdealCoreUseProcessValue`). Ideal becomes the process ideal core
+    /// and the affinity mask is that core alone. The passed mask is ignored.
+    ProcessIdeal,
+    /// `-3` (`IdealCoreNoUpdate`) and any other negative. The ideal core stays unchanged.
     Keep,
 }
 
@@ -30,6 +33,8 @@ impl CoreMaskUpdate {
             IdealCoreArg::Index(ideal as u32)
         } else if ideal == -1 {
             IdealCoreArg::ProcessDefault
+        } else if ideal == -2 {
+            IdealCoreArg::ProcessIdeal
         } else {
             IdealCoreArg::Keep
         };

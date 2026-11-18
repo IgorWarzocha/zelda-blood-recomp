@@ -136,38 +136,40 @@ impl CoreId {
     }
 }
 
-/// CreateThread's ideal-core argument. Accepts -3..=5.
+/// CreateThread's ideal-core argument.
+///
+/// Horizon accepts a concrete core, or `-2` (`IdealCoreUseProcessValue`), which
+/// is this process's ideal core. `main.npdm` names core 0. The new thread may
+/// run on that core alone until `SetThreadCoreMask` widens the mask. `-1` and
+/// `-3` are not create arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateCore {
-    Negative(i8),
+    /// `-2`. Ideal core is [`CoreId::MAIN`].
+    ProcessIdeal,
+    /// Concrete core. The affinity mask is that core alone.
     Ideal(CoreId),
 }
 
 impl CreateCore {
-    /// Affinity stored when the argument is negative: cores 0–2.
-    pub const APPLICATION: AffinityMask = AffinityMask(0b111);
-
     pub const fn from_create_arg(raw: i32) -> Option<Self> {
         match raw {
-            -3..=-1 => Some(Self::Negative(raw as i8)),
+            -2 => Some(Self::ProcessIdeal),
             0..=5 => Some(Self::Ideal(CoreId(raw as u8))),
             _ => None,
         }
     }
 
-    /// Ideal core written on the thread. Negatives become [`CoreId::MAIN`].
+    /// Ideal core written on the thread.
     pub const fn initial_ideal(self) -> CoreId {
         match self {
             Self::Ideal(core) => core,
-            Self::Negative(_) => CoreId::MAIN,
+            Self::ProcessIdeal => CoreId::MAIN,
         }
     }
 
+    /// Affinity written on the thread: the ideal core alone.
     pub const fn initial_affinity(self) -> AffinityMask {
-        match self {
-            Self::Ideal(core) => AffinityMask::single(core),
-            Self::Negative(_) => Self::APPLICATION,
-        }
+        AffinityMask::single(self.initial_ideal())
     }
 }
 
