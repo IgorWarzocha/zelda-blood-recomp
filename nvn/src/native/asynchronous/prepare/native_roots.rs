@@ -14,6 +14,13 @@ pub(super) use recipes::Recipes;
 pub(in crate::native::asynchronous) struct CapturedRoots {
     entries: Vec<NativeRoot>,
     deferred: Vec<usize>,
+    inputs: std::collections::HashMap<(u64, usize, usize), GlobalInputs>,
+}
+
+pub(in crate::native::asynchronous) struct GlobalInputs {
+    pub source: [u8; 32],
+    pub analysis: std::sync::Arc<n::Analysis>,
+    pub bounds: Box<[Range]>,
 }
 
 impl CapturedRoots {
@@ -31,8 +38,14 @@ impl CapturedRoots {
         (&mut self.entries, &self.deferred)
     }
 
-    pub(in crate::native::asynchronous) fn into_packet_parts(self) -> (Vec<NativeRoot>, bool) {
-        (self.entries, !self.deferred.is_empty())
+    pub(in crate::native::asynchronous) fn into_packet_parts(
+        self,
+    ) -> (
+        Vec<NativeRoot>,
+        bool,
+        std::collections::HashMap<(u64, usize, usize), GlobalInputs>,
+    ) {
+        (self.entries, !self.deferred.is_empty(), self.inputs)
     }
 }
 
@@ -142,6 +155,23 @@ impl Runtime {
                 continue;
             };
             uniform_capture.require(stage, Some(&analysis));
+            if analysis.global_access != 0
+                && let Some(storage) =
+                    storage[stage].get(..usize::from(analysis.program.driver.storage_buffers))
+                && let Some(uniforms) =
+                    uniforms[stage].get(..usize::from(analysis.program.driver.uniform_buffers))
+            {
+                // These are this exact consumer's inherited bindings, before
+                // later commands can change the capture facade's queue state.
+                captured.inputs.insert(
+                    (serial, stage, cursor),
+                    GlobalInputs {
+                        source: source.identity(),
+                        analysis: analysis.clone(),
+                        bounds: storage.iter().chain(uniforms).copied().collect(),
+                    },
+                );
+            }
             let expanded = recipes.get(&source, stage, &uniforms[stage])?;
             for indexed in &expanded.missing {
                 let mut missing =

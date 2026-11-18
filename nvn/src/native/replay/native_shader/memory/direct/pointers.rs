@@ -58,4 +58,8 @@ impl<'a> Pointers<'a> {
         let at = self.keys.binary_search(&key).unwrap();
         self.values[at]
     }
+
+    pub(super) fn values(&self) -> &[u64] {
+        &self.values
+    }
 }

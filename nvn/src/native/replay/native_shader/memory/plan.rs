@@ -14,6 +14,8 @@ pub(super) struct Plan {
     pub facts: Facts,
     pub bindings: Vec<bindings::Binding>,
     pub hints: hints::Candidates,
+    pub mapping: u64,
+    pub disjoint: bool,
     parts: u64,
 }
 
@@ -36,11 +38,20 @@ impl Plan {
                 false
             }
         });
-        let (bindings, parts) = bindings::coalesced(runtime, failures, ranges)?;
+        let (bindings, parts, mapping) = bindings::coalesced(runtime, failures, ranges)?;
+        let disjoint = bindings.windows(2).all(|pair| {
+            pair[0]
+                .range
+                .address
+                .checked_add(pair[0].range.size)
+                .is_some_and(|end| end <= pair[1].range.address)
+        });
         Ok(Self {
             facts,
             bindings,
             hints: hints.into_candidates(),
+            mapping,
+            disjoint,
             parts,
         })
     }
