@@ -28,6 +28,7 @@ impl Executor {
             source,
             input,
             dispatch_groups,
+            dispatch_groups.is_none(),
             transients,
             &mut admission,
             readonly.as_ref(),

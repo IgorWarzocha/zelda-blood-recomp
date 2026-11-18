@@ -2,56 +2,45 @@
 use super::{
     CHUNK, Error,
     content::{Content, Key},
+    source::{Allocation, Bytes, Identity},
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Weak},
+    sync::Arc,
 };
 
 const BASE_BYTES: usize = 128 * CHUNK;
 pub(super) const ENTRIES: usize = 4096;
 const SOURCES: usize = 64;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Source {
-    allocation: usize,
-    offset: usize,
-}
-
-impl Source {
-    fn new(bytes: &Arc<Vec<u8>>, offset: usize) -> Self {
-        Self {
-            allocation: Arc::as_ptr(bytes) as usize,
-            offset,
-        }
-    }
-}
+// Slice Weak owners retain their inline payloads. Keep one recent bank owner
+// per native stage, not the much larger capture-allocation history.
+const HOST_SOURCES: usize = 8;
 
 struct Witness {
     // Retaining the allocation prevents pointer reuse after its last strong
-    // capture is released. It does not keep the captured payload alive.
-    _capture: Weak<Vec<u8>>,
+    // owner is released. Capture payloads remain independently reclaimable.
+    _allocation: Allocation,
     buffer: u64,
 }
 
 struct DirectWindow {
-    capture: Weak<Vec<u8>>,
-    start: usize,
-    buffer: u64,
+    source: Identity,
+    witness: Witness,
 }
 
 struct Entry {
     content: u64,
     original: Original,
     direct: Option<u64>,
-    sources: VecDeque<Source>,
+    sources: VecDeque<Identity>,
+    host_sources: VecDeque<Identity>,
     previous: Option<u64>,
     next: Option<u64>,
 }
 
-enum Original {
+pub(super) enum Original {
     Mapped(usize),
-    Owned(Vec<u8>),
+    Owned(Arc<[u8]>),
 }
 
 impl Original {
@@ -73,7 +62,7 @@ impl Original {
 pub(in crate::native::replay::readonly_storage) struct Chunks {
     entries: HashMap<u64, Entry>,
     content: Content,
-    sources: HashMap<Source, Witness>,
+    sources: HashMap<Identity, Witness>,
     oldest: Option<u64>,
     newest: Option<u64>,
     pub(super) bytes: usize,
@@ -86,6 +75,9 @@ pub(in crate::native::replay::readonly_storage) struct Chunks {
     pub(super) window_chunks: u64,
     pub(super) mapped_upload_bytes: u64,
     pub(super) direct_upload_bytes: u64,
+    pub(super) host_bindings: u64,
+    pub(super) host_reuses: u64,
+    pub(super) host_reused_bytes: u64,
     direct_window: Option<DirectWindow>,
 }
 
@@ -107,6 +99,9 @@ impl Default for Chunks {
             window_chunks: 0,
             mapped_upload_bytes: 0,
             direct_upload_bytes: 0,
+            host_bindings: 0,
+            host_reuses: 0,
+            host_reused_bytes: 0,
             direct_window: None,
         }
     }
@@ -117,29 +112,34 @@ impl Chunks {
         self.entries.len()
     }
 
-    pub(super) fn source(&mut self, bytes: &Arc<Vec<u8>>, offset: usize) -> Option<u64> {
-        let buffer = self.sources.get(&Source::new(bytes, offset))?.buffer;
+    pub(super) fn source(&mut self, bytes: Bytes<'_>, offset: usize) -> Option<u64> {
+        let buffer = self.sources.get(&bytes.identity(offset))?.buffer;
         self.touch(buffer);
         self.hits += 1;
         Some(buffer)
     }
 
-    pub(super) fn remember(&mut self, buffer: u64, bytes: &Arc<Vec<u8>>, offset: usize) {
-        let source = Source::new(bytes, offset);
+    pub(super) fn remember(&mut self, buffer: u64, bytes: Bytes<'_>, offset: usize) {
+        let source = bytes.identity(offset);
         let entry = self
             .entries
             .get_mut(&buffer)
             .expect("immutable chunk owner retained");
-        if entry.sources.len() == SOURCES {
-            if let Some(old) = entry.sources.pop_front() {
+        let (sources, limit) = if bytes.host() {
+            (&mut entry.host_sources, HOST_SOURCES)
+        } else {
+            (&mut entry.sources, SOURCES)
+        };
+        if sources.len() == limit {
+            if let Some(old) = sources.pop_front() {
                 self.sources.remove(&old);
             }
         }
-        entry.sources.push_back(source);
+        sources.push_back(source);
         self.sources.insert(
             source,
             Witness {
-                _capture: Arc::downgrade(bytes),
+                _allocation: bytes.allocation(),
                 buffer,
             },
         );
@@ -170,11 +170,11 @@ impl Chunks {
         &mut self,
         gpu: &vk::GameRenderer,
         key: Key,
-        bytes: &[u8],
+        original: Original,
         buffer: u64,
-        mapped: bool,
         transients: &mut Vec<u64>,
     ) -> Result<(), Error> {
+        let bytes = original.bytes(gpu, buffer)?;
         while self.bytes + bytes.len() > self.budget || self.entries.len() >= ENTRIES {
             let Some(old) = self.oldest else { break };
             self.unlink(old);
@@ -190,7 +190,7 @@ impl Chunks {
                 .expect("immutable chunk eviction generation exhausted");
             self.direct_window = None;
             self.bytes -= entry.original.len();
-            for source in entry.sources {
+            for source in entry.sources.into_iter().chain(entry.host_sources) {
                 self.sources.remove(&source);
             }
             self.content.remove(entry.content, old);
@@ -208,12 +208,9 @@ impl Chunks {
                 .original
                 .bytes(gpu, id)
         })?;
-        let original = if mapped {
+        if matches!(original, Original::Mapped(_)) {
             self.mapped_upload_bytes += bytes.len() as u64;
-            Original::Mapped(bytes.len())
-        } else {
-            Original::Owned(bytes.to_vec())
-        };
+        }
         self.bytes += bytes.len();
         self.uploads += 1;
         self.entries.insert(
@@ -223,6 +220,7 @@ impl Chunks {
                 original,
                 direct: None,
                 sources: VecDeque::new(),
+                host_sources: VecDeque::new(),
                 previous: self.newest,
                 next: None,
             },
@@ -239,28 +237,35 @@ impl Chunks {
         }
     }
 
-    pub(super) fn last_direct(&mut self, capture: &Arc<Vec<u8>>, start: usize) -> Option<u64> {
+    pub(super) fn last_direct(&mut self, capture: Bytes<'_>, start: usize) -> Option<u64> {
         let direct = self.direct_window.as_ref()?;
-        if direct.start != start || direct.capture.as_ptr() != Arc::as_ptr(capture) {
+        if direct.source != capture.identity(start) {
             return None;
         }
         self.hits += 1;
         self.window_hits += 1;
         self.window_chunks += 1;
-        Some(direct.buffer)
+        Some(direct.witness.buffer)
     }
 
-    pub(super) fn remember_direct_window(
-        &mut self,
-        capture: &Arc<Vec<u8>>,
-        start: usize,
-        buffer: u64,
-    ) {
+    pub(super) fn remember_direct_window(&mut self, capture: Bytes<'_>, start: usize, buffer: u64) {
         self.direct_window = Some(DirectWindow {
-            capture: Arc::downgrade(capture),
-            start,
-            buffer,
+            source: capture.identity(start),
+            witness: Witness {
+                _allocation: capture.allocation(),
+                buffer,
+            },
         });
+    }
+
+    pub(super) fn host_binding(&mut self, capture: Bytes<'_>, bytes: usize, uploaded: bool) {
+        if capture.host() {
+            self.host_bindings += 1;
+            if !uploaded {
+                self.host_reuses += 1;
+                self.host_reused_bytes += bytes as u64;
+            }
+        }
     }
 
     pub(super) fn remember_direct(&mut self, primary: u64, direct: u64) {

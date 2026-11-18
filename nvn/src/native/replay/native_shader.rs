@@ -40,6 +40,7 @@ pub(super) struct Prepared {
     pub written: Vec<(u64, u64, u64)>,
     pub image_writes: Vec<crate::record::AttachedTexture>,
     pub fault: storage_fault::Check,
+    /// Private C0 storage for ordered launch-parameter copies and companion overlays.
     pub driver: Option<(u64, u64, u64)>,
     pub diagnostic_constants: crate::native::frame_dump::physical::Constants,
     pub scene_graph: Option<String>,
@@ -118,6 +119,7 @@ impl Executor {
         source: &n::Source,
         input: StageProduct,
         dispatch_groups: Option<[u32; 3]>,
+        private_driver: bool,
         transients: &mut Vec<u64>,
         admission: &mut Admission,
         readonly: Option<&ReadOnlyInputs>,
@@ -197,6 +199,7 @@ impl Executor {
             root.alpha_reference = reference;
         }
         let mut arena = state_arena::Banks::new();
+        let private_driver = private_driver || self.gpu.scene_enabled();
         let mut driver = None;
         for constant in &artifact.interface.constants {
             let bank = usize::from(constant.bank);
@@ -254,12 +257,26 @@ impl Executor {
             if data.is_empty() {
                 continue;
             }
-            let (offset, size) = arena.bank(bank, banks.owner(bank)?)?;
-            if bank == 0 {
-                if fault_context.detailed() {
-                    fault_context.driver_owner(banks.driver_owner()?);
-                }
-                driver = Some((offset, size));
+            let owner = banks.owner(bank)?;
+            if bank == 0 && fault_context.detailed() {
+                fault_context.driver_owner(banks.driver_owner()?);
+            }
+            if bank == 0 && private_driver {
+                driver = Some(arena.bank(bank, owner)?);
+            } else {
+                let binding = self.immutable_host_binding(&owner, transients)?;
+                root.constants[bank] = n::ConstantBank {
+                    address: self.native_use(binding, false, info.stage, &mut uses)?,
+                    bytes: u32::try_from(binding.2).map_err(|_| Error::Argument)?,
+                    flags: n::ACCESS_READ,
+                };
+                diagnostic_constants.external(
+                    bank,
+                    binding.0,
+                    binding.1,
+                    root.constants[bank].bytes,
+                    None,
+                );
             }
         }
         timing.advance("global-span-admission");
