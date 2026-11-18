@@ -1,0 +1,12 @@
+revision=bf0d04eff8296e761bdbedbbfef519d72ebe2cb9 native=a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1 original=12a5580c237655eb50f9ef5b8e04793ba8623f80cfed9cc2a6f65523e3974f08 cli_sha256=e6b6bb799c3bfe132925b55f8aeec6f05ead2f1c2fdd7e9f71aac65f95c98bd2
+native stage=Compute ABI=1 hardware_matrix=false preserved_float16=false control_flow=BlockDispatch resource specialization absent: executed image handles fault
+vulkan1.3 spirv-val=pass; standalone SPIR-V sha256=698414daccd6a2cb82f4ca90910d9120fd2a27148a5616185c0090593115e965
+OpBitFieldUExtract=7
+%1385 = OpBitFieldUExtract %uint %1384 %uint_0 %uint_1
+%7153 = OpBitFieldUExtract %uint %7152 %uint_0 %uint_1
+%9120 = OpBitFieldUExtract %uint %9119 %uint_0 %uint_1
+%9290 = OpBitFieldUExtract %uint %9289 %uint_0 %uint_1
+%18150 = OpBitFieldUExtract %uint %18149 %uint_0 %uint_2
+%18167 = OpBitFieldUExtract %uint %18166 %uint_0 %uint_5
+%18184 = OpBitFieldUExtract %uint %18183 %uint_0 %uint_5
+OpBitFieldSExtract=0
