@@ -1,13 +1,13 @@
 //! Raw query results are captured once before a slot can be recycled. The
 //! renderer and independent completion owner share that immutable capture.
 use super::super::submission::DeviceLifetime;
-use super::{Counters, segment::Delta};
+use super::pools::{Delta, Segment};
 use crate::Error;
 use ash::vk;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 
 pub(in super::super) enum Pools {
-    Segment(Counters),
+    Segment(Segment),
     Timestamp(vk::QueryPool),
 }
 #[derive(Clone, Copy)]
@@ -83,7 +83,7 @@ impl Drop for Query {
         let state = self.state.get_mut().unwrap_or_else(|p| p.into_inner());
         if let Some(pools) = state.pools.take() {
             match pools {
-                Pools::Segment(mut pools) => pools.destroy(&self.lifetime.logical.device),
+                Pools::Segment(pools) => pools.destroy(&self.lifetime.logical.device),
                 Pools::Timestamp(pool) => unsafe {
                     self.lifetime.logical.device.destroy_query_pool(pool, None)
                 },

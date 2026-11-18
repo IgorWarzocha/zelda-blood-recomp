@@ -1,199 +1,183 @@
-use super::{Active, Counters, GameRenderer, STATISTICS};
+use super::{
+    GameRenderer,
+    commands::Action,
+    pools::{Kind, Pool, Segment, Stream},
+    query::{Pools, Query},
+};
 use crate::Error;
 use ash::vk;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+struct Interval {
+    pool: Pool,
+    draws: u64,
+}
+
+pub(super) struct Active {
+    command: vk::CommandBuffer,
+    mesh: bool,
+    intervals: [Option<Interval>; 2],
+}
+
+impl Active {
+    pub(super) fn destroy(self, device: &ash::Device) {
+        Segment(self.intervals.map(|interval| interval.map(|i| i.pool))).destroy(device);
+    }
+}
 
 impl GameRenderer {
-    /// Begin outside rendering so one query may contain whole rendering
-    /// instances. Ordinary draw, attachment and compute boundaries do not end
-    /// the guest's cumulative counter interval.
+    /// Start only the missing streams, outside rendering so each query can
+    /// contain whole rendering instances.
     pub(in super::super) fn counter_prepare(
         &mut self,
         command: vk::CommandBuffer,
         mesh: bool,
     ) -> Result<(), Error> {
-        if let Some(active) = &mut self.counters.active_graphics {
+        if let Some(active) = &mut self.counters.active {
             if active.command != command {
                 return Err(Error::Phase);
             }
-            if active.mesh == mesh {
-                active.draw_requests += 1;
+            if active.mesh != mesh {
+                // Traditional pipeline-statistic bits cannot surround mesh draws.
+                self.finish_counter_segment("mesh-transition")?;
+            } else if let [Some(occlusion), Some(statistics)] = &mut active.intervals {
+                occlusion.draws += 1;
+                statistics.draws += 1;
                 return Ok(());
             }
         }
-        // Traditional pipeline-statistic bits must not surround mesh draws.
-        self.finish_counter_segment("mesh-transition")?;
-        self.end_rendering_scope();
-        self.initialize_counters()?;
-        if self.counters.pending_graphics.is_some() {
-            return Err(Error::Phase);
-        }
-        for pool in [
-            self.counters.occlusion,
-            self.counters.statistics,
-            self.counters.mesh_statistics,
-        ]
-        .into_iter()
-        .flatten()
+
+        for (index, kind) in self
+            .counter_capabilities()
+            .kinds(mesh)
+            .into_iter()
+            .enumerate()
         {
+            let Some(kind) = kind else {
+                continue;
+            };
+            if let Some(interval) = self
+                .counters
+                .active
+                .as_mut()
+                .and_then(|active| active.intervals[index].as_mut())
+            {
+                interval.draws += 1;
+                continue;
+            }
+            self.end_rendering_scope();
+            let pool = self
+                .submissions
+                .free_queries
+                .acquire(&self.logical.device, kind)?;
+            let device = &self.logical.device;
             unsafe {
                 if self.logical.host_query_reset {
-                    self.logical.device.reset_query_pool(pool, 0, 1);
+                    device.reset_query_pool(pool.handle, 0, 1);
                 } else {
-                    self.logical
-                        .device
-                        .cmd_reset_query_pool(command, pool, 0, 1);
+                    device.cmd_reset_query_pool(command, pool.handle, 0, 1);
                 }
-            };
-        }
-        self.counter_begin(command, mesh)
-    }
-
-    fn counter_begin(&mut self, command: vk::CommandBuffer, mesh: bool) -> Result<(), Error> {
-        if self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some() {
-            return Err(Error::Phase);
-        }
-        if let Some(pool) = self.counters.occlusion {
-            unsafe {
-                self.logical.device.cmd_begin_query(
+                device.cmd_begin_query(
                     command,
-                    pool,
+                    pool.handle,
                     0,
-                    vk::QueryControlFlags::PRECISE,
-                )
-            };
+                    if matches!(kind, Kind::Occlusion) {
+                        vk::QueryControlFlags::PRECISE
+                    } else {
+                        vk::QueryControlFlags::empty()
+                    },
+                );
+            }
+            let active = self.counters.active.get_or_insert(Active {
+                command,
+                mesh,
+                intervals: [None, None],
+            });
+            active.intervals[index] = Some(Interval { pool, draws: 1 });
         }
-        let pool = if mesh {
-            self.counters.mesh_statistics
-        } else {
-            self.counters.statistics
-        };
-        if let Some(pool) = pool {
-            unsafe {
-                self.logical.device.cmd_begin_query(
-                    command,
-                    pool,
-                    0,
-                    vk::QueryControlFlags::empty(),
-                )
-            };
-        }
-        self.counters.active_graphics = Some(Active {
-            command,
-            mesh,
-            draw_requests: 1,
-        });
         Ok(())
     }
 
-    /// End outside rendering, before a real observation/reset, queue/mesh
-    /// change, private raster operation or submission. No completion wait.
+    /// Shared boundary: no guest query can cross a queue/body change, private
+    /// raster work or the switch between mesh and traditional draws.
     pub(in super::super) fn finish_counter_segment(
         &mut self,
         reason: &'static str,
     ) -> Result<(), Error> {
-        let Some(active) = self.counters.active_graphics else {
+        self.finish_counter_streams(None, reason)
+    }
+
+    /// A guest observation/reset orders the selected stream's delta before
+    /// that action. The other stream has no observer or reset here, so its
+    /// delta can be appended at a later boundary without changing totals.
+    pub(super) fn finish_counter_streams(
+        &mut self,
+        stream: Option<Stream>,
+        reason: &'static str,
+    ) -> Result<(), Error> {
+        let Some(active) = &self.counters.active else {
             return Ok(());
         };
-        if self.submissions.recording.as_ref().map(|b| b.command) != Some(active.command) {
+        let selected = |index| stream.is_none_or(|stream| stream as usize == index);
+        if !active
+            .intervals
+            .iter()
+            .enumerate()
+            .any(|(index, interval)| selected(index) && interval.is_some())
+        {
+            return Ok(());
+        }
+
+        let command = active.command;
+        let batch = self.submissions.recording.as_ref().ok_or(Error::Phase)?;
+        if batch.command != command || batch.operations == 0 {
             return Err(Error::Phase);
         }
         self.end_rendering_scope();
-        self.counter_end(active.command, active.mesh)?;
-        self.retain_counter_segment()?;
-        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-        static SEGMENTS: AtomicU64 = AtomicU64::new(0);
-        static DRAWS: AtomicU64 = AtomicU64::new(0);
-        DRAWS.fetch_add(active.draw_requests, Relaxed);
-        let segments = SEGMENTS.fetch_add(1, Relaxed) + 1;
-        if segments.is_power_of_two() {
-            eprintln!(
-                "vk.counter_segments segments={segments} draw_requests={} latest_draw_requests={} boundary={reason}; cumulative graphics queries, physical result proof unchanged",
-                DRAWS.load(Relaxed),
-                active.draw_requests,
-            );
+        let mut active = self.counters.active.take().unwrap();
+        let mut draws = [0; 2];
+        let pools = Segment(std::array::from_fn(|index| {
+            if !selected(index) {
+                return None;
+            }
+            let Interval { pool, draws: n } = active.intervals[index].take()?;
+            unsafe { self.logical.device.cmd_end_query(command, pool.handle, 0) };
+            draws[index] = n;
+            Some(pool)
+        }));
+        if active.intervals.iter().any(Option::is_some) {
+            self.counters.active = Some(active);
         }
-        Ok(())
-    }
 
-    fn counter_end(&mut self, command: vk::CommandBuffer, mesh: bool) -> Result<(), Error> {
-        if !self
-            .counters
-            .active_graphics
-            .is_some_and(|active| active.command == command && active.mesh == mesh)
-        {
-            return Err(Error::Phase);
-        }
-        if let Some(pool) = self.counters.occlusion {
-            unsafe { self.logical.device.cmd_end_query(command, pool, 0) };
-        }
-        let pool = if mesh {
-            self.counters.mesh_statistics
-        } else {
-            self.counters.statistics
-        };
-        if let Some(pool) = pool {
-            unsafe { self.logical.device.cmd_end_query(command, pool, 0) };
-        }
-        self.counters.active_graphics = None;
-        self.counters.pending_graphics = Some(mesh);
+        let query = Query::new(Pools::Segment(pools), self.lifetime.clone());
+        self.submissions
+            .recording
+            .as_mut()
+            .unwrap()
+            .queries
+            .push(query.clone());
+        self.append_counter_action(Action::Delta(query))?;
+        log_segment(draws, reason);
         Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Delta {
-    pub values: [u64; 17],
-    pub unavailable: u32,
-}
-
-impl Counters {
-    /// Read only after actual hardware proof, without a Vulkan WAIT flag.
-    pub(super) fn collect(&self, device: &ash::Device) -> Result<Delta, Error> {
-        let mesh = self.pending_graphics.ok_or(Error::Phase)?;
-        let flags = vk::QueryResultFlags::TYPE_64;
-        let mut segment = [0u64; 17];
-        let mut unavailable = 0u32;
-        if let Some(pool) = self.occlusion {
-            let mut result = [0u64];
-            unsafe { device.get_query_pool_results(pool, 0, &mut result, flags) }
-                .map_err(|_| Error::Fence)?;
-            segment[1] = result[0];
-        }
-        let pool = if mesh {
-            self.mesh_statistics
-        } else {
-            self.statistics
-        };
-        if let Some(pool) = pool {
-            // Ash derives queryCount from the number of slice elements. Each
-            // element must hold ONE query's complete pipeline-statistic record.
-            let mut result = [[0u64; 9]; 1];
-            let mask = if mesh {
-                vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS
-            } else {
-                self.statistics_mask
-            };
-            unsafe { device.get_query_pool_results(pool, 0, &mut result, flags) }
-                .map_err(|_| Error::Fence)?;
-            for ((selector, _), value) in STATISTICS
-                .iter()
-                .filter(|(_, flag)| mask.contains(*flag))
-                .zip(result[0])
-            {
-                segment[*selector as usize] = value;
-            }
-        }
-        if mesh {
-            // Traditional pipeline statistics cannot legally surround mesh
-            // draws (vkCmdDrawMeshTasksEXT). Preserve that missing
-            // coverage until reset; never turn an unmeasured counter into zero.
-            for (selector, _) in STATISTICS.iter().filter(|(selector, _)| *selector != 8) {
-                unavailable |= 1 << selector;
-            }
-        }
-        Ok(Delta {
-            values: segment,
-            unavailable,
-        })
+fn log_segment(draws: [u64; 2], reason: &'static str) {
+    static SEGMENTS: AtomicU64 = AtomicU64::new(0);
+    static OCCLUSION: AtomicU64 = AtomicU64::new(0);
+    static STATISTICS: AtomicU64 = AtomicU64::new(0);
+    if draws[0] != 0 {
+        OCCLUSION.fetch_add(1, Relaxed);
+    }
+    if draws[1] != 0 {
+        STATISTICS.fetch_add(1, Relaxed);
+    }
+    let segments = SEGMENTS.fetch_add(1, Relaxed) + 1;
+    if segments.is_power_of_two() {
+        eprintln!(
+            "vk.counter_segments segments={segments} occlusion_segments={} statistics_segments={} latest_draw_requests={draws:?} boundary={reason}",
+            OCCLUSION.load(Relaxed),
+            STATISTICS.load(Relaxed),
+        );
     }
 }

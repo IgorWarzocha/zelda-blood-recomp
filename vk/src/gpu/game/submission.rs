@@ -198,7 +198,7 @@ pub(super) struct Submissions {
     pub buffer_uses: HashMap<u64, Submitted>,
     pub image_uses: HashMap<vk::Image, Submitted>,
     pub free_commands: Vec<vk::CommandBuffer>,
-    pub free_queries: Vec<super::counter::Counters>,
+    pub free_queries: super::counter::pools::FreePools,
     pub free_timestamps: Vec<vk::QueryPool>,
     pub trace_queries: Option<super::causal_trace::Queries>,
 }
@@ -219,7 +219,7 @@ impl Default for Submissions {
             buffer_uses: HashMap::new(),
             image_uses: HashMap::new(),
             free_commands: Vec::new(),
-            free_queries: Vec::new(),
+            free_queries: Default::default(),
             free_timestamps: Vec::new(),
             trace_queries: None,
         }

@@ -172,13 +172,11 @@ impl GameRenderer {
                 selector
             }
         };
-        // Timestamp reports do not observe graphics totals, and timestamp
-        // resets do not change them. Keep the graphics interval open while
-        // preserving the timestamp command's original queue position.
-        if selector != 0 && selector != 16 {
-            self.finish_counter_segment("guest-counter")?;
+        // Timestamp-only commands observe neither graphics stream. For
+        // other commands, drain only the stream containing the selector.
+        if let Some(stream) = self.validate_counter_selector(selector)? {
+            self.finish_counter_streams(Some(stream), "guest-counter")?;
         }
-        self.validate_counter_selector(selector)?;
         match command {
             CounterCommand::Reset { selector } => {
                 self.draw_recording_command()?;

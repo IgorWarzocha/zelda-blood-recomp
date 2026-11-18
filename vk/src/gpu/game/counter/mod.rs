@@ -1,5 +1,6 @@
 //! Semantic counter segments are recycled only after hardware completion.
 mod commands;
+pub(super) mod pools;
 pub(super) mod query;
 mod segment;
 mod timestamp;
@@ -46,152 +47,44 @@ const STATISTICS: [(u64, vk::QueryPipelineStatisticFlags); 9] = [
     ),
 ];
 
-#[derive(Clone, Copy)]
-struct Active {
-    command: vk::CommandBuffer,
-    mesh: bool,
-    draw_requests: u64,
-}
-
 #[derive(Default)]
 pub(super) struct Counters {
-    initialized: bool,
-    occlusion: Option<vk::QueryPool>,
-    statistics: Option<vk::QueryPool>,
-    mesh_statistics: Option<vk::QueryPool>,
-    statistics_mask: vk::QueryPipelineStatisticFlags,
-    active_graphics: Option<Active>,
-    pending_graphics: Option<bool>,
+    capabilities: Option<pools::Capabilities>,
+    active: Option<segment::Active>,
     clock: Option<timestamp::Clock>,
 }
 
 impl Counters {
     pub(super) fn destroy(&mut self, device: &ash::Device) {
-        for pool in [
-            self.occlusion.take(),
-            self.statistics.take(),
-            self.mesh_statistics.take(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            unsafe { device.destroy_query_pool(pool, None) };
+        if let Some(active) = self.active.take() {
+            active.destroy(device);
         }
     }
 }
 
 impl GameRenderer {
-    pub(super) fn retain_counter_segment(&mut self) -> Result<(), Error> {
-        let counters = &mut self.counters;
-        let queries = Counters {
-            initialized: counters.initialized,
-            occlusion: counters.occlusion.take(),
-            statistics: counters.statistics.take(),
-            mesh_statistics: counters.mesh_statistics.take(),
-            statistics_mask: counters.statistics_mask,
-            pending_graphics: counters.pending_graphics.take(),
-            ..Default::default()
-        };
-        counters.initialized = false;
-        let query = query::Query::new(query::Pools::Segment(queries), self.lifetime.clone());
-        self.submissions
-            .recording
-            .as_mut()
-            .ok_or(Error::Phase)?
-            .queries
-            .push(query.clone());
-        self.append_counter_action(commands::Action::Delta(query))?;
-        Ok(())
-    }
-
     pub(super) fn counters_pending(&self) -> bool {
-        self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some()
+        self.counters.active.is_some()
     }
 
-    fn initialize_counters(&mut self) -> Result<(), Error> {
-        if self.counters.initialized {
-            return Ok(());
-        }
-        if let Some(mut queries) = self.submissions.free_queries.pop() {
-            self.counters.occlusion = queries.occlusion.take();
-            self.counters.statistics = queries.statistics.take();
-            self.counters.mesh_statistics = queries.mesh_statistics.take();
-            self.counters.statistics_mask = queries.statistics_mask;
-            self.counters.initialized = true;
-            return Ok(());
-        }
-        let features = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_features(self.adapter.physical)
-        };
-        if features.occlusion_query_precise != 0 {
-            self.counters.occlusion = Some(create_pool(
-                &self.logical.device,
-                vk::QueryType::OCCLUSION,
-                vk::QueryPipelineStatisticFlags::empty(),
-            )?);
-        }
-        if features.pipeline_statistics_query != 0 {
-            let mask = STATISTICS
-                .iter()
-                .filter(|(id, _)| match id {
-                    7 | 10 => features.geometry_shader != 0,
-                    6 => features.tessellation_shader != 0,
-                    _ => true,
-                })
-                .fold(
-                    vk::QueryPipelineStatisticFlags::empty(),
-                    |mask, (_, flag)| mask | *flag,
-                );
-            match create_pool(
-                &self.logical.device,
-                vk::QueryType::PIPELINE_STATISTICS,
-                mask,
-            ) {
-                Ok(pool) => {
-                    self.counters.statistics = Some(pool);
-                    self.counters.statistics_mask = mask;
-                }
-                Err(error) => {
-                    self.counters.destroy(&self.logical.device);
-                    return Err(error);
-                }
-            }
-            match create_pool(
-                &self.logical.device,
-                vk::QueryType::PIPELINE_STATISTICS,
-                vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS,
-            ) {
-                Ok(pool) => self.counters.mesh_statistics = Some(pool),
-                Err(error) => {
-                    self.counters.destroy(&self.logical.device);
-                    return Err(error);
-                }
-            }
-        }
-        self.counters.initialized = true;
-        Ok(())
+    fn counter_capabilities(&mut self) -> pools::Capabilities {
+        *self
+            .counters
+            .capabilities
+            .get_or_insert_with(|| pools::Capabilities::new(&self.logical.core_features))
     }
 
     /// Reject selectors that cannot be measured, rather than inventing zeros.
-    fn validate_counter_selector(&mut self, selector: u64) -> Result<(), Error> {
+    fn validate_counter_selector(&mut self, selector: u64) -> Result<Option<pools::Stream>, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        self.initialize_counters()?;
-        match selector {
-            0 | 16 => self.initialize_timestamp(),
-            1 if self.counters.occlusion.is_some() => Ok(()),
-            n if self.counters.statistics.is_some()
-                && STATISTICS.iter().any(|(id, flag)| {
-                    *id == n && self.counters.statistics_mask.contains(*flag)
-                }) =>
-            {
-                Ok(())
-            }
-            _ => Err(Error::Unsupported),
+        if matches!(selector, 0 | 16) {
+            self.initialize_timestamp()?;
+            return Ok(None);
         }
+        let caps = self.counter_capabilities();
+        caps.stream(selector).map(Some).ok_or(Error::Unsupported)
     }
 
     /// Drain into the currently executing NVN queue, including before switching
