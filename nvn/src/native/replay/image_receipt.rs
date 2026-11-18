@@ -14,6 +14,7 @@ pub(super) enum Reason {
     NoCommand,
     NoCut,
     AttachmentMapping,
+    AttachmentRemapped,
     StaleProof,
     InputMapping,
     AttachmentAlias,

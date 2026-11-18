@@ -16,6 +16,7 @@ mod generic;
 mod handles;
 mod inputs;
 pub(super) use inputs::Proof as HandleInputs;
+pub(super) use inputs::Read as HandleRead;
 mod maps;
 mod opaque;
 mod plan;

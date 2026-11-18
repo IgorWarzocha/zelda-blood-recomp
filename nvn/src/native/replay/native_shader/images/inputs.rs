@@ -9,6 +9,15 @@ pub(in crate::native::replay::native_shader) struct Proof {
     mapping: u64,
     sources: Vec<[u8; 32]>,
     attachments: Vec<Span>,
+    attachment_ranges: Vec<(u64, u64)>,
+    attachment_version: u64,
+}
+
+/// A scalar pass pins one fresh mapping. It cannot renew the operation's
+/// original attachment footprint or acquire a new queued CPU cut.
+pub(in crate::native::replay::native_shader) struct Read<'a> {
+    proof: &'a Proof,
+    mapping: u64,
 }
 
 impl Proof {
@@ -45,8 +54,7 @@ impl Proof {
         let Some((ticket, cpu, _, _)) = runtime.queued_input_revision()? else {
             return Ok((None, Reason::NoCut));
         };
-        let mapping = runtime.pool_catalog()?.mapping_generation();
-        let mut backing = Vec::new();
+        let mut attachment_ranges = Vec::with_capacity(attachments.len());
         for attached in attachments {
             let texture = runtime
                 .textures
@@ -55,7 +63,15 @@ impl Proof {
             let layout = crate::native::texture_layout::layout(&texture.desc).map_err(|error| {
                 Error::Unsupported(format!("image handle attachment layout: {error:?}"))
             })?;
-            match runtime.gpu_spans(texture.storage, layout.size) {
+            attachment_ranges.push((texture.storage, layout.size));
+        }
+        // Resolve all attachment spans and their exact version under the same
+        // catalog loan. Don't pin unrelated mappings for the entire draw.
+        let catalog = runtime.pool_catalog()?;
+        let mapping = catalog.mapping_generation();
+        let mut backing = Vec::new();
+        for &(address, size) in &attachment_ranges {
+            match catalog.spans(address, size) {
                 Ok(spans) => backing.extend(spans),
                 Err(error) if unavailable_memory(&error) => {
                     return Ok((None, Reason::AttachmentMapping));
@@ -63,40 +79,63 @@ impl Proof {
                 Err(error) => return Err(error),
             }
         }
+        let attachment_version = catalog.mapping_version(&attachment_ranges)?;
+        drop(catalog);
         let proof = Arc::new(Self {
             command,
             cut: (ticket, cpu),
             mapping,
             sources: sources.iter().map(|source| source.identity()).collect(),
             attachments: backing,
+            attachment_ranges,
+            attachment_version,
         });
-        if proof.current(executor, runtime)? {
+        if proof.current_cut(executor, runtime)? {
             Ok((Some(proof), Reason::Resolved))
         } else {
             Ok((None, Reason::StaleProof))
         }
     }
 
-    pub(in crate::native::replay::native_shader) fn source(
+    pub(in crate::native::replay::native_shader) fn begin(
         &self,
         executor: &Executor,
         runtime: &Runtime,
         source: [u8; 32],
-    ) -> Result<bool, Error> {
-        Ok(self.sources.contains(&source) && self.current(executor, runtime)?)
+    ) -> Result<Result<Read<'_>, Reason>, Error> {
+        if !self.sources.contains(&source) || !self.current_cut(executor, runtime)? {
+            return Ok(Err(Reason::StaleProof));
+        }
+        let catalog = runtime.pool_catalog()?;
+        let mapping = catalog.mapping_generation();
+        if mapping != self.mapping
+            && catalog.mapping_version(&self.attachment_ranges)? != self.attachment_version
+        {
+            return Ok(Err(Reason::AttachmentRemapped));
+        }
+        Ok(Ok(Read {
+            proof: self,
+            mapping,
+        }))
     }
 
+    fn current_cut(&self, executor: &Executor, runtime: &Runtime) -> Result<bool, Error> {
+        Ok(executor.command_cursor == Some(self.command)
+            && runtime
+                .queued_input_revision()?
+                .map(|(ticket, cpu, _, _)| (ticket, cpu))
+                == Some(self.cut))
+    }
+}
+
+impl Read<'_> {
     pub(in crate::native::replay::native_shader) fn current(
         &self,
         executor: &Executor,
         runtime: &Runtime,
     ) -> Result<bool, Error> {
-        Ok(executor.command_cursor == Some(self.command)
-            && runtime.pool_catalog()?.mapping_generation() == self.mapping
-            && runtime
-                .queued_input_revision()?
-                .map(|(ticket, cpu, _, _)| (ticket, cpu))
-                == Some(self.cut))
+        let mapping = runtime.pool_catalog()?.mapping_generation();
+        Ok(mapping == self.mapping && self.proof.current_cut(executor, runtime)?)
     }
 
     pub(in crate::native::replay::native_shader) fn rejection(
@@ -114,7 +153,7 @@ impl Proof {
             Err(error) => return Err(error),
         };
         let disjoint = spans.iter().all(|span| {
-            self.attachments.iter().all(|target| {
+            self.proof.attachments.iter().all(|target| {
                 let overlaps = |a: u64, b: u64| {
                     a < b.saturating_add(target.size) && b < a.saturating_add(span.size)
                 };

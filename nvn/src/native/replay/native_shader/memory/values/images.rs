@@ -5,7 +5,7 @@ use crate::native::replay::image_receipt::Reason;
 impl<'a> Words<'a> {
     pub(in crate::native::replay::native_shader) fn image_inputs(
         &mut self,
-        inputs: &'a super::super::super::images::HandleInputs,
+        inputs: &'a super::super::super::images::HandleRead<'a>,
     ) {
         self.image_inputs = Some(inputs);
     }
@@ -18,7 +18,7 @@ impl<'a> Words<'a> {
         let Some(inputs) = self.image_inputs else {
             return Ok(Err(Reason::NoProof));
         };
-        if !inputs.source(self.executor, self.runtime, self.source.identity())? {
+        if !inputs.current(self.executor, self.runtime)? {
             return Ok(Err(Reason::StaleProof));
         }
         let (value, missing) = match value {

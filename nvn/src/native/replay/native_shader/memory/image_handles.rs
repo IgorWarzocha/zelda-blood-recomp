@@ -10,17 +10,42 @@ pub(in crate::native::replay::native_shader) fn resolve(
     analysis: &n::Analysis,
     banks: &mut Banks,
 ) -> Result<BTreeMap<u32, Option<u32>>, Error> {
-    let mut result = BTreeMap::new();
     if analysis.image_handle_sources.is_empty() {
         banks.handle_recovery = Reason::NoFacts;
+        return Ok(BTreeMap::new());
     }
     let Some(inputs) = banks.handle_inputs.clone() else {
-        return Ok(result);
+        return Ok(BTreeMap::new());
     };
-    if !inputs.source(executor, runtime, source.identity())? {
-        banks.handle_recovery = Reason::StaleProof;
+    let mut retry = true;
+    loop {
+        let read = match inputs.begin(executor, runtime, source.identity())? {
+            Ok(read) => read,
+            Err(reason) => {
+                banks.handle_recovery = reason;
+                return Ok(BTreeMap::new());
+            }
+        };
+        let (result, reason) = recover(executor, runtime, source, analysis, banks, &read)?;
+        if retry && reason == Reason::RevisionChanged {
+            // Lost either closing witness. Discard every observed handle and
+            // repeat once with fresh scalar dependencies, not a renewed CPU cut.
+            retry = false;
+            continue;
+        }
+        banks.handle_recovery = reason;
         return Ok(result);
     }
+}
+
+fn recover(
+    executor: &mut Executor,
+    runtime: &Runtime,
+    source: &n::Source,
+    analysis: &n::Analysis,
+    banks: &mut Banks,
+    inputs: &super::super::images::HandleRead<'_>,
+) -> Result<(BTreeMap<u32, Option<u32>>, Reason), Error> {
     let revision = runtime
         .queued_input_revision()?
         .map(|(ticket, cpu, writes, _)| (ticket, cpu, writes));
@@ -34,12 +59,9 @@ pub(in crate::native::replay::native_shader) fn resolve(
         None,
         cached_bounds,
     );
-    values.image_inputs(&inputs);
-    let mut reason = if analysis.image_handle_sources.is_empty() {
-        Reason::NoFacts
-    } else {
-        Reason::Resolved
-    };
+    values.image_inputs(inputs);
+    let mut result = BTreeMap::new();
+    let mut reason = Reason::Resolved;
     let outcome = (|| {
         let mut resolved = Vec::<(&n::ImageHandleValue, Option<u32>)>::new();
         for fact in &analysis.image_handle_sources {
@@ -82,9 +104,8 @@ pub(in crate::native::replay::native_shader) fn resolve(
             result.clear();
             reason = Reason::RevisionChanged;
         }
-        Ok(result)
+        Ok((result, reason))
     })();
     executor.native_scalar_bounds = values.into_bounds();
-    banks.handle_recovery = reason;
     outcome
 }

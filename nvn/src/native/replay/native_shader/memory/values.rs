@@ -27,7 +27,7 @@ pub(super) struct Words<'a> {
     bounds: bounds::Bounds,
     evaluator: n::ScalarEvaluator,
     missing: Vec<Range>,
-    image_inputs: Option<&'a super::super::images::HandleInputs>,
+    image_inputs: Option<&'a super::super::images::HandleRead<'a>>,
     image_rejection: Option<crate::native::replay::image_receipt::Reason>,
 }
 
