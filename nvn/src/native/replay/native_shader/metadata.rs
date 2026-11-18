@@ -1,6 +1,7 @@
 //! Compiler products, not execution roots, descriptor resources or fault tickets.
 use super::*;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Weak;
 
 const LIMIT: usize = 4096;
 
@@ -29,6 +30,12 @@ pub(super) struct SourcePlan {
     pub sampled_shape: Option<Arc<images::SampledShape>>,
 }
 
+struct LiveLookup {
+    specialization: n::Specialization,
+    images: Weak<images::Plan>,
+    product: Weak<Product>,
+}
+
 impl SourcePlan {
     fn new(analysis: Arc<n::Analysis>) -> Self {
         let hint_keys = analysis.global_hint_keys();
@@ -52,6 +59,7 @@ impl Product {
 #[derive(Default)]
 pub(in crate::native::replay) struct Products {
     entries: HashMap<[u8; 32], Vec<Arc<Product>>>,
+    live: HashMap<[u8; 32], LiveLookup>,
     order: VecDeque<Identity>,
     requests: u64,
     hits: u64,
@@ -59,6 +67,54 @@ pub(in crate::native::replay) struct Products {
 }
 
 impl Products {
+    /// The plan has already passed this operation's ordinary image admission.
+    /// Its immutable type vectors need neither copying nor comparison again.
+    pub(super) fn get_live(
+        &mut self,
+        identity: [u8; 32],
+        specialization: &n::Specialization,
+        images: &Arc<images::Plan>,
+        anticipated: bool,
+    ) -> Option<Arc<Product>> {
+        let lookup = self.live.get(&identity)?;
+        if !std::ptr::eq(lookup.images.as_ptr(), Arc::as_ptr(images))
+            || &lookup.specialization != specialization
+        {
+            return None;
+        }
+        let product = lookup.product.upgrade()?;
+        if !anticipated
+            && !product
+                .request_recorded
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return None;
+        }
+        self.requests += 1;
+        self.hits += 1;
+        self.report();
+        Some(product)
+    }
+
+    pub(super) fn remember_live(
+        &mut self,
+        identity: [u8; 32],
+        specialization: n::Specialization,
+        images: &Arc<images::Plan>,
+        product: &Arc<Product>,
+    ) {
+        // Weak plan ownership prevents allocation identity reuse without
+        // retaining descriptor definitions or extending the product budget.
+        self.live.insert(
+            identity,
+            LiveLookup {
+                specialization,
+                images: Arc::downgrade(images),
+                product: Arc::downgrade(product),
+            },
+        );
+    }
+
     pub(super) fn source_plan(&self, identity: &[u8; 32]) -> Option<&SourcePlan> {
         self.entries
             .get(identity)?
@@ -143,6 +199,7 @@ impl Products {
                     if products.is_empty() {
                         self.entries.remove(&old.source);
                     }
+                    self.live.remove(&old.source);
                     self.evicted += 1;
                 }
             }
@@ -153,6 +210,11 @@ impl Products {
                 .push(product.clone());
             product
         };
+        self.report();
+        Ok(product)
+    }
+
+    fn report(&self) {
         if self.requests.is_power_of_two() {
             eprintln!(
                 "nvn: immutable native stage products requests={} reused={} built={} retained={} evicted={}; execution resources and fault tickets remain live",
@@ -163,7 +225,6 @@ impl Products {
                 self.evicted
             );
         }
-        Ok(product)
     }
 }
 
