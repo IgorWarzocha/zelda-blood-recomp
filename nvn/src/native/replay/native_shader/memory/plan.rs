@@ -2,7 +2,7 @@
 use super::*;
 use crate::native::asynchronous::StorageFailures;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Facts {
     pub unresolved: u32,
     pub candidates: u64,
@@ -16,7 +16,7 @@ pub(super) struct Plan {
     pub hints: hints::Candidates,
     pub mapping: u64,
     pub disjoint: bool,
-    parts: u64,
+    pub(super) parts: u64,
 }
 
 impl Plan {
@@ -27,6 +27,61 @@ impl Plan {
         hints: Hints<'_>,
         facts: Facts,
     ) -> Result<Self, Error> {
+        Self::deduplicate(&mut ranges);
+        let (bindings, parts, mapping) = bindings::coalesced(runtime, failures, ranges)?;
+        Ok(Self::mapped(facts, hints, bindings, parts, mapping))
+    }
+
+    pub(super) fn finish_prepared(
+        runtime: &Runtime,
+        failures: &StorageFailures,
+        mut ranges: Vec<(Range, u32)>,
+        hints: Hints<'_>,
+        facts: Facts,
+        retained: Vec<bindings::Binding>,
+        mapping: u64,
+        retained_parts: u64,
+    ) -> Result<Option<Self>, Error> {
+        Self::deduplicate(&mut ranges);
+        let Some((bindings, parts, mapping)) =
+            bindings::with_prepared(runtime, failures, ranges, retained, Some(mapping))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self::mapped(
+            facts,
+            hints,
+            bindings,
+            parts.saturating_add(retained_parts),
+            mapping,
+        )))
+    }
+
+    fn mapped(
+        facts: Facts,
+        hints: Hints<'_>,
+        bindings: Vec<bindings::Binding>,
+        parts: u64,
+        mapping: u64,
+    ) -> Self {
+        let disjoint = bindings.windows(2).all(|pair| {
+            pair[0]
+                .range
+                .address
+                .checked_add(pair[0].range.size)
+                .is_some_and(|end| end <= pair[1].range.address)
+        });
+        Self {
+            facts,
+            bindings,
+            hints: hints.into_candidates(),
+            mapping,
+            disjoint,
+            parts,
+        }
+    }
+
+    pub(super) fn deduplicate(ranges: &mut Vec<(Range, u32)>) {
         // Every original window keeps its unavailable witness and complete
         // mapping check. Dedup changes neither permissions nor the union.
         ranges.sort_unstable_by_key(|(range, _)| (range.address, range.size));
@@ -38,22 +93,6 @@ impl Plan {
                 false
             }
         });
-        let (bindings, parts, mapping) = bindings::coalesced(runtime, failures, ranges)?;
-        let disjoint = bindings.windows(2).all(|pair| {
-            pair[0]
-                .range
-                .address
-                .checked_add(pair[0].range.size)
-                .is_some_and(|end| end <= pair[1].range.address)
-        });
-        Ok(Self {
-            facts,
-            bindings,
-            hints: hints.into_candidates(),
-            mapping,
-            disjoint,
-            parts,
-        })
     }
 }
 

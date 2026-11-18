@@ -4,6 +4,8 @@ use super::*;
 use crate::native::asynchronous::{NativeRootSnapshot, StorageFailures};
 mod diagnostics;
 mod logical;
+mod mixed;
+pub(in crate::native) use mixed::PreparedMixedGlobals;
 mod prepared;
 pub(in crate::native) use prepared::PreparedGlobals;
 mod pointers;

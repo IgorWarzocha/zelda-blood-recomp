@@ -4,7 +4,7 @@ use crate::native::asynchronous::prepare::CapturedRoots;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 mod operands;
 mod selection;
-use crate::native::replay::native_shader::PreparedGlobals;
+use crate::native::replay::native_shader::{PreparedGlobals, PreparedMixedGlobals};
 pub(in crate::native) use operands::{NativeRootFallback, cpu_owned_root_bank};
 use selection::Membership;
 pub(in crate::native) use selection::{NativeRootSelection, NativeRootSnapshot};
