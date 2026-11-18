@@ -122,9 +122,11 @@ def main():
     parser.add_argument("--observe-after-visual-failure-seconds", type=int, default=0,
                         help="diagnostic observation after the first visual failure, capped by the run budget (0-300 seconds; default: 0)")
     parser.add_argument("--input-delay", type=float, default=30,
-                        help="load mode: seconds after pipeline readiness before pressing A (default 30)")
+                        help="seconds before pressing A, from pipeline readiness in load mode "
+                             "or first guest present in performance mode (default 30)")
     parser.add_argument("--input-pulses", type=int,
-                        help="stop automatic A input after this many presses; leave the scene for inspection")
+                        help="bounded automatic A presses (3 for Continue, first save, Load); "
+                             "performance mode does not send input unless requested")
     parser.add_argument("--interrupt-at", type=int,
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
@@ -147,8 +149,8 @@ def main():
         parser.error("--observe-after-visual-failure-seconds must be between 0 and 300")
     if args.input_delay < 0:
         parser.error("--input-delay must be nonnegative")
-    if args.input_pulses is not None and (args.mode != "load" or args.input_pulses < 1):
-        parser.error("--input-pulses requires load mode and a positive count")
+    if args.input_pulses is not None and args.input_pulses < 1:
+        parser.error("--input-pulses requires a positive count")
     if args.memory_gib is not None and args.memory_gib < 1:
         parser.error("--memory-gib must be positive")
     if args.watch_address is not None and (args.mode != "load" or args.watch_address <= 0):
@@ -232,7 +234,7 @@ def main():
                     native_code=dict(path=str(native_code), sha256=native_sha256),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
-    live_input = out / "live-input.txt" if args.mode == "load" else None
+    live_input = out / "live-input.txt" if args.mode == "load" or args.input_pulses else None
     if live_input is not None:
         button(live_input, False)
         env["DKB_LIVE_INPUT"] = str(live_input)
@@ -322,6 +324,7 @@ def main():
         start = time.monotonic()
         pid, held = None, False
         presses = 0
+        next_press = 0.0
         captures = set()
         previous_memory = None
         timed_out = False
@@ -343,7 +346,7 @@ def main():
                 if gpu_dpm:
                     gpu_dpm.observe()
                 ready_at = gate.ready_at
-                if previous_ready is None and ready_at is not None:
+                if args.mode == "load" and previous_ready is None and ready_at is not None:
                     inputs.write(f"{elapsed:.3f}s: ready; automatic input starts after {args.input_delay:g}s of readiness\n")
                     inputs.flush()
                 budget = (args.preparation_seconds if gate.present_at is None
@@ -357,7 +360,11 @@ def main():
                     budget_stopped = gate.present_at is not None and not gate.failure
                     timed_out = not budget_stopped and not gate.failure
                     break
-                input_active = (not gate.failure or observing_failure) and ready_at is not None and elapsed >= ready_at + args.input_delay
+                input_start = ready_at if args.mode == "load" else gate.present_at
+                input_active = ((not gate.failure or observing_failure) and input_start is not None
+                                and elapsed >= input_start + args.input_delay
+                                and (held or elapsed >= next_press)
+                                and (args.mode == "load" or gate.visible_source_at is not None))
                 input_active = input_active and (args.input_pulses is None or
                                                  presses < args.input_pulses or held)
                 # The host's runtime deadline can itself be stuck behind the
@@ -383,9 +390,15 @@ def main():
                                     meaning="A input only; menu and gameplay not verified")
                     held = not held
                     button(live_input, held)
+                    edge = time.monotonic_ns()
                     if held:
                         presses += 1
-                    elif args.input_pulses is not None and presses >= args.input_pulses:
+                    elif args.mode == "performance":
+                        next_press = elapsed + 0.8
+                    inputs.write(json.dumps(dict(monotonic_ns=edge, host_pid=pid,
+                                                 press=presses, buttons="A" if held else "")) + "\n")
+                    inputs.flush()
+                    if not held and args.input_pulses is not None and presses >= args.input_pulses:
                         gate.checkpoint("automatic-input-complete", elapsed, presses=presses,
                                         meaning="input released; scene awaits inspection, not verified gameplay")
                 elif live_input is not None and held:
