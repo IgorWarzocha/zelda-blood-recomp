@@ -49,7 +49,7 @@ impl Executor {
         runtime: &Runtime,
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
-        self.buffer_span_read_dependencies(runtime, spans)?;
+        self.buffer_span_read_dependencies(runtime, spans, false)?;
         if let Some(epoch) = runtime.previous_span_epoch(spans)? {
             if runtime.replay_recording {
                 return Err(Error::ReplayDependency(epoch));
@@ -66,14 +66,26 @@ impl Executor {
         runtime: &Runtime,
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
-        self.buffer_span_read_dependencies(runtime, spans)?;
+        self.buffer_span_read_dependencies(runtime, spans, false)?;
         runtime.canonical_byte_consumer_boundary(spans, runtime.replay_recording)
+    }
+
+    pub(super) fn canonical_texture_words(
+        &mut self,
+        runtime: &Runtime,
+        spans: &[crate::native::virtual_pool::Span],
+    ) -> Result<(), Error> {
+        runtime.counter_span_dependency(spans)?;
+        self.buffer_span_read_dependencies(runtime, spans, true)?;
+        self.materialize_texture_words(runtime, spans)?;
+        runtime.canonical_byte_consumer_boundary(spans, true)
     }
 
     fn buffer_span_read_dependencies(
         &mut self,
         runtime: &Runtime,
         spans: &[crate::native::virtual_pool::Span],
+        project_aliases: bool,
     ) -> Result<(), Error> {
         if runtime.replay_recording {
             self.pools.ensure_healthy(runtime)?;
@@ -94,6 +106,19 @@ impl Executor {
             if snapshot {
                 self.cpu_materialization_required = true;
                 self.cpu_buffer_reads.extend_from_slice(spans);
+                if project_aliases {
+                    // Shadow can find a writer in a different CPU wrapper.
+                    // Its release selector is backing-relative, so carry the
+                    // same exact word in each alias's coordinates as well.
+                    for span in spans.iter().filter(|span| span.cpu_address.is_some()) {
+                        self.cpu_buffer_reads.extend(
+                            runtime
+                                .gpu_write_alias_spans(span.serial, span.offset, span.size)?
+                                .into_iter()
+                                .filter(|alias| alias.serial != span.serial),
+                        );
+                    }
+                }
                 let epoch = runtime.active_replay_epoch()?;
                 self.observe_clear_dependency("buffer-current-writer", None, epoch, None);
                 return Err(Error::ReplayDependency(epoch));

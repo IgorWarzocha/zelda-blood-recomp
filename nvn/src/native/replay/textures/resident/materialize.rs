@@ -131,6 +131,39 @@ impl Executor {
         Ok(())
     }
 
+    pub(in crate::native::replay) fn materialize_texture_words(
+        &mut self,
+        runtime: &Runtime,
+        operands: &[Span],
+    ) -> Result<(), Error> {
+        for owner in self.texture_residents.overlapping(operands) {
+            let native = &self.textures[&owner];
+            let resident = native.resident.as_ref().ok_or(Error::Argument)?;
+            if resident.dirty.is_empty() {
+                continue;
+            }
+            let backing = resident.backing;
+            let dirty = resident.dirty.clone();
+            let coverage = self.texture_write_coverage(runtime, owner, &dirty)?;
+            for operand in operands.iter().filter(|span| span_overlaps(span, &backing)) {
+                // Project only the selected operands, not their intervening
+                // timestamp, sibling texels, or alignment padding.
+                let bytes = usize::try_from(operand.size).map_err(|_| Error::Argument)?;
+                let projected = super::overwrite::project(&[0..bytes], *operand, backing)?;
+                if projected.iter().any(|word| {
+                    let at = coverage.partition_point(|texels| texels.end <= word.start);
+                    coverage
+                        .get(at)
+                        .is_some_and(|texels| texels.start < word.end)
+                }) {
+                    self.materialize_texture(runtime, owner)?;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::native) fn materialize_textures(
         &mut self,
         runtime: &Runtime,
