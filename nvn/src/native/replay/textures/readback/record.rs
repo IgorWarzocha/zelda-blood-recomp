@@ -285,52 +285,14 @@ impl Executor {
         let coverage = self.coverage_for_subresources(serial, description, &specs)?;
         Ok(self.owned_texture_coverage(serial, coverage))
     }
-
-    pub(in crate::native::replay::textures) fn coverage_for_subresources(
-        &mut self,
-        serial: u64,
-        description: layout::TexDesc,
-        subresources: &std::collections::BTreeMap<(u32, u32), Vec<std::ops::Range<u32>>>,
-    ) -> Result<std::sync::Arc<[std::ops::Range<usize>]>, Error> {
-        if subresources.len() == 1 {
-            let (&(layer, level), slices) =
-                subresources.first_key_value().ok_or(Error::Argument)?;
-            if let [slice] = slices.as_slice() {
-                // The cached footprint is already sorted, disjoint and merged.
-                // Only a union of distinct subresources needs another merge.
-                return self.texture_coverage(serial, description, layer, level, slice.clone());
-            }
-        }
-        let mut all = Vec::new();
-        for (&(layer, level), slices) in subresources {
-            for slice in slices {
-                all.extend(
-                    self.texture_coverage(serial, description, layer, level, slice.clone())?
-                        .iter()
-                        .cloned(),
-                );
-            }
-        }
-        all.sort_unstable_by_key(|r| r.start);
-        let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
-        for range in all {
-            if let Some(last) = merged.last_mut().filter(|last| range.start <= last.end) {
-                last.end = last.end.max(range.end);
-            } else {
-                merged.push(range);
-            }
-        }
-        Ok(merged.into())
-    }
 }
 
 pub(in crate::native::replay::textures) fn write_specs(
     description: layout::TexDesc,
     writes: &[AttachedTexture],
-) -> Result<std::collections::BTreeMap<(u32, u32), Vec<std::ops::Range<u32>>>, Error> {
+) -> Result<super::super::coverage::Selection, Error> {
     let allocation = layout::layout(&description).map_err(texture_error)?;
-    let mut subresources: std::collections::BTreeMap<(u32, u32), Vec<std::ops::Range<u32>>> =
-        std::collections::BTreeMap::new();
+    let mut subresources = super::super::coverage::Selection::new();
     use crate::native::texture_view::subresource_range;
     for attached in writes {
         let first_level = attached

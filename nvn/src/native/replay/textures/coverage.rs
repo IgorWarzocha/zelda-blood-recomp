@@ -1,11 +1,29 @@
 //! Exact immutable layout plans survive transient guest texture wrappers.
 use super::*;
+mod selection;
+pub(super) use selection::{Selection, SelectionPlans};
 
 type Ranges = std::sync::Arc<[std::ops::Range<usize>]>;
+type LayoutKey = [u32; 10];
+
+fn layout_key(d: layout::TexDesc) -> LayoutKey {
+    [
+        d.target,
+        d.format,
+        d.flags,
+        d.samples,
+        d.width,
+        d.height,
+        d.depth,
+        d.levels,
+        d.stride,
+        u32::from(d.packaged),
+    ]
+}
 
 #[derive(Default)]
 pub(super) struct WholePlans {
-    entries: crate::native::fast_map::FastMap<[u32; 10], Ranges>,
+    entries: crate::native::fast_map::FastMap<LayoutKey, Ranges>,
     requests: u64,
     reused: u64,
 }
@@ -40,18 +58,7 @@ impl Executor {
             self.texture_cache.full_coverage.record(true);
             return Ok(ranges);
         }
-        let key = [
-            d.target,
-            d.format,
-            d.flags,
-            d.samples,
-            d.width,
-            d.height,
-            d.depth,
-            d.levels,
-            d.stride,
-            u32::from(d.packaged),
-        ];
+        let key = layout_key(d);
         let existing = self.texture_cache.full_coverage.entries.get(&key).cloned();
         let reused = existing.is_some();
         let ranges = if let Some(ranges) = existing {
@@ -108,22 +115,9 @@ impl Executor {
         }
         // Every immutable TexDesc address input, plus exact selected slices.
         // Swizzles/views/serials do not change the tiled texel byte footprint.
-        let key = [
-            d.target,
-            d.format,
-            d.flags,
-            d.samples,
-            d.width,
-            d.height,
-            d.depth,
-            d.levels,
-            d.stride,
-            u32::from(d.packaged),
-            layer,
-            level,
-            slices.start,
-            slices.end,
-        ];
+        let mut key = [0; 14];
+        key[..10].copy_from_slice(&layout_key(d));
+        key[10..].copy_from_slice(&[layer, level, slices.start, slices.end]);
         let ranges = if let Some(ranges) = self.texture_coverage.get(&key) {
             ranges.clone()
         } else {
