@@ -25,6 +25,7 @@ pub(in crate::native::replay) struct Product {
 
 pub(super) struct SourcePlan {
     pub analysis: Arc<n::Analysis>,
+    pub scalars: n::ScalarProgram,
     pub hint_keys: Vec<n::GlobalHintKey>,
     pub image_handles: images::HandleRecipe,
     pub sampled_shape: Option<Arc<images::SampledShape>>,
@@ -38,11 +39,26 @@ struct LiveLookup {
 
 impl SourcePlan {
     fn new(analysis: Arc<n::Analysis>) -> Self {
+        let scalars = n::ScalarProgram::new(
+            analysis
+                .global_roots
+                .iter()
+                .map(|root| &root.extent)
+                .chain(
+                    analysis
+                        .indexed_global_roots
+                        .iter()
+                        .map(|root| &root.extent),
+                )
+                .filter_map(|extent| extent.displacement.as_ref())
+                .flat_map(|displacement| displacement.terms.iter()),
+        );
         let hint_keys = analysis.global_hint_keys();
         let image_handles = images::HandleRecipe::new(&analysis);
         let sampled_shape = images::SampledShape::new(&analysis).map(Arc::new);
         Self {
             analysis,
+            scalars,
             hint_keys,
             image_handles,
             sampled_shape,

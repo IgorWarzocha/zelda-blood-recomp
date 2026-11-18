@@ -98,8 +98,9 @@ impl ScalarEvaluator {
             Some(Cache::Deferred) if self.streaming.active() => return Some(None),
             _ => {
                 let mut count = 1usize;
-                let mut axes = Vec::with_capacity(self.plan.nodes[id].variables.len());
-                for &variable in &self.plan.nodes[id].variables {
+                let variables = self.plan.variables(id);
+                let mut axes = Vec::with_capacity(variables.len());
+                for &variable in variables.iter() {
                     let (min, max) = self.variable_ranges[variable]??;
                     let width = u64::from(max) - u64::from(min) + 1;
                     if width > (MAX_POINTS / count) as u64 {

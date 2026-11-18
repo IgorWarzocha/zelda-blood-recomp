@@ -64,7 +64,14 @@ impl<'a> Words<'a> {
         }
     }
 
-    pub(super) fn into_bounds(self) -> bounds::Bounds {
+    pub(super) fn with_program(mut self, program: &n::ScalarProgram) -> Self {
+        self.evaluator = program.evaluator(self.groups.unwrap_or([0; 3]), self.info.local_size);
+        self
+    }
+
+    pub(super) fn into_bounds(mut self) -> bounds::Bounds {
+        self.bounds
+            .record_program_work(self.evaluator.take_program_work());
         self.bounds
     }
 

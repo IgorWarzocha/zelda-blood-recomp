@@ -12,7 +12,7 @@ impl ScalarEvaluator {
     }
 
     fn enumerate(&mut self, id: usize) -> Option<Bounds> {
-        let variables = self.plan.nodes[id].variables.clone();
+        let variables = self.plan.variables(id).into_owned();
         let mut domains = Vec::with_capacity(variables.len());
         let mut combinations = Some(1u64);
         for variable in variables {
@@ -30,7 +30,7 @@ impl ScalarEvaluator {
         if extended {
             // The larger proof is limited to immutable geometry. A Range's
             // source remains only its envelope; its variable stays independent.
-            if !self.plan.nodes[id].words.is_empty() || !self.streaming.begin(combinations) {
+            if !self.plan.words(id).is_empty() || !self.streaming.begin(combinations) {
                 return self.interval(id);
             }
         }
