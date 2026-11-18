@@ -168,3 +168,81 @@ pub const SLOTS: u32 = 9;
 pub fn nv12_size(height: u32, pitch: u32) -> usize {
     pitch as usize * (height as usize + height.div_ceil(2) as usize)
 }
+
+/// Images of one role in the session: references, or a distinct decode output.
+#[derive(Clone, Copy)]
+pub(super) struct PictureSet {
+    pub format: PictureFormat,
+    /// Usage the images are created with. For a coincident DPB this is the
+    /// driver's reported set, which includes decode and transfer.
+    pub usage: vk::ImageUsageFlags,
+}
+
+/// Coincident DPB when that image is readable NV12; otherwise a distinct
+/// output image per slot (echora `0a555d792594`).
+pub(super) struct PicturePlan {
+    pub reference: PictureSet,
+    pub output: Option<PictureSet>,
+}
+
+const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
+
+fn pick_format(
+    video: &VideoDevice,
+    usage: vk::ImageUsageFlags,
+    nv12: bool,
+) -> Result<Option<PictureFormat>, String> {
+    Ok(picture_formats(video, usage)?.into_iter().find(|format| {
+        let ordinary = matches!(
+            format.tiling,
+            vk::ImageTiling::OPTIMAL | vk::ImageTiling::LINEAR
+        );
+        ordinary
+            && format.usage.contains(usage)
+            && (!nv12
+                || (format.format == NV12
+                    && format.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)))
+    }))
+}
+
+pub(super) fn picture_plan(
+    video: &VideoDevice,
+    capabilities: &Av1Capabilities,
+) -> Result<PicturePlan, String> {
+    let dpb = vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR;
+    let dst = vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR;
+    let copy = vk::ImageUsageFlags::TRANSFER_SRC;
+    if capabilities.coincide {
+        let combined = dpb | dst | copy;
+        if let Some(format) = picture_formats(video, combined)?
+            .into_iter()
+            .find(|format| format.format == NV12 && format.usage.contains(combined))
+        {
+            return Ok(PicturePlan {
+                reference: PictureSet {
+                    usage: format.usage,
+                    format,
+                },
+                output: None,
+            });
+        }
+    }
+    if capabilities.distinct
+        && let (Some(reference), Some(output)) = (
+            pick_format(video, dpb, false)?,
+            pick_format(video, dst, true)?,
+        )
+    {
+        return Ok(PicturePlan {
+            reference: PictureSet {
+                usage: dpb,
+                format: reference,
+            },
+            output: Some(PictureSet {
+                usage: dst | copy,
+                format: output,
+            }),
+        });
+    }
+    Err("no readable NV12 AV1 output in the DPB or as a separate image".into())
+}

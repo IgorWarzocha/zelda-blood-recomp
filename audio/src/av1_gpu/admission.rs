@@ -111,8 +111,13 @@ impl Av1Decoder {
         // SAFETY: the session owns this timeline through actual completion.
         self.semaphore = unsafe { video.device.create_semaphore(&info, None) }
             .map_err(vk_error("vkCreateSemaphore (video timeline)"))?;
+        let dependency = if self.outputs.is_empty() {
+            "coincident-DPB-layout-order"
+        } else {
+            "distinct-output-layout-order"
+        };
         eprintln!(
-            "codec.av1 video_admission=timeline decode_ring={IN_FLIGHT} readback_ring={READBACKS} host_wait=byte-consumer-or-resource-reuse GPU_dependency=coincident-DPB-layout-order picture_storage=completed-mapped-lease"
+            "codec.av1 video_admission=timeline decode_ring={IN_FLIGHT} readback_ring={READBACKS} host_wait=byte-consumer-or-resource-reuse GPU_dependency={dependency} picture_storage=completed-mapped-lease"
         );
         Ok(())
     }

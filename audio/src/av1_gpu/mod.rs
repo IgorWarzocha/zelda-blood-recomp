@@ -30,22 +30,16 @@ fn vk_error(context: &str) -> impl Fn(vk::Result) -> String + '_ {
 }
 pub(crate) fn check_capabilities(video: &VideoDevice) -> Result<(), String> {
     let capabilities = av1_capabilities(video)?;
-    if !capabilities.coincide
-        || !capabilities.separate_images
+    if !capabilities.separate_images
         || capabilities.max_dpb_slots < SLOTS
         || capabilities.max_active_references < 7
     {
-        return Err("AV1 device requires coincident output, separate DPB images, nine slots and seven active references".into());
+        return Err(
+            "AV1 device requires separate DPB images, nine slots and seven active references"
+                .into(),
+        );
     }
-    let usage = vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
-        | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR
-        | vk::ImageUsageFlags::TRANSFER_SRC;
-    if !picture_formats(video, usage)?
-        .iter()
-        .any(|f| f.format == vk::Format::G8_B8R8_2PLANE_420_UNORM && f.usage.contains(usage))
-    {
-        return Err("AV1 device has no NV12 decode/DPB format".into());
-    }
+    picture_plan(video, &capabilities)?;
     Ok(())
 }
 /// AV1 session with bounded, timeline-owned decode and readback admission.
@@ -57,6 +51,9 @@ pub struct Av1Decoder {
     parameters: vk::VideoSessionParametersKHR,
     /// The DPB, one image per slot.
     pictures: Vec<DpbPicture>,
+    /// A separate decode output per slot when the DPB itself is not a
+    /// readable NV12 image. Empty when output and references coincide.
+    outputs: Vec<DpbPicture>,
     decode_work: Vec<DecodeWork>,
     decode_next: usize,
     size_alignment: u64,
@@ -138,7 +135,7 @@ impl Drop for Av1Decoder {
                     device.destroy_command_pool(pool, None);
                 }
             }
-            for picture in self.pictures.drain(..) {
+            for picture in self.pictures.drain(..).chain(self.outputs.drain(..)) {
                 if picture.view != vk::ImageView::null() {
                     device.destroy_image_view(picture.view, None);
                 }

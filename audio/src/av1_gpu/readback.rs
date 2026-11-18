@@ -50,7 +50,13 @@ impl Av1Decoder {
             .ok_or("video readback mapping still has readers")?
             .mapped
             .buffer;
-        let image = self.pictures[slot as usize].image;
+        let (image, decoded) = self.outputs.get(slot as usize).map_or(
+            (
+                self.pictures[slot as usize].image,
+                vk::ImageLayout::VIDEO_DECODE_DPB_KHR,
+            ),
+            |picture| (picture.image, vk::ImageLayout::VIDEO_DECODE_DST_KHR),
+        );
         let layer = |aspect| {
             vk::ImageSubresourceLayers::default()
                 .aspect_mask(aspect)
@@ -87,17 +93,11 @@ impl Av1Decoder {
         };
         // submit() imports the preceding decode/transfer memory dependency;
         // this queue owns the layout transitions around the actual copy.
-        let to_copy = [transition(
-            vk::ImageLayout::VIDEO_DECODE_DPB_KHR,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-        )
-        .dst_stage_mask(vk::PipelineStageFlags2::COPY)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)];
-        let back = [transition(
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            vk::ImageLayout::VIDEO_DECODE_DPB_KHR,
-        )
-        .src_stage_mask(vk::PipelineStageFlags2::COPY)];
+        let to_copy = [transition(decoded, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+            .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)];
+        let back = [transition(vk::ImageLayout::TRANSFER_SRC_OPTIMAL, decoded)
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)];
         let host = [vk::BufferMemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::COPY)
             .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
