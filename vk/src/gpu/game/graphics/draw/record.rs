@@ -64,6 +64,7 @@ impl GameRenderer {
         shading_rate: Option<&super::super::shading_rate::Attachment>,
         feedback: &[u64],
         native: Option<&super::super::super::native::Invocation<'_>>,
+        mut accesses: Vec<super::super::super::dependencies::Access>,
     ) -> Result<(), Error> {
         let samples = self.graphics.pipelines[&packet.pipeline].samples;
         let scope = if feedback.is_empty() {
@@ -97,11 +98,6 @@ impl GameRenderer {
             mesh,
             self.graphics.pipelines[&packet.pipeline].handle,
         )?;
-        let mut accesses = self.descriptor_accesses(
-            &self.graphics.pipelines[&packet.pipeline].bindings,
-            packet.buffers,
-            packet.images,
-        );
         if let Some(native) = native {
             accesses.extend(self.native_accesses(
                 native.roots,

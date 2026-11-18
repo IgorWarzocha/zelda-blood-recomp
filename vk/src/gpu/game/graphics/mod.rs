@@ -7,7 +7,7 @@ mod astc;
 mod blit;
 mod clear;
 pub(super) mod command;
-mod descriptors;
+pub(super) mod descriptors;
 mod detile;
 pub use detile::{TextureDetile, TextureRetileWords};
 mod download;

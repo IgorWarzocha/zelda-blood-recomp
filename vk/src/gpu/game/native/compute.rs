@@ -193,20 +193,22 @@ impl GameRenderer {
                 false,
             ));
         }
-        let heap = heap_plan
-            .as_ref()
-            .map(|plan| self.native_heap_descriptors(id, plan, &declared, buffers, images))
-            .transpose()?;
-        let lease = if heap.is_some() || declared.is_empty() {
-            None
+        let (lease, heap, mut descriptor_uses) = if let Some(plan) = &heap_plan {
+            let (heap, uses) =
+                self.native_heap_descriptors(id, plan, &declared, buffers, images)?;
+            (None, Some(heap), uses)
+        } else if declared.is_empty() {
+            (None, None, Default::default())
         } else {
-            Some(self.resource_descriptors(set_layout, &declared, buffers, images)?)
+            let (lease, uses) =
+                self.resource_descriptors(set_layout, &declared, buffers, images)?;
+            (Some(lease), None, uses)
         };
         let set = lease
             .as_ref()
             .map_or(vk::DescriptorSet::null(), |lease| lease.set);
         let result = (|| {
-            accesses.extend(self.descriptor_accesses(&declared, buffers, images));
+            accesses.append(&mut descriptor_uses.accesses);
             let command = self.begin_graphics()?;
             self.order_accesses(command, accesses);
             if let Some(heap) = &heap {
@@ -268,7 +270,7 @@ impl GameRenderer {
             self.retain_descriptor_set(lease);
         }
         result?;
-        self.note_texel_bindings(images, &declared)?;
+        descriptor_uses.note_texels(self)?;
         self.note_buffer_ranges(
             uses.iter()
                 .map(|u| (u.buffer, u.offset, u.size))
@@ -277,6 +279,6 @@ impl GameRenderer {
         if let Some(args) = indirect {
             self.note_buffer_ranges([(args.buffer, args.offset, 12)])?;
         }
-        self.compute_written_images(images, &declared)
+        descriptor_uses.written_images(self)
     }
 }

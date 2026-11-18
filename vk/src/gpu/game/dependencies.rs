@@ -2,10 +2,7 @@
 //!
 //! Private buffer byte ranges are independent. Imported buffers share one
 //! alias domain; images retain whole-resource attachment ordering.
-use super::{
-    BufferBinding, GameRenderer,
-    graphics::{DescriptorBinding, ImageBinding},
-};
+use super::GameRenderer;
 use ash::vk;
 use ash::vk::Handle;
 use std::collections::HashMap;
@@ -277,59 +274,6 @@ impl GameRenderer {
             stage,
             write,
         }
-    }
-
-    pub(super) fn descriptor_accesses(
-        &self,
-        declarations: &[DescriptorBinding],
-        buffers: &[BufferBinding],
-        images: &[ImageBinding],
-    ) -> Vec<Access> {
-        let mut accesses = Vec::with_capacity(buffers.len() + images.len());
-        for binding in buffers {
-            if let Some(decl) = declarations.iter().find(|d| d.binding == binding.binding) {
-                accesses.push(self.buffer_range_access(
-                    binding.buffer,
-                    binding.offset,
-                    binding.size,
-                    shader_stages(decl.stages),
-                    decl.kind == vk::DescriptorType::STORAGE_BUFFER,
-                ));
-            }
-        }
-        for binding in images {
-            if let (Some(view), Some(decl)) = (
-                binding.view,
-                declarations.iter().find(|d| d.binding == binding.binding),
-            ) {
-                if decl.kind == vk::DescriptorType::SAMPLER {
-                    continue;
-                }
-                if matches!(
-                    decl.kind,
-                    vk::DescriptorType::UNIFORM_TEXEL_BUFFER
-                        | vk::DescriptorType::STORAGE_TEXEL_BUFFER
-                ) {
-                    let (buffer, offset, size) = self
-                        .texel_buffer_range(view)
-                        .expect("validated texel descriptor");
-                    accesses.push(self.buffer_range_access(
-                        buffer,
-                        offset,
-                        size,
-                        shader_stages(decl.stages),
-                        binding.writes_storage(decl.kind),
-                    ));
-                    continue;
-                }
-                accesses.push(self.image_access(
-                    view,
-                    shader_stages(decl.stages),
-                    binding.writes_storage(decl.kind),
-                ));
-            }
-        }
-        accesses
     }
 
     pub(super) fn order_accesses(&mut self, command: vk::CommandBuffer, accesses: Vec<Access>) {

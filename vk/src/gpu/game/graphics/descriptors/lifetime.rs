@@ -33,40 +33,9 @@ impl GameRenderer {
         }
         Ok(())
     }
-
-    pub(in super::super::super) fn compute_written_images(
-        &mut self,
-        images: &[ImageBinding],
-        declared: &[DescriptorBinding],
-    ) -> Result<(), Error> {
-        // Descriptor validation already established cardinality, kinds and
-        // unique elements. Walk bindings once instead of searching the entire
-        // supplied image directory for every storage-array element.
-        let storage: std::collections::HashSet<_> = declared
-            .iter()
-            .filter(|b| b.kind == vk::DescriptorType::STORAGE_IMAGE)
-            .map(|b| b.binding)
-            .collect();
-        let mut views = std::collections::HashSet::new();
-        let mut readonly = 0;
-        let mut writers = 0;
-        for bound in images.iter().filter(|b| storage.contains(&b.binding)) {
-            if !bound.writes_storage(vk::DescriptorType::STORAGE_IMAGE) {
-                readonly += 1;
-                continue;
-            }
-            writers += 1;
-            let view = bound.view.ok_or(Error::Unsupported)?;
-            if views.insert(view) {
-                self.storage_image_written(view)?;
-            }
-        }
-        record_accesses(readonly, writers, views.len() as u64);
-        Ok(())
-    }
 }
 
-fn record_accesses(readonly: u64, writers: u64, views: u64) {
+pub(super) fn record_accesses(readonly: u64, writers: u64, views: u64) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static CALLS: AtomicU64 = AtomicU64::new(0);
     static READONLY: AtomicU64 = AtomicU64::new(0);

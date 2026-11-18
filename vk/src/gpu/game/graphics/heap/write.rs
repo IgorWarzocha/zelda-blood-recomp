@@ -56,7 +56,7 @@ impl GameRenderer {
         declared: &[super::super::DescriptorBinding],
         buffers: &[crate::gpu::game::BufferBinding],
         images: &[super::super::ImageBinding],
-    ) -> Result<Bound, Error> {
+    ) -> Result<(Bound, super::super::descriptors::Uses), Error> {
         let mut validation = super::super::draw::preflight::Validation::default();
         let resolved = self.validate_descriptors(
             declared,
@@ -66,7 +66,9 @@ impl GameRenderer {
             &mut validation,
         );
         validation.result()?;
+        let uses = self.descriptor_uses(&resolved)?;
         self.heap_descriptors(pipeline_id, plan, resolved)
+            .map(|bound| (bound, uses))
     }
 
     pub(in crate::gpu::game::graphics) fn heap_descriptors(

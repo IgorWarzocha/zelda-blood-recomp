@@ -82,6 +82,7 @@ impl GameRenderer {
             mut stencil,
             written,
             mut descriptors,
+            mut uses,
             set_layout,
             feedback,
             mut validation,
@@ -161,6 +162,7 @@ impl GameRenderer {
             shading_rate.as_ref(),
             &feedback,
             native.as_ref(),
+            std::mem::take(&mut uses.accesses),
         );
         if let Some(heap) = heap {
             self.defer_release(move |_| drop(heap));
@@ -221,19 +223,17 @@ impl GameRenderer {
             }
             _ => {}
         }
-        let declared = self.graphics.pipelines[&packet.pipeline].bindings.clone();
-        self.note_texel_bindings(packet.images, &declared)?;
-        self.compute_written_images(packet.images, &declared)
-            .map_err(|error| {
-                self.report_validated_draw_failure(
-                    packet,
-                    mesh,
-                    "storage_write_tracking",
-                    error,
-                    &mut validation,
-                );
-                error
-            })?;
+        uses.note_texels(self)?;
+        uses.written_images(self).map_err(|error| {
+            self.report_validated_draw_failure(
+                packet,
+                mesh,
+                "storage_write_tracking",
+                error,
+                &mut validation,
+            );
+            error
+        })?;
         for (id, level, layer, aspects) in written {
             self.note_texture_write(id)?;
             let image = self.graphics.images.get_mut(&id).ok_or(Error::Missing)?;
