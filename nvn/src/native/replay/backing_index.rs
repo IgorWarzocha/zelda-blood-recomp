@@ -1,7 +1,42 @@
 //! Physical and CPU aliases share one owner registry. Prefix maxima retain
 //! nested intervals; inspecting only neighbouring starts would miss aliases.
+use crate::native::fast_map::FastMap;
 use crate::native::virtual_pool::Span;
-use std::collections::{HashMap, HashSet};
+
+const INLINE_OWNERS: usize = 4;
+
+/// A detached geometry result. Admission may change the registry while
+/// processing it. Distinct pools/images generally fit without hashing or
+/// allocating, even when seen multiple times across both coordinate spaces.
+#[derive(Default)]
+pub(super) struct Owners {
+    inline: [u64; INLINE_OWNERS],
+    len: usize,
+    overflow: Option<FastMap<u64, ()>>,
+}
+
+impl Owners {
+    pub(super) fn insert(&mut self, owner: u64) {
+        if self.inline[..self.len].contains(&owner) {
+            return;
+        }
+        if self.len < INLINE_OWNERS {
+            self.inline[self.len] = owner;
+            self.len += 1;
+        } else {
+            self.overflow
+                .get_or_insert_with(FastMap::default)
+                .insert(owner, ());
+        }
+    }
+
+    pub(super) fn into_iter(self) -> impl Iterator<Item = u64> + use<> {
+        self.inline
+            .into_iter()
+            .take(self.len)
+            .chain(self.overflow.into_iter().flat_map(FastMap::into_keys))
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Interval {
@@ -9,13 +44,14 @@ struct Interval {
     end: u64,
     owner: u64,
     prefix_end: u64,
+    prefix_aliases: bool,
 }
 
 #[derive(Default)]
-struct Ranges(Vec<Interval>);
+pub(super) struct Ranges(Vec<Interval>);
 
 impl Ranges {
-    fn insert(&mut self, owner: u64, start: u64, size: u64) {
+    pub(super) fn insert(&mut self, owner: u64, start: u64, size: u64) {
         let at = self
             .0
             .partition_point(|r| (r.start, r.owner) < (start, owner));
@@ -26,11 +62,12 @@ impl Ranges {
                 end: start.saturating_add(size),
                 owner,
                 prefix_end: 0,
+                prefix_aliases: false,
             },
         );
         self.rebuild(at);
     }
-    fn remove(&mut self, owner: u64, start: u64) {
+    pub(super) fn remove(&mut self, owner: u64, start: u64) {
         let at = self
             .0
             .partition_point(|r| (r.start, r.owner) < (start, owner));
@@ -43,52 +80,48 @@ impl Ranges {
         self.rebuild(at);
     }
     fn rebuild(&mut self, at: usize) {
-        let mut end = at.checked_sub(1).map_or(0, |i| self.0[i].prefix_end);
+        let before = at.checked_sub(1).map(|i| self.0[i]);
+        let mut end = before.map_or(0, |r| r.prefix_end);
+        let mut aliases = before.is_some_and(|r| r.prefix_aliases);
         for r in &mut self.0[at..] {
+            aliases |= r.start < end;
             end = end.max(r.end);
             r.prefix_end = end;
+            r.prefix_aliases = aliases;
         }
     }
-    fn try_visit<E>(
-        &self,
-        start: u64,
-        size: u64,
-        mut visit: impl FnMut(u64) -> Result<(), E>,
-    ) -> Result<(), E> {
+
+    pub(super) fn is_disjoint(&self) -> bool {
+        self.0.last().is_none_or(|r| !r.prefix_aliases)
+    }
+    fn before_end(&self, start: u64, size: u64) -> &[Interval] {
         if size == 0 {
-            return Ok(());
+            return &[];
         }
         let end = start.saturating_add(size);
-        let mut at = self.0.partition_point(|r| r.start < end);
-        while at != 0 {
-            at -= 1;
-            let r = &self.0[at];
-            if r.prefix_end <= start {
-                break;
-            }
-            if start < r.end {
-                visit(r.owner)?;
-            }
-        }
-        Ok(())
+        &self.0[..self.0.partition_point(|r| r.start < end)]
     }
-    fn query(&self, start: u64, size: u64, owners: &mut HashSet<u64>) {
-        let result = self.try_visit(start, size, |owner| {
-            owners.insert(owner);
-            Ok::<(), std::convert::Infallible>(())
-        });
-        match result {
-            Ok(()) => {}
-            Err(never) => match never {},
-        }
+
+    fn has_overlap(&self, start: u64, size: u64) -> bool {
+        self.before_end(start, size)
+            .last()
+            .is_some_and(|r| r.prefix_end > start)
+    }
+
+    pub(super) fn overlapping(&self, start: u64, size: u64) -> impl Iterator<Item = u64> + '_ {
+        self.before_end(start, size)
+            .iter()
+            .rev()
+            .take_while(move |r| r.prefix_end > start)
+            .filter_map(move |r| (r.end > start).then_some(r.owner))
     }
 }
 
 #[derive(Default)]
 pub(super) struct BackingIndex {
-    owners: HashMap<u64, Span>,
-    physical: HashMap<u64, Ranges>,
-    exact_physical: HashMap<(u64, u64, u64), HashSet<u64>>,
+    owners: FastMap<u64, Span>,
+    physical: FastMap<u64, Ranges>,
+    exact_physical: FastMap<(u64, u64, u64), Vec<u64>>,
     cpu: Ranges,
 }
 
@@ -102,7 +135,7 @@ impl BackingIndex {
         self.exact_physical
             .entry((span.serial, span.offset, span.size))
             .or_default()
-            .insert(owner);
+            .push(owner);
         if let Some(address) = span.cpu_address {
             self.cpu.insert(owner, address, span.size);
         }
@@ -119,7 +152,12 @@ impl BackingIndex {
         }
         let key = (span.serial, span.offset, span.size);
         let exact = self.exact_physical.get_mut(&key).unwrap();
-        assert!(exact.remove(owner));
+        exact.swap_remove(
+            exact
+                .iter()
+                .position(|candidate| candidate == owner)
+                .unwrap(),
+        );
         if exact.is_empty() {
             self.exact_physical.remove(&key);
         }
@@ -136,35 +174,44 @@ impl BackingIndex {
             .into_iter()
             .flat_map(|owners| owners.iter().copied())
     }
-    // This fresh visitor retains the same prefix-maximum overlap predicate.
-    // Each owner has one CPU interval; no temporary deduplication is needed
-    // when the caller deliberately queries only this one index and one span.
-    pub(super) fn try_visit_cpu<E>(
-        &self,
-        address: u64,
-        size: u64,
-        visit: impl FnMut(u64) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.cpu.try_visit(address, size, visit)
+    pub(super) fn has_overlap(&self, spans: &[Span]) -> bool {
+        spans.iter().any(|span| {
+            self.physical
+                .get(&span.serial)
+                .is_some_and(|ranges| ranges.has_overlap(span.offset, span.size))
+                || span
+                    .cpu_address
+                    .is_some_and(|address| self.cpu.has_overlap(address, span.size))
+        })
     }
 
-    pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> Vec<u64> {
-        let mut owners = HashSet::new();
-        for &(address, size) in ranges {
-            self.cpu.query(address, size, &mut owners);
-        }
-        owners.into_iter().collect()
+    // The predicate must be observation-only: an owner can occur in both
+    // coordinate spaces, but duplicates cannot change an existential result.
+    pub(super) fn any_overlap(&self, spans: &[Span], mut matches: impl FnMut(u64) -> bool) -> bool {
+        spans.iter().any(|span| {
+            self.physical
+                .get(&span.serial)
+                .is_some_and(|ranges| ranges.overlapping(span.offset, span.size).any(&mut matches))
+                || span.cpu_address.is_some_and(|address| {
+                    self.cpu.overlapping(address, span.size).any(&mut matches)
+                })
+        })
     }
-    pub(super) fn overlapping(&self, spans: &[Span]) -> Vec<u64> {
-        let mut owners = HashSet::new();
+
+    pub(super) fn overlapping(&self, spans: &[Span]) -> impl Iterator<Item = u64> + use<> {
+        let mut owners = Owners::default();
         for span in spans {
             if let Some(ranges) = self.physical.get(&span.serial) {
-                ranges.query(span.offset, span.size, &mut owners);
+                for owner in ranges.overlapping(span.offset, span.size) {
+                    owners.insert(owner);
+                }
             }
             if let Some(address) = span.cpu_address {
-                self.cpu.query(address, span.size, &mut owners);
+                for owner in self.cpu.overlapping(address, span.size) {
+                    owners.insert(owner);
+                }
             }
         }
-        owners.into_iter().collect()
+        owners.into_iter()
     }
 }

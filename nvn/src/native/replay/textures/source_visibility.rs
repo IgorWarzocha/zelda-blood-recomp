@@ -61,7 +61,7 @@ impl Executor {
             // Planning must not transfer authority among opaque alternatives.
             // Their real view route resolves native owners when needed; only
             // conclusively CPU-backed sources enter this publication union.
-            if !self.texture_residents.overlapping(&spans).is_empty()
+            if self.texture_residents.has_overlap(&spans)
                 || self.ordered_texture_source_candidate(
                     runtime,
                     serial,

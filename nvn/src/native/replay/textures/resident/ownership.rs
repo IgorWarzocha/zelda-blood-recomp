@@ -50,12 +50,10 @@ impl Executor {
         timing.advance("counter-dependency");
         runtime.counter_span_dependency(&spans)?;
         timing.advance("owner-selection");
-        let owners: Vec<_> = self
+        let owners = self
             .texture_residents
             .overlapping(&spans)
-            .into_iter()
-            .filter(|&owner| owner != serial)
-            .collect();
+            .filter(|&owner| owner != serial);
         timing.advance("alias-overlap");
         for owner in owners {
             let r = self.textures[&owner].resident.as_ref().unwrap();

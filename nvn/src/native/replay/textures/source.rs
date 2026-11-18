@@ -251,7 +251,7 @@ impl Executor {
         } else {
             let canonical = runtime.previous_span_epoch(spans)?.is_none()
                 && self.pools.pending_epoch(spans, None)?.is_none()
-                && self.texture_residents.overlapping(spans).is_empty();
+                && !self.texture_residents.has_overlap(spans);
             search.state().canonical = Some(canonical);
             canonical
         };

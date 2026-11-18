@@ -1,14 +1,14 @@
 //! Pool identity, native ID and full backing aliases change together.
 use super::{Error, Pool};
 use crate::native::fast_map::FastMap;
-use crate::native::replay::backing_index::BackingIndex;
+use crate::native::replay::backing_index::{Owners, Ranges};
 use crate::native::virtual_pool::Span;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Registry {
     pools: FastMap<u64, Pool>,
     ids: FastMap<u64, u64>,
-    backings: BackingIndex,
+    cpu_backings: Ranges,
     retirement_generation: Option<u64>,
     pub(super) faulted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) source_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -34,7 +34,10 @@ impl Registry {
         assert_eq!(serial, pool.shadow.span.serial);
         assert!(!self.pools.contains_key(&serial));
         assert!(!self.ids.contains_key(&pool.id));
-        self.backings.insert(serial, pool.shadow.span);
+        if let Some(address) = pool.shadow.span.cpu_address {
+            self.cpu_backings
+                .insert(serial, address, pool.shadow.span.size);
+        }
         self.ids.insert(pool.id, serial);
         self.pools.insert(serial, pool);
         self.retirement_generation = None;
@@ -42,7 +45,9 @@ impl Registry {
     pub(super) fn remove(&mut self, serial: &u64) {
         if let Some(pool) = self.pools.remove(serial) {
             self.ids.remove(&pool.id);
-            self.backings.remove(serial);
+            if let Some(address) = pool.shadow.span.cpu_address {
+                self.cpu_backings.remove(*serial, address);
+            }
             self.retirement_generation = None;
         }
     }
@@ -74,16 +79,47 @@ impl Registry {
         &self,
         spans: &[Span],
     ) -> impl Iterator<Item = &Pool> {
-        self.backings
-            .overlapping(spans)
-            .into_iter()
-            .map(|serial| &self.pools[&serial])
+        let mut owners = Owners::default();
+        for span in spans.iter().filter(|span| span.size != 0) {
+            let mut cpu_covered = false;
+            // The serial registry already is the physical index: one whole
+            // backing per pool, including those addressed by virtual spans.
+            if let Some(pool) = self.pools.get(&span.serial) {
+                let whole = pool.shadow.span;
+                if whole.offset < span.offset.saturating_add(span.size)
+                    && span.offset < whole.offset.saturating_add(whole.size)
+                {
+                    owners.insert(span.serial);
+                    // The index maintains disjointness at insert/remove. A
+                    // CPU query fully inside the already-selected owner can
+                    // add nothing, regardless of this mapping's virtual name.
+                    cpu_covered = self.cpu_backings.is_disjoint()
+                        && whole.cpu_address.zip(span.cpu_address).is_some_and(
+                            |(base, address)| {
+                                address >= base
+                                    && address.saturating_add(span.size)
+                                        <= base.saturating_add(whole.size)
+                            },
+                        );
+                }
+            }
+            if !cpu_covered && let Some(address) = span.cpu_address {
+                for serial in self.cpu_backings.overlapping(address, span.size) {
+                    owners.insert(serial);
+                }
+            }
+        }
+        owners.into_iter().map(|serial| &self.pools[&serial])
     }
+
     pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> impl Iterator<Item = &Pool> {
-        self.backings
-            .overlapping_cpu(ranges)
-            .into_iter()
-            .map(|serial| &self.pools[&serial])
+        let mut owners = Owners::default();
+        for &(address, size) in ranges {
+            for serial in self.cpu_backings.overlapping(address, size) {
+                owners.insert(serial);
+            }
+        }
+        owners.into_iter().map(|serial| &self.pools[&serial])
     }
     pub(in crate::native::replay) fn pending_epoch(
         &self,
@@ -107,9 +143,8 @@ impl Registry {
         Ok(dependency)
     }
 
-    // Registry insert owns owner == Shadow.span.serial. The physical index
-    // therefore contains at most this one pool; every distinct alias is in
-    // the CPU index once. Retain the registry borrow through each fresh query.
+    // Every distinct alias is in the CPU index once. Retain the registry
+    // borrow through each fresh query and keep the original per-owner gates.
     fn pending_single_epoch(
         &self,
         span: Span,
@@ -127,9 +162,9 @@ impl Registry {
         }
         let mut aliases = 0;
         if let Some(address) = span.cpu_address {
-            self.backings.try_visit_cpu(address, span.size, |serial| {
+            for serial in self.cpu_backings.overlapping(address, span.size) {
                 if serial == span.serial || Some(serial) == same {
-                    return Ok(());
+                    continue;
                 }
                 aliases += 1;
                 let pool = &self.pools[&serial];
@@ -138,8 +173,7 @@ impl Registry {
                 {
                     dependency = Some(epoch);
                 }
-                Ok::<(), Error>(())
-            })?;
+            }
         }
         observe_direct_aliases(physical_owner, aliases, dependency.is_some());
         Ok(dependency)

@@ -138,16 +138,12 @@ impl Executor {
             let boundary = std::sync::Arc::new(Boundary {
                 buffer: self.pools.get(&old.serial).map(|pool| pool.id),
                 copies: self.gpu_source_copies(old)?,
-                dirty_images: self
-                    .texture_residents
-                    .overlapping(spans)
-                    .iter()
-                    .any(|owner| {
-                        self.textures[owner]
-                            .resident
-                            .as_ref()
-                            .is_some_and(|r| !r.dirty.is_empty())
-                    }),
+                dirty_images: self.texture_residents.any_overlap(spans, |owner| {
+                    self.textures[&owner]
+                        .resident
+                        .as_ref()
+                        .is_some_and(|r| !r.dirty.is_empty())
+                }),
             });
             search.state().gpu = Some(boundary.clone());
             boundary
