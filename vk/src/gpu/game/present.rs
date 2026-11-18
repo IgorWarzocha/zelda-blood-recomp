@@ -282,7 +282,7 @@ impl GameRenderer {
         }
         let ready = self.graphics.present.as_ref().ok_or(Error::Surface)?.ready[index as usize];
         let submitted = self
-            .flush_recorded_sync(Some(acquire), Some(ready), "inline", "wsi-image")
+            .flush_recorded_sync(Some(acquire), Some(ready), "inline", "wsi-image")?
             .ok_or(Error::Phase)?
             .submitted();
         let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
