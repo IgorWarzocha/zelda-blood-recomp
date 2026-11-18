@@ -92,6 +92,10 @@ impl Default for Journal {
 }
 
 impl Journal {
+    pub(super) fn requested(&self) -> bool {
+        self.requested
+    }
+
     /// None is a shared later/compute/lookahead caller, not a window boundary.
     pub(super) fn begin(&mut self, active: Option<bool>, key: &Key) -> bool {
         if !self.requested || self.closed {

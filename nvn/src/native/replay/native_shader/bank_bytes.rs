@@ -1,4 +1,5 @@
 //! Immutable CPU layouts retained with the queue bindings that define them.
+use super::banks::ImageBanks;
 use super::{Error, Executor, Range, Runtime, bytes, n, storage_fault};
 use std::{cell::RefCell, sync::Arc};
 
@@ -113,6 +114,43 @@ impl Clone for BankBytes {
 }
 
 impl BankBytes {
+    pub(super) fn image_inputs_match(
+        &self,
+        executor: &Executor,
+        info: n::ProgramInfo,
+        pinned: &ImageBanks,
+        original: &ImageBanks,
+    ) -> bool {
+        if original.driver.is_none() && original.textures.is_none() && original.roots.is_none() {
+            return true;
+        }
+        let state = self.state.borrow();
+        let current = &state.stages[info.stage.nvn_index()];
+        let same = |old: &Option<Arc<[u8]>>, current: Option<&Arc<[u8]>>| {
+            old.as_ref()
+                .is_none_or(|old| current.is_some_and(|current| Arc::ptr_eq(old, current)))
+        };
+        let driver_matches = original.driver.as_ref().is_none_or(|old| {
+            let driver = pinned.driver.as_ref().or_else(|| {
+                current
+                    .driver
+                    .as_ref()
+                    .filter(|driver| driver.key == DriverKey::current(executor, info))
+                    .map(|driver| &driver.base)
+            });
+            driver.is_some_and(|driver| Arc::ptr_eq(old, driver))
+        });
+        driver_matches
+            && same(
+                &original.textures,
+                pinned.textures.as_ref().or(current.textures.as_ref()),
+            )
+            && same(
+                &original.roots,
+                pinned.roots.as_ref().or(current.roots.as_ref()),
+            )
+    }
+
     pub(in crate::native::replay) fn fault_geometry(
         &self,
         runtime: &Runtime,

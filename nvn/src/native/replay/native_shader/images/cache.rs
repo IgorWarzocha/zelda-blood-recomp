@@ -3,26 +3,15 @@ use super::*;
 use crate::native::replay::phase_profile::Span;
 use std::collections::HashMap;
 mod build;
+mod generation;
 mod journal;
+mod packet;
+use generation::Generation;
+pub(in crate::native::replay) use packet::StagePackets;
 
 fn advance_plan_phase(timing: &mut Option<&mut Span>, phase: &'static str) {
     if let Some(timing) = timing.as_deref_mut() {
         timing.advance(phase);
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct Generation {
-    definitions: u64,
-    mappings: u64,
-}
-
-impl Generation {
-    pub(super) fn read(runtime: &Runtime) -> Result<Self, Error> {
-        Ok(Self {
-            definitions: runtime.descriptors.generation(),
-            mappings: runtime.pool_catalog()?.mapping_generation(),
-        })
     }
 }
 
@@ -53,6 +42,7 @@ impl Key {
 
 /// One graphics attempt's original logical plan observation. It grants neither
 /// physical resources nor a cross-operation source/handle proof.
+#[derive(Clone)]
 pub(in crate::native::replay::native_shader) struct Validation {
     source: [u8; 32],
     texture_pool: Option<(u64, u32)>,
@@ -116,6 +106,7 @@ pub(in crate::native::replay) struct Plans {
     sampled_shape_races: u64,
     exact_builds: u64,
     journal: journal::Journal,
+    packets: packet::Counts,
 }
 
 impl Plans {
@@ -306,6 +297,22 @@ impl Executor {
         if analysis.images.is_empty() || self.images.texture_pool.is_none() {
             return Ok((self.native_image_plans.empty.clone(), None));
         }
+        // Keyed scene receipts and the explicit cache journal observe the
+        // ordinary lookup, including its exact word sequence.
+        let use_packet =
+            protect && !self.native_image_plans.journal.requested() && !self.gpu.scene_enabled();
+        if use_packet {
+            advance_plan_phase(&mut timing, "image-plan-packet");
+            if let Some((plan, validation)) =
+                self.borrow_native_image_packet(runtime, source, analysis.program.stage, banks)?
+            {
+                advance_plan_phase(&mut timing, "image-plan-protection");
+                diagnostics::record(source.identity(), &validation.admissions);
+                self.protect_image_plan(&plan);
+                advance_plan_phase(&mut timing, "image-stage-plans");
+                return Ok((plan, Some(validation)));
+            }
+        }
         // These words are resolved afresh from authoritative queued inputs.
         // GPU-owned words remain opaque, not later CPU-value guesses.
         advance_plan_phase(&mut timing, "image-plan-handles");
@@ -323,11 +330,8 @@ impl Executor {
             let mappings = validated.mappings != generation.mappings;
             self.native_image_plans.definition_checks += u64::from(definitions);
             self.native_image_plans.mapping_checks += u64::from(mappings);
-            miss = match plan.dependencies.changed(runtime, definitions, mappings)? {
-                Some(dependencies::Changed::Definitions) => Miss::Definitions,
-                Some(dependencies::Changed::Mappings) => Miss::Mappings,
-                None if !plan.dependencies.validate(runtime)? => Miss::Null,
-                None if Generation::read(runtime)? != generation => Miss::Race,
+            miss = match generation.rejection(runtime, &plan, validated)? {
+                Some(rejected) => rejected,
                 None => {
                     self.native_image_plans
                         .entries
@@ -345,6 +349,15 @@ impl Executor {
                     }
                     advance_plan_phase(&mut timing, "image-stage-plans");
                     let validation = Validation::new(&key, generation, admissions);
+                    if use_packet {
+                        self.retain_native_image_packet(
+                            analysis,
+                            banks,
+                            &plan,
+                            &validation,
+                            key.words(),
+                        );
+                    }
                     return Ok((plan, Some(validation)));
                 }
             };
@@ -370,6 +383,9 @@ impl Executor {
             .journal
             .built(observed, &plan.dependencies, stable, plan.abi);
         let validation = stable.then(|| Validation::new(&key, generation, admissions.clone()));
+        if use_packet && let Some(validation) = &validation {
+            self.retain_native_image_packet(analysis, banks, &plan, validation, key.words());
+        }
         if stable {
             self.native_image_plans.insert(
                 key,
@@ -408,12 +424,9 @@ impl Executor {
             let mappings = validation.generation.mappings != generation.mappings;
             self.native_image_plans.definition_checks += u64::from(definitions);
             self.native_image_plans.mapping_checks += u64::from(mappings);
-            if plan
-                .dependencies
-                .changed(runtime, definitions, mappings)?
+            if generation
+                .rejection(runtime, plan, validation.generation)?
                 .is_none()
-                && plan.dependencies.validate(runtime)?
-                && Generation::read(runtime)? == generation
             {
                 validation.generation = generation;
                 self.native_image_plans.outside_changes_reused +=
@@ -425,8 +438,7 @@ impl Executor {
                 return Ok((plan.clone(), Some(validation)));
             }
         }
-        // A changed observation is never refreshed without the full ordinary
-        // queued-word lookup and typed-plan reconstruction/validation.
+        // A rejected operation observation cannot renew its old witness.
         observe_operation_plan(false);
         self.native_image_plan_validated(runtime, source, analysis, banks, true, None)
     }
@@ -449,7 +461,7 @@ fn observe_operation_plan(reused: bool) {
     if calls.is_power_of_two() {
         let retained = REUSED.load(Relaxed);
         eprintln!(
-            "nvn: operation image plans checks={calls} reused={retained} full_lookup_fallbacks={}; immutable handles only, fresh counter/null/descriptor/mapping checks, no resource or completion grant",
+            "nvn: operation image plans checks={calls} reused={retained} selection_fallbacks={}; immutable handles only, fresh counter/null/descriptor/mapping checks, no resource or completion grant",
             calls.saturating_sub(retained),
         );
     }

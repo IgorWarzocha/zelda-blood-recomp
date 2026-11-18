@@ -10,6 +10,7 @@ pub(super) struct Images {
     pub(super) images: Box<[[u64; 32]; 8]>,
     pub(super) texture_pool: Option<DescriptorPoolRef>,
     pub(super) sampler_pool: Option<DescriptorPoolRef>,
+    pub(super) stage_packets: super::native_shader::images::StagePackets,
     sampler_ids: HashMap<[u8; 44], u64>,
     sampler_use: sampler_use::Usage,
 }
@@ -22,6 +23,7 @@ impl Default for Images {
             images: binding_arrays::filled([0; 32]),
             texture_pool: None,
             sampler_pool: None,
+            stage_packets: Default::default(),
             sampler_ids: HashMap::new(),
             sampler_use: Default::default(),
         }
@@ -36,6 +38,7 @@ impl Images {
             images: self.images.clone(),
             texture_pool: self.texture_pool,
             sampler_pool: self.sampler_pool,
+            stage_packets: Default::default(),
             sampler_ids: HashMap::new(),
             sampler_use: Default::default(),
         }

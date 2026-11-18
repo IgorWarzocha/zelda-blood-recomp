@@ -28,6 +28,7 @@ mod samplers;
 mod trace;
 mod types;
 pub(in crate::native::replay) use cache::Plans;
+pub(in crate::native::replay) use cache::StagePackets;
 pub(super) use cache::Validation;
 pub(super) use diagnostics::compile_failure_facts;
 pub(super) use diagnostics::record_buffer_admission;
