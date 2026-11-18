@@ -169,7 +169,7 @@ impl Plan {
         attached: Option<AttachedTexture>,
         instruction: u32,
         opaque: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         let access = spec.access;
         let origin = if opaque { 2 } else { 1 };
         let compatible = |other: &n::ImageBinding| {
@@ -198,15 +198,9 @@ impl Plan {
             self.handles.push(Default::default());
             self.specializations.len() - 1
         };
+        self.instruction(index, instruction);
         let group = &mut self.specializations[index];
         group.access |= access;
-        // A usage visits all its candidates together. Its last admitted
-        // instruction already proves membership without another union scan.
-        if group.instructions.last() != Some(&instruction)
-            && !group.instructions.contains(&instruction)
-        {
-            group.instructions.push(instruction);
-        }
         let entries = &mut self.entries[index];
         match self.handles[index].entry(handle) {
             hash_map::Entry::Occupied(entry) => {
@@ -224,6 +218,15 @@ impl Plan {
                 group.count = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
             }
         }
-        Ok(())
+        Ok(index)
+    }
+
+    pub(super) fn instruction(&mut self, index: usize, instruction: u32) {
+        let group = &mut self.specializations[index];
+        if group.instructions.last() != Some(&instruction)
+            && !group.instructions.contains(&instruction)
+        {
+            group.instructions.push(instruction);
+        }
     }
 }
