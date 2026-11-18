@@ -45,7 +45,8 @@ impl Proof {
             {
                 guest_rejection.get_or_insert(Reason::StageImageWrite);
             }
-            needed |= !analysis.image_handle_sources.is_empty();
+            needed |= !analysis.image_handle_sources.is_empty()
+                || handles::guest_constants(&analysis).next().is_some();
         }
         if !needed {
             return Ok((None, Reason::NoFacts));

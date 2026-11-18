@@ -1,5 +1,5 @@
 //! Resolve exact handle words before admitting an entire opaque directory.
-use super::super::images::HandleSelection;
+use super::super::images::{HandleSelection, guest_constants};
 use super::*;
 use crate::native::replay::image_receipt::Reason;
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ pub(in crate::native::replay::native_shader) fn resolve(
     analysis: &n::Analysis,
     banks: &mut Banks,
 ) -> Result<BTreeMap<u32, Option<HandleSelection>>, Error> {
-    if analysis.image_handle_sources.is_empty() {
+    if analysis.image_handle_sources.is_empty() && guest_constants(analysis).next().is_none() {
         banks.handle_recovery = Reason::NoFacts;
         return Ok(BTreeMap::new());
     }
@@ -95,6 +95,22 @@ fn recover(
                     }
                 })
                 .or_insert(value);
+        }
+        // Direct guest constant-bank handles have the same four-byte producer
+        // dependency as a scalar recovered through a register. Their source
+        // syntax must not force whole-directory admission when only a queued
+        // GPU word is missing. Immediate and patched host banks stay separate.
+        for (instruction, bank, byte) in guest_constants(analysis) {
+            let value = match values.image_constant(bank, byte)? {
+                Ok(value) => Some(value),
+                Err(rejected) => {
+                    if reason == Reason::Resolved {
+                        reason = rejected;
+                    }
+                    None
+                }
+            };
+            result.insert(instruction, value);
         }
         if !inputs.current(executor, runtime)?
             || runtime

@@ -39,6 +39,27 @@ impl<'a> Words<'a> {
         Ok(selection)
     }
 
+    pub(in crate::native::replay::native_shader) fn image_constant(
+        &mut self,
+        bank: u8,
+        byte: u32,
+    ) -> Result<Result<HandleSelection, Reason>, Error> {
+        self.image_rejection = None;
+        let Some(inputs) = self.image_inputs else {
+            return Ok(Err(Reason::NoProof));
+        };
+        if !inputs.current(self.executor, self.runtime)? {
+            return Ok(Err(Reason::StaleProof));
+        }
+        let value = self.word(bank, byte)?;
+        if !inputs.current(self.executor, self.runtime)? {
+            return Ok(Err(Reason::StaleProof));
+        }
+        Ok(value
+            .map(HandleSelection::Known)
+            .ok_or_else(|| self.image_rejection.unwrap_or(Reason::WordUnavailable)))
+    }
+
     fn loaded_image_handles(
         &mut self,
         origin: &n::GlobalRoot,

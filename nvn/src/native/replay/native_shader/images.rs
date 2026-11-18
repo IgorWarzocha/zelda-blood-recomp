@@ -34,6 +34,7 @@ pub(super) use diagnostics::record_buffer_admission;
 pub(super) use diagnostics::record_root_proofs;
 pub(in crate::native::replay) use directories::Directories;
 pub(super) use handles::Recipe as HandleRecipe;
+pub(super) use handles::guest_constants;
 pub(super) use handles::immutable_inputs;
 pub(super) use handles::{MAX_HANDLES, Word as HandleSelection};
 pub(super) use plan::Plan;
