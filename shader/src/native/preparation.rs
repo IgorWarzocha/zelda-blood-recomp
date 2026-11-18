@@ -104,6 +104,11 @@ impl Compiler {
         }
     }
 
+    /// The current immutable-source store, also owned by pending cold jobs.
+    pub fn source_directory(&self) -> Option<&std::path::Path> {
+        self.directory.as_deref()
+    }
+
     pub fn compile(
         &mut self,
         source: &Source,
