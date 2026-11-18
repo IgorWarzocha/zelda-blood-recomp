@@ -21,6 +21,7 @@ use vk::graphics::api as v;
 
 pub(super) use native::recipe::Recipes as NativeRecipes;
 pub(super) use state::Snapshot;
+pub(super) use vertex::IndexBounds;
 
 pub(super) struct Attachment {
     pub view: u64,

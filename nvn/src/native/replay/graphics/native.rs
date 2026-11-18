@@ -120,20 +120,13 @@ impl Executor {
             } else {
                 vertex::Layout::new(state, &recipe.inputs.clone()?)?
             };
-            let vertices = self.graphics_vertices_layout(
+            let (vertices, index) = self.graphics_fixed_inputs(
                 runtime,
                 state,
+                &draw,
                 layout,
-                &mut transients,
-                readonly.as_ref(),
-                draw.index.is_none() && indirect.is_none() && mesh.is_none(),
-            )?;
-            let index = self.graphics_index(
-                runtime,
-                state,
-                draw.index,
-                draw.count,
                 indirect,
+                mesh.is_some(),
                 &mut transients,
                 readonly.as_ref(),
             )?;
