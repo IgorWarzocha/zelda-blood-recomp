@@ -94,38 +94,9 @@ impl LiveCompiler {
         if let Some(error) = self.failed.get(&identity) {
             return Err(error.clone());
         }
-        if !self.jobs.contains_key(&identity)
-            && let Some(artifact) = compiler
-                .load_prepared(source, spec)
-                .map_err(|e| e.to_string())?
-        {
-            return Ok(LiveProduct::Ready(artifact));
-        }
-        let workers = crate::native::replay::live_compilation::workers()?;
-        let active = self
-            .jobs
-            .values()
-            .filter(|job| !job.ready.load(Ordering::Acquire))
-            .count();
-        let limit = workers - usize::from(anticipated);
-        if !self.jobs.contains_key(&identity) && active >= limit {
-            if let Some(job) = self
-                .jobs
-                .values()
-                .find(|job| !job.ready.load(Ordering::Acquire))
-            {
-                // A slot release retries this exact future request; it is not
-                // the request's product or permission to execute its consumer.
-                return Ok(LiveProduct::Pending(job.ready.clone()));
-            }
-            return Err("live CPU prediction allocation disabled".into());
-        }
-        let (root, request) = compiler
-            .persist_cold_request(source, spec)
-            .map_err(|e| e.to_string())?;
         if let Some(job) = self.jobs.get_mut(&identity) {
             job.required |= !anticipated;
-            if job.root != root {
+            if compiler.source_directory() != Some(job.root.as_path()) {
                 return Err("native cold compiler source directory changed during a job".into());
             }
             if !job.ready.load(Ordering::Acquire) {
@@ -154,6 +125,36 @@ impl LiveCompiler {
             );
             return Ok(LiveProduct::Ready(artifact));
         }
+        if let Some(artifact) = compiler
+            .load_prepared(source, spec)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(LiveProduct::Ready(artifact));
+        }
+        let workers = crate::native::replay::live_compilation::workers()?;
+        let active = self
+            .jobs
+            .values()
+            .filter(|job| !job.ready.load(Ordering::Acquire))
+            .count();
+        let limit = workers - usize::from(anticipated);
+        if active >= limit {
+            if let Some(job) = self
+                .jobs
+                .values()
+                .find(|job| !job.ready.load(Ordering::Acquire))
+            {
+                // A slot release retries this exact future request; it is not
+                // the request's product or permission to execute its consumer.
+                return Ok(LiveProduct::Pending(job.ready.clone()));
+            }
+            return Err("live CPU prediction allocation disabled".into());
+        }
+        // A new job persists its complete input once. Retries join the retained
+        // owner above without reconstructing or rereading that same request.
+        let (root, request) = compiler
+            .persist_cold_request(source, spec)
+            .map_err(|e| e.to_string())?;
         let target = CpuPreparationTarget {
             compute_subgroup_size: spec.subgroup_size,
             dynamic_texture_offsets: spec.dynamic_texture_offsets,
