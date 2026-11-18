@@ -242,21 +242,38 @@ fn replace_between(
 }
 
 pub(super) fn maximum(root: &Link, lo: u64, hi: u64) -> u64 {
-    let Some(root) = root else { return 0 };
-    if root.last <= lo || root.first >= hi {
-        return 0;
+    maximum_above(root, lo, hi, 0)
+}
+
+fn maximum_above(mut tree: &Link, lo: u64, hi: u64, mut best: u64) -> u64 {
+    while let Some(node) = tree {
+        if node.maximum <= best || node.last <= lo || hi <= node.first {
+            break;
+        }
+        if lo <= node.first && node.last <= hi {
+            return node.maximum;
+        }
+        if hi <= node.lo {
+            tree = &node.left;
+        } else if node.hi <= lo {
+            tree = &node.right;
+        } else {
+            best = best.max(node.version);
+            if node.maximum == best {
+                break;
+            }
+            // With exact disjoint nodes only a query crossing this node can
+            // need its children. A witnessed maximum prunes older subtrees.
+            if lo < node.lo {
+                best = maximum_above(&node.left, lo, hi, best);
+            }
+            if hi <= node.hi {
+                break;
+            }
+            tree = &node.right;
+        }
     }
-    if lo <= root.first && root.last <= hi {
-        return root.maximum;
-    }
-    let current = if root.lo < hi && lo < root.hi {
-        root.version
-    } else {
-        0
-    };
-    current
-        .max(maximum(&root.left, lo, hi))
-        .max(maximum(&root.right, lo, hi))
+    best
 }
 
 pub(super) fn uniform(mut root: &Link, lo: u64, hi: u64) -> Option<u64> {

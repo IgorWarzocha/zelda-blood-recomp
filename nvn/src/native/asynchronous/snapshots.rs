@@ -34,7 +34,7 @@ pub(super) struct Visibility {
     producers: HashMap<u64, crate::native::provenance::Writers>,
     // Current GPU mutation intervals per live physical backing. Disjoint
     // neighbours do not invalidate a source; this is not mutation history.
-    texture_sources: HashMap<u64, crate::native::range_versions::Versions>,
+    texture_sources: HashMap<u64, crate::native::range_versions::LiveVersions>,
     // Native bytes change at producers, not when the same buffer result is
     // copied into canonical RAM by its checked completion.
     native_content: HashMap<u64, crate::native::range_versions::LiveVersions>,
@@ -185,7 +185,6 @@ impl Visibility {
                 self.native_content
                     .entry(serial)
                     .or_default()
-                    .edit()
                     .write_sorted(updates)?;
             }
             self.texture_sources
@@ -337,15 +336,13 @@ impl Runtime {
         offset: u64,
         size: u64,
     ) -> Result<u64, Error> {
-        let versions = self
-            .asynchronous
+        self.asynchronous
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
             .texture_sources
-            .get(&serial)
-            .cloned();
-        versions.as_ref().map_or(Ok(0), |v| v.version(offset, size))
+            .get_mut(&serial)
+            .map_or(Ok(0), |v| v.version(offset, size))
     }
 
     pub(in crate::native) fn retire_texture_source_versions(

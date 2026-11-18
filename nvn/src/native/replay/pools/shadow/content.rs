@@ -103,9 +103,9 @@ impl Copies {
     pub(super) fn record(&mut self, ranges: &[Range<usize>]) -> Result<(), Error> {
         if !ranges.is_empty() {
             self.clock = self.clock.checked_add(1).ok_or(Error::Argument)?;
-            let versions = self.versions.edit();
             for range in ranges {
-                versions.write(range.start as u64, range.len() as u64, self.clock)?;
+                self.versions
+                    .write(range.start as u64, range.len() as u64, self.clock)?;
             }
         }
         Ok(())

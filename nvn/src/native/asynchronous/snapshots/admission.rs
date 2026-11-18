@@ -31,8 +31,8 @@ impl Runtime {
         copies: Option<&[std::ops::Range<u64>]>,
         original: Option<(Revision, u64)>,
     ) -> Result<Option<(Revision, u64)>, Error> {
-        let (ticket, cpu_epoch, layout, versions) = {
-            let visibility = self
+        let (revision, versions) = {
+            let mut visibility = self
                 .asynchronous
                 .visibility
                 .lock()
@@ -40,23 +40,27 @@ impl Runtime {
             let Some(packet) = &visibility.active else {
                 return Ok(None);
             };
-            (
-                packet.ticket,
-                packet.cpu_epoch,
-                packet.ranges.len(),
-                visibility.texture_sources.get(&span.serial).cloned(),
-            )
+            let identity = (packet.ticket, packet.cpu_epoch, packet.ranges.len());
+            let source = visibility.texture_sources.get_mut(&span.serial);
+            let (version, source) = match source {
+                Some(source) => (source.version(span.offset, span.size)?, Some(source)),
+                None => (0, None),
+            };
+            let revision = (identity.0, identity.1, version, identity.2);
+            let versions =
+                if copies.is_some() && !original.is_some_and(|(known, _)| known == revision) {
+                    source.map(|live| live.versions().clone())
+                } else {
+                    None
+                };
+            (revision, versions)
         };
         // Every native/alias invalidation and canonical publication updates
         // this index under the active-packet lock, with a monotonic epoch.
         // Retain no tree beyond this observation. A selected maximum therefore
         // detects every later mutation of any selected interval, including ABA.
-        let version = versions
-            .as_ref()
-            .map_or(Ok(0), |versions| versions.version(span.offset, span.size))?;
-        let revision = (ticket, cpu_epoch, version, layout);
         let selected = match copies {
-            None => version,
+            None => revision.2,
             Some(_) if original.is_some_and(|(known, _)| known == revision) => {
                 original.ok_or(Error::Argument)?.1
             }

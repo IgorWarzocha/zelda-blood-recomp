@@ -22,11 +22,56 @@ impl LiveVersions {
         &self.versions
     }
 
-    /// Invalidate before lending the unique mutation path. The memo neither
-    /// retains the old root nor changes any original witness held by readers.
-    pub(in crate::native) fn edit(&mut self) -> &mut Versions {
-        self.valid = 0;
-        &mut self.versions
+    pub(in crate::native) fn write(
+        &mut self,
+        start: u64,
+        size: u64,
+        version: u64,
+    ) -> Result<(), Error> {
+        let end = start.checked_add(size).ok_or(Error::Argument)?;
+        if start < end {
+            self.invalidate(|entry| entry.start < end && start < entry.end);
+        }
+        self.versions.write(start, size, version)
+    }
+
+    pub(in crate::native) fn write_sorted(
+        &mut self,
+        updates: &[(u64, u64, u64)],
+    ) -> Result<(), Error> {
+        match updates {
+            [] => return Ok(()),
+            [(start, end, _)] => {
+                self.invalidate(|entry| entry.start < *end && *start < entry.end);
+            }
+            [first, .., last] => self.invalidate(|entry| {
+                if entry.end <= first.0 || last.1 <= entry.start {
+                    return false;
+                }
+                let n = updates.partition_point(|&(_, end, _)| end <= entry.start);
+                updates
+                    .get(n)
+                    .is_some_and(|&(start, _, _)| start < entry.end)
+            }),
+        }
+        self.versions.write_sorted(updates)
+    }
+
+    fn invalidate(&mut self, overlaps: impl Fn(&Entry) -> bool) {
+        // The memo retains scalar results only. A disjoint write can change
+        // the tree root without changing a cached selection. Clear touching
+        // entries before mutating, including same-value writes.
+        let mut pending = self.valid;
+        if let Some(entries) = &self.entries {
+            while pending != 0 {
+                let slot = pending.trailing_zeros() as usize;
+                let bit = 1 << slot;
+                pending ^= bit;
+                if overlaps(&entries[slot]) {
+                    self.valid &= !bit;
+                }
+            }
+        }
     }
 
     pub(in crate::native) fn version(&mut self, start: u64, size: u64) -> Result<u64, Error> {
