@@ -216,9 +216,23 @@ impl Executor {
             }
         };
         timing.advance("ordinary-product-lookup");
+        specialization.images.clear();
+        specialization.samplers.clear();
+        specialization.runtime_sampled_images = image_plan.runtime_sampled_images;
+        if let Some(product) =
+            self.native_products
+                .get_live(identity, &specialization, &image_plan, anticipated)
+        {
+            return Ok(StageProduct {
+                product,
+                image_plan,
+                banks,
+                image_validation,
+            });
+        }
+        let lookup = specialization.clone();
         specialization.images = image_plan.specializations().to_vec();
         specialization.samplers = image_plan.samplers().to_vec();
-        specialization.runtime_sampled_images = image_plan.runtime_sampled_images;
         if !anticipated
             && !self.native_products.contains_live_request(
                 identity,
@@ -316,6 +330,8 @@ impl Executor {
                 .request_recorded
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        self.native_products
+            .remember_live(identity, lookup, &image_plan, &product);
         Ok(StageProduct {
             product,
             image_plan,
