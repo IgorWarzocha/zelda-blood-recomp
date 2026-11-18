@@ -9,16 +9,19 @@ pub enum FsrPreset {
 }
 
 impl FsrPreset {
+    pub(crate) const DEFAULT: Self = Self::Quality;
+
     pub fn from_settings(settings: &Settings) -> Result<Self> {
         let configured = settings
             .get("TOTK_FSR411_PRESET")?
             .filter(|value| !value.is_empty());
         let explicit = configured.is_some();
-        let preset = match configured.as_deref().unwrap_or("off") {
-            "off" => Self::Off,
-            "quality" => Self::Quality,
-            "balanced" => Self::Balanced,
-            "performance" => Self::Performance,
+        let preset = match configured.as_deref() {
+            None => Self::DEFAULT,
+            Some("off") => Self::Off,
+            Some("quality") => Self::Quality,
+            Some("balanced") => Self::Balanced,
+            Some("performance") => Self::Performance,
             _ => return Err(Error::FsrPreset),
         };
         let legacy = settings

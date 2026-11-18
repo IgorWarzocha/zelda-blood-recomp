@@ -6,12 +6,11 @@ Bring-up is in progress. Rendering and gameplay acceptance are not complete.
 
 ## Rendering settings
 
-The default is native 1920x1080 with inexpensive aspect-preserving scaling to
-the window. FSR is off by default. `TOTK_FSR411_PRESET` selects `off`, `quality`,
-`balanced` or `performance`. The active presets render the scene at 1280x720,
-1130x636 or 960x540 and reconstruct a 1920x1080 result. Preset changes require a
-restart and a matching regenerated guest library. A fixed-1080 guest library
-cannot apply these presets.
+FSR Quality is on by default. It renders the 3D scene at 1280x720 and
+reconstructs a 1920x1080 image. `TOTK_FSR411_PRESET=balanced` renders at
+1130x636 and `performance` renders at 960x540. Use `off` for native 1080p
+when diagnosing rendering. Preset changes require a restart. Active presets
+require a matching regenerated guest library with scene parameters.
 
 FSR requires the supported Radeon features and private FSR 4.1.1 INT8 assets.
 It processes qualified HDR scene inputs with real depth and estimated motion.
