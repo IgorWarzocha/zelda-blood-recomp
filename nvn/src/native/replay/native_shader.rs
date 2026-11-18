@@ -281,6 +281,8 @@ impl Executor {
             .native_image_resources(
                 runtime,
                 info.stage,
+                identity,
+                banks.handle_recovery,
                 &image_plan,
                 &mut uses,
                 &mut written,

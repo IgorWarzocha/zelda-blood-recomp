@@ -163,6 +163,7 @@ impl Executor {
                         handle,
                         None,
                         usage.instruction,
+                        false,
                     )?;
                     if consumes_sampler(usage.opcode) {
                         null_sampler = true;
@@ -217,6 +218,7 @@ impl Executor {
                     handle,
                     Some(attached),
                     usage.instruction,
+                    dynamic,
                 )?;
             }
             if let Some(selected) = selected {

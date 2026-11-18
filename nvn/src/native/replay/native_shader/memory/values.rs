@@ -28,6 +28,7 @@ pub(super) struct Words<'a> {
     evaluator: n::ScalarEvaluator,
     missing: Vec<Range>,
     image_inputs: Option<&'a super::super::images::HandleInputs>,
+    image_rejection: Option<crate::native::replay::image_receipt::Reason>,
 }
 
 impl<'a> Words<'a> {
@@ -58,6 +59,7 @@ impl<'a> Words<'a> {
             evaluator: n::ScalarEvaluator::new(groups.unwrap_or([0; 3]), info.local_size),
             missing: Vec::new(),
             image_inputs: None,
+            image_rejection: None,
         }
     }
 
@@ -71,8 +73,9 @@ impl<'a> Words<'a> {
 
     fn scalar_bytes<const N: usize>(&mut self, range: Range) -> Result<Option<[u8; N]>, Error> {
         if let Some(inputs) = self.image_inputs
-            && !inputs.permits(self.executor, self.runtime, range)?
+            && let Some(reason) = inputs.rejection(self.executor, self.runtime, range)?
         {
+            self.image_rejection.get_or_insert(reason);
             return Ok(None);
         }
         match self.queued_scalar_bytes::<N>(range) {

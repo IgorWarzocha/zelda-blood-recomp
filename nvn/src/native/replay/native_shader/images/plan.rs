@@ -7,6 +7,8 @@ pub(super) struct Entry {
     pub attached: Option<AttachedTexture>,
     /// Union of the instructions admitting this handle, not its entire type group.
     pub access: u32,
+    // Candidate provenance only: bit 0 known, bit 1 opaque directory.
+    pub origins: u8,
 }
 
 #[derive(Default)]
@@ -45,6 +47,7 @@ impl Plan {
                 handle: u32::MAX,
                 attached: None,
                 access: 0,
+                origins: 0,
             });
         }
         self.declarations = resources::declarations(
@@ -108,8 +111,10 @@ impl Plan {
         handle: u32,
         attached: Option<AttachedTexture>,
         instruction: u32,
+        opaque: bool,
     ) -> Result<(), Error> {
         let access = spec.access;
+        let origin = if opaque { 2 } else { 1 };
         let compatible = |other: &n::ImageBinding| {
             other.kind == spec.kind
                 && other.shape == spec.shape
@@ -149,6 +154,7 @@ impl Plan {
         match self.handles[index].entry(handle) {
             hash_map::Entry::Occupied(entry) => {
                 entries[*entry.get()].access |= access;
+                entries[*entry.get()].origins |= origin;
             }
             hash_map::Entry::Vacant(entry) => {
                 entry.insert(entries.len());
@@ -156,6 +162,7 @@ impl Plan {
                     handle,
                     attached,
                     access,
+                    origins: origin,
                 });
                 group.count = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
             }

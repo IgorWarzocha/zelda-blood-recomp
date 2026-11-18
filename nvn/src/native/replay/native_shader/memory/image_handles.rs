@@ -1,5 +1,6 @@
 //! Handle discovery reads only exact readonly words, without issuing GPU work.
 use super::*;
+use crate::native::replay::image_receipt::Reason;
 use std::collections::BTreeMap;
 
 pub(in crate::native::replay::native_shader) fn resolve(
@@ -10,10 +11,14 @@ pub(in crate::native::replay::native_shader) fn resolve(
     banks: &mut Banks,
 ) -> Result<BTreeMap<u32, Option<u32>>, Error> {
     let mut result = BTreeMap::new();
+    if analysis.image_handle_sources.is_empty() {
+        banks.handle_recovery = Reason::NoFacts;
+    }
     let Some(inputs) = banks.handle_inputs.clone() else {
         return Ok(result);
     };
     if !inputs.source(executor, runtime, source.identity())? {
+        banks.handle_recovery = Reason::StaleProof;
         return Ok(result);
     }
     let revision = runtime
@@ -30,6 +35,11 @@ pub(in crate::native::replay::native_shader) fn resolve(
         cached_bounds,
     );
     values.image_inputs(&inputs);
+    let mut reason = if analysis.image_handle_sources.is_empty() {
+        Reason::NoFacts
+    } else {
+        Reason::Resolved
+    };
     let outcome = (|| {
         let mut resolved = Vec::<(&n::ImageHandleValue, Option<u32>)>::new();
         for fact in &analysis.image_handle_sources {
@@ -37,7 +47,15 @@ pub(in crate::native::replay::native_shader) fn resolve(
                 if let Some((_, value)) = resolved.iter().find(|(old, _)| *old == &fact.value) {
                     *value
                 } else {
-                    let value = values.image_handle(&fact.value)?;
+                    let value = match values.image_handle(&fact.value)? {
+                        Ok(word) => Some(word),
+                        Err(rejected) => {
+                            if reason == Reason::Resolved {
+                                reason = rejected;
+                            }
+                            None
+                        }
+                    };
                     resolved.push((&fact.value, value));
                     value
                 };
@@ -47,6 +65,9 @@ pub(in crate::native::replay::native_shader) fn resolve(
                 .entry(fact.instruction)
                 .and_modify(|old| {
                     if *old != value {
+                        if reason == Reason::Resolved {
+                            reason = Reason::Conflict;
+                        }
                         *old = None;
                     }
                 })
@@ -59,9 +80,11 @@ pub(in crate::native::replay::native_shader) fn resolve(
                 != revision
         {
             result.clear();
+            reason = Reason::RevisionChanged;
         }
         Ok(result)
     })();
     executor.native_scalar_bounds = values.into_bounds();
+    banks.handle_recovery = reason;
     outcome
 }

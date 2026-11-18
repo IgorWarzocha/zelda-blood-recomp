@@ -221,7 +221,7 @@ impl Executor {
     ) -> Result<Vec<StageImages>, Error> {
         let sources: Vec<_> = sources.into_iter().collect();
         timing.advance("image-handle-inputs");
-        let inputs = HandleInputs::new(self, runtime, &sources, attachments)?;
+        let (inputs, recovery) = HandleInputs::new(self, runtime, &sources, attachments)?;
         timing.advance("image-stage-plans");
         let mut plans = Vec::new();
         for source in sources {
@@ -230,6 +230,7 @@ impl Executor {
             })?;
             let mut banks = Banks::new(analysis.program);
             banks.handle_inputs = inputs.clone();
+            banks.handle_recovery = recovery;
             let (image_plan, validation) = self.native_image_plan_validated(
                 runtime,
                 source,

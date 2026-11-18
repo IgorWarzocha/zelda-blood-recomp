@@ -1,5 +1,6 @@
 //! Native typed descriptors retain the real image or same-owner texel buffer.
 use super::*;
+use crate::native::replay::image_receipt::{Reason, Scope};
 
 pub(in crate::native::replay) fn declarations(
     stage: n::Stage,
@@ -48,6 +49,8 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         stage: n::Stage,
+        source: [u8; 32],
+        recovery: Reason,
         plan: &Plan,
         uses: &mut Vec<vk::NativeBufferUse>,
         buffer_writes: &mut Vec<(u64, u64, u64)>,
@@ -60,6 +63,7 @@ impl Executor {
             return Ok((Vec::new(), Vec::new()));
         }
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
+        let receipt = Scope::begin();
         let result = self.native_image_resources_inner(
             runtime,
             stage,
@@ -69,8 +73,19 @@ impl Executor {
             memory,
             global_access,
             transients,
+            receipt.as_ref(),
         );
         self.preparing_image_consumer = previous;
+        if let Some(receipt) = receipt {
+            receipt.report(
+                self.command_cursor,
+                source,
+                stage,
+                recovery,
+                plan.schedule.images.len(),
+                result.is_ok(),
+            );
+        }
         result
     }
 
@@ -84,6 +99,7 @@ impl Executor {
         memory: &mut Vec<n::MemorySpan>,
         global_access: u32,
         transients: &mut Vec<u64>,
+        receipt: Option<&Scope>,
     ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
         let mut timing = super::super::super::phase_profile::Span::begin(
             "native-image-resources",
@@ -137,11 +153,14 @@ impl Executor {
                             runtime.pending_texture_write(attached.serial.value())?;
                             written.push(attached);
                         }
-                        Some(
-                            self.native_texture_view(runtime, attached, storage, write)
-                                .map_err(resource_error)?
-                                .0,
-                        )
+                        if let Some(receipt) = receipt {
+                            receipt.view(attached.serial.value(), entry.origins);
+                        }
+                        let view = self.native_texture_view(runtime, attached, storage, write);
+                        if let Some(receipt) = receipt {
+                            receipt.end_view();
+                        }
+                        Some(view.map_err(resource_error)?.0)
                     }
                 } else {
                     None

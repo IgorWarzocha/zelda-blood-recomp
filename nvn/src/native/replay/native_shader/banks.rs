@@ -1,5 +1,6 @@
 //! One stage attempt's CPU-owned bank bytes, never queued guest memory.
 use super::*;
+use super::super::image_receipt::Reason;
 
 pub(super) struct Banks {
     info: n::ProgramInfo,
@@ -7,6 +8,7 @@ pub(super) struct Banks {
     textures: Option<Arc<[u8]>>,
     roots: Option<Arc<[u8]>>,
     pub(super) handle_inputs: Option<Arc<images::HandleInputs>>,
+    pub(super) handle_recovery: Reason,
 }
 
 impl Banks {
@@ -17,6 +19,7 @@ impl Banks {
             textures: None,
             roots: None,
             handle_inputs: None,
+            handle_recovery: Reason::NoProof,
         }
     }
 

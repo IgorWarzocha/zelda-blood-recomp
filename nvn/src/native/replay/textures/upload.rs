@@ -113,6 +113,11 @@ impl Executor {
                     }
                     self.remember_texture_upload_source(&bytes, range.clone());
                     if let Some(recorded) = self.gpu.recorded() {
+                        crate::native::replay::image_receipt::recorded_feed(
+                            serial,
+                            range.len() as u64,
+                            !chunked,
+                        );
                         // Only a complete capture upload can pair with the
                         // whole-content readback provenance in traffic receipts.
                         let proof = (range.start == 0 && range.end == bytes.len())

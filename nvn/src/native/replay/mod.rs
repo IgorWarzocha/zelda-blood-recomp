@@ -20,6 +20,7 @@ mod images;
 mod indirect;
 mod initialization;
 mod live_compilation;
+mod image_receipt;
 pub(in crate::native) mod native_shader;
 mod operation_textures;
 pub(super) mod phase_profile;
