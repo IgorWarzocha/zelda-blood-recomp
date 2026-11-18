@@ -82,7 +82,7 @@ impl Executor {
                 source,
                 stage,
                 recovery,
-                plan.schedule.images.len(),
+                plan.schedule.images().len(),
                 result.is_ok(),
             );
         }
@@ -105,15 +105,19 @@ impl Executor {
             "native-image-resources",
             "source-visibility",
         );
-        let mut images = Vec::with_capacity(plan.map.len());
+        let mut images = Vec::with_capacity(plan.image_map().len());
         let mut written = Vec::new();
         if stage == n::Stage::Compute {
-            self.prepare_texture_source_visibility(runtime, plan.schedule.images.iter().copied())?;
+            self.prepare_texture_source_visibility(
+                runtime,
+                plan.schedule.images().iter().copied(),
+            )?;
         }
         timing.advance("canonical-consumers");
-        self.materialize_texture_candidates(runtime, &plan.schedule.images)?;
+        self.materialize_texture_candidates(runtime, plan.schedule.images())?;
         timing.advance("view-groups");
-        for (spec, entries) in plan.specializations.iter().zip(&plan.entries) {
+        for (group, spec) in plan.specializations().iter().enumerate() {
+            let entries = plan.image_entries(group);
             let storage = spec.kind == n::ImageKind::Storage;
             let texel = spec.shape == n::ImageShape::Buffer;
             timing.advance(if texel {
@@ -175,8 +179,8 @@ impl Executor {
             }
         }
         timing.advance("samplers");
-        if let Some(spec) = plan.samplers.first() {
-            for (element, &(id, parameters)) in plan.sampler_entries.iter().enumerate() {
+        if let Some(spec) = plan.samplers().first() {
+            for (element, &(id, parameters)) in plan.sampler_entries().iter().enumerate() {
                 let sampler = if let Some(parameters) = parameters {
                     self.native_sampler(parameters).map_err(|error| error.context(format!(
                         "native sampler candidate stage={stage:?} binding={} element={element} handle={id:#x}", spec.binding,

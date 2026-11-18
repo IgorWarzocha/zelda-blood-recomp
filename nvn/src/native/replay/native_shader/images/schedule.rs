@@ -2,31 +2,57 @@
 use super::*;
 use std::collections::HashSet;
 
-#[derive(Default)]
-pub(super) struct Schedule {
-    pub(super) protected: Vec<u64>,
-    pub(super) images: Vec<u64>,
+pub(super) enum Schedule {
+    Single([u64; 1]),
+    Many {
+        protected: Vec<u64>,
+        images: Vec<u64>,
+    },
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self::Many {
+            protected: Vec::new(),
+            images: Vec::new(),
+        }
+    }
 }
 
 impl Schedule {
+    pub(super) fn protected(&self) -> &[u64] {
+        match self {
+            Self::Single(ids) => ids,
+            Self::Many { protected, .. } => protected,
+        }
+    }
+
+    pub(super) fn images(&self) -> &[u64] {
+        match self {
+            Self::Single(ids) => ids,
+            Self::Many { images, .. } => images,
+        }
+    }
+
     pub(super) fn new(plan: &Plan) -> Self {
-        let mut schedule = Self::default();
-        let mut protected = HashSet::new();
-        let mut images = HashSet::new();
+        let mut protected = Vec::new();
+        let mut images = Vec::new();
+        let mut seen_protected = HashSet::new();
+        let mut seen_images = HashSet::new();
         for (spec, entries) in plan.specializations.iter().zip(&plan.entries) {
             for serial in entries
                 .iter()
                 .filter_map(|entry| entry.attached.map(|attached| attached.serial.value()))
             {
-                if protected.insert(serial) {
-                    schedule.protected.push(serial);
+                if seen_protected.insert(serial) {
+                    protected.push(serial);
                 }
-                if spec.shape != n::ImageShape::Buffer && images.insert(serial) {
-                    schedule.images.push(serial);
+                if spec.shape != n::ImageShape::Buffer && seen_images.insert(serial) {
+                    images.push(serial);
                 }
             }
         }
-        schedule
+        Self::Many { protected, images }
     }
 }
 

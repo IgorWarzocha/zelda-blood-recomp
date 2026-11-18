@@ -80,13 +80,13 @@ impl Executor {
         uses: &mut Vec<vk::NativeBufferUse>,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u32), Error> {
-        if plan.map.is_empty() {
+        if plan.image_map().is_empty() {
             return Ok((0, 0));
         }
         let count = u32::try_from(
             plan.groups
                 .len()
-                .checked_add(plan.map.len())
+                .checked_add(plan.image_map().len())
                 .ok_or(Error::Argument)?,
         )
         .map_err(|_| Error::Argument)?;
@@ -97,7 +97,7 @@ impl Executor {
                 plan.groups
                     .iter()
                     .flat_map(|group| group.words())
-                    .chain(plan.map.iter().flat_map(|entry| entry.words())),
+                    .chain(plan.image_map().iter().flat_map(|entry| entry.words())),
             );
             let buffer = self.id()?;
             self.gpu

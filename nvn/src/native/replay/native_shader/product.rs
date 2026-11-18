@@ -91,8 +91,8 @@ impl Executor {
             )
         };
         if !Arc::ptr_eq(&plan, &prepared.image_plan)
-            && (plan.specializations != prepared.product.specialization.images
-                || plan.samplers != prepared.product.specialization.samplers
+            && (plan.specializations() != prepared.product.specialization.images.as_slice()
+                || plan.samplers() != prepared.product.specialization.samplers.as_slice()
                 || plan.runtime_sampled_images
                     != prepared.product.specialization.runtime_sampled_images
                 || plan.declarations != prepared.product.declarations)
@@ -216,8 +216,8 @@ impl Executor {
             }
         };
         timing.advance("ordinary-product-lookup");
-        specialization.images = image_plan.specializations.clone();
-        specialization.samplers = image_plan.samplers.clone();
+        specialization.images = image_plan.specializations().to_vec();
+        specialization.samplers = image_plan.samplers().to_vec();
         specialization.runtime_sampled_images = image_plan.runtime_sampled_images;
         if !anticipated
             && !self.native_products.contains_live_request(

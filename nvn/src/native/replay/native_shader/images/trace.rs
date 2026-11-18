@@ -27,7 +27,7 @@ impl Plans {
                 source.normalized_base_sample(usage)
             );
         }
-        for spec in plan.specializations.iter().take(LIMIT) {
+        for spec in plan.specializations().iter().take(LIMIT) {
             let _ = write!(
                 receipt,
                 " group=({},kind={:?},shape={:?},format={},count={},access={},instructions={:?},omitted_instructions={});",
@@ -44,12 +44,12 @@ impl Plans {
         let _ = write!(
             receipt,
             " map={:?}; sampler_entries={:?}; omitted_uses={} omitted_groups={} omitted_map={} omitted_samplers={}; queued_words_cached={}; directory_entries_are_bound_alternatives_not_executed_selection",
-            &plan.map[..plan.map.len().min(LIMIT)],
-            &plan.sampler_entries[..plan.sampler_entries.len().min(LIMIT)],
+            &plan.image_map()[..plan.image_map().len().min(LIMIT)],
+            &plan.sampler_entries()[..plan.sampler_entries().len().min(LIMIT)],
             analysis.images.len().saturating_sub(LIMIT),
-            plan.specializations.len().saturating_sub(LIMIT),
-            plan.map.len().saturating_sub(LIMIT),
-            plan.sampler_entries.len().saturating_sub(LIMIT),
+            plan.specializations().len().saturating_sub(LIMIT),
+            plan.image_map().len().saturating_sub(LIMIT),
+            plan.sampler_entries().len().saturating_sub(LIMIT),
             key.is_some()
         );
         receipt
@@ -66,10 +66,10 @@ impl Prepared {
     ) -> Option<u32> {
         let plan = self.diagnostic_image_plan.as_ref()?;
         let group = plan
-            .specializations
+            .specializations()
             .iter()
             .position(|spec| spec.binding == binding)?;
-        let entry = plan.entries.get(group)?.get(element as usize)?;
+        let entry = plan.image_entries(group).get(element as usize)?;
         // Zero can be a real admitted null handle. MAX is capacity padding.
         (entry.handle != u32::MAX).then_some(entry.handle)
     }

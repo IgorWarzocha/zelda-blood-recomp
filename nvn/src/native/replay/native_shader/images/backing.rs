@@ -16,16 +16,24 @@ impl Mapped {
         if let Some(&mapped) = self.0.get(&serial) {
             return Ok(mapped);
         }
-        let size = crate::native::texture_layout::layout(&texture.desc)
-            .map_err(|error| Error::Unsupported(format!("native image layout: {error:?}")))?
-            .size;
-        dependencies.mapping(texture.storage, size);
-        let mapped = match runtime.gpu_spans(texture.storage, size) {
-            Ok(_) => true,
-            Err(error) if unavailable_memory(&error) => false,
-            Err(error) => return Err(error),
-        };
+        let mapped = available(runtime, texture, dependencies)?;
         self.0.insert(serial, mapped);
         Ok(mapped)
+    }
+}
+
+pub(super) fn available(
+    runtime: &Runtime,
+    texture: &crate::native::texture::Texture,
+    dependencies: &mut dependencies::Dependencies,
+) -> Result<bool, Error> {
+    let size = crate::native::texture_layout::layout(&texture.desc)
+        .map_err(|error| Error::Unsupported(format!("native image layout: {error:?}")))?
+        .size;
+    dependencies.mapping(texture.storage, size);
+    match runtime.gpu_spans(texture.storage, size) {
+        Ok(_) => Ok(true),
+        Err(error) if unavailable_memory(&error) => Ok(false),
+        Err(error) => Err(error),
     }
 }

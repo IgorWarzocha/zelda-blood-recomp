@@ -26,16 +26,19 @@ pub(super) struct SourcePlan {
     pub analysis: Arc<n::Analysis>,
     pub hint_keys: Vec<n::GlobalHintKey>,
     pub image_handles: images::HandleRecipe,
+    pub sampled_shape: Option<Arc<images::SampledShape>>,
 }
 
 impl SourcePlan {
     fn new(analysis: Arc<n::Analysis>) -> Self {
         let hint_keys = analysis.global_hint_keys();
         let image_handles = images::HandleRecipe::new(&analysis);
+        let sampled_shape = images::SampledShape::new(&analysis).map(Arc::new);
         Self {
             analysis,
             hint_keys,
             image_handles,
+            sampled_shape,
         }
     }
 }

@@ -11,6 +11,13 @@ pub(super) struct Entry {
     pub origins: u8,
 }
 
+static HOLE: Entry = Entry {
+    handle: u32::MAX,
+    attached: None,
+    access: 0,
+    origins: 0,
+};
+
 #[derive(Default)]
 pub(in crate::native::replay::native_shader) struct Plan {
     pub(super) abi: &'static str,
@@ -25,9 +32,56 @@ pub(in crate::native::replay::native_shader) struct Plan {
     pub(super) groups: Vec<n::ImageMapGroup>,
     pub(super) dependencies: dependencies::Dependencies,
     pub(super) schedule: schedule::Schedule,
+    pub(super) sampled: Option<generic::Sampled>,
 }
 
 impl Plan {
+    pub(in crate::native::replay::native_shader) fn specializations(&self) -> &[n::ImageBinding] {
+        self.sampled
+            .as_ref()
+            .map_or(self.specializations.as_slice(), |live| {
+                live.shape.images.as_slice()
+            })
+    }
+
+    pub(in crate::native::replay::native_shader) fn samplers(&self) -> &[n::SamplerBinding] {
+        self.sampled
+            .as_ref()
+            .map_or(self.samplers.as_slice(), |live| {
+                std::slice::from_ref(&live.shape.sampler)
+            })
+    }
+
+    pub(super) fn image_entries(&self, group: usize) -> &[Entry] {
+        match &self.sampled {
+            Some(live) if live.group == group => std::slice::from_ref(&live.entry),
+            Some(_) => std::slice::from_ref(&HOLE),
+            None => &self.entries[group],
+        }
+    }
+
+    pub(super) fn sampler_entries(&self) -> &[(u32, Option<[u8; 44]>)] {
+        self.sampled
+            .as_ref()
+            .map_or(self.sampler_entries.as_slice(), |live| {
+                std::slice::from_ref(&live.sampler)
+            })
+    }
+
+    pub(super) fn image_map(&self) -> &[n::ImageMapEntry] {
+        self.sampled
+            .as_ref()
+            .map_or(self.map.as_slice(), |live| live.map.as_slice())
+    }
+
+    pub(super) fn discard_construction(&mut self) {
+        self.specializations = Vec::new();
+        self.samplers = Vec::new();
+        self.entries = Vec::new();
+        self.handles = Vec::new();
+        self.sampler_entries = Vec::new();
+    }
+
     pub(super) fn finish(
         &mut self,
         runtime: &Runtime,
@@ -35,6 +89,9 @@ impl Plan {
         sampled_capacity: u32,
     ) -> Result<(), Error> {
         self.dependencies.finish(runtime)?;
+        if self.sampled.is_some() {
+            return Ok(());
+        }
         self.runtime_sampled_images =
             capacity::runtime_sampled_images(stage, &self.specializations, sampled_capacity);
         if self.runtime_sampled_images {

@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::replay::phase_profile::Span;
 use std::collections::HashMap;
+mod build;
 mod journal;
 
 fn advance_plan_phase(timing: &mut Option<&mut Span>, phase: &'static str) {
@@ -109,6 +110,11 @@ pub(in crate::native::replay) struct Plans {
     mapping_checks: u64,
     evicted: u64,
     raced_builds: u64,
+    sampled_shape_attempts: u64,
+    sampled_shape_built: u64,
+    sampled_shape_hits: u64,
+    sampled_shape_races: u64,
+    exact_builds: u64,
     journal: journal::Journal,
 }
 
@@ -171,10 +177,19 @@ impl Plans {
             .source_union_uses
             .saturating_add(u64::from(plan.abi == "source-union-d2"));
         self.hits = self.hits.saturating_add(u64::from(miss.is_none()));
+        self.sampled_shape_hits += u64::from(miss.is_none() && plan.sampled.is_some());
         if let Some(miss) = miss {
             self.misses[miss as usize] += 1;
         }
         if self.uses.is_power_of_two() {
+            eprintln!(
+                "nvn: sampled binding shape attempts={} compact_builds={} compact_plan_hits={} closing_races={} exact_builder_calls={}; shared source layout, fresh live slot and backing admission",
+                self.sampled_shape_attempts,
+                self.sampled_shape_built,
+                self.sampled_shape_hits,
+                self.sampled_shape_races,
+                self.exact_builds
+            );
             eprintln!(
                 "nvn: image ABI uses={} source_union_d2={} exact={} latest={}; queued admission retained",
                 self.uses,
@@ -198,14 +213,15 @@ impl Plans {
                 self.mapping_checks,
                 self.evicted,
                 self.raced_builds,
-                plan.specializations.len(),
-                plan.entries
-                    .iter()
-                    .flatten()
+                plan.specializations().len(),
+                (0..plan.specializations().len())
+                    .flat_map(|group| plan.image_entries(group))
                     .filter(|entry| entry.handle != u32::MAX)
                     .count(),
-                plan.entries.iter().map(Vec::len).sum::<usize>(),
-                plan.sampler_entries.len(),
+                (0..plan.specializations().len())
+                    .map(|group| plan.image_entries(group).len())
+                    .sum::<usize>(),
+                plan.sampler_entries().len(),
             );
         }
     }
@@ -249,7 +265,7 @@ impl Executor {
         timing.advance("image-source-visibility");
         let candidates = plans
             .iter()
-            .flat_map(|plan| plan.image_plan.schedule.images.iter().copied());
+            .flat_map(|plan| plan.image_plan.schedule.images().iter().copied());
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.prepare_texture_source_visibility(runtime, candidates);
         self.preparing_image_consumer = previous;
@@ -335,18 +351,21 @@ impl Executor {
         }
         self.native_image_plans.journal.miss(observed, &key, miss);
         advance_plan_phase(&mut timing, "image-plan-build");
-        let (mut plan, admissions) =
-            self.build_native_image_plan(runtime, analysis, key.words())?;
         let sampled_capacity = self
             .gpu
             .native_sampled_capacity_limit(analysis.program.stage != n::Stage::Compute);
-        plan.abi = plan.generic_sampled_d2(analysis, key.words(), sampled_capacity);
+        let (plan, admissions, stable) = self.construct_native_image_plan(
+            runtime,
+            source,
+            analysis,
+            key.words(),
+            sampled_capacity,
+            generation,
+        )?;
         let admissions: Arc<[diagnostics::Admission]> = admissions.into();
-        plan.finish(runtime, analysis.program.stage, sampled_capacity)?;
         let plan = Arc::new(plan);
         // Frontend publications can proceed while the renderer is lent. Never
         // memoize a construction that straddled a definition or mapping change.
-        let stable = Generation::read(runtime)? == generation;
         self.native_image_plans
             .journal
             .built(observed, &plan.dependencies, stable, plan.abi);
@@ -415,7 +434,7 @@ impl Executor {
     fn protect_image_plan(&mut self, plan: &Plan) {
         // Retain whole-stage protection on both hits and misses, before the
         // first view can perform residency/eviction or ownership transitions.
-        for &serial in &plan.schedule.protected {
+        for &serial in plan.schedule.protected() {
             self.protect_texture(serial);
         }
     }

@@ -13,6 +13,7 @@ mod diagnostics;
 mod directories;
 mod directory_map;
 mod generic;
+pub(super) use generic::Shape as SampledShape;
 mod handles;
 mod inputs;
 pub(super) use inputs::Proof as HandleInputs;
