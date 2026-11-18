@@ -2,8 +2,19 @@
 use super::*;
 use native_shader::{metadata, pipeline as p};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Weak;
 
 const LIMIT: usize = 4096;
+
+type Owners = [usize; 8];
+
+fn owners<'a>(stages: impl Iterator<Item = &'a Arc<metadata::Product>>) -> Option<Owners> {
+    let mut key = [0; 8];
+    for (index, stage) in stages.enumerate() {
+        *key.get_mut(index)? = Arc::as_ptr(stage) as usize;
+    }
+    Some(key)
+}
 
 fn portable_scalar(scalar: n::Scalar) -> shader::ScalarType {
     match scalar {
@@ -43,6 +54,7 @@ impl Recipe {
 #[derive(Default)]
 pub(in crate::native::replay) struct Recipes {
     entries: HashMap<Vec<metadata::Identity>, Arc<Recipe>>,
+    owners: HashMap<Owners, Weak<Recipe>>,
     order: VecDeque<Vec<metadata::Identity>>,
     requests: u64,
     hits: u64,
@@ -54,8 +66,20 @@ impl Recipes {
         &mut self,
         stages: impl Iterator<Item = &'a Arc<metadata::Product>> + Clone,
     ) -> Arc<Recipe> {
-        let key: Vec<_> = stages.clone().map(|stage| stage.identity()).collect();
         self.requests += 1;
+        let owned = owners(stages.clone());
+        if let Some(recipe) = owned
+            .as_ref()
+            .and_then(|key| self.owners.get(key))
+            .and_then(Weak::upgrade)
+        {
+            self.hits += 1;
+            self.report();
+            return recipe;
+        }
+        // The bounded recipe itself retains every immutable Product used by
+        // the pointer key. Equivalent replacement owners keep the semantic path.
+        let key: Vec<_> = stages.clone().map(|stage| stage.identity()).collect();
         let recipe = if let Some(recipe) = self.entries.get(&key) {
             self.hits += 1;
             recipe.clone()
@@ -118,7 +142,11 @@ impl Recipes {
             });
             if self.entries.len() >= LIMIT {
                 if let Some(old) = self.order.pop_front() {
-                    self.entries.remove(&old);
+                    if let Some(old) = self.entries.remove(&old)
+                        && let Some(key) = owners(old.products.iter())
+                    {
+                        self.owners.remove(&key);
+                    }
                     self.evicted += 1;
                 }
             }
@@ -126,6 +154,16 @@ impl Recipes {
             self.entries.insert(key, recipe.clone());
             recipe
         };
+        if let Some(key) = owned
+            && owners(recipe.products.iter()) == Some(key)
+        {
+            self.owners.insert(key, Arc::downgrade(&recipe));
+        }
+        self.report();
+        recipe
+    }
+
+    fn report(&self) {
         if self.requests.is_power_of_two() {
             eprintln!(
                 "nvn: immutable native draw recipes requests={} reused={} built={} retained={} evicted={}; stage IO/masks/declarations reused, draw resources remain live",
@@ -136,6 +174,5 @@ impl Recipes {
                 self.evicted
             );
         }
-        recipe
     }
 }
