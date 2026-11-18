@@ -1,5 +1,6 @@
 //! Checked native contents survive canonical publication, not actual overwrites.
 use super::completed::Fragment;
+use super::content::NativeObservation;
 use super::*;
 use crate::native::virtual_pool::PublishRenewal;
 
@@ -7,6 +8,7 @@ use crate::native::virtual_pool::PublishRenewal;
 pub(super) struct Lineage(BTreeMap<usize, Fragment>);
 
 type SourceMiss = (u64, u64, u64, u64, ::memory::CpuSourceStatus);
+type Candidate = (Range<u64>, Option<::memory::CpuSourceStamp>, u64, u64, u64);
 
 impl Lineage {
     pub(super) fn remove(&mut self, cuts: &[Range<usize>]) {
@@ -113,7 +115,7 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let mut result = Vec::new();
+        let mut result: Vec<Candidate> = Vec::new();
         let mut base = 0;
         for span in spans {
             // Cross-backing aliases require their own actual transfer. An
@@ -148,12 +150,9 @@ impl Shadow {
         if candidates == 0 {
             return Ok(Vec::new());
         }
-        let ranges: Vec<_> = result.iter().map(|p| (p.2, p.3 - p.2)).collect();
-        result = result
-            .into_iter()
-            .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
-            .filter_map(|(part, version)| (part.4 == version).then_some(part))
-            .collect();
+        let native = NativeObservation::new(runtime, self.span.serial)?;
+        let range_version = |p: &Candidate| (p.2, p.3, p.4);
+        native.retain_current(&mut result, range_version)?;
         let matching_version = result.len();
         let mut source_miss = None;
         if let BackingLease::Guest { memory, base, .. } = &self.backing {
@@ -182,20 +181,15 @@ impl Shadow {
             }
             result = valid;
         }
-        let ranges: Vec<_> = result.iter().map(|p| (p.2, p.3 - p.2)).collect();
-        let valid: Vec<_> = result
-            .into_iter()
-            .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
-            .filter_map(|(part, version)| (part.4 == version).then_some(part.0))
-            .collect();
+        native.recheck(runtime, &mut result, range_version)?;
         report(
             self.span.serial,
             candidates,
             matching_version,
-            valid.len(),
+            result.len(),
             source_miss,
         );
-        Ok(valid)
+        Ok(result.into_iter().map(|part| part.0).collect())
     }
 
     pub(in crate::native::replay) fn protect_resident(

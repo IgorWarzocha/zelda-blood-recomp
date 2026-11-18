@@ -1,9 +1,18 @@
 //! Retired native output is an immutable copy source, never live ownership.
+use super::content::NativeObservation;
 use super::*;
 use crate::native::asynchronous::CapturedInputPart;
 mod renewal;
 mod store;
 pub(super) use store::Cache;
+
+type Candidate = (
+    CapturedInputPart,
+    Option<::memory::CpuSourceStamp>,
+    u64,
+    u64,
+    u64,
+);
 
 #[derive(Clone)]
 pub(super) struct Fragment {
@@ -158,7 +167,7 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let mut parts = Vec::new();
+        let mut parts: Vec<Candidate> = Vec::new();
         let mut base = 0;
         for span in spans {
             let coordinates = if span.serial == self.span.serial {
@@ -206,12 +215,12 @@ impl Shadow {
         // Snapshot fragments were split at exact lineage boundaries. Each
         // saved version is uniform over its original fragment, so clipping
         // cannot confuse a neighbour's larger epoch with this scalar's proof.
-        let ranges: Vec<_> = parts.iter().map(|p| (p.3, p.4 - p.3)).collect();
-        parts = parts
-            .into_iter()
-            .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
-            .filter_map(|(part, version)| (part.2 == version).then_some(part))
-            .collect();
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let native = NativeObservation::new(runtime, self.span.serial)?;
+        let range_version = |p: &Candidate| (p.3, p.4, p.2);
+        native.retain_current(&mut parts, range_version)?;
         // Event handling takes visibility before AddressSpace. Never hold the
         // memory lock while querying mutation versions in the other direction.
         if let BackingLease::Guest { memory, base, .. } = &self.backing {
@@ -245,16 +254,11 @@ impl Shadow {
             }
             parts = validated;
         }
-        let ranges: Vec<_> = parts.iter().map(|p| (p.3, p.4 - p.3)).collect();
-        let mut valid = Vec::new();
-        for ((part, _, version, _, _), current) in parts
+        native.recheck(runtime, &mut parts, range_version)?;
+        let valid: Vec<_> = parts
             .into_iter()
-            .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
-        {
-            if current == version {
-                valid.push((part, version));
-            }
-        }
+            .map(|(part, _, version, _, _)| (part, version))
+            .collect();
         if !valid.is_empty() {
             report(
                 "available",

@@ -1,5 +1,65 @@
 //! Physical input-copy revisions are not guest GPU writes or canonical releases.
 use super::*;
+use crate::native::range_versions::Versions;
+
+pub(super) struct NativeObservation {
+    serial: u64,
+    original: Option<Versions>,
+}
+
+impl NativeObservation {
+    pub(super) fn new(runtime: &Runtime, serial: u64) -> Result<Self, Error> {
+        Ok(Self {
+            serial,
+            original: runtime.native_content_snapshot(serial)?,
+        })
+    }
+
+    pub(super) fn retain_current<T>(
+        &self,
+        parts: &mut Vec<T>,
+        range_version: impl Fn(&T) -> (u64, u64, u64),
+    ) -> Result<(), Error> {
+        retain_version(self.original.as_ref(), parts, range_version)
+    }
+
+    pub(super) fn recheck<T>(
+        self,
+        runtime: &Runtime,
+        parts: &mut Vec<T>,
+        range_version: impl Fn(&T) -> (u64, u64, u64),
+    ) -> Result<(), Error> {
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let current = runtime.native_content_snapshot(self.serial)?;
+        // Call after releasing AddressSpace. The immutable root brackets that
+        // CPU observation; retain exact range checks only when it changed.
+        match (&self.original, &current) {
+            (Some(before), Some(after)) if before.same_snapshot(after) => Ok(()),
+            (None, None) => Ok(()),
+            _ => retain_version(current.as_ref(), parts, range_version),
+        }
+    }
+}
+
+fn retain_version<T>(
+    versions: Option<&Versions>,
+    parts: &mut Vec<T>,
+    range_version: impl Fn(&T) -> (u64, u64, u64),
+) -> Result<(), Error> {
+    let mut kept = 0;
+    for i in 0..parts.len() {
+        let (start, end, version) = range_version(&parts[i]);
+        let current = versions.map_or(Ok(0), |v| v.version(start, end - start))?;
+        if current == version {
+            parts.swap(kept, i);
+            kept += 1;
+        }
+    }
+    parts.truncate(kept);
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::native::replay) struct InputCopy {
