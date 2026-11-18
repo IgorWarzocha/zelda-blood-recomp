@@ -1,0 +1,6 @@
+   Compiling audio v0.0.0 (/home/igorw/Documents/zelda-rust/audio)
+   Compiling player v0.0.0 (/home/igorw/Documents/zelda-rust/player)
+   Compiling ipc v0.0.0 (/home/igorw/Documents/zelda-rust/ipc)
+   Compiling nvn v0.0.0 (/home/igorw/Documents/zelda-rust/nvn)
+   Compiling host v0.0.0 (/home/igorw/Documents/zelda-rust/host)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 02s
