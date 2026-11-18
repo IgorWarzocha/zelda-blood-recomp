@@ -31,7 +31,7 @@ impl GameRenderer {
             for query in &self.submissions.slots.front().unwrap().queries {
                 match query.recycle()? {
                     Some(super::super::counter::query::Pools::Segment(pools)) => {
-                        self.submissions.free_queries.recycle(pools)
+                        self.submissions.free_queries.push(pools)
                     }
                     Some(super::super::counter::query::Pools::Timestamp(pool)) => {
                         self.submissions.free_timestamps.push(pool)
@@ -82,7 +82,9 @@ impl GameRenderer {
             eprintln!("vk idle command-pool reset failed: {result:?}; resources retained");
             Error::Submit
         })?;
-        self.submissions.free_queries.destroy(&self.logical.device);
+        for queries in &mut self.submissions.free_queries {
+            queries.destroy(&self.logical.device);
+        }
         let batches = self
             .submissions
             .recording
