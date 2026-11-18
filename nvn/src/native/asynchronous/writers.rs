@@ -32,9 +32,9 @@ impl Default for Coordinator {
         Self {
             state: Mutex::new(Writers {
                 failure: failure.clone(),
-                intervals: intervals::Intervals::pending("intervals"),
-                destinations: intervals::Intervals::pending("destinations"),
-                reserved_results: intervals::Intervals::pending("reserved_results"),
+                intervals: intervals::pending::Pending::new("intervals"),
+                destinations: intervals::pending::Pending::new("destinations"),
+                reserved_results: intervals::pending::Pending::new("reserved_results"),
                 interval_observation: (std::env::var_os("ZELDA_WRITER_INTERVAL_PROFILE")
                     .as_deref()
                     == Some(std::ffi::OsStr::new("1")))
@@ -101,14 +101,14 @@ pub(super) struct Writers {
     // Internal yielded prefixes can validate these before a later CPU release.
     fault_checks: std::collections::BTreeMap<u64, u64>,
     failure: Arc<std::sync::OnceLock<Error>>,
-    intervals: intervals::Intervals,
+    intervals: intervals::pending::Pending,
     interval_observation: Option<(u64, u64)>,
     mapped_admission_observation: Option<(u64, u64, u64)>,
     // Actual GPU byte destinations differ from page-rounded PTE admission.
-    destinations: intervals::Intervals,
+    destinations: intervals::pending::Pending,
     // Future host-published event/counter/present results still exclude CPU
     // access, but cannot make an atomic event wait skip its current value.
-    reserved_results: intervals::Intervals,
+    reserved_results: intervals::pending::Pending,
     publications: aliases::Publications,
     accesses: HashMap<u64, Access>,
     canonical_reads: HashMap<u64, (u64, u64)>,
