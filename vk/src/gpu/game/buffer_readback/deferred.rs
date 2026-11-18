@@ -64,16 +64,16 @@ impl GameRenderer {
                 )
             })
             .collect();
-        let barriers = self.dependencies.record(accesses, &[]);
+        let dependency = self.dependencies.record(accesses, &[]);
         let pending = &mut self
             .submissions
             .recording
             .as_mut()
             .ok_or(Error::Phase)?
             .readbacks;
-        for barrier in barriers {
-            pending.source |= barrier.src_stage_mask;
-            pending.destination |= barrier.dst_stage_mask;
+        if let Some(dependency) = dependency {
+            pending.source |= dependency.source;
+            pending.destination |= dependency.destination;
         }
         let page = pending.pages.get_mut(staging.page).ok_or(Error::Phase)?;
         let mut ranges = Vec::with_capacity(copies.len());

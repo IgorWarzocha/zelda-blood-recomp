@@ -15,6 +15,7 @@ pub(super) enum Resource {
     Buffer(vk::Buffer),
     Image(vk::Image),
     Imported,
+    ImmutableCopySource,
 }
 
 impl Resource {
@@ -23,6 +24,7 @@ impl Resource {
             Self::Buffer(buffer) => (0, buffer.as_raw()),
             Self::Image(image) => (1, image.as_raw()),
             Self::Imported => (2, 0),
+            Self::ImmutableCopySource => (3, 0),
         }
     }
 }
@@ -78,19 +80,29 @@ struct State {
 }
 
 #[derive(Default)]
-struct Barrier {
-    source: vk::PipelineStageFlags2,
-    destination: vk::PipelineStageFlags2,
-    source_access: vk::AccessFlags2,
-    destination_access: vk::AccessFlags2,
+pub(super) struct Barrier {
+    pub(super) source: vk::PipelineStageFlags2,
+    pub(super) destination: vk::PipelineStageFlags2,
+    writers: vk::PipelineStageFlags2,
+    memory_reads: vk::PipelineStageFlags2,
+    memory_writes: vk::PipelineStageFlags2,
 }
 
 impl Barrier {
     fn include(&mut self, other: Self) {
         self.source |= other.source;
         self.destination |= other.destination;
-        self.source_access |= other.source_access;
-        self.destination_access |= other.destination_access;
+        self.writers |= other.writers;
+        self.memory_reads |= other.memory_reads;
+        self.memory_writes |= other.memory_writes;
+    }
+
+    fn lower(self) -> vk::MemoryBarrier2<'static> {
+        vk::MemoryBarrier2::default()
+            .src_stage_mask(self.source)
+            .src_access_mask(scopes::writes(self.writers))
+            .dst_stage_mask(self.destination)
+            .dst_access_mask(scopes::reads(self.memory_reads) | scopes::writes(self.memory_writes))
     }
 }
 
@@ -123,16 +135,16 @@ impl State {
             },
             // Earlier readers need execution ordering only. Availability and
             // visibility belong to actual producers and their consumer classes.
-            source_access: scopes::writes(writer),
-            destination_access: if writer.is_empty() {
-                vk::AccessFlags2::NONE
+            writers: writer,
+            memory_reads: if writer.is_empty() {
+                vk::PipelineStageFlags2::NONE
             } else {
-                scopes::reads(stage)
-                    | if write {
-                        scopes::writes(stage)
-                    } else {
-                        vk::AccessFlags2::NONE
-                    }
+                stage
+            },
+            memory_writes: if !writer.is_empty() && write {
+                stage
+            } else {
+                vk::PipelineStageFlags2::NONE
             },
         }
     }
@@ -143,6 +155,7 @@ pub(super) struct Dependencies {
     whole: HashMap<Resource, State>,
     buffers: HashMap<vk::Buffer, buffers::Buffer>,
     buffer_replacement: Vec<buffers::Span>,
+    immutable_copy_reads: u64,
 }
 
 impl Dependencies {
@@ -161,7 +174,23 @@ impl Dependencies {
         &mut self,
         mut accesses: Vec<Access>,
         attachments: &[vk::Image],
-    ) -> Vec<vk::MemoryBarrier2<'static>> {
+    ) -> Option<Barrier> {
+        // These owners are initialized before submission and can only be
+        // named as transfer sources. Their physical lifetime is still tracked
+        // by the consuming recording; they have no queue-local hazards.
+        let before = accesses.len();
+        accesses.retain(|access| access.resource != Resource::ImmutableCopySource);
+        let skipped = (before - accesses.len()) as u64;
+        if skipped != 0 {
+            let previous = self.immutable_copy_reads;
+            self.immutable_copy_reads += skipped;
+            if previous.leading_zeros() != self.immutable_copy_reads.leading_zeros() {
+                eprintln!(
+                    "vk.dependencies immutable_copy_reads_skipped={}; completion ownership unchanged",
+                    self.immutable_copy_reads
+                );
+            }
+        }
         // Group the supplied storage in place, including single-use snapshots.
         // Merge aliases within this operation, not between its own stages.
         // One ordering supplies both resource groups and each buffer's byte
@@ -202,20 +231,13 @@ impl Dependencies {
         // Queue submission performs the host-write memory-domain operation.
         // All mapped snapshots are flushed/published before that submission;
         // repeating HOST barriers at every resource use adds no visibility.
-        let mut barriers = Vec::new();
-        if !barrier.source.is_empty() {
-            // A non-framebuffer hazard ends the instance. Include the
-            // attachment dependency too before re-entering rendering.
-            barrier.include(attachment_barrier);
-            barriers.push(
-                vk::MemoryBarrier2::default()
-                    .src_stage_mask(barrier.source)
-                    .src_access_mask(barrier.source_access)
-                    .dst_stage_mask(barrier.destination)
-                    .dst_access_mask(barrier.destination_access),
-            );
+        if barrier.source.is_empty() {
+            return None;
         }
-        barriers
+        // A non-framebuffer hazard ends the instance. Include the attachment
+        // dependency too. Defer stage-to-access translation until emission.
+        barrier.include(attachment_barrier);
+        Some(barrier)
     }
 }
 
@@ -239,7 +261,9 @@ impl GameRenderer {
             .filter(|&end| end <= buffer.size)
             .expect("validated buffer dependency range");
         Access {
-            resource: if buffer.is_imported() {
+            resource: if buffer.is_cached_copy_source() {
+                Resource::ImmutableCopySource
+            } else if buffer.is_imported() {
                 Resource::Imported
             } else {
                 Resource::Buffer(buffer.buffer)
@@ -292,15 +316,17 @@ impl GameRenderer {
             .as_ref()
             .and_then(|batch| batch.rendering.as_ref())
             .map_or(&[][..], |scope| scope.images.as_slice());
-        let barriers = self.dependencies.record(accesses, attachments);
-        if barriers.is_empty() {
+        let Some(barrier) = self.dependencies.record(accesses, attachments) else {
             return;
-        }
+        };
+        // Translation distributes over OR. Lower once for the command, not
+        // for every overlapping span or an elided attachment dependency.
+        let barrier = barrier.lower();
         self.end_rendering_scope();
         unsafe {
             self.logical.device.cmd_pipeline_barrier2(
                 command,
-                &vk::DependencyInfo::default().memory_barriers(&barriers),
+                &vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&barrier)),
             );
         }
     }

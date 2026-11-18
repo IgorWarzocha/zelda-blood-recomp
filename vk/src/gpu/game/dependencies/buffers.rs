@@ -33,13 +33,25 @@ impl Buffer {
             if access.range.0 == access.range.1 {
                 continue;
             }
-            if count != 0 && accesses[count - 1].range == access.range {
-                accesses[count - 1].stage |= access.stage;
-                accesses[count - 1].write |= access.write;
-            } else {
-                accesses[count] = access;
-                count += 1;
+            if count != 0 {
+                let previous = &mut accesses[count - 1];
+                if previous.range == access.range {
+                    previous.stage |= access.stage;
+                    previous.write |= access.write;
+                    continue;
+                }
+                // Contiguous pieces with the same stages/permissions are one
+                // span, even when the copy or binding declarations are split.
+                if previous.range.1 >= access.range.0
+                    && previous.stage == access.stage
+                    && previous.write == access.write
+                {
+                    previous.range.1 = previous.range.1.max(access.range.1);
+                    continue;
+                }
             }
+            accesses[count] = access;
+            count += 1;
         }
         let accesses = &accesses[..count];
         if accesses.windows(2).all(|a| a[0].range.1 <= a[1].range.0) {
