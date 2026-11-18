@@ -1,5 +1,23 @@
 //! Exact GPU-visible ownership runs. Physical extents remain in the catalogue.
 use super::*;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const RECENT_RUNS: usize = 64;
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy)]
+struct Recent {
+    revision: u64,
+    start: u64,
+    end: u64,
+    object: u64,
+}
+
+thread_local! {
+    static RECENT: RefCell<[Recent; RECENT_RUNS]> =
+        const { RefCell::new([Recent { revision: 0, start: 0, end: 0, object: 0 }; RECENT_RUNS]) };
+}
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 struct Cover {
@@ -37,15 +55,42 @@ struct Run {
 }
 
 #[derive(Default)]
-pub(super) struct Runs(Vec<Run>);
+pub(super) struct Runs {
+    runs: Vec<Run>,
+    revision: u64,
+}
 
 impl Runs {
     pub(super) fn owner(&self, address: u64) -> Result<Option<(u64, u64)>, Error> {
-        let after = self.0.partition_point(|run| run.start <= address);
-        match after.checked_sub(1).map(|index| self.0[index]) {
-            Some(run) if address < run.end && run.cover.count == 1 => {
-                Ok(Some((run.cover.objects_xor, run.end)))
+        let slot = (((address >> 16) ^ (address >> 28)) as usize) & (RECENT_RUNS - 1);
+        RECENT.with(|recent| {
+            let mut entries = recent.borrow_mut();
+            let entry = &mut entries[slot];
+            if entry.revision == self.revision && entry.start <= address && address < entry.end {
+                return Ok(Some((entry.object, entry.end)));
             }
+            self.find(address).map(|run| {
+                run.map(|run| {
+                    let object = run.cover.objects_xor;
+                    // Cache no pointers or mappings. An edit revokes the
+                    // witness, and physical extent resolution still uses the
+                    // live catalogue plus the original backing identity.
+                    *entry = Recent {
+                        revision: self.revision,
+                        start: run.start,
+                        end: run.end,
+                        object,
+                    };
+                    (object, run.end)
+                })
+            })
+        })
+    }
+
+    fn find(&self, address: u64) -> Result<Option<Run>, Error> {
+        let after = self.runs.partition_point(|run| run.start <= address);
+        match after.checked_sub(1).map(|index| self.runs[index]) {
+            Some(run) if address < run.end && run.cover.count == 1 => Ok(Some(run)),
             Some(run) if address < run.end => {
                 Err(Error::Unsupported("overlapping GPU pool ranges".into()))
             }
@@ -68,13 +113,16 @@ impl Runs {
     }
 
     fn update(&mut self, start: u64, end: u64, object: u64, insert: bool) {
-        let first = self.0.partition_point(|run| run.end <= start);
-        let last = first + self.0[first..].partition_point(|run| run.start < end);
-        let changed = &self.0[first..last];
+        self.revision = NEXT_REVISION
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("GPU ownership revision exhausted");
+        let first = self.runs.partition_point(|run| run.end <= start);
+        let last = first + self.runs[first..].partition_point(|run| run.start < end);
+        let changed = &self.runs[first..last];
         let single = Cover::default().add(object);
         if changed.is_empty() {
             assert!(insert, "GPU pool missing from its own address index");
-            self.0.insert(
+            self.runs.insert(
                 first,
                 Run {
                     start,
@@ -90,7 +138,7 @@ impl Runs {
             && run.end == end
             && run.cover == single
         {
-            self.0.remove(first);
+            self.runs.remove(first);
             return;
         }
 
@@ -130,7 +178,7 @@ impl Runs {
         let mut first = first;
         let mut last = last;
         if let Some(head) = edited.first_mut()
-            && let Some(prev) = first.checked_sub(1).map(|i| self.0[i])
+            && let Some(prev) = first.checked_sub(1).map(|i| self.runs[i])
             && prev.end == head.start
             && prev.cover == head.cover
         {
@@ -138,14 +186,14 @@ impl Runs {
             first -= 1;
         }
         if let Some(tail) = edited.last_mut()
-            && let Some(next) = self.0.get(last)
+            && let Some(next) = self.runs.get(last)
             && tail.end == next.start
             && tail.cover == next.cover
         {
             tail.end = next.end;
             last += 1;
         }
-        self.0.splice(first..last, edited);
+        self.runs.splice(first..last, edited);
     }
 }
 

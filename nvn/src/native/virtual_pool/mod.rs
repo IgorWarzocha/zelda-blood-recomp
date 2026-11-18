@@ -23,8 +23,7 @@ mod storage;
 mod values;
 pub(in crate::native) use values::{invoke as invoke_cpu, operand as cpu_operand};
 
-use super::Error;
-use std::collections::BTreeMap;
+use super::{Error, fast_map::FastMap};
 use std::sync::Mutex;
 
 const PAGE: u64 = 65536;
@@ -80,11 +79,11 @@ struct AddressRange {
 
 #[derive(Default)]
 pub(in crate::native) struct Pools {
-    entries: BTreeMap<u64, Pool>,
+    entries: FastMap<u64, Pool>,
     gpu_runs: gpu_runs::Runs,
     cpu_ranges: Vec<AddressRange>,
     imported: std::sync::Arc<[PoolInfo]>,
-    serial_objects: BTreeMap<u64, u64>,
+    serial_objects: FastMap<u64, u64>,
     serial: u64,
     generation: u64,
     mapping_changes: super::range_versions::Versions,

@@ -150,7 +150,8 @@ impl Pools {
         }
         imported.sort_unstable_by_key(|pool| pool.serial);
         self.imported = imported.into();
-        self.cpu_ranges.sort_unstable_by_key(|range| range.base);
+        self.cpu_ranges
+            .sort_unstable_by_key(|range| (range.base, range.object));
         let mut end = 0;
         for range in &mut self.cpu_ranges {
             end = end.max(range.end);
@@ -190,20 +191,22 @@ impl Pools {
 
     #[cold]
     pub(super) fn describe_missing(&self, address: u64) -> Error {
-        let mut covering = None;
+        let mut covering: Option<(u64, PoolInfo)> = None;
         let mut lower: Option<(u64, PoolInfo)> = None;
         let mut upper: Option<(u64, PoolInfo)> = None;
         for (&object, pool) in &self.entries {
             let p = pool.info;
             if p.base <= address {
-                if covering.is_none() && address - p.base < p.size {
+                if address - p.base < p.size && covering.is_none_or(|(old, _)| object < old) {
                     covering = Some((object, p));
                 }
                 // max_by_key chose the last object on a tied lower base.
-                if lower.is_none_or(|(_, old)| old.base <= p.base) {
+                if lower.is_none_or(|(old_object, old)| (old.base, old_object) < (p.base, object)) {
                     lower = Some((object, p));
                 }
-            } else if upper.is_none_or(|(_, old)| p.base < old.base) {
+            } else if upper
+                .is_none_or(|(old_object, old)| (p.base, object) < (old.base, old_object))
+            {
                 // min_by_key chose the first object on a tied upper base.
                 upper = Some((object, p));
             }
