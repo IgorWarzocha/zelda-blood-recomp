@@ -89,16 +89,10 @@ impl Seeds {
     }
 
     pub(super) fn take_unclaimed(&mut self, occupied: &[Range<usize>]) -> Vec<Seed> {
-        let unclaimed = |_: &usize, seed: &mut Seed| {
-            let at = occupied.partition_point(|r| r.end <= seed.range.start);
-            !occupied.get(at).is_some_and(|r| r.start < seed.range.end)
-        };
-        let mut ready: Vec<_> = self
-            .images
-            .extract_if(.., unclaimed)
-            .map(|(_, seed)| seed)
-            .collect();
-        ready.extend(self.queued.extract_if(.., unclaimed).map(|(_, seed)| seed));
+        let mut ready = Vec::new();
+        // Apply original image witnesses before any queued CPU overlays.
+        take_unclaimed(&mut self.images, occupied, &mut ready);
+        take_unclaimed(&mut self.queued, occupied, &mut ready);
         ready
     }
 
@@ -158,6 +152,47 @@ impl Seeds {
             }
         }
         Ok(Coverage::Missing)
+    }
+}
+
+fn take_unclaimed(layer: &mut Layer, occupied: &[Range<usize>], ready: &mut Vec<Seed>) {
+    let Some((&start, _)) = layer.first_key_value() else {
+        return;
+    };
+    let end = layer.last_key_value().unwrap().1.range.end;
+    let first = occupied.partition_point(|r| r.end <= start);
+    let past = occupied.partition_point(|r| r.start < end);
+    let occupied = &occupied[first..past];
+    if occupied.is_empty() {
+        ready.extend(std::mem::take(layer).into_values());
+    } else if occupied.len() <= layer.len() / 8 {
+        // For dense layers, seek into the free gaps instead of traversing
+        // every blocked BTree entry. A seed straddling either edge stays whole.
+        let mut lo = start;
+        for cut in occupied {
+            if lo < cut.start {
+                ready.extend(
+                    layer
+                        .extract_if(lo..cut.start, |_, seed| seed.range.end <= cut.start)
+                        .map(|(_, seed)| seed),
+                );
+            }
+            lo = cut.end;
+        }
+        if lo < end {
+            ready.extend(layer.extract_if(lo..end, |_, _| true).map(|(_, seed)| seed));
+        }
+    } else {
+        // Few seeds or many occupied runs: walk just the seed keys and seek
+        // their next potential writer, rather than all the free gaps.
+        ready.extend(
+            layer
+                .extract_if(.., |_, seed| {
+                    let at = occupied.partition_point(|r| r.end <= seed.range.start);
+                    !occupied.get(at).is_some_and(|r| r.start < seed.range.end)
+                })
+                .map(|(_, seed)| seed),
+        );
     }
 }
 

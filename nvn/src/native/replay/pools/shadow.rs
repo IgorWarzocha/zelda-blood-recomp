@@ -253,40 +253,6 @@ impl Shadow {
         Ok(())
     }
 
-    /// A capture can postdate recording yet still contain stale canonical GPU
-    /// output. Exclude only the actual owned bytes, including frozen releases.
-    pub(in crate::native::replay) fn owned_capture_ranges(
-        &self,
-        spans: &[Span],
-    ) -> Result<Vec<std::ops::Range<u64>>, Error> {
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
-        if state.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
-        let mut base = 0u64;
-        let mut ranges = Vec::new();
-        let matches = self.matching_writers(&mut state, spans);
-        for span in spans {
-            for &index in &matches {
-                let writer = &state.writers[index];
-                let (source, target) = if span.serial == self.span.serial {
-                    (writer.range.start as u64, span.offset)
-                } else if let Some((source, target)) = self.span.cpu_address.zip(span.cpu_address) {
-                    (source + writer.range.start as u64, target)
-                } else {
-                    continue;
-                };
-                let lo = source.max(target);
-                let hi = (source + writer.range.len() as u64).min(target + span.size);
-                if lo < hi {
-                    ranges.push(base + lo - target..base + hi - target);
-                }
-            }
-            base += span.size;
-        }
-        Ok(ranges)
-    }
-
     pub(super) fn has_writers(&self) -> Result<bool, Error> {
         Ok(!self
             .state

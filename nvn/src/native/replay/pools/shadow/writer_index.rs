@@ -152,6 +152,46 @@ impl Shadow {
         (lo < hi).then_some(lo as usize..hi as usize)
     }
 
+    /// A capture may postdate recording while still containing stale RAM.
+    /// Project exact live writer intersections, including frozen releases.
+    /// Range consumers union the result, so they never need ordinal sorting
+    /// or a writer set shared across unrelated spans.
+    pub(in crate::native::replay) fn owned_capture_ranges(
+        &self,
+        spans: &[Span],
+    ) -> Result<Vec<Range<u64>>, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let State {
+            writers,
+            writer_index,
+            ..
+        } = &mut *state;
+        let mut base = 0;
+        let mut covered = Vec::new();
+        for span in spans {
+            if let Some(range) = self.writer_range(span) {
+                let (source_base, span_start) = if span.serial == self.span.serial {
+                    (0, span.offset)
+                } else {
+                    self.span
+                        .cpu_address
+                        .zip(span.cpu_address)
+                        .ok_or(Error::Argument)?
+                };
+                for writer in writer_index.overlapping(writers, range.clone()) {
+                    let start = writer.range.start.max(range.start) as u64 + source_base;
+                    let end = writer.range.end.min(range.end) as u64 + source_base;
+                    covered.push(base + (start - span_start)..base + (end - span_start));
+                }
+            }
+            base += span.size;
+        }
+        Ok(covered)
+    }
+
     pub(in crate::native::replay) fn pending_epoch(
         &self,
         spans: &[Span],

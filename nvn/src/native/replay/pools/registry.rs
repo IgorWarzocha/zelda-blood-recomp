@@ -150,15 +150,31 @@ impl Registry {
         span: Span,
         same: Option<u64>,
     ) -> Result<Option<crate::native::ReplayEpoch>, Error> {
+        if span.size == 0 {
+            return Ok(None);
+        }
         let mut dependency: Option<crate::native::ReplayEpoch> = None;
         let mut physical_owner = false;
-        if span.size != 0
-            && same != Some(span.serial)
-            && let Some(pool) = self.pools.get(&span.serial)
-            && super::shadow::overlaps(&pool.shadow.span, &span)
-        {
-            dependency = pool.shadow.pending_epoch(&[span])?;
-            physical_owner = true;
+        if let Some(pool) = self.pools.get(&span.serial) {
+            let whole = pool.shadow.span;
+            if same != Some(span.serial) && super::shadow::overlaps(&whole, &span) {
+                dependency = pool.shadow.pending_epoch(&[span])?;
+                physical_owner = true;
+            }
+            // A disjoint CPU index cannot contain a different backing over
+            // this exact subrange. This is also true when the physical pool
+            // is explicitly excluded by the caller.
+            if self.cpu_backings.is_disjoint()
+                && whole
+                    .cpu_address
+                    .zip(span.cpu_address)
+                    .is_some_and(|(base, address)| {
+                        base <= address
+                            && address.saturating_add(span.size) <= base.saturating_add(whole.size)
+                    })
+            {
+                return Ok(dependency);
+            }
         }
         let mut aliases = 0;
         if let Some(address) = span.cpu_address {
