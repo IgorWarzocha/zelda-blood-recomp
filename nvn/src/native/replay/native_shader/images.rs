@@ -3,6 +3,7 @@ use super::*;
 use crate::native::descriptor_slot::Value;
 use crate::record::{AttachedTexture, DescriptorPoolRef};
 
+mod admission;
 mod backing;
 mod cache;
 mod capacity;
@@ -19,7 +20,6 @@ mod inputs;
 pub(super) use inputs::Proof as HandleInputs;
 pub(super) use inputs::Read as HandleRead;
 mod maps;
-mod opaque;
 mod plan;
 mod resources;
 mod schedule;
@@ -57,11 +57,19 @@ impl Executor {
         let mut sampler_ids = std::collections::BTreeSet::new();
         let mut dynamic_sampler = false;
         let mut texture_directory = None;
-        let mut eligibility = None;
+        let mut repeated = admission::Repeated::default();
         let mut direct_handles = std::collections::HashMap::new();
         let mut mapped_textures = backing::Mapped::default();
         let mut null_sampler = false;
         for (usage, &word) in analysis.images.iter().zip(words) {
+            if let Some(receipt) = repeated.get(usage, word) {
+                receipt.apply(&mut plan, usage.instruction);
+                if profiling && admissions.len() < 256 {
+                    admissions.push(receipt.diagnostic(usage.instruction, word));
+                }
+                continue;
+            }
+            let mut receipt = admission::Receipt::default();
             let mut admitted: std::collections::HashMap<
                 u64,
                 Vec<Option<crate::record::TextureView>>,
@@ -91,8 +99,6 @@ impl Executor {
                 handles::Word::Unavailable => (None, &[]),
                 handles::Word::Opaque => {
                     dynamic = true;
-                    eligibility
-                        .get_or_insert_with(|| opaque::Eligibility::new(&analysis.images, words));
                     if texture_directory.is_none() {
                         texture_directory = Some(self.native_directories.resolve(
                             runtime,
@@ -103,25 +109,14 @@ impl Executor {
                     (None, texture_directory.as_ref().unwrap().as_slice())
                 }
             };
-            let mut selected = dynamic
-                .then(|| eligibility.as_mut().unwrap().begin(usage))
-                .flatten();
-            let positions = if dynamic {
-                eligibility
-                    .as_ref()
-                    .unwrap()
-                    .positions(usage, directory.len())
-            } else {
-                opaque::Positions::All(0..directory.len())
-            };
-            let handles = single
-                .into_iter()
-                .map(|(id, attached)| (id, attached, None))
-                .chain(positions.filter_map(|position| match directory[position] {
-                    (id, Value::Texture(attached)) => Some((id, Some(attached), Some(position))),
-                    _ => None,
-                }));
-            for (handle, attached, position) in handles {
+            let handles =
+                single.into_iter().chain((0..directory.len()).filter_map(
+                    |position| match directory[position] {
+                        (id, Value::Texture(attached)) => Some((id, Some(attached))),
+                        _ => None,
+                    },
+                ));
+            for (handle, attached) in handles {
                 if handle >= pool.count {
                     continue;
                 }
@@ -159,14 +154,14 @@ impl Executor {
                     if !usage.accepts_binding(&candidate) {
                         continue;
                     }
-                    plan.add(
+                    receipt.admit(plan.add(
                         analysis.program.stage,
                         candidate,
                         handle,
                         None,
                         usage.instruction,
                         false,
-                    )?;
+                    )?);
                     if consumes_sampler(usage.opcode) {
                         null_sampler = true;
                         if let Some(id) = static_sampler {
@@ -185,11 +180,6 @@ impl Executor {
                 };
                 if !usage.accepts_binding(&candidate) {
                     continue;
-                }
-                if let Some(selected) = selected.as_mut()
-                    && let Some(position) = position
-                {
-                    selected.push(position);
                 }
                 if !mapped_textures.available(
                     runtime,
@@ -214,30 +204,21 @@ impl Executor {
                     }
                     dynamic_sampler |= dynamic;
                 }
-                plan.add(
+                receipt.admit(plan.add(
                     analysis.program.stage,
                     candidate,
                     handle,
                     Some(attached),
                     usage.instruction,
                     dynamic,
-                )?;
+                )?);
             }
-            if let Some(selected) = selected {
-                eligibility.as_mut().unwrap().remember(usage, selected);
-            }
+            receipt.views = admitted.values().map(Vec::len).sum();
+            receipt.serials = admitted.len();
             if profiling && admissions.len() < 256 {
-                admissions.push(diagnostics::Admission {
-                    instruction: usage.instruction,
-                    class: match word {
-                        handles::Word::Known(_) => "known",
-                        handles::Word::Opaque => "opaque",
-                        handles::Word::Unavailable => "unavailable",
-                    },
-                    views: admitted.values().map(Vec::len).sum(),
-                    serials: admitted.len(),
-                });
+                admissions.push(receipt.diagnostic(usage.instruction, word));
             }
+            repeated.finish(usage, word, receipt);
         }
         self.native_sampler_plan(
             runtime,
