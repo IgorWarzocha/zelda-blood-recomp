@@ -6,6 +6,7 @@ mod compacted_inputs;
 mod completed;
 mod content;
 pub(in crate::native::replay) use content::{InputCopy, InputCopyReuse};
+mod coverage;
 mod entry_inputs;
 mod generations;
 pub(in crate::native) use generations::{GpuGeneration, GpuGenerationFacts};
@@ -87,7 +88,7 @@ struct State {
     page_index: pages::Index,
     // Recreated pages must not masquerade as a retained copy's original G.
     comparison_reclaims: u64,
-    touched: Vec<Range<usize>>,
+    touched: coverage::Ranges,
     entry_inputs: entry_inputs::Inputs,
     seeded_inputs: seed_store::Seeds,
     compacted_inputs: compacted_inputs::Cache,
@@ -192,7 +193,7 @@ impl Shadow {
                 pages: BTreeMap::new(),
                 page_index: Default::default(),
                 comparison_reclaims: 0,
-                touched: Vec::new(),
+                touched: Default::default(),
                 entry_inputs: Default::default(),
                 seeded_inputs: Default::default(),
                 compacted_inputs: Default::default(),
@@ -311,7 +312,7 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        Ok(state.touched.iter().any(|range| {
+        Ok(state.touched.as_slice().iter().any(|range| {
             let mut input = self.span;
             input.offset = range.start as u64;
             input.size = range.len() as u64;

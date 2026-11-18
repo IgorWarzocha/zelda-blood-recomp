@@ -1,72 +1,5 @@
 //! Page-state geometry accelerates prologues without replacing original proofs.
-use super::{Range, Shadow, State, publication::uncovered, union};
-
-#[derive(Default)]
-pub(super) struct Ranges(Vec<Range<usize>>);
-
-impl Ranges {
-    pub(super) fn covers(&self, range: &Range<usize>) -> bool {
-        let at = self.0.partition_point(|old| old.end <= range.start);
-        range.is_empty()
-            || self
-                .0
-                .get(at)
-                .is_some_and(|old| old.start <= range.start && old.end >= range.end)
-    }
-
-    pub(super) fn insert(&mut self, mut range: Range<usize>) {
-        if range.is_empty() {
-            return;
-        }
-        let first = self.0.partition_point(|old| old.end < range.start);
-        if self
-            .0
-            .get(first)
-            .is_some_and(|old| old.start <= range.start && range.end <= old.end)
-        {
-            return;
-        }
-        let mut end = first;
-        while let Some(old) = self.0.get(end).filter(|old| old.start <= range.end) {
-            range.start = range.start.min(old.start);
-            range.end = range.end.max(old.end);
-            end += 1;
-        }
-        self.0.splice(first..end, [range]);
-    }
-
-    pub(super) fn remove(&mut self, range: &Range<usize>) {
-        if range.is_empty() {
-            return;
-        }
-        let first = self.0.partition_point(|old| old.end <= range.start);
-        let end = self.0.partition_point(|old| old.start < range.end);
-        if first >= end {
-            return;
-        }
-        let mut keep = Vec::with_capacity(2);
-        if self.0[first].start < range.start {
-            keep.push(self.0[first].start..range.start);
-        }
-        if range.end < self.0[end - 1].end {
-            keep.push(range.end..self.0[end - 1].end);
-        }
-        self.0.splice(first..end, keep);
-    }
-
-    pub(super) fn gaps(&self, range: Range<usize>) -> Vec<Range<usize>> {
-        uncovered(range, &self.0).collect()
-    }
-
-    pub(super) fn intersections(&self, range: &Range<usize>) -> Vec<Range<usize>> {
-        let first = self.0.partition_point(|old| old.end <= range.start);
-        self.0[first..]
-            .iter()
-            .take_while(|old| old.start < range.end)
-            .map(|old| old.start.max(range.start)..old.end.min(range.end))
-            .collect()
-    }
-}
+use super::{Range, Shadow, State, coverage::Ranges, publication::uncovered, union};
 
 #[derive(Default)]
 pub(super) struct Index {
@@ -128,7 +61,11 @@ impl Shadow {
         reads: Vec<Range<usize>>,
         owned: &[Range<usize>],
     ) -> Plan {
-        let touched = Ranges(self.page_envelopes(touched));
+        let mut touched_pages = Ranges::default();
+        // Recording already coalesced the exact touched bytes in order.
+        for range in touched {
+            touched_pages.insert(self.page_envelope(&range));
+        }
         // Ownership is page-wide but the original stamps stay in each Baseline.
         // Select only missing stamps; existing ones are never reobserved here.
         let ownership: Vec<_> = self
@@ -148,15 +85,15 @@ impl Shadow {
         // be overwritten. Covered pages do not need individual enumeration.
         needed.extend(ownership.iter().cloned());
         needed.extend(
-            touched
-                .0
+            touched_pages
+                .as_slice()
                 .iter()
                 .flat_map(|range| state.page_index.complete.gaps(range.clone())),
         );
         union(&mut needed);
         let mut pages = Vec::new();
         for range in needed {
-            for part in touched.intersections(&range) {
+            for part in touched_pages.intersections(&range) {
                 let mut at = part.start;
                 while at < part.end {
                     let end = self.page_end(at);
@@ -181,7 +118,7 @@ impl Shadow {
                 continue;
             }
             for part in state.page_index.ownership.intersections(&(start..end)) {
-                skipped_owned += touched
+                skipped_owned += touched_pages
                     .intersections(&part)
                     .iter()
                     .map(Range::len)

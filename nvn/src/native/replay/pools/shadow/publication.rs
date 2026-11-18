@@ -11,7 +11,7 @@ impl Shadow {
             "owned-page-selection",
         );
         timing.resource(self.span.serial, self.span.size);
-        let touched = std::mem::take(&mut state.touched);
+        let touched = state.touched.take();
         let reads = state.entry_inputs.take_reads();
         state.input_generation = state
             .input_generation

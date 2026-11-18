@@ -1,5 +1,5 @@
 //! Captured CPU copies survive every physical prefix of their consuming operation.
-use super::Error;
+use super::{Error, coverage::Ranges};
 use std::ops::Range;
 use std::sync::{
     Arc, Weak,
@@ -18,7 +18,7 @@ impl InputScope {
 #[derive(Default)]
 pub(super) struct Protection {
     scope: Weak<AtomicBool>,
-    ranges: Vec<Range<usize>>,
+    ranges: Ranges,
 }
 
 impl Protection {
@@ -38,44 +38,16 @@ impl Protection {
             self.scope = Arc::downgrade(&scope.0);
         }
         for range in ranges {
-            self.include(range.clone());
+            self.ranges.insert(range.clone());
         }
         Ok(())
-    }
-
-    fn include(&mut self, mut range: Range<usize>) {
-        // This owner is always sorted and disjoint. A repeated consumer often
-        // names already protected bytes; it does not change the union. Keep
-        // scope validation above live, and visit only new overlaps here.
-        let first = self.ranges.partition_point(|old| old.end < range.start);
-        if self
-            .ranges
-            .get(first)
-            .is_some_and(|old| old.start <= range.start && range.end <= old.end)
-        {
-            return;
-        }
-        let mut end = first;
-        while let Some(old) = self.ranges.get(end)
-            && old.start <= range.end
-        {
-            range.start = range.start.min(old.start);
-            range.end = range.end.max(old.end);
-            end += 1;
-        }
-        if first == end {
-            self.ranges.insert(first, range);
-        } else {
-            self.ranges[first] = range;
-            self.ranges.drain(first + 1..end);
-        }
     }
 
     pub(super) fn ranges(&self) -> &[Range<usize>] {
         if self.scope.strong_count() == 0 {
             &[]
         } else {
-            &self.ranges
+            self.ranges.as_slice()
         }
     }
 
@@ -86,10 +58,7 @@ impl Protection {
         if self.scope.as_ptr() != Arc::as_ptr(&scope.0) {
             return false;
         }
-        let at = self.ranges.partition_point(|old| old.end <= range.start);
-        self.ranges
-            .get(at)
-            .is_some_and(|old| old.start <= range.start && old.end >= range.end)
+        self.ranges.covers(range)
     }
 
     pub(super) fn block_prologue(&self, blocked: &mut Vec<Range<usize>>) {
@@ -97,7 +66,7 @@ impl Protection {
             // The recorded copy, not a GPU-writer claim, owns these exact bytes.
             // A later CPU prologue must not replace them before their consumer.
             scope.store(true, Ordering::Relaxed);
-            blocked.extend_from_slice(&self.ranges);
+            blocked.extend_from_slice(self.ranges.as_slice());
         }
     }
 }
