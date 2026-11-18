@@ -44,11 +44,7 @@ impl Runtime {
             // commands. They grant CPU exclusion, not a recorded GPU value:
             // punching them out here leaves no CPU history and no real Shadow
             // generation to subscribe to. Exclude actual producers only.
-            ranges.extend(state.counter_producers.iter().flat_map(|(_, spans)| {
-                spans
-                    .iter()
-                    .filter_map(|span| span.cpu_address.map(|base| (base, base + span.size)))
-            }));
+            state.counter_index.extend_cpu_ranges(&mut ranges);
             state.publications.extend_cpu_ranges(&mut ranges);
             state.resident_textures.extend_ranges(&mut ranges);
         }
@@ -94,15 +90,10 @@ impl Runtime {
                 SourceAuthority::RetainedGeneration => false,
             };
             let counter = matches!(authority, SourceAuthority::RetainedGeneration)
-                && state.counter_producers.iter().any(|(_, producers)| {
-                    producers.iter().any(|span| {
-                        span.cpu_address.is_some_and(|base| {
-                            ranges
-                                .iter()
-                                .any(|&range| overlaps(range, (base, base + span.size)))
-                        })
-                    })
-                });
+                && state
+                    .counter_index
+                    .cpu_predecessor(ranges.iter().copied())
+                    .is_some();
             if reserved
                 || counter
                 || state

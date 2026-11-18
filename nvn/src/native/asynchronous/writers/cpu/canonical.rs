@@ -73,12 +73,7 @@ impl Coordinator {
             let semantic = state.destinations.latest([range], None);
             let reserved_result = state.reserved_results.latest([range], None);
             let publication = state.publications.latest([range], None);
-            let counter = state.counter_producers.iter().any(|(_, spans)| {
-                spans.iter().any(|span| {
-                    span.cpu_address
-                        .is_some_and(|base| overlaps(range, (base, base.saturating_add(span.size))))
-                })
-            });
+            let counter = state.counter_index.cpu_predecessor([range]).is_some();
             let image = state.resident_textures.latest([range], None).is_some();
             if semantic.is_some()
                 || reserved_result.is_some()

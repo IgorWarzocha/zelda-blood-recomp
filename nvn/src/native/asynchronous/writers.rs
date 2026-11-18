@@ -31,6 +31,7 @@ pub(super) struct Coordinator {
     released: release::Release,
     cpu_publication: std::sync::atomic::AtomicU64,
     event_attention: std::sync::atomic::AtomicU64,
+    has_counter_producers: std::sync::atomic::AtomicBool,
     compiler_cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -58,6 +59,7 @@ impl Default for Coordinator {
             released: Default::default(),
             cpu_publication: Default::default(),
             event_attention: Default::default(),
+            has_counter_producers: Default::default(),
             compiler_cancel: Default::default(),
         }
     }
@@ -107,6 +109,7 @@ pub(super) struct Writers {
     completed: u64,
     completed_visibility: BTreeSet<u64>,
     counter_producers: Vec<(ReplayEpoch, Vec<Span>)>,
+    counter_index: aliases::AliasIntervals,
     // Fault verdicts are physical checks, not canonical/frontier completion.
     // Internal yielded prefixes can validate these before a later CPU release.
     fault_checks: std::collections::BTreeMap<u64, u64>,
@@ -359,9 +362,29 @@ impl Runtime {
         writers.intervals.release_through(epoch.0);
         writers.destinations.release_through(epoch.0);
         writers.reserved_results.release_through(epoch.0);
-        writers
+        let retired = writers
             .counter_producers
-            .retain(|(producer, _)| producer.0 > epoch.0);
+            .partition_point(|(producer, _)| producer.0 <= epoch.0);
+        // The diagnostic report vectors preserve per-report order; their
+        // production is append-only by active replay epoch.
+        let Writers {
+            counter_producers,
+            counter_index,
+            ..
+        } = &mut *writers;
+        let mut released = None;
+        for (epoch, _) in counter_producers.drain(..retired) {
+            if released != Some(epoch) {
+                counter_index.release_epoch(epoch.0);
+                released = Some(epoch);
+            }
+        }
+        if retired != 0 && counter_producers.is_empty() {
+            self.asynchronous
+                .writers
+                .has_counter_producers
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         writers.completed = writers.completed.max(epoch.0);
         let completed = writers.completed;
         writers

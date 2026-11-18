@@ -8,7 +8,7 @@ pub(super) struct Publications {
 }
 
 #[derive(Default)]
-struct AliasIntervals {
+pub(super) struct AliasIntervals {
     cpu: intervals::Intervals,
     physical: HashMap<u64, intervals::Intervals>,
 }
@@ -38,14 +38,14 @@ impl Publications {
 }
 
 impl AliasIntervals {
-    fn release_epoch(&mut self, epoch: u64) {
+    pub(super) fn release_epoch(&mut self, epoch: u64) {
         self.cpu.release_epoch(epoch);
         self.physical.retain(|_, intervals| {
             intervals.release_epoch(epoch);
             intervals.has_other_epoch(None)
         });
     }
-    fn insert_spans(&mut self, epoch: u64, spans: &[Span]) {
+    pub(super) fn insert_spans(&mut self, epoch: u64, spans: &[Span]) {
         for span in spans {
             self.physical.entry(span.serial).or_default().insert(
                 epoch,
@@ -57,7 +57,7 @@ impl AliasIntervals {
             }
         }
     }
-    fn predecessor(&self, spans: &[Span], excluded: Option<u64>) -> Option<u64> {
+    pub(super) fn predecessor(&self, spans: &[Span], excluded: Option<u64>) -> Option<u64> {
         let mut latest = self.cpu.latest(
             spans
                 .iter()
@@ -71,6 +71,17 @@ impl AliasIntervals {
             }
         }
         latest
+    }
+
+    pub(super) fn cpu_predecessor(
+        &self,
+        ranges: impl IntoIterator<Item = (u64, u64)>,
+    ) -> Option<u64> {
+        self.cpu.latest(ranges, None)
+    }
+
+    pub(super) fn extend_cpu_ranges(&self, ranges: &mut Vec<(u64, u64)>) {
+        self.cpu.extend_ranges(ranges);
     }
 }
 

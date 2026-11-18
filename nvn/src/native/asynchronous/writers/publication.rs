@@ -21,6 +21,13 @@ impl Runtime {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         let epoch = writers.active.ok_or(Error::Argument)?;
+        if writers.counter_producers.is_empty() {
+            self.asynchronous
+                .writers
+                .has_counter_producers
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        writers.counter_index.insert_spans(epoch.0, &spans);
         writers.counter_producers.push((epoch, spans));
         Ok(())
     }
@@ -42,17 +49,24 @@ impl Runtime {
         &self,
         spans: &[Span],
     ) -> Result<Option<ReplayEpoch>, Error> {
-        let writers = self.asynchronous.writers.lock()?;
-        writers.healthy()?;
-        for (epoch, producers) in writers.counter_producers.iter().rev() {
-            if spans
-                .iter()
-                .any(|a| producers.iter().any(|b| aliases_overlap(a, b)))
-            {
-                return Ok(Some(*epoch));
-            }
+        let coordinator = &self.asynchronous.writers;
+        // The recording owner is also the only counter producer. Another
+        // thread may retire reports, never record a new one during this loan.
+        // An empty observation needs no lock; a positive one proves nothing.
+        if self.replay_recording
+            && !coordinator
+                .has_counter_producers
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            coordinator.healthy()?;
+            return Ok(None);
         }
-        Ok(None)
+        let writers = coordinator.lock()?;
+        writers.healthy()?;
+        Ok(writers
+            .counter_index
+            .predecessor(spans, None)
+            .map(ReplayEpoch))
     }
 
     pub(in crate::native::asynchronous) fn pending_counter_diagnostic(
