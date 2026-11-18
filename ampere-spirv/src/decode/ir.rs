@@ -139,7 +139,7 @@ pub(crate) enum Alu {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Cmp {
-    Float(u8),
+    Float { code: u8, flush: bool },
     False,
     Lt,
     Eq,

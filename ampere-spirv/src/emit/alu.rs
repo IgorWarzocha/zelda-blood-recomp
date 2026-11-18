@@ -242,15 +242,19 @@ impl Gen {
         a: Operand,
         b: Operand,
     ) -> Result<u32, Error> {
-        if let Cmp::Float(code) = cmp {
+        if let Cmp::Float { code, flush } = cmp {
             if code == 0 {
                 return Ok(self.false_id);
             }
             if code == 15 {
                 return Ok(self.true_id);
             }
-            let left = self.operand(a, true)?;
-            let right = self.operand(b, true)?;
+            let mut left = self.operand(a, true)?;
+            let mut right = self.operand(b, true)?;
+            if flush {
+                left = self.native_flush_float(left);
+                right = self.native_flush_float(right);
+            }
             return Ok(self.float_comparison(code, left, right));
         }
         if matches!(cmp, Cmp::False) {

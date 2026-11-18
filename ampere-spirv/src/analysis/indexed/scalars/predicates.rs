@@ -129,7 +129,7 @@ impl State {
                     match cmp {
                         Cmp::False => Some(ScalarExpr::constant(0)),
                         Cmp::True => Some(ScalarExpr::constant(1)),
-                        Cmp::Float(_) => None,
+                        Cmp::Float { .. } => None,
                         _ => {
                             let cmp = match cmp {
                                 Cmp::Eq => ScalarCmp::Equal,

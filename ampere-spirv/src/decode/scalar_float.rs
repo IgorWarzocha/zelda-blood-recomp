@@ -104,7 +104,10 @@ pub(super) fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Res
         word.bits(76, 3)
     };
     let cmp = if floating {
-        Cmp::Float(raw as u8)
+        Cmp::Float {
+            code: raw as u8,
+            flush: word.bits(80, 1) != 0,
+        }
     } else {
         match raw & 7 {
             0 => Cmp::False,
