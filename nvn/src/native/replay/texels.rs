@@ -2,6 +2,7 @@
 //! by texture_layout; no host-generated pictures enter this path.
 use super::Error;
 use crate::native::texture_layout::{Conversion, FormatInfo};
+use std::borrow::Cow;
 
 pub(super) fn split_depth_stencil(
     info: FormatInfo,
@@ -90,25 +91,29 @@ pub(super) fn upload(info: FormatInfo, bytes: Vec<u8>) -> Result<Vec<u8>, Error>
     }
 }
 
-pub(super) fn download(info: FormatInfo, bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
+pub(super) fn download(info: FormatInfo, bytes: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
     match info.conversion {
-        Conversion::Depth24ToFloat => Ok(bytes
-            .chunks_exact(4)
-            .flat_map(|pixel| {
-                let value = f32::from_le_bytes(pixel.try_into().unwrap());
-                ((value.clamp(0., 1.) * 16_777_215.).round() as u32).to_le_bytes()
-            })
-            .collect()),
+        Conversion::Depth24ToFloat => Ok(Cow::Owned(
+            bytes
+                .chunks_exact(4)
+                .flat_map(|pixel| {
+                    let value = f32::from_le_bytes(pixel.try_into().unwrap());
+                    ((value.clamp(0., 1.) * 16_777_215.).round() as u32).to_le_bytes()
+                })
+                .collect(),
+        )),
         Conversion::Depth24Stencil8ToFloat => Err(Error::Unsupported(
             "packed depth/stencil download requires separate aspect copies".into(),
         )),
         Conversion::None if info.expand_rgb => {
             let component = usize::try_from(info.block.bytes / 3).map_err(|_| Error::Argument)?;
-            Ok(bytes
-                .chunks_exact(component * 4)
-                .flat_map(|pixel| pixel[..component * 3].iter().copied())
-                .collect())
+            Ok(Cow::Owned(
+                bytes
+                    .chunks_exact(component * 4)
+                    .flat_map(|pixel| pixel[..component * 3].iter().copied())
+                    .collect(),
+            ))
         }
-        Conversion::None => Ok(bytes),
+        Conversion::None => Ok(Cow::Borrowed(bytes)),
     }
 }

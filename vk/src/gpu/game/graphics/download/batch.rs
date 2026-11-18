@@ -71,18 +71,45 @@ impl TextureReadbackTicket {
         self.ranges.iter().map(|r| r.1).sum()
     }
     pub fn read(&self, completed: &Completed) -> Result<Vec<Vec<u8>>, Error> {
+        self.with_ranges(completed, |ranges| {
+            ranges.iter().map(|bytes| bytes.to_vec()).collect()
+        })
+    }
+
+    /// Borrow the exact native aspect streams, in request order, after
+    /// physical completion and fault validation. The staging owner and its
+    /// mapping remain live through the callback; no slice can escape it.
+    pub fn with_ranges<R>(
+        &self,
+        completed: &Completed,
+        read: impl FnOnce(&[&[u8]]) -> R,
+    ) -> Result<R, Error> {
         if !completed.covers(self.submitted) {
             return Err(Error::Phase);
         }
         self.storage.lifetime.check_device_faults()?;
         let buffer = self.storage.buffer.lock().map_err(|_| Error::Device)?;
         let buffer = buffer.as_ref().ok_or(Error::Missing)?;
-        self.ranges
-            .iter()
-            .map(|&(offset, size)| {
-                buffer.bytes_range(&self.storage.lifetime.logical.device, offset, size)
-            })
-            .collect::<Result<Vec<_>, _>>()
+        buffer
+            .with_mapped_bytes_range(
+                &self.storage.lifetime.logical.device,
+                0,
+                buffer.size,
+                |bytes| {
+                    let ranges = self
+                        .ranges
+                        .iter()
+                        .map(|&(offset, size)| {
+                            let start = usize::try_from(offset).map_err(|_| Error::Memory)?;
+                            let len = usize::try_from(size).map_err(|_| Error::Memory)?;
+                            let end = start.checked_add(len).ok_or(Error::Memory)?;
+                            bytes.get(start..end).ok_or(Error::Memory)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(read(&ranges))
+                },
+            )
+            .and_then(|mapped| mapped)
             .map_err(|error| {
                 self.storage
                     .lifetime

@@ -1,5 +1,6 @@
 //! Bind immutable readback tickets and publish physically completed bytes.
 use super::*;
+use std::borrow::Cow;
 impl RecordedImageWriteback {
     pub(in crate::native::replay) fn recorded(&self) -> vk::Recorded {
         match &self.ticket {
@@ -71,7 +72,7 @@ impl ImageWriteback {
         &self,
         runtime: &Runtime,
         completed: &vk::Completed,
-        mut audit: Option<&mut crate::native::replay::audit::Audit>,
+        audit: Option<&mut crate::native::replay::audit::Audit>,
     ) -> Result<(), Error> {
         if let Ticket::Tiled(ticket) = &self.ticket {
             return self.apply_tiled(runtime, completed, ticket);
@@ -109,6 +110,7 @@ impl ImageWriteback {
                             if level != 0 {
                                 return Err(Error::Argument);
                             }
+                            let raw;
                             let bytes = if self.info.depth && self.info.stencil {
                                 let depth = samples
                                     .remove(&(layer, v::ImageAspectFlags::DEPTH.as_raw()))
@@ -116,15 +118,15 @@ impl ImageWriteback {
                                 let stencil = samples
                                     .remove(&(layer, v::ImageAspectFlags::STENCIL.as_raw()))
                                     .ok_or(Error::Argument)?;
-                                crate::native::replay::texels::join_depth_stencil(
+                                Cow::Owned(crate::native::replay::texels::join_depth_stencil(
                                     self.info, &depth, &stencil,
-                                )?
+                                )?)
                             } else {
                                 let aspect = super::super::multisample::aspects(self.info)[0];
-                                let raw = samples
+                                raw = samples
                                     .remove(&(layer, aspect.as_raw()))
                                     .ok_or(Error::Argument)?;
-                                crate::native::replay::texels::download(self.info, raw)?
+                                crate::native::replay::texels::download(self.info, &raw)?
                             };
                             let geometry = layout::level_geometry(&self.description, 0, layer)
                                 .map_err(texture_error)?;
@@ -151,12 +153,27 @@ impl ImageWriteback {
                 return Err(Error::Argument.context("raw ticket in converted readback"));
             }
         };
-        timing.advance("linear-ticket-read");
-        let mut downloaded = ticket.read(completed).map_err(Error::Renderer)?.into_iter();
+        timing.advance("linear-ticket-map");
+        ticket
+            .with_ranges(completed, |ranges| {
+                timing.advance("native-conversion-retile");
+                self.retile_linear(ranges, &mut storage, audit)
+            })
+            .map_err(Error::Renderer)??;
+        timing.advance("canonical-publication");
+        self.publish(runtime, &expected, storage)
+    }
+
+    fn retile_linear(
+        &self,
+        ranges: &[&[u8]],
+        storage: &mut [u8],
+        mut audit: Option<&mut crate::native::replay::audit::Audit>,
+    ) -> Result<(), Error> {
+        let mut downloaded = ranges.iter().copied();
         let description = self.description;
         let info = self.info;
         let started = audit.as_deref().and_then(|a| a.readback_start());
-        timing.advance("native-conversion-retile");
         for &(layer, level) in &self.subresources {
             let geometry =
                 layout::level_geometry(&description, level, layer).map_err(texture_error)?;
@@ -181,7 +198,7 @@ impl ImageWriteback {
                         level,
                         layer,
                         "depth",
-                        &depth,
+                        depth,
                         started,
                     );
                     audit.texture_output(
@@ -192,15 +209,17 @@ impl ImageWriteback {
                         level,
                         layer,
                         "stencil",
-                        &stencil,
+                        stencil,
                         started,
                     );
                 }
-                crate::native::replay::texels::join_depth_stencil(info, &depth, &stencil)?
+                Cow::Owned(crate::native::replay::texels::join_depth_stencil(
+                    info, depth, stencil,
+                )?)
             } else {
                 let raw = downloaded.next().ok_or(Error::Argument)?;
                 if let Some(world) = &self.world {
-                    world.observe(self.raw_format, extent, level, layer, self.generation, &raw)?;
+                    world.observe(self.raw_format, extent, level, layer, self.generation, raw)?;
                 }
                 if let Some(audit) = audit.as_deref_mut() {
                     audit.texture_output(
@@ -211,7 +230,7 @@ impl ImageWriteback {
                         level,
                         layer,
                         "color-or-depth",
-                        &raw,
+                        raw,
                         started,
                     );
                 }
@@ -223,15 +242,14 @@ impl ImageWriteback {
                 layer,
                 &bytes,
                 geometry.row_bytes as usize,
-                &mut storage,
+                storage,
             )
             .map_err(texture_error)?;
         }
         if downloaded.next().is_some() {
             return Err(Error::Argument);
         }
-        timing.advance("canonical-publication");
-        self.publish(runtime, &expected, storage)
+        Ok(())
     }
 
     fn publish(
