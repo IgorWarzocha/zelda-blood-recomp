@@ -136,10 +136,14 @@ impl Executor {
         layer: u32,
         level: u32,
     ) -> Result<(), Error> {
+        let info = layout::format_info(description.format).map_err(texture_error)?;
+        let aspect = raw_tiled_aspect(description, info).ok_or_else(|| {
+            Error::Unsupported("native tiled copy requires one raw guest-compatible aspect".into())
+        })?;
         let copy = v::BufferImageCopy::default()
             .image_subresource(
                 v::ImageSubresourceLayers::default()
-                    .aspect_mask(v::ImageAspectFlags::COLOR)
+                    .aspect_mask(aspect)
                     .mip_level(level)
                     .base_array_layer(layer)
                     .layer_count(1),

@@ -111,15 +111,11 @@ impl Executor {
         let info = layout::format_info(description.format).map_err(texture_error)?;
         if description.samples > 1
             || allocation.size > 128 * 1024 * 1024
-            || info.depth
-            || info.stencil
-            || info.expand_rgb
-            || info.conversion != layout::Conversion::None
-            || (0x79..=0x94).contains(&description.format)
+            || super::super::readback::raw_tiled_aspect(description, info).is_none()
         {
             eager(
                 262144,
-                "GPU image-to-buffer path retains multisample, converted/depth/ASTC or oversized canonical consumers",
+                "GPU image-to-buffer path retains multisample, converted/combined-depth-stencil/ASTC or oversized canonical consumers",
             );
             return Ok(Bridge::Unsupported("unsupported-storage-conversion"));
         }
