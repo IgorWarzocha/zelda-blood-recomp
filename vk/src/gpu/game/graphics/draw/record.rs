@@ -390,23 +390,20 @@ impl GameRenderer {
             driver_state.viewport(&device, command, packet.viewport);
             driver_state.scissor(&device, command, packet.scissor);
             for vertex in packet.vertices {
-                device.cmd_bind_vertex_buffers(
-                    command,
-                    vertex.binding,
-                    &[self.buffers[&vertex.buffer].buffer],
-                    &[vertex.offset],
-                );
+                let buffer = self.buffers[&vertex.buffer].buffer;
+                driver_state.bind_vertex(&device, command, vertex.binding, buffer, vertex.offset);
             }
             self.profile_start(command, &profile);
             if let Some(mesh) = mesh {
                 self.record_mesh(command, mesh)?;
             } else if let Some(index) = &packet.index {
-                device.cmd_bind_index_buffer(
-                    command,
-                    self.buffers[&index.buffer].buffer,
-                    index.offset,
-                    index.kind,
-                );
+                let buffer = self.buffers[&index.buffer].buffer;
+                self.submissions
+                    .recording
+                    .as_mut()
+                    .ok_or(Error::Phase)?
+                    .draw_state
+                    .bind_index(&device, command, buffer, index.offset, index.kind);
                 if let Some(args) = packet.indirect {
                     device.cmd_draw_indexed_indirect(
                         command,
