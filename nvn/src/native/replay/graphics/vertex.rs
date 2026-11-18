@@ -6,6 +6,8 @@ use vk::graphics::{self as g, api as v};
 
 mod layout;
 pub(super) use layout::Layout;
+mod indexed;
+pub(in crate::native::replay) use indexed::IndexBounds;
 
 pub(super) fn format(nvn: u32) -> Result<(v::Format, ScalarType), Error> {
     use v::Format as F;
@@ -109,10 +111,30 @@ impl Executor {
         readonly: Option<&ReadOnlyInputs>,
         kind: InputKind,
     ) -> Result<(u64, u64, u64), Error> {
-        if let Some(error) = runtime.captured_storage_failure(range)? {
+        self.fixed_buffer_input_declared(runtime, range, range, transients, readonly, kind)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fixed_buffer_input_declared(
+        &mut self,
+        runtime: &Runtime,
+        range: Range,
+        declared: Range,
+        transients: &mut Vec<u64>,
+        readonly: Option<&ReadOnlyInputs>,
+        kind: InputKind,
+    ) -> Result<(u64, u64, u64), Error> {
+        // Capture failures belong to the original declared input. A proved
+        // fetch prefix does not erase an earlier unavailable-input witness.
+        if let Some(error) = runtime.captured_storage_failure(declared)? {
             return Err(error.context("queued fixed-function buffer input"));
         }
-        let binding = self.range(runtime, range)?;
+        let source = self.range_source(runtime, range)?;
+        let (binding, source) = if readonly.is_some() {
+            (source.binding(), Some(source))
+        } else {
+            (source.pool(self, runtime)?, None)
+        };
         let range = Range {
             size: binding.2,
             ..range
@@ -122,12 +144,19 @@ impl Executor {
             && let Some(direct) =
                 readonly.binding(self, runtime, kind, binding, &plan, transients)?
         {
+            if let Some(source) = source {
+                source.replaced_by_immutable();
+            }
             return Ok(direct);
         }
         // Writable aliases and incomplete CPU inputs keep their real pool
         // owner and the exact queued copies before this fixed consumer.
         static OWNER: std::sync::Once = std::sync::Once::new();
         OWNER.call_once(|| eprintln!("nvn: vertex/index same-owner input path retained for writable aliases or inputs without queued CPU fragments"));
+        let binding = match source {
+            Some(source) => source.pool(self, runtime)?,
+            None => binding,
+        };
         self.seed_pool_inputs(runtime, binding, plan.copies, transients)
     }
 
@@ -139,10 +168,8 @@ impl Executor {
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
         known_vertices: bool,
+        indexed_ranges: Option<&[Option<u64>; 16]>,
     ) -> Result<Vertices, Error> {
-        // Indexed maxima and indirect counts are GPU-owned. Their actual fetch
-        // extent cannot be proved by CPU binding validation alone.
-        let readonly = readonly.filter(|_| known_vertices);
         let mut out = Vertices {
             bindings: layout.bindings,
             attributes: layout.attributes,
@@ -161,15 +188,22 @@ impl Executor {
             }
             let stream = binding.binding as usize;
             let range = state.vertices[stream];
+            // An indexed prefix is proved from the exact immutable index
+            // binding selected for this draw, never from current guest RAM.
+            let indexed_size = indexed_ranges.and_then(|sizes| sizes[stream]);
             let (buffer, offset, size) = self
-                .fixed_buffer_input(
+                .fixed_buffer_input_declared(
                     runtime,
+                    Range {
+                        address: range.address.value(),
+                        size: indexed_size.unwrap_or(range.size),
+                    },
                     Range {
                         address: range.address.value(),
                         size: range.size,
                     },
                     transients,
-                    readonly,
+                    readonly.filter(|_| known_vertices || indexed_size.is_some()),
                     InputKind::Vertex,
                 )
                 .map_err(|error| {

@@ -76,6 +76,7 @@ pub(super) struct Executor {
     native_fault_mappings: storage_fault::NativeMappings,
     native_input_admission: native_shader::Admission,
     native_draw_recipes: graphics::NativeRecipes,
+    native_index_bounds: graphics::IndexBounds,
     native_pipeline_counts: [u64; 2],
     native_directories: native_shader::images::Directories,
     native_image_plans: native_shader::images::Plans,
