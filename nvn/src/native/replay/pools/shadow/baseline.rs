@@ -170,10 +170,14 @@ impl Bytes {
     }
 
     pub(super) fn snapshot(&self, range: &Range<usize>) -> (Arc<Vec<u8>>, usize) {
-        self.shared(range).unwrap_or_else(|| match &self.value {
+        match &self.value {
+            // Do not export a source owner via the weak identity either: a
+            // sibling may have kept that oversized capture alive by lease.
             Value::Owned(bytes) => (bytes.clone(), range.start),
-            Value::Captured { source, offset, .. } => (source.bytes.clone(), offset + range.start),
-        })
+            // Inherited values can outlive this baseline and its lease. Only
+            // the requested fragment leaves the charged comparison state.
+            Value::Captured { .. } => (Arc::new(self[range.clone()].to_vec()), 0),
+        }
     }
 
     pub(super) fn copy_seed(
