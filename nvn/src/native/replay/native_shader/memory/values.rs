@@ -3,6 +3,7 @@ use super::*;
 use crate::native::asynchronous::NativeRootProof;
 use std::collections::{HashMap, HashSet};
 mod discovery;
+mod enclosure;
 mod images;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -275,10 +276,13 @@ impl<'a> Words<'a> {
         Ok(Some(pointer))
     }
 
-    fn bounds(&mut self, expression: &n::ScalarExpr) -> Result<Option<(u32, u32)>, Error> {
+    fn retained_bounds(
+        &mut self,
+        expression: &n::ScalarExpr,
+    ) -> Result<Option<Option<(u32, u32)>>, Error> {
         let identity = expression.runtime_identity();
         match self.bounds.get(identity) {
-            Some(bounds::Observation::Current(value)) => return Ok(value),
+            Some(bounds::Observation::Current(value)) => return Ok(Some(value)),
             Some(bounds::Observation::Retained(fact)) => {
                 let mut unchanged = true;
                 for &(bank, byte, previous) in &fact.inputs {
@@ -290,11 +294,19 @@ impl<'a> Words<'a> {
                 if unchanged {
                     self.bounds.checked(identity);
                     self.bounds.record(true);
-                    return Ok(fact.bounds);
+                    return Ok(Some(fact.bounds));
                 }
             }
             None => {}
         }
+        Ok(None)
+    }
+
+    fn bounds(&mut self, expression: &n::ScalarExpr) -> Result<Option<(u32, u32)>, Error> {
+        if let Some(bounds) = self.retained_bounds(expression)? {
+            return Ok(bounds);
+        }
+        let identity = expression.runtime_identity();
         let mut failure = None;
         let mut inputs = Vec::new();
         let groups = self.groups.unwrap_or([0; 3]);
@@ -371,6 +383,12 @@ impl<'a> Words<'a> {
             None => return Ok(Proof::MissingInputs),
             Some(pointer) if pointer != proof.pointer => return Ok(Proof::PointerChanged),
             Some(_) => {}
+        }
+        if let Some(covered) = self.enclosed_extent(proof, range)? {
+            return Ok(Proof::Covered {
+                address: covered.address,
+                bytes: covered.size,
+            });
         }
         let Some(offsets) = self.displacement_bounds(displacement)? else {
             return Ok(Proof::MissingInputs);
