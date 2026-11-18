@@ -2,7 +2,7 @@
 use super::{Error, Runtime};
 use crate::record::{AttachedTexture, DescriptorPoolRef};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) struct Key {
     /// Zero means an imported CPU address, shared by overlapping imports.
     pub storage: u64,
@@ -29,6 +29,22 @@ impl Registration {
     }
 }
 
+pub(super) fn ranges(spans: &[super::virtual_pool::Span]) -> Result<Vec<(u64, u64, u64)>, Error> {
+    spans
+        .iter()
+        .map(|span| {
+            let (domain, start) = span
+                .cpu_address
+                .map_or((span.serial, span.offset), |address| (0, address));
+            let end = start.checked_add(span.size).ok_or(Error::Argument)?;
+            if start % 32 != 0 || end % 32 != 0 {
+                return Err(Error::Argument);
+            }
+            Ok((domain, start / 32, end / 32))
+        })
+        .collect()
+}
+
 impl Runtime {
     /// Canonical slot coordinates match descriptor_key, including CPU aliases.
     /// Deleted slots retain a mutation stamp in the owning definition catalog.
@@ -36,61 +52,7 @@ impl Runtime {
         &self,
         spans: &[super::virtual_pool::Span],
     ) -> Result<u64, Error> {
-        let ranges = spans
-            .iter()
-            .map(|span| {
-                let (domain, start) = span
-                    .cpu_address
-                    .map_or((span.serial, span.offset), |address| (0, address));
-                let end = start.checked_add(span.size).ok_or(Error::Argument)?;
-                if start % 32 != 0 || end % 32 != 0 {
-                    return Err(Error::Argument);
-                }
-                Ok((domain, start / 32, end / 32))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        Ok(self.descriptors.range_version(&ranges))
-    }
-
-    /// Build registered definitions from the caller's validated live mapping.
-    /// Its canonical counter dependency must already cover these exact spans.
-    pub(super) fn descriptor_directory_spans(
-        &self,
-        spans: &[super::virtual_pool::Span],
-    ) -> Result<Vec<(u32, Value)>, Error> {
-        let mut out = Vec::new();
-        let mut logical = 0u64;
-        let registrations = self.descriptors.iter().collect::<Vec<_>>();
-        for span in spans {
-            let (storage, start) = span
-                .cpu_address
-                .map_or((span.serial, span.offset), |address| (0, address));
-            let end = start.checked_add(span.size).ok_or(Error::Argument)?;
-            for (key, registration) in &registrations {
-                if key.storage != storage || key.offset < start || key.offset >= end {
-                    continue;
-                }
-                if key.offset.checked_add(32).is_none_or(|limit| limit > end) {
-                    return Err(Error::Unsupported(
-                        "native descriptor slot crosses physical mappings".into(),
-                    ));
-                }
-                let byte = logical
-                    .checked_add(key.offset - start)
-                    .ok_or(Error::Argument)?;
-                if byte % 32 != 0 {
-                    return Err(Error::Argument);
-                }
-                out.push((
-                    u32::try_from(byte / 32).map_err(|_| Error::Argument)?,
-                    registration.value,
-                ));
-            }
-            logical = logical.checked_add(span.size).ok_or(Error::Argument)?;
-        }
-        out.sort_by_key(|entry| entry.0);
-        out.dedup_by_key(|entry| entry.0);
-        Ok(out)
+        Ok(self.descriptors.range_version(&ranges(spans)?))
     }
 
     pub(super) fn descriptor_key(&self, pool: DescriptorPoolRef, index: u32) -> Result<Key, Error> {

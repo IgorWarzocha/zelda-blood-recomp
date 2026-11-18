@@ -1,28 +1,22 @@
-//! Current actual descriptor definitions, keyed by mapping and registration epoch.
+//! Cache immutable definitions. A live counter dependency is never a cache hit.
 use super::*;
+use crate::native::virtual_pool::Span as PoolSpan;
 
-#[derive(Eq, Hash, PartialEq)]
-struct Mapping {
-    serial: u64,
-    pool: u64,
-    offset: u64,
-    size: u64,
-    storage_size: u64,
-    cpu_address: Option<u64>,
-}
-
-#[derive(Eq, Hash, PartialEq)]
-struct Key {
-    address: u64,
-    count: u32,
-    generation: u64,
-    mapping: Vec<Mapping>,
-    definitions: u64,
+struct Directory {
+    mapping_generation: u64,
+    spans: Arc<[PoolSpan]>,
+    definitions: (u64, u64),
+    entries: Arc<Vec<(u32, Value)>>,
+    used: u64,
 }
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Directories {
-    entries: std::collections::HashMap<Key, Arc<Vec<(u32, Value)>>>,
+    entries: std::collections::HashMap<(u64, u32), Directory>,
+    uses: u64,
+    mapped_hits: u64,
+    definition_hits: u64,
+    ranged_hits: u64,
 }
 
 impl Directories {
@@ -35,44 +29,74 @@ impl Directories {
         if pool.count == 0 {
             return Ok(Arc::new(Vec::new()));
         }
-        // Validate the entire directory once, including on a cache hit. A
-        // virtual wrapper's generation alone cannot prove its physical pages
-        // still exist, and pending counter writes retain their dependency.
-        let size = u64::from(pool.count)
-            .checked_mul(32)
-            .ok_or(Error::Argument)?;
-        let spans = runtime.gpu_spans(pool.addr.value(), size)?;
+        let address = pool.addr.value();
+        let key = (address, pool.count);
+        let size = u64::from(pool.count) * 32;
+        let catalog = runtime.pool_catalog()?;
+        let generation = catalog.mapping_generation();
+        let old = self
+            .entries
+            .get_mut(&key)
+            .filter(|d| d.mapping_generation == generation);
+        let spans = if let Some(old) = old.as_ref() {
+            old.spans.clone()
+        } else {
+            // A changed catalogue can retire backing without changing the
+            // starting wrapper. Resolve every physical span under this loan.
+            Arc::from(catalog.spans(address, size).map_err(|error| {
+                error.context(format!("resolve GPU range {address:#x}+{size:#x}"))
+            })?)
+        };
+        drop(catalog);
         runtime.counter_span_dependency(&spans)?;
         dependencies.spans.extend_from_slice(&spans);
-        dependencies.mapping(pool.addr.value(), size);
-        let generation = runtime.gpu_pool(pool.addr.value())?.generation;
-        let key = Key {
-            address: pool.addr.value(),
-            count: pool.count,
-            generation,
-            definitions: runtime.descriptor_ranges_version(&spans)?,
-            mapping: spans
-                .iter()
-                .map(|span| Mapping {
-                    serial: span.serial,
-                    pool: span.pool,
-                    offset: span.offset,
-                    size: span.size,
-                    storage_size: span.storage_size,
-                    cpu_address: span.cpu_address,
-                })
-                .collect(),
+        dependencies.mapping(address, size);
+        let (definitions, version, built) = runtime
+            .descriptors
+            .directory(&spans, old.as_ref().map(|d| d.definitions))?;
+        self.uses += 1;
+        self.mapped_hits += u64::from(old.is_some());
+        let entries = if let Some(values) = built {
+            let entries = Arc::new(values);
+            if self.entries.len() >= 32
+                && !self.entries.contains_key(&key)
+                && let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, d)| d.used)
+                    .map(|(k, _)| *k)
+            {
+                self.entries.remove(&oldest);
+            }
+            self.entries.insert(
+                key,
+                Directory {
+                    mapping_generation: generation,
+                    spans,
+                    definitions: (definitions, version),
+                    entries: entries.clone(),
+                    used: self.uses,
+                },
+            );
+            entries
+        } else {
+            let old = old.expect("directory reuse needs its original mapped spans");
+            self.definition_hits += u64::from(old.definitions.0 == definitions);
+            self.ranged_hits += u64::from(old.definitions.0 != definitions);
+            old.definitions = (definitions, version);
+            old.used = self.uses;
+            old.entries.clone()
         };
-        if let Some(entries) = self.entries.get(&key) {
-            return Ok(Arc::clone(entries));
+        if self.uses.is_power_of_two() {
+            eprintln!(
+                "nvn: descriptor directory uses={} reused_mapping={} unchanged_definitions={} unchanged_range={} indexed_builds={}",
+                self.uses,
+                self.mapped_hits,
+                self.definition_hits,
+                self.ranged_hits,
+                self.uses - self.definition_hits - self.ranged_hits
+            );
         }
-        let entries = Arc::new(runtime.descriptor_directory_spans(&spans)?);
-        // Keep only a bounded set of current pool mappings. This drops CPU
-        // metadata, never an in-flight Vulkan descriptor or texture owner.
-        if self.entries.len() >= 32 {
-            self.entries.clear();
-        }
-        self.entries.insert(key, Arc::clone(&entries));
         Ok(entries)
     }
 }

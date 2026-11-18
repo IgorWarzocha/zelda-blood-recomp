@@ -1,13 +1,16 @@
 //! Published definitions are immutable. Readers retain only the definition
 //! they use, never a producer lock or a copy of the complete catalog.
 use super::fast_map::FastMap;
+use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::sync::{Arc, RwLock};
+mod directory;
 mod epochs;
 use epochs::TrackedKey;
 
 struct Definitions<K, V> {
     entries: FastMap<K, Arc<V>>,
+    directory: BTreeSet<K>,
     generation: u64,
     mutations: epochs::Epochs,
 }
@@ -31,12 +34,13 @@ impl<K, V> Default for Catalog<K, V> {
     fn default() -> Self {
         Self(Arc::new(RwLock::new(Definitions {
             entries: FastMap::default(),
+            directory: BTreeSet::new(),
             generation: 0,
             mutations: Default::default(),
         })))
     }
 }
-impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
+impl<K: Ord + Hash + Clone + TrackedKey, V> Catalog<K, V> {
     pub(super) fn range_version(&self, ranges: &[(u64, u64, u64)]) -> u64 {
         self.0
             .read()
@@ -81,15 +85,17 @@ impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
         equivalent: impl FnOnce(&V, &V) -> bool,
     ) -> bool {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
-        let unchanged = definitions
-            .entries
-            .get(&key)
-            .is_some_and(|old| equivalent(old, &value));
+        let old = definitions.entries.get(&key);
+        let new_key = old.is_none();
+        let unchanged = old.is_some_and(|old| equivalent(old, &value));
         definitions.changed();
         if !unchanged {
             let (domain, point) = key.location();
             let generation = definitions.generation;
             definitions.mutations.write(domain, point, generation);
+        }
+        if K::INDEX_DIRECTORY && new_key {
+            definitions.directory.insert(key.clone());
         }
         definitions.entries.insert(key, Arc::new(value));
         unchanged
@@ -97,6 +103,9 @@ impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
     pub(super) fn remove(&mut self, key: &K) {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
         if definitions.entries.remove(key).is_some() {
+            if K::INDEX_DIRECTORY {
+                definitions.directory.remove(key);
+            }
             definitions.changed();
             let (domain, point) = key.location();
             let generation = definitions.generation;
@@ -110,16 +119,6 @@ impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
             .entries
             .keys()
             .cloned()
-            .collect::<Vec<_>>()
-            .into_iter()
-    }
-    pub(super) fn iter(&self) -> std::vec::IntoIter<(K, Arc<V>)> {
-        self.0
-            .read()
-            .expect("NVN definition catalog poisoned")
-            .entries
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<Vec<_>>()
             .into_iter()
     }

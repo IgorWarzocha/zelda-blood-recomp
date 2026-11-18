@@ -47,6 +47,7 @@ impl Epochs {
 }
 
 pub(in crate::native) trait TrackedKey {
+    const INDEX_DIRECTORY: bool = false;
     fn location(&self) -> (u64, u64);
 }
 impl TrackedKey for u64 {
@@ -55,6 +56,7 @@ impl TrackedKey for u64 {
     }
 }
 impl TrackedKey for crate::native::descriptor_slot::Key {
+    const INDEX_DIRECTORY: bool = true;
     fn location(&self) -> (u64, u64) {
         (self.storage, self.offset / 32)
     }
