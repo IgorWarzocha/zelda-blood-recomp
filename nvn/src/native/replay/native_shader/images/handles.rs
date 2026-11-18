@@ -92,6 +92,21 @@ fn immediate(info: n::ProgramInfo, bank: u8, byte: u32) -> bool {
         || (bank == 17 && info.stage != n::Stage::Geometry)
 }
 
+pub(in crate::native::replay::native_shader) fn guest_constants(
+    analysis: &n::Analysis,
+) -> impl Iterator<Item = (u32, u8, u32)> + '_ {
+    analysis.images.iter().filter_map(|usage| {
+        let n::ImageHandle::Constant { bank, byte } = usage.handle else {
+            return None;
+        };
+        ((3..=17).contains(&bank) && !immediate(analysis.program, bank, byte)).then_some((
+            usage.instruction,
+            bank,
+            byte,
+        ))
+    })
+}
+
 pub(in crate::native::replay::native_shader) fn immutable_inputs(analysis: &n::Analysis) -> bool {
     analysis.image_handle_sources.is_empty()
         && analysis.images.iter().all(|usage| match usage.handle {
@@ -139,9 +154,7 @@ impl Executor {
             .operands
             .iter()
             .map(|&(handle, instruction)| {
-                if matches!(handle, n::ImageHandle::Register { .. })
-                    && let Some(Some(value)) = recovered.get(&instruction)
-                {
+                if let Some(Some(value)) = recovered.get(&instruction) {
                     return Ok(value.clone());
                 }
                 self.native_image_handle_word(
