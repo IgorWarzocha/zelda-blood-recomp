@@ -107,6 +107,10 @@ impl Barrier {
 }
 
 impl State {
+    fn read_covered(self, stage: vk::PipelineStageFlags2) -> bool {
+        self.readers.contains(stage) && (self.writer.is_empty() || self.visible.contains(stage))
+    }
+
     fn record(&mut self, stage: vk::PipelineStageFlags2, write: bool) -> Barrier {
         let mut source = vk::PipelineStageFlags2::NONE;
         let mut writer = vk::PipelineStageFlags2::NONE;
@@ -159,6 +163,19 @@ pub(super) struct Dependencies {
 }
 
 impl Dependencies {
+    pub(super) fn private_buffer_writers(
+        &self,
+        buffer: vk::Buffer,
+        start: u64,
+        end: u64,
+    ) -> vk::PipelineStageFlags2 {
+        self.buffers
+            .get(&buffer)
+            .map_or(vk::PipelineStageFlags2::NONE, |history| {
+                history.writers(start, end)
+            })
+    }
+
     pub(super) fn forget(&mut self, resource: Resource) {
         match resource {
             Resource::Buffer(buffer) => {
@@ -195,7 +212,18 @@ impl Dependencies {
         // Merge aliases within this operation, not between its own stages.
         // One ordering supplies both resource groups and each buffer's byte
         // ranges. Sorting the groups again repeats the same command work.
-        accesses.sort_unstable_by_key(|access| (access.resource.key(), access.range));
+        let key = |access: &Access| {
+            // Imported aliases and images are whole-domain. Their byte
+            // order cannot refine the collision, so do not sort on it.
+            let range = match access.resource {
+                Resource::Buffer(_) => access.range,
+                _ => (0, 0),
+            };
+            (access.resource.key(), range)
+        };
+        if !accesses.is_sorted_by_key(key) {
+            accesses.sort_unstable_by_key(key);
+        }
         let mut barrier = Barrier::default();
         let mut attachment_barrier = Barrier::default();
         for group in accesses.chunk_by_mut(|a, b| a.resource == b.resource) {

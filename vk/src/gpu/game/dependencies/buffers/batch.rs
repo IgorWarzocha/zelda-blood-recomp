@@ -1,7 +1,7 @@
 //! Overlay one command's disjoint accesses without shifting the ledger per binding.
-use super::{Access, Barrier, Buffer, Span, State};
+use super::{Access, Barrier, Ranges, Span, State};
 
-impl Buffer {
+impl Ranges {
     pub(super) fn record_disjoint(
         &mut self,
         accesses: &[Access],
@@ -27,18 +27,35 @@ impl Buffer {
         }
         let start = first_access.range.0;
         let end = accesses.last().unwrap().range.1;
-        let first = self.ranges.partition_point(|span| span.end <= start);
-        let last = self.ranges.partition_point(|span| span.start < end);
-        let mut old = self.ranges[first..last].iter().copied();
-        let mut pending = old.next();
+        let mut first = self.ranges.partition_point(|span| span.end <= start);
+        let mut last = self.ranges.partition_point(|span| span.start < end);
+        let mut old = &self.ranges[first..last];
+        let mut pending = pop(&mut old);
         replacement.clear();
         for access in accesses {
-            // Copy untouched geometry, including real gaps between declarations.
-            while let Some(span) = pending.filter(|span| span.start < access.range.0) {
+            // The only partial old span is the one at the cursor. Copy any
+            // complete untouched interior as a slice, not as hazard events.
+            if let Some(span) = pending.filter(|span| span.start < access.range.0) {
                 let until = span.end.min(access.range.0);
                 push(replacement, Span { end: until, ..span });
                 pending = if until == span.end {
-                    old.next()
+                    if old.first().is_some_and(|next| next.end <= access.range.0) {
+                        let gap = old.partition_point(|next| next.end <= access.range.0);
+                        append(replacement, &old[..gap]);
+                        old = &old[gap..];
+                    }
+                    let mut next = pop(&mut old);
+                    if let Some(next) = next.as_mut().filter(|next| next.start < access.range.0) {
+                        push(
+                            replacement,
+                            Span {
+                                end: access.range.0,
+                                ..*next
+                            },
+                        );
+                        next.start = access.range.0;
+                    }
+                    next
                 } else {
                     Some(Span {
                         start: until,
@@ -46,13 +63,40 @@ impl Buffer {
                     })
                 };
             }
+            if access.write {
+                // Writes replace covered state uniformly, regardless of
+                // previous boundaries. Only existing overlaps have hazards.
+                let end = access.range.1;
+                while let Some(span) = pending.filter(|span| span.start < end) {
+                    let mut previous = span.state;
+                    barrier.include(previous.record(access.stage, true));
+                    pending = if span.end <= end {
+                        pop(&mut old)
+                    } else {
+                        // Keep the untouched tail's original producer/readers.
+                        Some(Span { start: end, ..span })
+                    };
+                }
+                push(
+                    replacement,
+                    Span {
+                        start: access.range.0,
+                        end,
+                        state: State {
+                            writer: access.stage,
+                            ..State::default()
+                        },
+                    },
+                );
+                continue;
+            }
             let mut cursor = access.range.0;
             while cursor < access.range.1 {
                 let (until, mut state) = match pending {
                     Some(span) if span.start <= cursor => {
                         let until = span.end.min(access.range.1);
                         pending = if until == span.end {
-                            old.next()
+                            pop(&mut old)
                         } else {
                             Some(Span {
                                 start: until,
@@ -66,7 +110,7 @@ impl Buffer {
                         State::default(),
                     ),
                 };
-                barrier.include(state.record(access.stage, access.write));
+                barrier.include(state.record(access.stage, false));
                 push(
                     replacement,
                     Span {
@@ -81,13 +125,39 @@ impl Buffer {
         if let Some(span) = pending {
             push(replacement, span);
         }
-        for span in old {
-            push(replacement, span);
+        append(replacement, old);
+        // The overlaid runs are already joined as they are built. Fix only
+        // the two splice edges; rescanning the interior would revisit holes.
+        if let Some(previous) = first.checked_sub(1).map(|i| self.ranges[i]) {
+            let next = &mut replacement[0];
+            if previous.end == next.start && previous.state == next.state {
+                next.start = previous.start;
+                first -= 1;
+            }
+        }
+        if let Some(next) = self.ranges.get(last) {
+            let previous = replacement.last_mut().unwrap();
+            if previous.end == next.start && previous.state == next.state {
+                previous.end = next.end;
+                last += 1;
+            }
         }
         // One shared scratch owner amortises allocation across all buffers.
         // Shift the unaffected suffix only once for this complete command.
         self.ranges.splice(first..last, replacement.drain(..));
-        self.coalesce(start, end);
+    }
+}
+
+fn pop(spans: &mut &[Span]) -> Option<Span> {
+    let (first, tail) = spans.split_first()?;
+    *spans = tail;
+    Some(*first)
+}
+
+fn append(target: &mut Vec<Span>, spans: &[Span]) {
+    if let Some((&first, tail)) = spans.split_first() {
+        push(target, first);
+        target.extend_from_slice(tail);
     }
 }
 

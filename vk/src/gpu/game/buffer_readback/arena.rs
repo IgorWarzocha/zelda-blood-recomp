@@ -21,7 +21,6 @@ pub(in crate::gpu::game) struct RecordingReadbacks {
     bytes: u64,
     pub(super) immutable_bytes: u64,
     pub(super) source: vk::PipelineStageFlags2,
-    pub(super) destination: vk::PipelineStageFlags2,
 }
 
 pub(super) struct Slice {

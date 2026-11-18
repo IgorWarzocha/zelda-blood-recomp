@@ -13,13 +13,37 @@ pub(super) struct Span {
 }
 
 #[derive(Default)]
-pub(super) struct Buffer {
+pub(super) enum Buffer {
+    #[default]
+    Empty,
+    Single(Span),
+    Multiple(Ranges),
+}
+
+pub(super) struct Ranges {
     // Bounded, ordered and disjoint. Contiguous storage avoids tree-node
     // allocation and repeated root walks for every dependency boundary.
     ranges: Vec<Span>,
 }
 
 impl Buffer {
+    pub(super) fn writers(&self, start: u64, end: u64) -> vk::PipelineStageFlags2 {
+        match self {
+            Self::Empty => vk::PipelineStageFlags2::NONE,
+            Self::Single(span) if span.start < end && start < span.end => span.state.writer,
+            Self::Single(_) => vk::PipelineStageFlags2::NONE,
+            Self::Multiple(ranges) => {
+                let first = ranges.ranges.partition_point(|span| span.end <= start);
+                ranges.ranges[first..]
+                    .iter()
+                    .take_while(|span| span.start < end)
+                    .fold(vk::PipelineStageFlags2::NONE, |stages, span| {
+                        stages | span.state.writer
+                    })
+            }
+        }
+    }
+
     pub(super) fn record(
         &mut self,
         accesses: &mut [Access],
@@ -54,16 +78,60 @@ impl Buffer {
             count += 1;
         }
         let accesses = &accesses[..count];
+        match accesses {
+            [] => return,
+            [access] => {
+                let (start, end) = access.range;
+                match self {
+                    Self::Empty => {
+                        let mut state = State::default();
+                        state.record(access.stage, access.write);
+                        *self = Self::Single(Span { start, end, state });
+                        return;
+                    }
+                    Self::Single(span) if span.start == start && span.end == end => {
+                        barrier.include(span.state.record(access.stage, access.write));
+                        return;
+                    }
+                    Self::Single(span)
+                        if !access.write
+                            && span.start <= start
+                            && end <= span.end
+                            && span.state.read_covered(access.stage) =>
+                    {
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let ranges = match self {
+            Self::Multiple(ranges) => ranges,
+            single => {
+                let initial = match single {
+                    Self::Single(span) => vec![*span],
+                    _ => Vec::new(),
+                };
+                *single = Self::Multiple(Ranges { ranges: initial });
+                let Self::Multiple(ranges) = single else {
+                    unreachable!()
+                };
+                ranges
+            }
+        };
         if accesses.windows(2).all(|a| a[0].range.1 <= a[1].range.0) {
-            self.record_disjoint(accesses, barrier, replacement);
+            ranges.record_disjoint(accesses, barrier, replacement);
         } else {
             // Canonicalise the whole command first. Updating the ledger for
             // each binding would invent hazards between aliases in that command.
-            self.record_overlapping(accesses, barrier, replacement);
+            ranges.record_overlapping(accesses, barrier, replacement);
         }
-        self.compact();
+        ranges.compact();
     }
+}
 
+impl Ranges {
     fn record_overlapping(
         &mut self,
         accesses: &[Access],
@@ -148,7 +216,7 @@ impl Buffer {
             self.record_write(start, end, stage, barrier);
             return;
         }
-        if !write && self.read_covered(start, end, stage) {
+        if self.read_covered(start, end, stage) {
             return;
         }
         let mut index = self.split(start);
@@ -229,10 +297,7 @@ impl Buffer {
         for span in &self.ranges[first..] {
             // A hit may cross several states, but never a byte gap or an
             // unseen reader stage. No ledger mutation or new barrier remains.
-            if span.start > cursor
-                || !span.state.readers.contains(stage)
-                || (!span.state.writer.is_empty() && !span.state.visible.contains(stage))
-            {
+            if span.start > cursor || !span.state.read_covered(stage) {
                 return false;
             }
             cursor = cursor.max(span.end);

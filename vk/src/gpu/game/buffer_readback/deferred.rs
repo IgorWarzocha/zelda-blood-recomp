@@ -16,18 +16,43 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
+        // An actual producer must belong to this recording, not to a
+        // submitted prefix. reserve_readback may flush pages, not seal it.
+        self.recorded().ok_or(Error::Phase)?;
+        let generation = self
+            .submissions
+            .recording
+            .as_ref()
+            .ok_or(Error::Phase)?
+            .generation;
         let mut total = 0u64;
+        let mut writers = vk::PipelineStageFlags2::NONE;
         let mut copies = Vec::with_capacity(requests.len());
+        let mut admit = Vec::new();
         for request in requests {
             let source = self.buffers.get(&request.buffer).ok_or(Error::Missing)?;
-            if source.is_imported()
-                || request.size == 0
-                || request
-                    .offset
-                    .checked_add(request.size)
-                    .is_none_or(|end| end > source.size)
-            {
+            if source.is_imported() || request.size == 0 {
                 return Err(Error::Memory);
+            }
+            let end = request
+                .offset
+                .checked_add(request.size)
+                .filter(|&end| end <= source.size)
+                .ok_or(Error::Memory)?;
+            // The suffix needs the producer, not logical COPY state. This
+            // source has no later writer, and declaring visibility before
+            // recording the suffix could incorrectly satisfy a body reader.
+            writers |= self
+                .dependencies
+                .private_buffer_writers(source.buffer, request.offset, end);
+            // Ordinary native fault arenas are already fully resident and
+            // retained by their producer in this exact body. A published or
+            // sparse source still needs its exact range admission.
+            if source.recorded_use != Some((self.lifetime.owner, generation, request.buffer))
+                || source.is_sparse()
+                || self.buffer_publications.contains_key(&request.buffer)
+            {
+                admit.push((request.buffer, request.offset, request.size));
             }
             total = total.checked_add(3).ok_or(Error::Memory)? & !3;
             copies.push((
@@ -42,39 +67,16 @@ impl GameRenderer {
         if total == 0 || total > PENDING_BYTES {
             return Err(Error::Memory);
         }
-        // This API requires an actual producer in the current recording. It
-        // cannot attach a future copy to a prefix that was already submitted.
-        self.recorded().ok_or(Error::Phase)?;
         let staging = self.reserve_readback(total)?;
-        self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
+        self.note_buffer_ranges(admit)?;
         let recorded = self.recorded().ok_or(Error::Phase)?;
-        // Declare the logical copy at the producer boundary but defer its
-        // physical commands. Immutability forbids intervening source writers.
-        // Save the real producer stages now: destroying a transient ID can
-        // remove its ledger entry before the suffix is physically recorded.
-        let accesses = requests
-            .iter()
-            .map(|r| {
-                self.buffer_range_access(
-                    r.buffer,
-                    r.offset,
-                    r.size,
-                    vk::PipelineStageFlags2::COPY,
-                    false,
-                )
-            })
-            .collect();
-        let dependency = self.dependencies.record(accesses, &[]);
         let pending = &mut self
             .submissions
             .recording
             .as_mut()
             .ok_or(Error::Phase)?
             .readbacks;
-        if let Some(dependency) = dependency {
-            pending.source |= dependency.source;
-            pending.destination |= dependency.destination;
-        }
+        pending.source |= writers;
         let page = pending.pages.get_mut(staging.page).ok_or(Error::Phase)?;
         let mut ranges = Vec::with_capacity(copies.len());
         for (source, mut region) in copies {
@@ -109,7 +111,7 @@ impl GameRenderer {
             let barrier = vk::MemoryBarrier2::default()
                 .src_stage_mask(pending.source)
                 .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-                .dst_stage_mask(pending.destination)
+                .dst_stage_mask(vk::PipelineStageFlags2::COPY)
                 .dst_access_mask(vk::AccessFlags2::TRANSFER_READ);
             unsafe {
                 device.cmd_pipeline_barrier2(
