@@ -193,6 +193,9 @@ impl Executor {
             return Ok(());
         }
         let state = self.graphics.snapshot.clone();
+        if !state.render || state.condition.is_some() {
+            self.draw_bakes.cut();
+        }
         self.graphics.base_instance = draw.first_instance;
         if state.render && state.condition.is_some() {
             timing.mark(phase, "conditional-render-read");

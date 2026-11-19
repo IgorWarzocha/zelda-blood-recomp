@@ -21,6 +21,14 @@ pub(in crate::native::replay) struct ReadOnlyInputs {
 }
 
 impl ReadOnlyInputs {
+    pub(super) fn mapping_matches(&self, mapping: u64) -> bool {
+        self.mapping == mapping
+    }
+
+    pub(super) fn disjoint(&self, span: &Span) -> bool {
+        !self.attachments.iter().any(|target| overlaps(span, target))
+    }
+
     pub(in crate::native::replay) fn new(
         executor: &Executor,
         runtime: &Runtime,

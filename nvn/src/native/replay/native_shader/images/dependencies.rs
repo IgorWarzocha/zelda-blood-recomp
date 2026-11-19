@@ -17,6 +17,10 @@ pub(super) enum Changed {
 }
 
 impl Dependencies {
+    pub(in crate::native::replay::native_shader) fn has_live_null(&self) -> bool {
+        self.null_slot.is_some()
+    }
+
     pub(super) fn mapping(&mut self, address: u64, size: u64) {
         // Overflowing immutable texture geometry can never become mapped.
         // Preserve its ordinary unavailable-candidate result without inventing

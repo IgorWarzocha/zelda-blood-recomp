@@ -24,6 +24,9 @@ pub(super) mod pipeline;
 pub(super) mod recipes;
 mod state_arena;
 mod state_specialization;
+mod root_allocation;
+mod tape;
+pub(super) use tape::Bakes as DrawBakes;
 
 use super::{Error, Executor, Range, Runtime, storage_fault};
 use banks::Banks;
@@ -47,6 +50,7 @@ pub(super) struct Prepared {
     pub scene_graph: Option<String>,
     diagnostic_image_plan: Option<Arc<images::Plan>>,
     snapshot: Option<Arc<fork::Snapshot>>,
+    tape: Option<Box<tape::Stage>>,
 }
 
 impl std::ops::Deref for Prepared {
@@ -125,6 +129,7 @@ impl Executor {
         transients: &mut Vec<u64>,
         admission: &mut Admission,
         readonly: Option<&ReadOnlyInputs>,
+        record_tape: bool,
     ) -> Result<Prepared, Error> {
         let mut timing = super::phase_profile::Span::begin("native-stage", "analysis-capabilities");
         timing.resource(serial, source.code().len() as u64);
@@ -286,7 +291,7 @@ impl Executor {
         timing.advance("global-span-admission");
         let mut spans = Vec::new();
         let mut written = Vec::new();
-        let (unresolved_global_access, hints) = self.native_global_spans(
+        let (unresolved_global_access, hints, tape_reads) = self.native_global_spans(
             runtime,
             serial,
             source,
@@ -348,19 +353,17 @@ impl Executor {
         timing.advance("root-map-serialization");
         let fork_arena = companion.then(|| arena.snapshot());
         let hints = hints.resolve(&spans);
+        let tape = if record_tape && tape_reads && driver.is_none() {
+            self.capture_tape_stage(runtime, &product, &image_plan, &root, &uses, &images, &spans, &hints)
+                .ok().flatten().map(Box::new)
+        } else {
+            None
+        };
         let arena = arena.finish(&hints, &spans, capture_scalars)?;
-        let state_id = self.id()?;
-        let fault_offset = arena.fault_offset();
-        let state_size = arena.size();
-        let cookie = storage_fault::NativeContext::cookie(state_id);
-        let mut address = 0;
         timing.advance("root-arena-allocation");
-        self.gpu
-            .create_filled_snapshot_buffer(state_id, state_size, |base, write| {
-                address = base;
-                arena.fill(base, write, &mut root, cookie)
-            })
-            .map_err(Error::Renderer)?;
+        let root_allocation::RootAllocation {
+            buffer: state_id, address, fault_offset, size: state_size,
+        } = self.allocate_native_stage_root(&arena, &mut root)?;
         timing.advance("root-use-fault-metadata");
         let snapshot = fork_arena.map(|bytes| {
             Arc::new(fork::Snapshot {
@@ -430,6 +433,7 @@ impl Executor {
             // preparation drops this owner at the same return boundary.
             diagnostic_image_plan: runtime.frame_dump.is_some().then_some(image_plan),
             snapshot,
+            tape,
         })
     }
 }

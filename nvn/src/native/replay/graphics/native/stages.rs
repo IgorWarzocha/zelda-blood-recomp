@@ -212,6 +212,42 @@ impl Executor {
             attachments,
             Some(attachment_mapping),
         )?;
+        let tape = if self.draw_bakes.eligible() && !private_driver && !companion {
+            self.command_cursor
+                .zip(readonly.as_ref())
+                .and_then(|((_, _, cursor), readonly)| {
+                    let group = runtime.queued_draw_group(cursor).ok().flatten()?;
+                    self.stage_tape_scope(
+                        runtime,
+                        &products,
+                        readonly,
+                        group,
+                        sources.iter().map(|bound| bound.serial),
+                    )
+                    .ok()
+                    .flatten()
+                })
+        } else {
+            None
+        };
+        if self.draw_bakes.eligible() {
+            self.draw_bakes.observe(tape.is_some());
+        }
+        if let Some(((scope, spans), proof)) = tape.as_ref().zip(readonly.as_ref()) {
+            if let Some(stages) = self.take_stage_bake(
+                runtime,
+                scope,
+                spans,
+                &products,
+                proof,
+                sources.iter().map(|bound| bound.serial),
+                transients,
+            )? {
+                return Ok((stages, readonly));
+            }
+        } else {
+            self.draw_bakes.cut();
+        }
         let mut admission = std::mem::take(&mut self.native_input_admission);
         let result = (|| {
             let mut stages = Vec::with_capacity(sources.len());
@@ -227,11 +263,19 @@ impl Executor {
                     transients,
                     &mut admission,
                     readonly.as_ref(),
+                    tape.is_some(),
                 )?);
             }
             Ok(stages)
         })();
         self.native_input_admission = admission;
-        result.map(|stages| (stages, readonly))
+        result.map(|mut stages| {
+            if let Some(((scope, spans), readonly)) = tape.zip(readonly.as_ref()) {
+                // Qualification has no guest effects; an uncertain cache
+                // receipt cannot turn a successful real preparation into a fault.
+                let _ = self.remember_stage_bake(runtime, scope, &spans, readonly, &mut stages);
+            }
+            (stages, readonly)
+        })
     }
 }

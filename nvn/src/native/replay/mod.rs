@@ -15,6 +15,7 @@ mod compute;
 pub(in crate::native) mod counter;
 mod coverage;
 mod descriptors;
+pub(in crate::native) mod draw_tape;
 mod events;
 mod graphics;
 mod image_consumer;
@@ -78,6 +79,7 @@ pub(super) struct Executor {
     native_fault_mappings: storage_fault::NativeMappings,
     native_input_admission: native_shader::Admission,
     admission_windows: admission_window::AdmissionWindows,
+    draw_bakes: native_shader::DrawBakes,
     native_draw_recipes: graphics::NativeRecipes,
     native_index_bounds: graphics::IndexBounds,
     native_pipeline_counts: [u64; 2],

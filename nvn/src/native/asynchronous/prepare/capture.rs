@@ -46,6 +46,8 @@ impl PreparationWork {
             packet.set_native_roots(&self.runtime, inputs.roots);
             timing.mark(2);
             self.runtime.checkpoint_native_targets(&mut packet)?;
+            packet.draw_tape =
+                crate::native::replay::draw_tape::DrawTape::declare(&self.preparation.commands);
             timing.mark(3);
             timing.report(self.id, &packet, input_reads, closure_reads);
             Ok((

@@ -330,6 +330,10 @@ impl Executor {
                         command.op().name()
                     ))
                 };
+                self.draw_bakes.command(
+                    super::draw_tape::DrawTape::direct(command),
+                    matches!(command, Body::BindProgram(_) | Body::SetRt(_)),
+                );
                 match self.replay_event(runtime, command).map_err(context)? {
                     EventStep::Wait(wait) => {
                         if !pending.reported_wait {
@@ -384,6 +388,7 @@ impl Executor {
             Ok(ReplayProgress::Complete)
         })();
         self.admission_windows.cut();
+        self.draw_bakes.command(false, false);
         let mut dependency_source = None;
         let result = match result {
             Err(error) if error.native_compilation_pending().is_some() => {

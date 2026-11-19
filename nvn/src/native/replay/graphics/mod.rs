@@ -50,6 +50,10 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(in crate::native::replay) fn snapshot_has_predicate(&self) -> bool {
+        self.snapshot.condition.is_some()
+    }
+
     pub(super) fn native_driver_words(&self, stage: usize) -> [u32; 6] {
         [
             self.base_instance,
@@ -106,6 +110,7 @@ impl Executor {
         pipeline: u64,
         stages: &[super::native_shader::Prepared],
     ) {
+        self.draw_bakes.seal_draw(self.gpu.recorded());
         crate::native::lifecycle::catalog(|| self.native_pipelines.observed_ids());
         crate::native::lifecycle::used("graphics", pipeline, || {
             format!(

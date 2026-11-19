@@ -20,6 +20,26 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn tape_readable(&self) -> bool {
+        self.disjoint
+            && self.facts.unresolved == 0
+            && self
+                .bindings
+                .iter()
+                .all(|binding| binding.start_checked && binding.access == n::ACCESS_READ)
+    }
+
+    pub(super) fn same_tape_reads(&self, other: &Self) -> bool {
+        self.mapping == other.mapping
+            && *self.hints == *other.hints
+            && self.bindings.len() == other.bindings.len()
+            && self
+                .bindings
+                .iter()
+                .zip(&other.bindings)
+                .all(|(a, b)| a.same_tape_read(b))
+    }
+
     pub(super) fn finish(
         runtime: &Runtime,
         failures: &StorageFailures,

@@ -86,11 +86,13 @@ impl State {
 
 pub(in crate::native::replay) struct BankBytes {
     state: RefCell<Box<State>>,
+    revision: u64,
 }
 
 impl Default for BankBytes {
     fn default() -> Self {
         Self {
+            revision: 0,
             state: RefCell::new(Box::new(State {
                 stages: std::array::from_fn(|_| StageBytes::default()),
                 counts: Counts::default(),
@@ -104,6 +106,7 @@ impl Clone for BankBytes {
     fn clone(&self) -> Self {
         // A lookahead shadow shares immutable payloads, never invalidation state.
         Self {
+            revision: self.revision,
             state: RefCell::new(Box::new(State {
                 stages: self.state.borrow().stages.clone(),
                 counts: Counts::default(),
@@ -114,6 +117,10 @@ impl Clone for BankBytes {
 }
 
 impl BankBytes {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn image_inputs_match(
         &self,
         executor: &Executor,
@@ -195,6 +202,7 @@ impl BankBytes {
     // Setters compare only the affected packed binding values. An equal
     // rebind changes no bank byte; it grants no queued source or resource proof.
     pub(in crate::native::replay) fn buffers_changed(&mut self, stage: usize, changed: bool) {
+        self.revision += u64::from(changed);
         let state = self.state.get_mut();
         if !changed {
             state.counts.equal_rebinds[0] += u64::from(state.stages[stage].driver.is_some());
@@ -210,6 +218,7 @@ impl BankBytes {
         table: usize,
         changed: bool,
     ) {
+        self.revision += u64::from(changed);
         let state = self.state.get_mut();
         let bytes = &mut state.stages[stage];
         let compute = stage == n::Stage::Compute.nvn_index();
@@ -233,6 +242,7 @@ impl BankBytes {
         sampler: bool,
         changed: bool,
     ) {
+        self.revision += u64::from(changed);
         let state = self.state.get_mut();
         let bytes = &mut state.stages[stage];
         let compute = stage == n::Stage::Compute.nvn_index();
