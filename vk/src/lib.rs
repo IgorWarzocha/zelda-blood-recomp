@@ -17,6 +17,8 @@ mod ids;
 mod image;
 mod record;
 mod replay;
+#[allow(unsafe_code)]
+pub mod timestamp_calibration;
 
 pub use backend::{Backend, BackendPhase, ShutdownStep};
 pub use channel::Scheduler;
