@@ -13,7 +13,9 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 mod packing;
+mod storage_identity;
 pub(super) use packing::Packing;
+pub(in crate::graphics) use storage_identity::SceneImageKey;
 
 #[derive(Clone, Default)]
 pub(super) struct Registry(Arc<Mutex<Entries>>);
@@ -31,6 +33,7 @@ struct Owner {
     storage: u64,
     pool: Arc<Pool>,
     geometry: HashMap<RegionKey, Arc<Geometry>>,
+    scene_key: Option<(u64, Option<SceneImageKey>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -106,6 +109,7 @@ impl Registry {
                 storage,
                 pool,
                 geometry: HashMap::new(),
+                scene_key: None,
             },
         );
         Ok(())

@@ -21,6 +21,7 @@ pub(super) struct Resources {
 
 pub(super) use descriptor::{DescriptorPool, DescriptorWitness};
 pub(super) use pool::BufferRange;
+pub(super) use residency::SceneImageKey;
 pub(super) use texture::{PreparedTextureView, TextureBinding, TextureUsage};
 
 pub(super) fn invoke(

@@ -1,6 +1,38 @@
 use super::*;
 
 impl Pools {
+    /// The texture owner already proved the logical allocation interval.
+    /// This lookup proves the distinct fact that it is one affine physical span.
+    pub fn contiguous_storage(
+        &self,
+        pool: &Arc<Pool>,
+        start: u64,
+        size: u64,
+    ) -> Option<StorageSpan> {
+        if !pool.is_virtual() {
+            return Some(StorageSpan {
+                pool: pool.clone(),
+                offset: start - pool.address,
+                bytes: size,
+            });
+        }
+        let first = start & !(PAGE - 1);
+        let end = start + size;
+        let (backing, base) = self.pages.get(&first)?;
+        let mut next = first;
+        for (&va, (owner, offset)) in self.pages.range(first..end) {
+            if va != next || owner.serial != backing.serial || *offset != base + va - first {
+                return None;
+            }
+            next += PAGE;
+        }
+        (next >= end).then(|| StorageSpan {
+            pool: backing.clone(),
+            offset: base + start - first,
+            bytes: size,
+        })
+    }
+
     pub fn storage_spans(&self, start: u64, size: u64) -> Result<Vec<StorageSpan>, BootFault> {
         let owner = self.lookup(start, size)?;
         if !owner.is_virtual() {
