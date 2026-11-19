@@ -18,6 +18,11 @@ machine-routing skill before offloading builds or accessing another machine.
 - Join frame, enqueue, native submit and physical completion timestamps. A GPU
   gap before enqueue belongs to its producer chain. An already-queued gap needs
   replay attribution. Completion waiting is not completion-thread CPU work.
+- Compare a faster implementation at the boundary it changed. Check whether
+  our run spends time there, and whether its renderer executes comparable
+  work. Extract the useful ownership or scheduling mechanism even when the
+  reported speedup does not transfer. For example, replacing a slow guest
+  memory import is separate from avoiding host-side address resolution.
 - Use `tools/profile_causal.py` for synchronised CPU/causal captures. Its official
   perf control acknowledgement precedes the causal trigger. Verify actual sample
   overlap and lost-event counts before joining tickets to stacks. Parent tool
