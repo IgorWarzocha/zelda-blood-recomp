@@ -61,10 +61,8 @@
     "source": "6a5dc5057388ee562353a943b477e30e4accca14",
     "executable": "b7a46d9b8b7d0729d961dac07b43bd1aacb3e15cc04728a5f62fa9db576b42ce",
     "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
-    "interval_count": 18,
     "non_displayed_boundaries": 9,
     "seconds": 15.827149,
-    "fps": 1.137286,
     "median_ms": {
       "interval": 874.175,
       "replay": 705.492,
@@ -120,10 +118,29 @@
       "retained_cpu_source_unchanged": 1778576,
       "demand_image_stages_without_directory": 27657,
       "mapped_image_owner_uses_at_least": 131072
+    },
+    "guest_completion_intervals": 18,
+    "guest_completion_rate_hz": 1.137286,
+    "successfully_displayed_after_marker": 9,
+    "displayed_fps": null,
+    "uninterrupted_successful_display_prefix": {
+      "intervals": 9,
+      "seconds": 7.821062319,
+      "displayed_fps": 1.150738
+    },
+    "wsi_acquire_events": {
+      "acquired": 99,
+      "not_ready": 73
+    },
+    "replay_cpu_profile_for_display_prefix": {
+      "thread_count": 1,
+      "cpu_clock_samples": 1071,
+      "sampling_hz": 199,
+      "thread_cpu_share_approx": 0.69
     }
   },
   "method": {
-    "comparison": "The same settled Kokiri Talk viewpoint, FSR Quality, same guest/compiler and 16s collection target; GPU operation profiling off. Before is the unsound cloud candidate; after is the candidate with first-write invalidation. This pair does not measure the effect of the complete bundle against current main.",
+    "comparison": "Same settled Kokiri Talk viewpoint and FSR Quality with the same guest/compiler and 16s collection target. The corrected candidate displays nine consecutive intervals then guest completions continue without display. WSI is not matched across the full window, so no FPS ratio is valid. The successful prefix is reported separately.",
     "counter_scope": "Power-of-two run-wide diagnostic milestones. First-write expiration counts admissions that invalidated at least one live verdict; not the number of flags or proof of a missed frame.",
     "cpu_gpu": "GPU envelopes include dependencies. Calibrated pre-enqueue gap is a CPU production lower bound, not total utilisation or shader time."
   },
@@ -132,5 +149,5 @@
     "elapsed_seconds": 45.43,
     "exit_code": 0
   },
-  "decision": "Integrate resolved reworks with the first-write fix, not the harvest-only sampled-table receipt. The real run reused mapped tables and exercised live first-write invalidation. No major FPS or foliage correctness claim."
+  "decision": "Integrate resolved reworks with the first-write fix. A release build reached Kokiri; nine consecutive successful display intervals, 8,192 mapped-table reuses and four live first-write expirations establish actual activation. Later host presentation was unavailable; this run cannot establish full-window FPS or presentation acceptance. No foliage correctness claim."
 }
