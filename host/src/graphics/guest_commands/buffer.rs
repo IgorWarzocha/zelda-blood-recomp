@@ -251,6 +251,20 @@ pub(super) fn invoke(
             buffer.charge(8)?;
             None
         }
+        "nvnCommandBufferSetConservativeRasterEnable"
+        | "nvnCommandBufferSetConservativeRasterDilate" => {
+            let ordinary = match name {
+                "nvnCommandBufferSetConservativeRasterEnable" => x[1] as u8 == 0,
+                _ => f32::from_bits(call.cpu.v[0] as u32) == 0.,
+            };
+            if !ordinary {
+                return Err(fault(
+                    "NVN conservative rasterization is not enabled on the Vulkan device",
+                ));
+            }
+            buffer.charge(16)?;
+            None
+        }
         "nvnCommandBufferSetShaderScratchMemory" => {
             buffer.list()?;
             if x[1] != 0 {
