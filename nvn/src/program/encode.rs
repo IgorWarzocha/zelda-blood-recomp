@@ -1,0 +1,195 @@
+//! Encode ordered native Vulkan commands and their in-list dependencies.
+use super::TRANSFER;
+use crate::{
+    commands::Op, context::Context, hazards::Hazards, surface::Transfer, timestamp::Batch,
+};
+use ash::vk;
+use std::collections::HashMap;
+
+fn dependency(
+    ctx: &Context,
+    cmd: vk::CommandBuffer,
+    src: vk::PipelineStageFlags2,
+    dst: vk::PipelineStageFlags2,
+    src_access: vk::AccessFlags2,
+    dst_access: vk::AccessFlags2,
+) {
+    let barrier = [vk::MemoryBarrier2::default()
+        .src_stage_mask(src)
+        .dst_stage_mask(dst)
+        .src_access_mask(src_access)
+        .dst_access_mask(dst_access)];
+    unsafe {
+        ctx.vk.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().memory_barriers(&barrier),
+        )
+    }
+}
+
+pub(super) fn record_op(
+    ctx: &Context,
+    cmd: vk::CommandBuffer,
+    op: &Op,
+    seen: &mut Hazards,
+    images: &mut HashMap<vk::Image, Transfer>,
+    timestamps: Option<&Batch>,
+) {
+    if let Op::Timestamp(report) = op {
+        // Sample TOP before synchronization for the destination write.
+        timestamps
+            .expect("retained timestamp batch")
+            .report(cmd, report);
+        seen.record(&report.dst, true);
+        return;
+    }
+    let conflict = match op {
+        Op::Astc(d) => {
+            let mut hit = false;
+            d.spans(|s| hit |= seen.conflicts(s, false));
+            hit
+        }
+        Op::Regions(r) => seen.conflicts(&r.buffer, r.read),
+        Op::Launch(l) => {
+            let mut hit = false;
+            l.spans(|s, w| hit |= seen.conflicts(s, w));
+            hit
+        }
+        Op::Copy { src, dst } => seen.conflicts(src, false) || seen.conflicts(dst, true),
+        Op::Fill { dst, .. } => seen.conflicts(dst, true),
+        Op::Image(copy) => seen.conflicts(&copy.buffer, copy.transfer == Transfer::Read),
+        Op::UploadImage(up) => seen.conflicts(&up.source, false),
+        _ => false,
+    };
+    if conflict {
+        let all = vk::PipelineStageFlags2::ALL_COMMANDS;
+        let memory = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
+        dependency(ctx, cmd, all, all, memory, memory);
+        seen.clear()
+    }
+    match op {
+        Op::Timestamp(_) => unreachable!("timestamp already encoded"),
+        Op::TileTransfer(t) => {
+            t.record(cmd);
+            images.insert(
+                t.image().0.handle,
+                if t.to_image() {
+                    Transfer::Write
+                } else {
+                    Transfer::Read
+                },
+            );
+        }
+        Op::Astc(d) => {
+            d.spans(|s| seen.record(s, false));
+            d.record(cmd);
+            images.insert(d.image().0.handle, Transfer::Write);
+        }
+        Op::CopyImage(c) => {
+            c.record(cmd);
+            images.insert(c.src.0.handle, Transfer::Read);
+            images.insert(c.dst.0.handle, Transfer::Write);
+        }
+        Op::Regions(r) => {
+            seen.record(&r.buffer, r.read);
+            r.record(cmd);
+            images.insert(
+                r.image.0.handle,
+                if r.read {
+                    Transfer::Read
+                } else {
+                    Transfer::Write
+                },
+            );
+        }
+        Op::Clear(c) => {
+            let s = c.view.surface();
+            s.0.barrier(
+                cmd,
+                false,
+                vk::PipelineStageFlags2::ALL_GRAPHICS,
+                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+            );
+            images.insert(s.0.handle, Transfer::Write);
+            c.encode(cmd);
+        }
+        Op::Launch(l) => {
+            l.spans(|s, w| seen.record(s, w));
+            l.images(|s, w| {
+                let current = if w { Transfer::Write } else { Transfer::Read };
+                if images.insert(s.0.handle, current) != Some(Transfer::Read) || w {
+                    s.0.barrier(
+                        cmd,
+                        false,
+                        vk::PipelineStageFlags2::ALL_COMMANDS,
+                        if w {
+                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
+                        } else {
+                            vk::AccessFlags2::MEMORY_READ
+                        },
+                    );
+                }
+            });
+            l.encode(cmd);
+        }
+        Op::InitializeImage(surface) => surface.0.barrier(
+            cmd,
+            true,
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+        ),
+        Op::UploadImage(up) => {
+            seen.record(&up.source, false);
+            up.record(cmd);
+            images.insert(up.target.0.handle, Transfer::Write);
+        }
+        Op::Image(copy) => {
+            seen.record(&copy.buffer, copy.transfer == Transfer::Read);
+            copy.record(cmd, images.insert(copy.surface.0.handle, copy.transfer));
+        }
+        Op::Copy { src, dst } => {
+            seen.record(src, false);
+            seen.record(dst, true);
+            let region = [vk::BufferCopy {
+                src_offset: src.offset,
+                dst_offset: dst.offset,
+                size: src.len,
+            }];
+            unsafe {
+                ctx.vk
+                    .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &region)
+            }
+        }
+        Op::Fill { dst, word } => {
+            seen.record(dst, true);
+            unsafe {
+                ctx.vk
+                    .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)
+            }
+        }
+        Op::Barrier => {
+            let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
+            let access = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
+            dependency(ctx, cmd, stages, stages, access, access);
+            seen.clear()
+        }
+        Op::HostRead(s) => {
+            let release = [vk::BufferMemoryBarrier2::default()
+                .buffer(s.buffer.handle)
+                .offset(s.offset)
+                .size(s.len)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .src_stage_mask(TRANSFER)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                .dst_access_mask(vk::AccessFlags2::HOST_READ)];
+            unsafe {
+                ctx.vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&release),
+                )
+            }
+        }
+    }
+}

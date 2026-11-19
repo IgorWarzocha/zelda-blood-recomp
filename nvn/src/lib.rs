@@ -48,6 +48,7 @@ pub use resource_read::ReadResource;
 mod surface;
 mod texture;
 mod timeline;
+mod timestamp;
 pub use ash::vk as abi;
 pub use surface::{ColourFormat, Surface};
 pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};

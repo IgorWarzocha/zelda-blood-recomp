@@ -12,6 +12,7 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) enum Op {
+    Timestamp(crate::timestamp::Report),
     TileTransfer(Arc<crate::tiling::Transfer>),
     Astc(Arc<crate::astc::Decode>),
     CopyImage(crate::texture_copy::ImageCopy),
@@ -29,6 +30,7 @@ pub(crate) enum Op {
 
 /// Owned across guest SDK calls. Only the short append borrows the live address map.
 pub struct Recording {
+    pub(crate) timestamp_count: u32,
     pub(crate) ctx: Arc<Context>,
     pub(crate) revision: u64,
     pub(crate) used: BTreeMap<u64, Arc<Mapping>>,
@@ -54,6 +56,8 @@ impl Recording {
     }
 }
 pub struct Recorder<'a> {
+    pub(crate) timestamp_ready: bool,
+    pub(crate) timestamp_count: &'a mut u32,
     pub(crate) tiling: &'a std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
     pub(crate) astc: &'a crate::astc::Decoder,
     pub(crate) uploads: &'a crate::upload_arena::Uploads,

@@ -1,3 +1,4 @@
+mod encode;
 use crate::surface::{Surface, Transfer};
 use crate::{
     Error,
@@ -8,6 +9,7 @@ use crate::{
     map::{Mapping, Maps},
 };
 use ash::vk;
+use encode::record_op;
 use std::{
     collections::HashMap,
     sync::{
@@ -43,6 +45,7 @@ pub(crate) struct Compiled {
     _clears: Vec<Arc<crate::clear::Clear>>,
     _decodes: Vec<Arc<crate::astc::Decode>>,
     _tiles: Vec<Arc<crate::tiling::Transfer>>,
+    timestamps: Option<crate::timestamp::Batch>,
     pub ctx: Arc<Context>,
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
@@ -65,6 +68,10 @@ fn rw() -> vk::AccessFlags2 {
 }
 
 impl Compiled {
+    pub fn has_timestamps(&self) -> bool {
+        self.timestamps.is_some()
+    }
+
     pub fn accepted(&self, value: u64) {
         for target in &self.writes {
             target.0.writer.store(value, Ordering::Release)
@@ -79,8 +86,17 @@ impl Compiled {
         }
         Ok(())
     }
-    pub fn finish(r: Recording) -> Result<Program, Error> {
+    pub fn finish(r: Recording, clock: Option<&crate::timestamp::Clock>) -> Result<Program, Error> {
         let ctx = &r.ctx;
+        let timestamps = if r.timestamp_count == 0 {
+            None
+        } else {
+            let clock = clock.ok_or(Error::Invalid("NVN timestamp clock not installed"))?;
+            Some(crate::timestamp::Batch::new(
+                &clock.engine,
+                r.timestamp_count,
+            )?)
+        };
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -114,6 +130,7 @@ impl Compiled {
                         .insert(s.offset, s.offset + s.len)
                 };
                 match op {
+                    Op::Timestamp(t) => add(&t.dst),
                     Op::TileTransfer(t) => {
                         let s = t.image();
                         if t.to_image() {
@@ -229,8 +246,11 @@ impl Compiled {
             }
             let mut seen = Hazards::default();
             let mut images = HashMap::new();
+            if let Some(batch) = &timestamps {
+                batch.begin(cmd);
+            }
             for op in &r.ops {
-                record_op(ctx, cmd, op, &mut seen, &mut images);
+                record_op(ctx, cmd, op, &mut seen, &mut images, timestamps.as_ref());
             }
             unsafe { ctx.vk.end_command_buffer(cmd) }?;
             Ok((
@@ -260,6 +280,7 @@ impl Compiled {
             _clears: clears,
             _decodes: decodes,
             _tiles: tiles,
+            timestamps,
             ctx: ctx.clone(),
             pool,
             cmd,
@@ -271,183 +292,5 @@ impl Compiled {
             commands: r.ops.len(),
             accesses: r.footprint.seal(),
         })))
-    }
-}
-
-fn dependency(
-    ctx: &Context,
-    cmd: vk::CommandBuffer,
-    src: vk::PipelineStageFlags2,
-    dst: vk::PipelineStageFlags2,
-    src_access: vk::AccessFlags2,
-    dst_access: vk::AccessFlags2,
-) {
-    let barrier = [vk::MemoryBarrier2::default()
-        .src_stage_mask(src)
-        .dst_stage_mask(dst)
-        .src_access_mask(src_access)
-        .dst_access_mask(dst_access)];
-    unsafe {
-        ctx.vk.cmd_pipeline_barrier2(
-            cmd,
-            &vk::DependencyInfo::default().memory_barriers(&barrier),
-        )
-    }
-}
-
-fn record_op(
-    ctx: &Context,
-    cmd: vk::CommandBuffer,
-    op: &Op,
-    seen: &mut Hazards,
-    images: &mut HashMap<vk::Image, Transfer>,
-) {
-    let conflict = match op {
-        Op::Astc(d) => {
-            let mut hit = false;
-            d.spans(|s| hit |= seen.conflicts(s, false));
-            hit
-        }
-        Op::Regions(r) => seen.conflicts(&r.buffer, r.read),
-        Op::Launch(l) => {
-            let mut hit = false;
-            l.spans(|s, w| hit |= seen.conflicts(s, w));
-            hit
-        }
-        Op::Copy { src, dst } => seen.conflicts(src, false) || seen.conflicts(dst, true),
-        Op::Fill { dst, .. } => seen.conflicts(dst, true),
-        Op::Image(copy) => seen.conflicts(&copy.buffer, copy.transfer == Transfer::Read),
-        Op::UploadImage(up) => seen.conflicts(&up.source, false),
-        _ => false,
-    };
-    if conflict {
-        let all = vk::PipelineStageFlags2::ALL_COMMANDS;
-        let memory = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
-        dependency(ctx, cmd, all, all, memory, memory);
-        seen.clear()
-    }
-    match op {
-        Op::TileTransfer(t) => {
-            t.record(cmd);
-            images.insert(
-                t.image().0.handle,
-                if t.to_image() {
-                    Transfer::Write
-                } else {
-                    Transfer::Read
-                },
-            );
-        }
-        Op::Astc(d) => {
-            d.spans(|s| seen.record(s, false));
-            d.record(cmd);
-            images.insert(d.image().0.handle, Transfer::Write);
-        }
-        Op::CopyImage(c) => {
-            c.record(cmd);
-            images.insert(c.src.0.handle, Transfer::Read);
-            images.insert(c.dst.0.handle, Transfer::Write);
-        }
-        Op::Regions(r) => {
-            seen.record(&r.buffer, r.read);
-            r.record(cmd);
-            images.insert(
-                r.image.0.handle,
-                if r.read {
-                    Transfer::Read
-                } else {
-                    Transfer::Write
-                },
-            );
-        }
-        Op::Clear(c) => {
-            let s = c.view.surface();
-            s.0.barrier(
-                cmd,
-                false,
-                vk::PipelineStageFlags2::ALL_GRAPHICS,
-                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-            );
-            images.insert(s.0.handle, Transfer::Write);
-            c.encode(cmd);
-        }
-        Op::Launch(l) => {
-            l.spans(|s, w| seen.record(s, w));
-            l.images(|s, w| {
-                let current = if w { Transfer::Write } else { Transfer::Read };
-                if images.insert(s.0.handle, current) != Some(Transfer::Read) || w {
-                    s.0.barrier(
-                        cmd,
-                        false,
-                        vk::PipelineStageFlags2::ALL_COMMANDS,
-                        if w {
-                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
-                        } else {
-                            vk::AccessFlags2::MEMORY_READ
-                        },
-                    );
-                }
-            });
-            l.encode(cmd);
-        }
-        Op::InitializeImage(surface) => surface.0.barrier(
-            cmd,
-            true,
-            vk::PipelineStageFlags2::ALL_COMMANDS,
-            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-        ),
-        Op::UploadImage(up) => {
-            seen.record(&up.source, false);
-            up.record(cmd);
-            images.insert(up.target.0.handle, Transfer::Write);
-        }
-        Op::Image(copy) => {
-            seen.record(&copy.buffer, copy.transfer == Transfer::Read);
-            copy.record(cmd, images.insert(copy.surface.0.handle, copy.transfer));
-        }
-        Op::Copy { src, dst } => {
-            seen.record(src, false);
-            seen.record(dst, true);
-            let region = [vk::BufferCopy {
-                src_offset: src.offset,
-                dst_offset: dst.offset,
-                size: src.len,
-            }];
-            unsafe {
-                ctx.vk
-                    .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &region)
-            }
-        }
-        Op::Fill { dst, word } => {
-            seen.record(dst, true);
-            unsafe {
-                ctx.vk
-                    .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)
-            }
-        }
-        Op::Barrier => {
-            let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
-            let access = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
-            dependency(ctx, cmd, stages, stages, access, access);
-            seen.clear()
-        }
-        Op::HostRead(s) => {
-            let release = [vk::BufferMemoryBarrier2::default()
-                .buffer(s.buffer.handle)
-                .offset(s.offset)
-                .size(s.len)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .src_stage_mask(TRANSFER)
-                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-                .dst_access_mask(vk::AccessFlags2::HOST_READ)];
-            unsafe {
-                ctx.vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().buffer_memory_barriers(&release),
-                )
-            }
-        }
     }
 }

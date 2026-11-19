@@ -11,6 +11,7 @@ use ash::vk;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub struct Device {
+    pub(crate) timestamps: Option<crate::timestamp::Clock>,
     tiling: std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
     astc: crate::astc::Decoder,
     ctx: Arc<Context>,
@@ -41,6 +42,7 @@ impl Device {
         let timeline = Timeline::new(&ctx)?;
         let fault = fault::bank(&ctx)?;
         Ok(Self {
+            timestamps: None,
             astc: Default::default(),
             tiling: Default::default(),
             fault,
@@ -96,6 +98,7 @@ impl Device {
     }
     pub fn begin_recording(&self) -> Recording {
         Recording {
+            timestamp_count: 0,
             ctx: self.ctx.clone(),
             revision: self.maps.revision,
             used: Default::default(),
@@ -112,6 +115,8 @@ impl Device {
         owned.validate(&self.ctx, &self.maps)?;
         owned.poisoned = true;
         let result = record(&mut Recorder {
+            timestamp_ready: self.timestamps.is_some(),
+            timestamp_count: &mut owned.timestamp_count,
             ctx: &self.ctx,
             maps: &self.maps,
             uploads: &self.uploads,
@@ -126,7 +131,7 @@ impl Device {
     }
     pub fn finish(&self, mut owned: Recording) -> Result<Program, Error> {
         owned.validate(&self.ctx, &self.maps)?;
-        Compiled::finish(owned)
+        Compiled::finish(owned, self.timestamps.as_ref())
     }
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
     pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
@@ -135,12 +140,14 @@ impl Device {
         }
         self.timeline.check_alive()?;
         let mut shaders = false;
+        let mut timestamps = false;
         for p in lists {
             if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
                 return Err(Error::WrongDevice);
             }
             p.0.validate(&self.maps)?;
             shaders |= p.0.has_shaders;
+            timestamps |= p.0.has_timestamps();
         }
         let init = if self.new_images.is_empty() {
             None
@@ -155,24 +162,34 @@ impl Device {
                 Ok(())
             })?)
         };
-        let mut buffers =
-            Vec::with_capacity(lists.len() + usize::from(init.is_some()) + usize::from(shaders));
+        let mut buffers = Vec::with_capacity(
+            lists.len()
+                + usize::from(init.is_some())
+                + usize::from(shaders)
+                + usize::from(timestamps),
+        );
         buffers.extend(
             init.iter()
                 .chain(lists)
                 .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd)),
         );
-        let receipt =
-            match self.enqueue(Cow::Owned(buffers), None, None, vk::Fence::null(), shaders) {
-                Ok(receipt) => receipt,
-                Err(error) => {
-                    if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                        self.pending
-                            .extend(init.iter().chain(lists).map(|p| (u64::MAX, p.clone())));
-                    }
-                    return Err(error);
+        let receipt = match self.enqueue(
+            Cow::Owned(buffers),
+            None,
+            None,
+            vk::Fence::null(),
+            shaders,
+            timestamps,
+        ) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
+                    self.pending
+                        .extend(init.iter().chain(lists).map(|p| (u64::MAX, p.clone())));
                 }
-            };
+                return Err(error);
+            }
+        };
         self.new_images.clear();
         if let Some(init) = init {
             self.pending.push_back((receipt.value, init));
@@ -198,6 +215,7 @@ impl Device {
             ),
             None,
             vk::Fence::null(),
+            false,
             false,
         )
     }
@@ -228,11 +246,13 @@ impl Device {
             Some(rendered),
             retire,
             false,
+            false,
         )
     }
     pub(crate) fn context(&self) -> &Arc<Context> {
         &self.ctx
     }
+    #[allow(clippy::too_many_arguments)]
     fn enqueue(
         &mut self,
         mut buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
@@ -240,6 +260,7 @@ impl Device {
         signal: Option<vk::Semaphore>,
         fence: vk::Fence,
         shaders: bool,
+        timestamps: bool,
     ) -> Result<Submission, Error> {
         let value = self
             .submitted
@@ -255,6 +276,17 @@ impl Device {
             buffers
                 .to_mut()
                 .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command));
+            Some(slot)
+        } else {
+            None
+        };
+        let epoch = if timestamps {
+            let clock = self.timestamps.as_mut().expect("installed timestamp clock");
+            let slot = self.timeline.track(clock.prepare())?;
+            buffers.to_mut().insert(
+                0,
+                vk::CommandBufferSubmitInfo::default().command_buffer(slot.command),
+            );
             Some(slot)
         } else {
             None
@@ -278,6 +310,12 @@ impl Device {
             unsafe { self.ctx.vk.queue_submit2(self.ctx.queue, &submit, fence) }
         };
         if let Err(error) = submitted {
+            if let Some(slot) = epoch {
+                self.timestamps
+                    .as_mut()
+                    .unwrap()
+                    .cancel(slot, error == vk::Result::ERROR_DEVICE_LOST);
+            }
             if let Some(snapshot) = snapshot {
                 self.faults
                     .cancel(snapshot, error == vk::Result::ERROR_DEVICE_LOST);
@@ -285,6 +323,9 @@ impl Device {
             return self.timeline.track(Err(error.into()));
         }
         self.submitted = value;
+        if let Some(slot) = epoch {
+            self.timestamps.as_mut().unwrap().accept(value, slot);
+        }
         if let Some(snapshot) = snapshot {
             self.faults.accept(value, snapshot);
         }
@@ -300,6 +341,9 @@ impl Device {
         Ok(completed)
     }
     fn release(&mut self, value: u64) -> Result<(), Error> {
+        if let Some(clock) = &mut self.timestamps {
+            clock.retire(value);
+        }
         while self.pending.front().is_some_and(|p| p.0 <= value) {
             self.pending.pop_front();
         }

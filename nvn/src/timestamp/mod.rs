@@ -1,0 +1,153 @@
+//! Physical query timestamps, converted into guest ticks before GPU/CPU use.
+mod epoch;
+mod query;
+
+use crate::{
+    Device, Error, PhysicalSlice, Recorder,
+    allocation::{Buffer, Span},
+    commands::Op,
+    context::Context,
+};
+use ash::{ext, vk};
+use std::sync::Arc;
+
+pub(crate) use epoch::Clock;
+pub(crate) use query::Batch;
+
+pub(crate) struct Support {
+    pub api: ext::calibrated_timestamps::Device,
+    pub mask: u64,
+    pub period: f64,
+}
+
+impl Support {
+    pub fn load(
+        entry: &ash::Entry,
+        instance: &ash::Instance,
+        physical: vk::PhysicalDevice,
+        device: &ash::Device,
+        caps: &crate::GpuCaps,
+    ) -> Option<Self> {
+        let bits = caps.timestamp_bits;
+        let period = f64::from(caps.limits.timestamp_period);
+        if !(1..=64).contains(&bits)
+            || !period.is_finite()
+            || period <= 0.0
+            || caps.core.shader_float64 == 0
+        {
+            return None;
+        }
+        let instance_api = ext::calibrated_timestamps::Instance::new(entry, instance);
+        let domains =
+            unsafe { instance_api.get_physical_device_calibrateable_time_domains(physical) }
+                .ok()?;
+        if !domains.contains(&vk::TimeDomainEXT::DEVICE) {
+            return None;
+        }
+        Some(Self {
+            api: ext::calibrated_timestamps::Device::new(instance, device),
+            mask: u64::MAX >> (64 - bits),
+            period,
+        })
+    }
+}
+
+pub(crate) struct Report {
+    pub dst: Span,
+    slot: u32,
+    top: bool,
+}
+
+impl Device {
+    pub fn set_timestamp_clock(&mut self, now: fn() -> u64, hz: u64) -> Result<(), Error> {
+        if self.timestamps.is_some() || hz == 0 {
+            return Err(Error::Invalid(
+                "already installed or invalid NVN timestamp clock",
+            ));
+        }
+        self.timestamps = Some(Clock::new(self.context(), now, hz)?);
+        Ok(())
+    }
+}
+
+impl Recorder<'_> {
+    pub fn report_timestamp(&mut self, dst: &PhysicalSlice, top: bool) -> Result<(), Error> {
+        if !self.timestamp_ready {
+            return Err(Error::Invalid("NVN timestamp clock not installed"));
+        }
+        let dst = dst.slice(0, 16)?;
+        if dst.address() % 16 != 0 {
+            return Err(Error::Invalid("unaligned NVN timestamp record"));
+        }
+        self.attach(&dst, false, true, true)?;
+        let slot = *self.timestamp_count;
+        *self.timestamp_count = slot
+            .checked_add(1)
+            .ok_or(Error::Invalid("too many timestamps"))?;
+        self.ops.push(Op::Timestamp(Report {
+            dst: dst.span,
+            slot,
+            top,
+        }));
+        Ok(())
+    }
+}
+
+pub(crate) struct Engine {
+    ctx: Arc<Context>,
+    pipeline: vk::Pipeline,
+    layout: vk::PipelineLayout,
+    epoch: Arc<Buffer>,
+}
+
+impl Engine {
+    fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
+        let epoch = Buffer::new(ctx, epoch::BYTES, false)?;
+        let push = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .size(24)];
+        let layout = unsafe {
+            ctx.vk.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
+                None,
+            )
+        }?;
+        let mut result = Self {
+            ctx: ctx.clone(),
+            pipeline: vk::Pipeline::null(),
+            layout,
+            epoch,
+        };
+        let words = include_bytes!("resolve.comp.spv")
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        let shader = native_vk::graphics::DeviceShaderStage {
+            stage: vk::ShaderStageFlags::COMPUTE,
+            spirv: &words,
+            specialization: &[],
+            subgroup32: false,
+        };
+        result.pipeline =
+            unsafe { native_vk::graphics::create_device_compute(&ctx.vk, layout, &shader) }?;
+        Ok(result)
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        unsafe {
+            self.ctx.vk.destroy_pipeline(self.pipeline, None);
+            self.ctx.vk.destroy_pipeline_layout(self.layout, None);
+        }
+    }
+}
+
+fn buffer_barrier(buffer: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryBarrier2<'static> {
+    vk::BufferMemoryBarrier2::default()
+        .buffer(buffer)
+        .offset(offset)
+        .size(size)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+}

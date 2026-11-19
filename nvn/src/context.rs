@@ -11,6 +11,7 @@ use std::{
 
 pub(crate) struct Context {
     pub mesh: Option<ash::ext::mesh_shader::Device>,
+    pub timestamps: Option<crate::timestamp::Support>,
     pub vk: ash::Device,
     pub queue: vk::Queue,
     pub family: u32,
@@ -96,6 +97,9 @@ impl Context {
             }
         }
         Ok(Arc::new(Self {
+            timestamps: crate::timestamp::Support::load(
+                &entry, &instance, physical, &device, &caps,
+            ),
             mesh: caps
                 .mesh_shader
                 .then(|| ash::ext::mesh_shader::Device::new(&instance, &device)),

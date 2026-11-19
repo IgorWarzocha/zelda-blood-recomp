@@ -33,6 +33,8 @@ pub struct GpuCaps {
     pub task_groups: [u32; 3],
     pub task_group_total: u32,
     pub index8: bool,
+    /// Nonzero only when DEVICE calibration is enabled on the graphics device.
+    pub timestamp_bits: u32,
 }
 pub(crate) struct Adapter {
     pub physical: vk::PhysicalDevice,
@@ -190,6 +192,11 @@ impl Adapter {
                 task_groups: mp.max_task_work_group_count,
                 task_group_total: mp.max_task_work_group_total_count,
                 index8: index8.index_type_uint8 != 0,
+                timestamp_bits: if available(ext::calibrated_timestamps::NAME) {
+                    families[queues.graphics as usize].timestamp_valid_bits
+                } else {
+                    0
+                },
             };
             // The query pNext pointers above must not survive into a new chain.
             let mut a = vk::PhysicalDeviceVulkan11Features::default()
@@ -271,6 +278,9 @@ impl Adapter {
             if caps.dynamic_texture_offsets {
                 names.push(native_vk::maintenance8::NAME.as_ptr());
                 info = info.push_next(&mut offsets);
+            }
+            if caps.timestamp_bits != 0 {
+                names.push(ext::calibrated_timestamps::NAME.as_ptr());
             }
             let info = info.enabled_extension_names(&names);
             if window.is_some() {
