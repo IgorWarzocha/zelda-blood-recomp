@@ -7,8 +7,10 @@ impl AddressSpace {
     pub const SHARED_CPU_COPY_LIMIT: usize = 256 * 1024;
 
     /// Copy already-admitted canonical source bytes to an overwrite-only
-    /// destination. The caller owns GPU exclusion for both operands and must
-    /// exclude all GPU owners and publications of the destination pages.
+    /// destination. The caller owns GPU exclusion for both exact operands.
+    /// Destination-page publications must be excluded. Disjoint retained buffer
+    /// owners require original-proof validation before this store and renewal
+    /// afterward under their owner locks and this same AddressSpace loan.
     /// An unsupported mapping keeps the original guest-pointer copy path.
     /// No guest PTE is admitted or released here.
     pub fn try_shared_cpu_copy(

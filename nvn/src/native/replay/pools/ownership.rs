@@ -13,6 +13,25 @@ pub(in crate::native) struct GenerationCut {
 }
 
 impl BufferOwner {
+    pub(in crate::native) fn try_shared_cpu_copy(
+        owners: &[Self],
+        memory: &Arc<std::sync::Mutex<::memory::AddressSpace>>,
+        dst: u64,
+        src: u64,
+        size: usize,
+        pending_epoch: bool,
+    ) -> Result<Result<bool, ::memory::Error>, Error> {
+        let mut shadows: Vec<_> = owners
+            .iter()
+            .filter_map(|owner| owner.0.upgrade())
+            .collect();
+        // Several aliases may name the same owner. Acquire distinct Shadows
+        // in one stable order before the existing Shadow -> AddressSpace loan.
+        shadows.sort_unstable_by_key(|shadow| Arc::as_ptr(shadow));
+        shadows.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        Shadow::try_shared_cpu_copy(&shadows, memory, dst, src, size, pending_epoch)
+    }
+
     pub(in crate::native) fn capture_generation(
         &self,
         runtime: &crate::native::Runtime,

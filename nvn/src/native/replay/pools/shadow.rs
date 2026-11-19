@@ -5,6 +5,7 @@ mod canonical_input;
 mod compacted_inputs;
 mod completed;
 mod content;
+mod cpu_copy;
 pub(in crate::native::replay) use content::{InputCopy, InputCopyReuse};
 mod coverage;
 mod entry_inputs;

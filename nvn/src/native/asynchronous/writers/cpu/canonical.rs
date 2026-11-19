@@ -27,10 +27,9 @@ impl Writers {
 }
 
 impl CpuAccessReservations {
-    /// Only a copy's source needs old bytes. With the ordinary page
-    /// reservation still held, check its exact source and exclude owners
-    /// across every destination page (CPU writes advance page witnesses).
-    /// Do not admit the guest PTEs or materialize unrelated source bytes.
+    /// Canonical aliases touch exact bytes without admitting their guest PTEs.
+    /// Retain the ordinary reservation and protect disjoint destination-page
+    /// owners across the controlled CPU store instead of publishing neighbors.
     pub fn try_guarded_copy(
         &self,
         access: &CpuAccess,
@@ -46,7 +45,6 @@ impl CpuAccessReservations {
         };
         if byte_count == 0
             || byte_count > ::memory::AddressSpace::SHARED_CPU_COPY_LIMIT
-            || access.epoch.is_some()
             || !self.guard.as_ref().is_some_and(|guard| guard.is_active())
         {
             return Ok(Ok(false));
@@ -61,8 +59,8 @@ impl CpuAccessReservations {
                 & !mask,
         );
         let ranges = [source, destination];
-        {
-            let state = self.coordinator.lock()?;
+        let (_leases, pending_epoch) = {
+            let mut state = self.coordinator.lock()?;
             state.healthy()?;
             let reservation = state.accesses.get(&access.id).ok_or(Error::Argument)?;
             if !ranges.iter().all(|&(lo, hi)| {
@@ -73,30 +71,44 @@ impl CpuAccessReservations {
             }) {
                 return Err(Error::Argument);
             }
-            if reservation.after.is_some() || state.has_canonical_producer(&ranges) {
+            let pending_epoch = reservation.after.is_some();
+            // Active destination-page publications keep the ordinary route.
+            // A producer elsewhere on the source page does not affect this
+            // exact source. Retained buffer neighbors are checked below.
+            if state.has_canonical_producer(&ranges) {
                 return Ok(Ok(false));
             }
-        }
-        // Never overlap the coordinator, Shadow and AddressSpace locks.
-        // This ready reservation blocks new GPU write admission across both
-        // pages, including aliases. Previously admitted Shadow owners can
-        // outlive their writer epoch, and must still be excluded.
-        for owner in self.coordinator.buffer_owner_cpu_candidates(&ranges)? {
-            if owner.owns_cpu_ranges(&ranges)? {
-                return Ok(Ok(false));
-            }
-        }
+            // A page reservation waiting for epoch E intentionally does not
+            // block E. These independent leases also exclude new E writes,
+            // without completing or changing that original prerequisite.
+            let first = state.next_access.checked_add(1).ok_or(Error::Argument)?;
+            let last = first.checked_add(1).ok_or(Error::Argument)?;
+            state.next_access = last;
+            let leases = [first, last].map(|id| {
+                state
+                    .canonical_reads
+                    .insert(id, ranges[(id - first) as usize]);
+                CanonicalRead {
+                    coordinator: self.coordinator.clone(),
+                    id,
+                }
+            });
+            (leases, pending_epoch)
+        };
+        // Release the coordinator before acquiring any Shadow. The leases
+        // freeze new destination-page admissions while all registered owner
+        // proofs are checked, the actual copy runs and valid proofs renew.
+        let owners = self.coordinator.buffer_owner_cpu_candidates(&ranges)?;
         self.coordinator.healthy()?;
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-        let mut memory = self.memory.lock().map_err(|_| Error::Memory {
-            address: dst,
-            size: byte_count,
-        })?;
-        Ok(memory.try_shared_cpu_copy(
-            ::memory::GuestAddr::new(dst),
-            ::memory::GuestAddr::new(src),
+        crate::native::replay::pools::BufferOwner::try_shared_cpu_copy(
+            &owners,
+            &self.memory,
+            dst,
+            src,
             byte_count,
-        ))
+            pending_epoch,
+        )
     }
 
     /// Try a counter-data operand without admitting its whole native page.
