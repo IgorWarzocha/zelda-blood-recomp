@@ -376,7 +376,7 @@ dependencies = [
  "kernel",
  "lifter",
  "memory",
- "nvn",
+ "nvn-old",
  "platform",
  "player",
  "rt-module",
@@ -504,12 +504,19 @@ dependencies = [
 name = "nvn"
 version = "0.0.0"
 dependencies = [
+ "ash",
+]
+
+[[package]]
+name = "nvn-old"
+version = "0.0.0"
+dependencies = [
  "cpu",
  "draw-stream",
  "guest-fn",
  "host-cb",
  "memory",
- "nvn-command",
+ "nvn-old-command",
  "platform",
  "player",
  "range-watch",
@@ -518,7 +525,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nvn-command"
+name = "nvn-old-command"
 version = "0.0.0"
 dependencies = [
  "draw-stream",

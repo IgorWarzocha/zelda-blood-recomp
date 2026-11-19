@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) use table::OVERRIDES;
 
 pub(crate) struct State {
-    pub(super) runtime: nvn::native::Runtime,
+    pub(super) runtime: nvn_old::native::Runtime,
     pub(super) nv: ipc::graphics::Nv,
     pub(super) identities: Option<[u64; 3]>,
     pub(super) procedures: BTreeMap<&'static str, u64>,
@@ -36,7 +36,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn new(space: Arc<Mutex<memory::AddressSpace>>) -> Self {
         Self {
-            runtime: nvn::native::Runtime::new(space),
+            runtime: nvn_old::native::Runtime::new(space),
             nv: ipc::graphics::Nv::install(),
             identities: None,
             procedures: BTreeMap::new(),
@@ -49,16 +49,16 @@ impl State {
     pub(crate) fn set_procedures(&mut self, procedures: BTreeMap<&'static str, u64>) {
         self.procedures = procedures;
     }
-    pub(crate) fn cpu_access_reservations(&self) -> nvn::CpuAccessReservations {
+    pub(crate) fn cpu_access_reservations(&self) -> nvn_old::CpuAccessReservations {
         self.runtime.cpu_access_reservations()
     }
-    pub(crate) fn cpu_api(&self) -> nvn::native::CpuApi {
+    pub(crate) fn cpu_api(&self) -> nvn_old::native::CpuApi {
         self.runtime.cpu_api()
     }
     pub(crate) fn set_present_hooks(
         &mut self,
-        before: nvn::native::BeforePresent,
-        after: nvn::native::AfterPresent,
+        before: nvn_old::native::BeforePresent,
+        after: nvn_old::native::AfterPresent,
     ) {
         self.runtime.set_present_hooks(before, after);
     }
@@ -80,6 +80,7 @@ impl State {
     }
 
     pub(crate) fn open_renderer(&mut self, cache: &std::path::Path) -> Result<(), BootFault> {
+        eprintln!("graphics: guest NVN backend = nvn-old");
         self.runtime
             .set_counter_clock(crate::ticks::now, crate::ticks::HZ)
             .map_err(fault)?;
@@ -100,7 +101,7 @@ impl State {
                 || {
                     let window = input::window::GameWindow::attached();
                     if window.close_requested() {
-                        return Err(nvn::native::Error::Unsupported(
+                        return Err(nvn_old::native::Error::Unsupported(
                             "window closed during pipeline preparation".into(),
                         ));
                     }

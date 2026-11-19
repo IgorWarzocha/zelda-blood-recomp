@@ -5,17 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
-description = "Guest NVN entry points and recorded commands."
+description = "Zelda native GPU command-list compiler."
 
 [dependencies]
-nvn-command = { path = "../nvn-command" }
-cpu = { path = "../cpu" }
-draw-stream = { path = "../draw-stream" }
-guest-fn = { path = "../guest-fn" }
-host-cb = { path = "../host-cb" }
-memory = { path = "../memory" }
-platform = { path = "../platform" }
-range-watch = { path = "../range-watch" }
-player = { path = "../player" }
-shader = { path = "../shader" }
-vk = { path = "../vk" }
+ash = "0.38"

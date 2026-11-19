@@ -27,7 +27,7 @@ pub(crate) struct Process {
     pub native: Arc<compiled_guest::NativeGuest>,
     pub bindings: crate::bindings::Bindings,
     pub graphics: Arc<Mutex<crate::graphics::State>>,
-    pub cpu_access_reservations: nvn::CpuAccessReservations,
+    pub cpu_access_reservations: nvn_old::CpuAccessReservations,
     pub media: crate::media_calls::State,
     pub network: Arc<crate::network_calls::State>,
 }

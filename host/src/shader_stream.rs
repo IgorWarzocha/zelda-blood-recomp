@@ -40,7 +40,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if shader::native::optimization_enabled().map_err(|e| e.to_string())? != optimize {
         return Err("preparation optimizer mode differs from execution request".into());
     }
-    let target = nvn::native::CpuPreparationTarget {
+    let target = nvn_old::native::CpuPreparationTarget {
         compute_subgroup_size: value("compute_subgroup_size")?
             .parse()
             .map_err(|_| "invalid compute subgroup")?,
@@ -72,7 +72,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let romfs = PathBuf::from(&args[1]);
     let cache = PathBuf::from(&args[2]);
     let mut scope = match value("scope")? {
-        "archive" => nvn::native::NativePreparationScope::Archive,
+        "archive" => nvn_old::native::NativePreparationScope::Archive,
         "known" => {
             let manifest = PathBuf::from(&args[0]).with_file_name("source-files.tsv");
             let files = std::fs::read_to_string(manifest).map_err(|e| e.to_string())?;
@@ -81,7 +81,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 .map(PathBuf::from)
                 .filter(|path| path.extension().is_some_and(|ext| ext == "compute"))
                 .collect();
-            nvn::native::NativePreparationScope::Known { recipe_files }
+            nvn_old::native::NativePreparationScope::Known { recipe_files }
         }
         _ => return Err("unsupported producer scope".into()),
     };
@@ -94,7 +94,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     }
     match (prepared_plan.is_some(), selection) {
         (true, Some((recipe_files, graphics_keys))) => {
-            scope = nvn::native::NativePreparationScope::PreparedArchive {
+            scope = nvn_old::native::NativePreparationScope::PreparedArchive {
                 recipe_files,
                 graphics_keys,
             };
@@ -143,7 +143,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     );
     let mut output = std::io::BufWriter::new(std::io::stdout().lock());
     let mut claims = std::io::stdin().lock();
-    nvn::native::stream_native_cpu(
+    nvn_old::native::stream_native_cpu(
         &cache.join("native-source"),
         scope,
         target,

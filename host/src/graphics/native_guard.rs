@@ -2,7 +2,7 @@
 use std::sync::{Arc, Mutex};
 
 use memory::{CpuGuardBroker, CpuGuardFault, CpuGuardProgress};
-use nvn::native::CpuVisibilityAdmission;
+use nvn_old::native::CpuVisibilityAdmission;
 
 use super::{Progress, State, fault, visibility};
 use crate::fault::BootFault;
@@ -76,7 +76,7 @@ fn publish_page(
     match admission {
         CpuVisibilityAdmission::Ready => Ok(CpuGuardProgress::Ready),
         CpuVisibilityAdmission::Busy => Ok(CpuGuardProgress::Pending),
-        CpuVisibilityAdmission::Release(_) => Err(fault(nvn::native::Error::Argument)),
+        CpuVisibilityAdmission::Release(_) => Err(fault(nvn_old::native::Error::Argument)),
         CpuVisibilityAdmission::Work(work) => {
             let graphics = graphics.clone();
             let progress = progress.clone();

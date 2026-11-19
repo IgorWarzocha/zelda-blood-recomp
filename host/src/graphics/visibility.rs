@@ -1,13 +1,13 @@
 //! Drive canonical visibility without holding a guest core or frontend lock.
 use super::{BootFault, Progress, State, active, fault};
-use nvn::native::{CpuVisibilityAdmission, Runtime, VisibilityCompletion};
+use nvn_old::native::{CpuVisibilityAdmission, Runtime, VisibilityCompletion};
 use std::sync::Mutex;
 
 pub(super) fn commit<T>(
     graphics: &Mutex<State>,
     progress: &Progress,
     completion: VisibilityCompletion,
-    error: impl FnOnce(nvn::native::Error) -> BootFault,
+    error: impl FnOnce(nvn_old::native::Error) -> BootFault,
     after: impl FnOnce(&mut State) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
     let mut state = graphics

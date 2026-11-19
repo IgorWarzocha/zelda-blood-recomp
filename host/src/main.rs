@@ -63,7 +63,7 @@ use std::sync::{Arc, Mutex};
 use error::Error;
 
 fn main() -> ExitCode {
-    if let Some(status) = nvn::native::native_preparation_worker() {
+    if let Some(status) = nvn_old::native::native_preparation_worker() {
         return status;
     }
     match args::parse(std::env::args_os().skip(1)) {

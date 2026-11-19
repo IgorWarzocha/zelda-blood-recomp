@@ -6,9 +6,9 @@ use std::path::Path;
 pub fn prepare_shader_sources_with_assets(
     romfs: &Path,
     cache: &Path,
-    progress: &mut dyn FnMut(usize, usize) -> Result<(), nvn::native::Error>,
-) -> Result<shader::archive::vertex_profiles::Inventory, nvn::native::Error> {
-    use nvn::native::Error;
+    progress: &mut dyn FnMut(usize, usize) -> Result<(), nvn_old::native::Error>,
+) -> Result<shader::archive::vertex_profiles::Inventory, nvn_old::native::Error> {
+    use nvn_old::native::Error;
     use shader::archive::vertex_profiles::{Assets, persistence, selected};
     let failure =
         |detail: String| Error::Unsupported(format!("shader archive preparation: {detail}"));

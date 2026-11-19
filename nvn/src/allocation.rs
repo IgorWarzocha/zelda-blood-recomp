@@ -1,0 +1,146 @@
+use super::{Error, context::Context};
+use ash::vk;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Pool(pub(crate) Arc<Buffer>);
+impl Pool {
+    pub fn size(&self) -> u64 {
+        self.0.size
+    }
+}
+
+pub(crate) fn allocate(
+    ctx: &Context,
+    r: vk::MemoryRequirements,
+    required: vk::MemoryPropertyFlags,
+) -> Result<vk::DeviceMemory, Error> {
+    let index = (0..ctx.heaps.memory_type_count)
+        .find(|&i| {
+            r.memory_type_bits & (1 << i) != 0
+                && ctx.heaps.memory_types[i as usize]
+                    .property_flags
+                    .contains(required)
+        })
+        .ok_or(Error::NoDevice("no suitable Vulkan memory type"))?;
+    Ok(unsafe {
+        ctx.vk.allocate_memory(
+            &vk::MemoryAllocateInfo::default()
+                .allocation_size(r.size)
+                .memory_type_index(index),
+            None,
+        )
+    }?)
+}
+
+pub(crate) struct Buffer {
+    pub ctx: Arc<Context>,
+    pub handle: vk::Buffer,
+    memory: vk::DeviceMemory,
+    pub size: u64,
+    host: bool,
+}
+impl Buffer {
+    pub fn new(ctx: &Arc<Context>, size: u64, host: bool) -> Result<Arc<Self>, Error> {
+        if size == 0 {
+            return Err(Error::Invalid("empty allocation"));
+        }
+        let usage = vk::BufferUsageFlags::TRANSFER_SRC
+            | vk::BufferUsageFlags::TRANSFER_DST
+            | vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::INDIRECT_BUFFER
+            | vk::BufferUsageFlags::VERTEX_BUFFER
+            | vk::BufferUsageFlags::INDEX_BUFFER;
+        let info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(usage)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
+        let allocate = || {
+            let r = unsafe { ctx.vk.get_buffer_memory_requirements(handle) };
+            let required = if host {
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
+            } else {
+                vk::MemoryPropertyFlags::DEVICE_LOCAL
+            };
+            let mem = allocate(ctx, r, required)?;
+            if let Err(e) = unsafe { ctx.vk.bind_buffer_memory(handle, mem, 0) } {
+                unsafe { ctx.vk.free_memory(mem, None) };
+                return Err(e.into());
+            }
+            Ok(mem)
+        };
+        match allocate() {
+            Ok(memory) => Ok(Arc::new(Self {
+                ctx: ctx.clone(),
+                handle,
+                memory,
+                size,
+                host,
+            })),
+            Err(e) => {
+                unsafe { ctx.vk.destroy_buffer(handle, None) };
+                Err(e)
+            }
+        }
+    }
+    // Called only on private, coherent staging before first submission.
+    pub(super) fn upload(ctx: &Arc<Context>, bytes: &[u8]) -> Result<Arc<Self>, Error> {
+        let buffer = Self::new(ctx, bytes.len() as u64, true)?;
+        unsafe {
+            let dest =
+                ctx.vk
+                    .map_memory(buffer.memory, 0, buffer.size, vk::MemoryMapFlags::empty())?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.cast(), bytes.len());
+            ctx.vk.unmap_memory(buffer.memory);
+        }
+        Ok(buffer)
+    }
+    // Only the synchronous readback owner calls this, after its timeline value.
+    pub(super) fn published_bytes(&self) -> Result<Vec<u8>, Error> {
+        if !self.host {
+            return Err(Error::Invalid("unmappable readback"));
+        }
+        let mut bytes =
+            vec![0u8; usize::try_from(self.size).map_err(|_| Error::Invalid("readback size"))?];
+        unsafe {
+            let source =
+                self.ctx
+                    .vk
+                    .map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty())?;
+            std::ptr::copy_nonoverlapping(source.cast(), bytes.as_mut_ptr(), bytes.len());
+            self.ctx.vk.unmap_memory(self.memory);
+        }
+        Ok(bytes)
+    }
+}
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        unsafe {
+            self.ctx.vk.destroy_buffer(self.handle, None);
+            self.ctx.vk.free_memory(self.memory, None);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Span {
+    pub buffer: Arc<Buffer>,
+    pub offset: u64,
+    pub len: u64,
+}
+impl Span {
+    pub fn slice(&self, offset: u64, len: u64) -> Self {
+        debug_assert!(offset < self.len && len <= self.len - offset);
+        Self {
+            buffer: self.buffer.clone(),
+            offset: self.offset + offset,
+            len,
+        }
+    }
+    pub fn overlaps(&self, r: &Self) -> bool {
+        self.buffer.handle == r.buffer.handle
+            && self.offset < r.offset + r.len
+            && r.offset < self.offset + self.len
+    }
+}

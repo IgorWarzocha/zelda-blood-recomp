@@ -21,15 +21,15 @@ pub(crate) fn install(
     player::install(settings, profile, fsr_assets).map_err(|error| BootFault::Media {
         detail: error.to_string(),
     })?;
-    nvn::native::install_host_overlay_hooks(host_overlay);
+    nvn_old::native::install_host_overlay_hooks(host_overlay);
     Ok(())
 }
 
-fn host_overlay() -> Result<(Option<nvn::native::PresentOverlay>, [u32; 2]), String> {
+fn host_overlay() -> Result<(Option<nvn_old::native::PresentOverlay>, [u32; 2]), String> {
     let size = input::window::GameWindow::attached().client_size();
     let overlay = player::prepare_frame().map_err(|error| error.to_string())?;
     Ok((
-        overlay.map(|frame| nvn::native::PresentOverlay {
+        overlay.map(|frame| nvn_old::native::PresentOverlay {
             width: frame.width,
             height: frame.height,
             rgba: frame.rgba,
@@ -38,11 +38,11 @@ fn host_overlay() -> Result<(Option<nvn::native::PresentOverlay>, [u32; 2]), Str
     ))
 }
 
-pub(crate) fn before() -> Result<Option<nvn::native::PresentOverlay>, String> {
+pub(crate) fn before() -> Result<Option<nvn_old::native::PresentOverlay>, String> {
     focus::check()?;
     player::prepare_frame()
         .map(|frame| {
-            frame.map(|frame| nvn::native::PresentOverlay {
+            frame.map(|frame| nvn_old::native::PresentOverlay {
                 width: frame.width,
                 height: frame.height,
                 rgba: frame.rgba,
@@ -51,7 +51,7 @@ pub(crate) fn before() -> Result<Option<nvn::native::PresentOverlay>, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn after(timings: nvn::native::PresentTimings) -> Result<(), String> {
+pub(crate) fn after(timings: nvn_old::native::PresentTimings) -> Result<(), String> {
     player::presented(player::PresentSample {
         now_ns: now_ns(),
         acquire_ns: timings.acquire_ns,

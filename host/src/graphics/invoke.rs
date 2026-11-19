@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn invoke(
-    route: nvn::native::Route,
+    route: nvn_old::native::Route,
     name: &str,
     cpu: &mut cpu::Cpu,
 ) -> Result<(), BootFault> {
@@ -19,9 +19,9 @@ pub(super) fn invoke(
             return Ok(());
         }
     }
-    let record = if route == nvn::native::Route::Operands {
+    let record = if route == nvn_old::native::Route::Operands {
         Some(
-            nvn::native::RecordCall::decode(name, cpu)
+            nvn_old::native::RecordCall::decode(name, cpu)
                 .map_err(|e| invocation_error(name, &cpu.x, e))?
                 .ok_or_else(|| fault("invalid SDK operand route"))?,
         )
@@ -35,8 +35,8 @@ pub(super) fn invoke(
             return active::with_rest(|rest| call.record(&rest.cpu_graphics))
                 .map_err(|e| invocation_error(name, &cpu.x, e));
         }
-    } else if route == nvn::native::Route::CpuValue {
-        nvn::native::cpu_value_ranges(name, cpu)
+    } else if route == nvn_old::native::Route::CpuValue {
+        nvn_old::native::cpu_value_ranges(name, cpu)
     } else {
         Vec::new()
     };
@@ -72,7 +72,7 @@ pub(super) fn invoke(
         .map_err(fault)?
 }
 
-fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn::native::Error) -> BootFault {
+fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn_old::native::Error) -> BootFault {
     let args = registers[..8]
         .iter()
         .map(|value| format!("{value:#x}"))
@@ -87,7 +87,7 @@ fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn::native::Erro
 }
 
 fn invoke_inner(
-    route: nvn::native::Route,
+    route: nvn_old::native::Route,
     name: &str,
     cpu: &mut cpu::Cpu,
 ) -> Result<(), BootFault> {
@@ -103,14 +103,14 @@ fn invoke_inner(
         })?;
     }
     let registers = cpu.x;
-    let call_error = |detail: nvn::native::Error| invocation_error(name, &registers, detail);
+    let call_error = |detail: nvn_old::native::Error| invocation_error(name, &registers, detail);
     // CPU value APIs and recording retain any admitted operands. Recording
     // emits typed bodies under Runtime's shared command-store lock without
     // frontend/capture admission. Resource lifecycle, callbacks and completion
     // remain with their ordinary owners.
     if matches!(
         route,
-        nvn::native::Route::CpuValue | nvn::native::Route::CpuRecord
+        nvn_old::native::Route::CpuValue | nvn_old::native::Route::CpuRecord
     ) {
         return active::with_rest(|rest| rest.cpu_graphics.invoke(route, name, cpu))
             .map_err(&call_error);
@@ -120,7 +120,7 @@ fn invoke_inner(
     })?;
     loop {
         match outcome {
-            nvn::native::Outcome::Done => {
+            nvn_old::native::Outcome::Done => {
                 if matches!(
                     name,
                     "nvnQueueSubmitCommands"
@@ -153,7 +153,7 @@ fn invoke_inner(
                 }
                 return Ok(());
             }
-            nvn::native::Outcome::Callback {
+            nvn_old::native::Outcome::Callback {
                 address,
                 args,
                 resume,
@@ -170,7 +170,7 @@ fn invoke_inner(
                     state.runtime.resume(resume, cpu).map_err(&call_error)
                 })?;
             }
-            nvn::native::Outcome::Prepare { id, waits } => {
+            nvn_old::native::Outcome::Prepare { id, waits } => {
                 for ticket in waits {
                     wait_until(cpu, |s| Ok(s.runtime.ticket_done(ticket)))?;
                 }
@@ -180,9 +180,9 @@ fn invoke_inner(
                         .map_err(&call_error)
                 })?;
                 super::preparation::drive(cpu, id)?;
-                outcome = nvn::native::Outcome::Done;
+                outcome = nvn_old::native::Outcome::Done;
             }
-            nvn::native::Outcome::Wait {
+            nvn_old::native::Outcome::Wait {
                 ticket,
                 timeout_ns,
                 success,
@@ -222,7 +222,7 @@ fn invoke_inner(
                 cpu.x[0] = if done { success } else { 2 };
                 return Ok(());
             }
-            nvn::native::Outcome::Finish { queue } => {
+            nvn_old::native::Outcome::Finish { queue } => {
                 let ticket = state(cpu, |s, _| Ok(s.runtime.last_ticket(queue)))?;
                 wait_until(cpu, |s| Ok(s.runtime.ticket_done(ticket)))?;
                 return frontend_state(cpu, "nvnQueueFinish", &call_error, |state, _| {
@@ -236,7 +236,7 @@ fn invoke_inner(
 pub(crate) fn drive_cpu_access(
     cpu: &mut cpu::Cpu,
     operation: &str,
-    access: &nvn::CpuAccess,
+    access: &nvn_old::CpuAccess,
 ) -> Result<(), BootFault> {
     let _trace = platform::frame_trace::Span::begin(
         "cpu_visibility_request",
@@ -257,16 +257,16 @@ pub(crate) fn drive_cpu_access(
 fn frontend_state<T>(
     cpu: &mut cpu::Cpu,
     name: &str,
-    call_error: impl Fn(nvn::native::Error) -> BootFault,
+    call_error: impl Fn(nvn_old::native::Error) -> BootFault,
     body: impl FnOnce(&mut State, &mut cpu::Cpu) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
     enum Admission<T> {
         Capturing,
         Ticket(u64, bool),
-        Wait(nvn::ReplayEpoch),
+        Wait(nvn_old::ReplayEpoch),
         // A renderer loan is exceptional. Its storage must not enlarge every
         // Ready result moved through frontend admission and host waits.
-        Visibility(Box<nvn::native::VisibilityWork>),
+        Visibility(Box<nvn_old::native::VisibilityWork>),
         Ready(T),
     }
     let mut body = Some(body);

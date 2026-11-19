@@ -1,22 +1,39 @@
-//! Guest NVN objects and immutable command recordings. The host registers SDK procedures.
+//! Native lists for Zelda. Compilation owns address resolution and Vulkan encoding.
+#![deny(unsafe_op_in_unsafe_fn)]
+mod allocation;
+mod commands;
+mod context;
+mod device;
+mod hazards;
+mod map;
+mod program;
+mod surface;
+pub use surface::{ColourFormat, Surface};
 
-#![deny(unsafe_code)]
+pub use allocation::Pool;
+pub use commands::Recorder;
+pub use device::{Device, Submission};
+pub use program::Program;
 
-use nvn_command::texture_lifetime;
-pub use nvn_command::{command, record, recording};
-pub mod native;
-pub use native::{
-    CompletionResult, CompletionWork, CpuAccess, CpuAccessReservations, ReplayCompletion,
-    ReplayEpoch, ReplayWork, ShutdownCompletion, ShutdownWork, VisibilityCompletion,
-    VisibilityWork,
-};
-
-pub use command::{
-    CONTROL_PER_RECORDING, CommandBuffer, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY, MemoryKind,
-    MemoryRequest,
-};
-pub use record::{
-    Body, CommandHandle, Error as RecordError, GuestAddr, Op, SYNC_MAGIC, SyncState, WaitEvent,
-    encoded_len,
-};
-pub use recording::Recordings;
+use ash::vk;
+#[derive(Debug)]
+pub enum Error {
+    Loader(String),
+    NoDevice(&'static str),
+    Vulkan(vk::Result),
+    Address(u64),
+    Invalid(&'static str),
+    StaleMapping,
+    WrongDevice,
+}
+impl From<vk::Result> for Error {
+    fn from(result: vk::Result) -> Self {
+        Self::Vulkan(result)
+    }
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Error {}

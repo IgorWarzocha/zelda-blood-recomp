@@ -9,7 +9,7 @@ mod shader_stream;
 use std::{io::Write, path::PathBuf, time::Instant};
 
 fn main() -> std::process::ExitCode {
-    if let Some(status) = nvn::native::native_preparation_worker() {
+    if let Some(status) = nvn_old::native::native_preparation_worker() {
         return status;
     }
     match run() {
@@ -82,7 +82,7 @@ fn run() -> Result<(), String> {
     {
         return Err(usage.into());
     }
-    let target = nvn::native::CpuPreparationTarget {
+    let target = nvn_old::native::CpuPreparationTarget {
         compute_subgroup_size: subgroup,
         dynamic_texture_offsets: offsets,
         cooperative_matrix: matrix,
@@ -109,7 +109,7 @@ fn run() -> Result<(), String> {
     .map_err(|error| format!("discovery: {error:?}"))?;
     let discovery_ms = discovery.elapsed().as_millis();
     let mut receipts = std::io::BufWriter::new(std::io::stdout().lock());
-    let report = nvn::native::prepare_native_cpu(
+    let report = nvn_old::native::prepare_native_cpu(
         &cache.join("native-source"),
         target,
         fault_source,

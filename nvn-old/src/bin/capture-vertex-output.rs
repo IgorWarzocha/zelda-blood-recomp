@@ -1,5 +1,5 @@
 //! Offline transformation of captured glyph stages with the runtime instrumenters.
-use nvn::native::Error;
+use nvn_old::native::Error;
 use std::{io::Write, path::Path};
 
 #[path = "../native/replay/graphics/native/capture_spirv.rs"]

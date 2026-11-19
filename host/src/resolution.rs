@@ -6,7 +6,7 @@ use compiled_guest::NativeGuest;
 
 pub(crate) struct Configuration {
     pub settings: cfg::Settings,
-    pub scene: Option<nvn::native::SceneSettings>,
+    pub scene: Option<nvn_old::native::SceneSettings>,
     pub parameters: Option<cfg::SceneParams>,
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn configure(
         preset.name(),
     );
     let scene = if preset.enabled() {
-        Some(nvn::native::SceneSettings {
+        Some(nvn_old::native::SceneSettings {
             assets: assets.to_path_buf(),
             output_width: sizes.output.width,
             output_height: sizes.output.height,
