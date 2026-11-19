@@ -12,6 +12,9 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) enum Op {
+    Regions(crate::region::TransferRegions),
+    Clear(Arc<crate::clear::Clear>),
+    Launch(Arc<crate::execute::Launch>),
     Copy { src: Span, dst: Span },
     Fill { dst: Span, word: u32 },
     Image(ImageCopy),

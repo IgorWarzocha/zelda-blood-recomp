@@ -35,6 +35,8 @@ impl Program {
 }
 pub(crate) struct Compiled {
     pub has_shaders: bool,
+    _launches: Vec<Arc<crate::execute::Launch>>,
+    _clears: Vec<Arc<crate::clear::Clear>>,
     pub ctx: Arc<Context>,
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
@@ -91,6 +93,8 @@ impl Compiled {
             let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
             let mut surfaces = HashMap::new();
             let mut writes = HashMap::new();
+            let mut launches = Vec::new();
+            let mut clears = Vec::new();
             for op in &r.ops {
                 let mut add = |s: &Span| {
                     buffers
@@ -100,6 +104,26 @@ impl Compiled {
                         .insert(s.offset, s.offset + s.len)
                 };
                 match op {
+                    Op::Regions(r) => {
+                        add(&r.buffer);
+                        (if r.read { &mut surfaces } else { &mut writes })
+                            .entry(r.image.0.handle)
+                            .or_insert_with(|| r.image.clone());
+                    }
+                    Op::Clear(c) => {
+                        let s = c.view.surface();
+                        writes.entry(s.0.handle).or_insert_with(|| s.clone());
+                        clears.push(c.clone());
+                    }
+                    Op::Launch(l) => {
+                        l.spans(|s, _| add(s));
+                        l.images(|s, w| {
+                            (if w { &mut writes } else { &mut surfaces })
+                                .entry(s.0.handle)
+                                .or_insert_with(|| s.clone());
+                        });
+                        launches.push(l.clone());
+                    }
                     Op::Copy { src, dst } => {
                         add(src);
                         add(dst)
@@ -140,10 +164,20 @@ impl Compiled {
                             .size(b - a)
                             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .src_stage_mask(TRANSFER)
-                            .src_access_mask(rw())
-                            .dst_stage_mask(TRANSFER)
-                            .dst_access_mask(rw()),
+                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                            .src_access_mask(
+                                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+                            )
+                            .dst_stage_mask(if launches.is_empty() {
+                                TRANSFER
+                            } else {
+                                vk::PipelineStageFlags2::ALL_COMMANDS
+                            })
+                            .dst_access_mask(if launches.is_empty() {
+                                rw()
+                            } else {
+                                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
+                            }),
                     );
                 }
                 keep.push(buffer);
@@ -172,9 +206,11 @@ impl Compiled {
                 keep,
                 surfaces.into_values().collect(),
                 writes.into_values().collect(),
+                launches,
+                clears,
             ))
         };
-        let (cmd, keep, surfaces, writes) = match record() {
+        let (cmd, keep, surfaces, writes, launches, clears) = match record() {
             Ok(v) => v,
             Err(e) => {
                 unsafe { ctx.vk.destroy_command_pool(pool, None) };
@@ -182,7 +218,9 @@ impl Compiled {
             }
         };
         Ok(Program(Arc::new(Self {
-            has_shaders: false,
+            has_shaders: !launches.is_empty(),
+            _launches: launches,
+            _clears: clears,
             ctx: ctx.clone(),
             pool,
             cmd,
@@ -226,6 +264,12 @@ fn record_op(
     images: &mut HashMap<vk::Image, Transfer>,
 ) {
     let conflict = match op {
+        Op::Regions(r) => seen.conflicts(&r.buffer, r.read),
+        Op::Launch(l) => {
+            let mut hit = false;
+            l.spans(|s, w| hit |= seen.conflicts(s, w));
+            hit
+        }
         Op::Copy { src, dst } => seen.conflicts(src, false) || seen.conflicts(dst, true),
         Op::Fill { dst, .. } => seen.conflicts(dst, true),
         Op::Image(copy) => seen.conflicts(&copy.buffer, copy.transfer == Transfer::Read),
@@ -233,10 +277,54 @@ fn record_op(
         _ => false,
     };
     if conflict {
-        dependency(ctx, cmd, TRANSFER, TRANSFER, rw(), rw());
+        let all = vk::PipelineStageFlags2::ALL_COMMANDS;
+        let memory = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
+        dependency(ctx, cmd, all, all, memory, memory);
         seen.clear()
     }
     match op {
+        Op::Regions(r) => {
+            seen.record(&r.buffer, r.read);
+            r.record(cmd);
+            images.insert(
+                r.image.0.handle,
+                if r.read {
+                    Transfer::Read
+                } else {
+                    Transfer::Write
+                },
+            );
+        }
+        Op::Clear(c) => {
+            let s = c.view.surface();
+            s.0.barrier(
+                cmd,
+                false,
+                vk::PipelineStageFlags2::ALL_GRAPHICS,
+                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+            );
+            images.insert(s.0.handle, Transfer::Write);
+            c.encode(cmd);
+        }
+        Op::Launch(l) => {
+            l.spans(|s, w| seen.record(s, w));
+            l.images(|s, w| {
+                let current = if w { Transfer::Write } else { Transfer::Read };
+                if images.insert(s.0.handle, current) != Some(Transfer::Read) || w {
+                    s.0.barrier(
+                        cmd,
+                        false,
+                        vk::PipelineStageFlags2::ALL_COMMANDS,
+                        if w {
+                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
+                        } else {
+                            vk::AccessFlags2::MEMORY_READ
+                        },
+                    );
+                }
+            });
+            l.encode(cmd);
+        }
         Op::InitializeImage(surface) => surface.0.barrier(
             cmd,
             true,

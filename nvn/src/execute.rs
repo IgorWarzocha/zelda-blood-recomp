@@ -1,0 +1,140 @@
+use crate::{
+    Draw, Error, PhysicalSlice, Pipeline, Recorder, ShaderPacket, Surface, allocation::Span,
+    commands::Op, descriptor::Bound,
+};
+use ash::vk;
+use std::sync::Arc;
+enum Action {
+    Dispatch([u32; 3]),
+    Indirect(PhysicalSlice),
+    Draw(Draw),
+}
+pub(crate) struct Launch {
+    pipeline: Pipeline,
+    set: Option<Arc<Bound>>,
+    packet: ShaderPacket,
+    action: Action,
+}
+impl Launch {
+    pub fn spans(&self, mut visit: impl FnMut(&Span, bool)) {
+        for u in self.packet.uses.iter() {
+            visit(&u.range.span, u.write)
+        }
+        if let Some(set) = &self.set {
+            for (s, w) in &set.buffers {
+                visit(&s.span, *w)
+            }
+        }
+        match &self.action {
+            Action::Draw(d) => {
+                for s in d.inputs() {
+                    visit(&s.span, false)
+                }
+            }
+            Action::Indirect(s) => visit(&s.span, false),
+            _ => {}
+        }
+    }
+    pub fn images(&self, mut visit: impl FnMut(&Surface, bool)) {
+        if let Some(set) = &self.set {
+            for (s, w) in &set.images {
+                visit(s, *w)
+            }
+        }
+        if let Action::Draw(d) = &self.action {
+            for v in d.targets() {
+                visit(v.surface(), true)
+            }
+        }
+    }
+    pub fn encode(&self, cmd: vk::CommandBuffer) {
+        let p = &self.pipeline.0;
+        let vk = &p.ctx.vk;
+        unsafe {
+            vk.cmd_bind_pipeline(cmd, p.point, p.handle);
+            if let Some(set) = &self.set {
+                vk.cmd_bind_descriptor_sets(cmd, p.point, p.layout, 0, &[set.set], &[])
+            }
+            let roots = std::slice::from_raw_parts(self.packet.roots.as_ptr().cast::<u8>(), 64);
+            vk.cmd_push_constants(cmd, p.layout, p.stages, 0, roots);
+            match &self.action {
+                Action::Dispatch([x, y, z]) => vk.cmd_dispatch(cmd, *x, *y, *z),
+                Action::Indirect(s) => {
+                    vk.cmd_dispatch_indirect(cmd, s.span.buffer.handle, s.span.offset)
+                }
+                Action::Draw(d) => d.encode(vk, cmd),
+            }
+        }
+    }
+}
+impl Recorder<'_> {
+    fn launch(&mut self, p: &Pipeline, packet: &ShaderPacket, action: Action) -> Result<(), Error> {
+        if !Arc::ptr_eq(self.ctx, &p.0.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        let graphics = matches!(&action, Action::Draw(_));
+        if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
+            return Err(Error::Invalid("wrong pipeline bind point"));
+        }
+        let set = p.bind(&packet.descriptors)?;
+        for u in packet.uses.iter() {
+            self.attach(&u.range, true, u.write, false)?
+        }
+        if let Some(set) = &set {
+            for (s, w) in &set.buffers {
+                self.attach(s, true, *w, false)?
+            }
+        }
+        match &action {
+            Action::Indirect(s) => self.attach(s, true, false, false)?,
+            Action::Draw(d) => {
+                d.check()?;
+                for s in d.inputs() {
+                    self.attach(s, true, false, false)?
+                }
+                if d.targets()
+                    .any(|v| !Arc::ptr_eq(self.ctx, &v.surface().0.ctx))
+                {
+                    return Err(Error::WrongDevice);
+                }
+            }
+            _ => {}
+        }
+        self.ops.push(Op::Launch(Arc::new(Launch {
+            pipeline: p.clone(),
+            set,
+            packet: packet.clone(),
+            action,
+        })));
+        Ok(())
+    }
+    pub fn draw(&mut self, p: &Pipeline, packet: &ShaderPacket, d: &Draw) -> Result<(), Error> {
+        self.launch(p, packet, Action::Draw(d.clone()))
+    }
+    pub fn dispatch(
+        &mut self,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        groups: [u32; 3],
+    ) -> Result<(), Error> {
+        if groups
+            .into_iter()
+            .zip(self.ctx.caps.limits.max_compute_work_group_count)
+            .any(|(n, max)| n > max)
+        {
+            return Err(Error::Invalid("dispatch exceeds device limits"));
+        }
+        self.launch(p, packet, Action::Dispatch(groups))
+    }
+    pub fn dispatch_indirect(
+        &mut self,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        args: &PhysicalSlice,
+    ) -> Result<(), Error> {
+        if args.span.offset % 4 != 0 {
+            return Err(Error::Invalid("unaligned indirect dispatch"));
+        }
+        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?))
+    }
+}

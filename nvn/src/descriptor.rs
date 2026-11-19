@@ -38,6 +38,7 @@ pub enum DescriptorValue {
 }
 #[derive(Clone)]
 pub struct Descriptor {
+    pub write: bool,
     pub binding: u32,
     pub element: u32,
     pub value: DescriptorValue,
@@ -53,7 +54,15 @@ pub(crate) struct Bound {
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
     pub set: vk::DescriptorSet,
-    pub descriptors: Arc<[Descriptor]>,
+    _descriptors: Arc<[Descriptor]>,
+    pub images: Vec<(crate::Surface, bool)>,
+    pub buffers: Vec<(PhysicalSlice, bool)>,
+}
+#[derive(Default)]
+pub(crate) struct BindingCache {
+    live: HashMap<usize, std::sync::Weak<Bound>>,
+    // Preserve the most recent immutable set across a frame with no in-flight list.
+    hot: Option<Arc<Bound>>,
 }
 impl Drop for Bound {
     fn drop(&mut self) {
@@ -71,7 +80,13 @@ impl Pipeline {
             .cache
             .lock()
             .map_err(|_| Error::Invalid("descriptor cache poisoned"))?;
-        if let Some(b) = cache.get(&key).and_then(std::sync::Weak::upgrade) {
+        if let Some(b) = &cache.hot
+            && b._descriptors.as_ptr() as usize == key
+        {
+            return Ok(Some(b.clone()));
+        }
+        if let Some(b) = cache.live.get(&key).and_then(std::sync::Weak::upgrade) {
+            cache.hot = Some(b.clone());
             return Ok(Some(b));
         }
         let mut counts = HashMap::<vk::DescriptorType, u32>::new();
@@ -101,7 +116,9 @@ impl Pipeline {
             ctx: ctx.clone(),
             pool,
             set: vk::DescriptorSet::null(),
-            descriptors: entries.clone(),
+            _descriptors: entries.clone(),
+            images: Vec::new(),
+            buffers: Vec::new(),
         };
         let layouts = [p.set];
         bound.set = unsafe {
@@ -114,6 +131,7 @@ impl Pipeline {
         let mut images = Vec::with_capacity(entries.len());
         let mut buffers = Vec::with_capacity(entries.len());
         let mut used = HashSet::new();
+        let mut image_access = HashMap::new();
         for d in entries.iter() {
             let b = p
                 .bindings
@@ -124,6 +142,9 @@ impl Pipeline {
             }
             use DescriptorValue as V;
             use vk::DescriptorType as T;
+            if d.write && !matches!(b.kind, T::STORAGE_IMAGE | T::STORAGE_BUFFER) {
+                return Err(Error::Invalid("write through read-only descriptor"));
+            }
             let mut img = vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::GENERAL);
             let mut buf = vk::DescriptorBufferInfo::default();
             match (&d.value, b.kind) {
@@ -141,6 +162,10 @@ impl Pipeline {
                         return Err(Error::WrongDevice);
                     }
                     img.image_view = v.0.handle;
+                    image_access
+                        .entry(v.surface().0.handle)
+                        .and_modify(|(_, write): &mut (_, bool)| *write |= d.write)
+                        .or_insert_with(|| (v.surface().clone(), d.write));
                 }
                 (V::Sampler(_), T::SAMPLER) => {}
                 (V::Buffer(s), T::UNIFORM_BUFFER | T::STORAGE_BUFFER) => {
@@ -151,6 +176,7 @@ impl Pipeline {
                         .buffer(s.span.buffer.handle)
                         .offset(s.span.offset)
                         .range(s.size());
+                    bound.buffers.push((s.clone(), d.write));
                 }
                 _ => {
                     return Err(Error::Invalid(
@@ -184,11 +210,13 @@ impl Pipeline {
             })
             .collect::<Vec<_>>();
         unsafe { ctx.vk.update_descriptor_sets(&writes, &[]) };
+        bound.images = image_access.into_values().collect();
         let bound = Arc::new(bound);
-        if cache.len() >= 128 && cache.len() % 64 == 0 {
-            cache.retain(|_, b| b.strong_count() != 0);
+        if cache.live.len() >= 128 && cache.live.len() % 64 == 0 {
+            cache.live.retain(|_, b| b.strong_count() != 0);
         }
-        cache.insert(key, Arc::downgrade(&bound));
+        cache.live.insert(key, Arc::downgrade(&bound));
+        cache.hot = Some(bound.clone());
         Ok(Some(bound))
     }
 }

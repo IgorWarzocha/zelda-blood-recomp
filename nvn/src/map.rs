@@ -71,6 +71,16 @@ impl Maps {
     pub fn current(&self, receipt: &Arc<Mapping>) -> bool {
         receipt.live.load(Ordering::Acquire)
     }
+    pub fn tail(&self, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
+        let row = self
+            .rows
+            .range(..=va)
+            .next_back()
+            .map(|(_, m)| m)
+            .filter(|m| va < m.end)
+            .ok_or(Error::Address(va))?;
+        Ok((row.clone(), row.buffer.slice(va - row.start, row.end - va)))
+    }
     pub fn resolve(
         &self,
         start: u64,

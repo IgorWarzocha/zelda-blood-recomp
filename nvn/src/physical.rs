@@ -54,6 +54,20 @@ impl Pool {
     }
 }
 impl Device {
+    pub fn binding_tail(&self, guest: u64) -> Result<PhysicalSlice, Error> {
+        let (row, span) = self.maps.tail(guest)?;
+        let origin = Arc::new(Origin {
+            va: guest,
+            offset: span.offset,
+            revision: self.maps.revision,
+            rows: vec![row],
+        });
+        Ok(PhysicalSlice {
+            span,
+            origin: Some(origin),
+            writable: true,
+        })
+    }
     pub fn mapping_revision(&self) -> u64 {
         self.maps.revision
     }

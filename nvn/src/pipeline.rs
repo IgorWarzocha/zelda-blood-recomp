@@ -18,9 +18,7 @@ pub struct BindingLayout {
 #[derive(Clone)]
 pub struct Pipeline(pub(crate) Arc<Installed>);
 pub(crate) struct Installed {
-    pub cache: std::sync::Mutex<
-        std::collections::HashMap<usize, std::sync::Weak<crate::descriptor::Bound>>,
-    >,
+    pub cache: std::sync::Mutex<crate::descriptor::BindingCache>,
     pub ctx: Arc<Context>,
     pub handle: vk::Pipeline,
     pub layout: vk::PipelineLayout,

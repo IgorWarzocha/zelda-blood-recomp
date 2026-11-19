@@ -3,9 +3,16 @@
 mod adapter;
 mod allocation;
 pub use adapter::GpuCaps;
+mod clear;
 mod commands;
 mod context;
 mod descriptor;
+mod execute;
+mod fault;
+mod region;
+pub use region::{TextureRegion, TextureRegionUpload};
+mod draw;
+pub use draw::{Draw, DrawArgs};
 mod device;
 mod footprint;
 pub mod guest_layout;

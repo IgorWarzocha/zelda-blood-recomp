@@ -270,9 +270,20 @@ fn payload_size(
     aspect: vk::ImageAspectFlags,
     extent: [u32; 3],
 ) -> Result<u64, Error> {
+    let (block, w, h) = block_geometry(f, aspect)?;
+    u64::from(extent[0].div_ceil(w))
+        .checked_mul(extent[1].div_ceil(h).into())
+        .and_then(|n| n.checked_mul(extent[2].into()))
+        .and_then(|n| n.checked_mul(block))
+        .ok_or(Error::Invalid("texture payload overflow"))
+}
+pub(crate) fn block_geometry(
+    f: vk::Format,
+    aspect: vk::ImageAspectFlags,
+) -> Result<(u64, u32, u32), Error> {
     use vk::Format as F;
     let n = f.as_raw();
-    let (block, w, h) = if aspect == vk::ImageAspectFlags::STENCIL {
+    Ok(if aspect == vk::ImageAspectFlags::STENCIL {
         (1, 1, 1)
     } else {
         match n {
@@ -291,10 +302,5 @@ fn payload_size(
             _ if f == F::A4B4G4R4_UNORM_PACK16 => (2, 1, 1),
             _ => return Err(Error::Invalid("unsupported Vulkan payload format")),
         }
-    };
-    u64::from(extent[0].div_ceil(w))
-        .checked_mul(extent[1].div_ceil(h).into())
-        .and_then(|n| n.checked_mul(extent[2].into()))
-        .and_then(|n| n.checked_mul(block))
-        .ok_or(Error::Invalid("texture payload overflow"))
+    })
 }

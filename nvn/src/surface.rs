@@ -200,12 +200,12 @@ impl ImageCopy {
                 .src_stage_mask(if first {
                     vk::PipelineStageFlags2::NONE
                 } else {
-                    transfer
+                    vk::PipelineStageFlags2::ALL_COMMANDS
                 })
                 .src_access_mask(if first {
                     vk::AccessFlags2::NONE
                 } else {
-                    read | write
+                    vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
                 })
                 .dst_stage_mask(transfer)
                 .dst_access_mask(if to_buffer { read } else { write })];
