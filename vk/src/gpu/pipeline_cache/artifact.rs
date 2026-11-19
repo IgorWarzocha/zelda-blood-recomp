@@ -1,41 +1,15 @@
 //! Archive preparation retains one job's driver cache, not every historical
 //! shader's driver IR. Installed pipelines retain their own real native owners.
 use super::*;
+mod active;
+pub use active::DeviceArtifacts;
+use std::borrow::Borrow;
 
 type Location = (std::path::PathBuf, vk::PhysicalDeviceProperties);
 
-/// Driver data for one pipeline creation at a time. No global cache, queue
-/// or worker is created on the caller's device.
-pub struct DeviceArtifacts(Location);
-
-impl DeviceArtifacts {
-    /// # Safety
-    /// `physical` must belong to `instance`. Use only with its logical device.
-    pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, dir: &Path) -> Self {
-        let (name, p) = unsafe { cache_identity(instance, physical) };
-        Self((dir.join(name).with_extension("artifacts"), p))
-    }
-
-    pub(in crate::gpu) fn job<'a>(
-        &self,
-        device: &'a ash::Device,
-        key: &[u8; 32],
-    ) -> Result<ArtifactCache<'a>, vk::Result> {
-        ArtifactCache::open(device, Some(&self.0), key, Default::default())
-    }
-
-    pub(in crate::gpu) fn shaders<'a, 's>(
-        &self,
-        device: &'a ash::Device,
-        stages: impl IntoIterator<Item = (vk::ShaderStageFlags, &'s [u32])>,
-    ) -> Result<ArtifactCache<'a>, vk::Result> {
-        self.job(device, &shader_bucket(stages))
-    }
-}
-
-pub(in crate::gpu) struct ArtifactCache<'a> {
+pub(in crate::gpu) struct ArtifactCache<D: Borrow<ash::Device>> {
     cache: PipelineCache,
-    device: &'a ash::Device,
+    device: D,
     path: Option<std::path::PathBuf>,
     seeded_bytes: usize,
 }
@@ -47,7 +21,7 @@ impl PipelineCache {
         &self,
         device: &'a ash::Device,
         stages: impl IntoIterator<Item = (vk::ShaderStageFlags, &'s [u32])>,
-    ) -> Result<ArtifactCache<'a>, crate::Error> {
+    ) -> Result<ArtifactCache<&'a ash::Device>, crate::Error> {
         self.artifact(device, &shader_bucket(stages))
     }
 
@@ -55,7 +29,7 @@ impl PipelineCache {
         &self,
         device: &'a ash::Device,
         fingerprint: &[u8; 32],
-    ) -> Result<ArtifactCache<'a>, crate::Error> {
+    ) -> Result<ArtifactCache<&'a ash::Device>, crate::Error> {
         ArtifactCache::open(
             device,
             self.artifact_location.as_ref(),
@@ -84,9 +58,9 @@ fn shader_bucket<'s>(
     key
 }
 
-impl<'a> ArtifactCache<'a> {
+impl<D: Borrow<ash::Device>> ArtifactCache<D> {
     fn open(
-        device: &'a ash::Device,
+        device: D,
         location: Option<&Location>,
         fingerprint: &[u8; 32],
         progress: progress::Progress,
@@ -105,7 +79,7 @@ impl<'a> ArtifactCache<'a> {
         let initial = source.as_ref().map(mapped::Source::payload).unwrap_or(&[]);
         let seeded_bytes = initial.len();
         let handle = unsafe {
-            device.create_pipeline_cache(
+            device.borrow().create_pipeline_cache(
                 &vk::PipelineCacheCreateInfo::default().initial_data(initial),
                 None,
             )
@@ -128,23 +102,20 @@ impl<'a> ArtifactCache<'a> {
             seeded_bytes,
         })
     }
-}
-
-impl ArtifactCache<'_> {
     pub(in crate::gpu) fn cache(&self) -> &PipelineCache {
         &self.cache
     }
 }
 
-impl Drop for ArtifactCache<'_> {
+impl<D: Borrow<ash::Device>> Drop for ArtifactCache<D> {
     fn drop(&mut self) {
-        // Every create has returned. No live-cache merge or global stop-the-
-        // world snapshot is needed; only this job can mutate its cache.
+        // All creates using this bucket have returned. Other buckets do not
+        // need to stop while its final owner serializes the combined data.
         let mut saved_bytes = None;
         if let Some(path) = self.path.as_ref() {
             let state = self.cache.state.read().unwrap_or_else(|e| e.into_inner());
             if state.generation.load(Ordering::Relaxed) != 0 {
-                let result = mapped::Snapshot::capture(self.device, state.handle, path)
+                let result = mapped::Snapshot::capture(self.device.borrow(), state.handle, path)
                     .and_then(mapped::Snapshot::persist);
                 match result {
                     Ok(bytes) => saved_bytes = Some(bytes),
@@ -159,7 +130,7 @@ impl Drop for ArtifactCache<'_> {
         let count = RETIRED.fetch_add(1, Ordering::Relaxed) + 1;
         let sample = count <= 8 || count.is_power_of_two();
         let before = sample.then(platform::memory::memory_pressure).flatten();
-        self.cache.destroy(self.device);
+        self.cache.destroy(self.device.borrow());
         if sample {
             eprintln!(
                 "vk.pipeline_cache artifact_retired jobs={count} seeded_bytes={} saved_bytes={saved_bytes:?} rss_before={:?} rss_after={:?}; driver cache destroyed, executable lifetime independent",

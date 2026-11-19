@@ -1,0 +1,99 @@
+use super::*;
+use std::{collections::HashMap, sync::Weak};
+
+type Slot = Mutex<Weak<ArtifactCache<ash::Device>>>;
+
+/// Only in-flight buckets are resident. Independent fixed states sharing a
+/// shader bucket compile concurrently into the same Vulkan cache.
+pub struct DeviceArtifacts {
+    location: Location,
+    active: Mutex<HashMap<[u8; 32], Arc<Slot>>>,
+}
+
+impl DeviceArtifacts {
+    /// # Safety
+    /// `physical` must belong to `instance`. Use with its logical device.
+    pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, dir: &Path) -> Self {
+        let (name, p) = unsafe { cache_identity(instance, physical) };
+        Self {
+            location: (dir.join(name).with_extension("artifacts"), p),
+            active: Default::default(),
+        }
+    }
+
+    pub(in crate::gpu) fn shaders<'a, 's>(
+        &'a self,
+        device: &'a ash::Device,
+        stages: impl IntoIterator<Item = (vk::ShaderStageFlags, &'s [u32])>,
+    ) -> Result<Job<'a>, vk::Result> {
+        self.job(device, &shader_bucket(stages))
+    }
+
+    pub(in crate::gpu) fn job<'a>(
+        &'a self,
+        device: &'a ash::Device,
+        key: &[u8; 32],
+    ) -> Result<Job<'a>, vk::Result> {
+        let slot = {
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            active.entry(*key).or_default().clone()
+        };
+        let mut job = Job {
+            owner: self,
+            key: *key,
+            slot: Some(slot),
+            shard: None,
+        };
+        let mut guard = job
+            .slot
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let shard = if let Some(s) = guard.upgrade() {
+            if s.device.handle() != device.handle() {
+                return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+            }
+            s
+        } else {
+            let s = Arc::new(ArtifactCache::open(
+                device.clone(),
+                Some(&self.location),
+                key,
+                Default::default(),
+            )?);
+            *guard = Arc::downgrade(&s);
+            s
+        };
+        job.shard = Some(shard);
+        drop(guard);
+        Ok(job)
+    }
+}
+
+pub(in crate::gpu) struct Job<'a> {
+    owner: &'a DeviceArtifacts,
+    key: [u8; 32],
+    slot: Option<Arc<Slot>>,
+    shard: Option<Arc<ArtifactCache<ash::Device>>>,
+}
+impl Job<'_> {
+    pub(in crate::gpu) fn cache(&self) -> &PipelineCache {
+        self.shard.as_ref().unwrap().cache()
+    }
+}
+impl Drop for Job<'_> {
+    fn drop(&mut self) {
+        // Serialize only seed/retirement for this bucket. Otherwise a new
+        // worker could load its old file while the last worker publishes.
+        let slot = self.slot.take().unwrap();
+        let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.shard.take());
+        drop(guard);
+        let mut active = self.owner.active.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&slot) == 2 {
+            active.remove(&self.key);
+        }
+        drop(slot);
+    }
+}
