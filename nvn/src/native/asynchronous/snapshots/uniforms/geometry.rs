@@ -18,7 +18,7 @@ const ROOT: u8 = 8;
 pub(super) fn prepare(
     runtime: &Runtime,
     packet: &mut Packet,
-    ranges: Vec<Range>,
+    ranges: Vec<crate::native::constant_window::Capture>,
     storage_ranges: Vec<Range>,
     fixed_ranges: Vec<Range>,
     root_ranges: Vec<Range>,
@@ -41,10 +41,18 @@ pub(super) fn prepare(
     });
     let mut inputs = ranges
         .into_iter()
-        .map(|range| (range, UNIFORM))
-        .chain(storage)
-        .chain(fixed_ranges.into_iter().map(|range| (range, FIXED)))
-        .filter(|(range, kind)| range.address != 0 && (*kind == FIXED || range.size != 0))
+        .map(|capture| (capture.range, UNIFORM, capture.bytes))
+        .chain(
+            storage
+                .into_iter()
+                .map(|(range, kind)| (range, kind, range.size)),
+        )
+        .chain(
+            fixed_ranges
+                .into_iter()
+                .map(|range| (range, FIXED, range.size)),
+        )
+        .filter(|(range, kind, _)| range.address != 0 && (*kind == FIXED || range.size != 0))
         .peekable();
     // Empty capture previously made no catalogue request, including poison.
     if inputs.peek().is_none() {
@@ -54,7 +62,7 @@ pub(super) fn prepare(
     let mut cursor = RangeCursor::new(&catalog);
     let mut declarations = Declarations::new(catalog.mapping_generation());
     let mut intervals = Vec::new();
-    for (mut range, kind) in inputs {
+    for (mut range, kind, capture_bytes) in inputs {
         let uniform = kind == UNIFORM;
         let fixed = kind == FIXED;
         let original = range;
@@ -115,7 +123,9 @@ pub(super) fn prepare(
             }
         }
         let length = if uniform {
-            range.size.min(65536)
+            // Keep the original declaration and its mapping witness above.
+            // Only bytes consumed by this binding version enter the snapshot.
+            range.size.min(capture_bytes).min(65536)
         } else {
             range.size
         };

@@ -7,6 +7,7 @@ mod asynchronous;
 mod command_mode;
 mod command_store;
 mod commands;
+mod constant_window;
 mod cpu_calls;
 mod descriptor;
 mod descriptor_slot;

@@ -65,7 +65,7 @@ impl Runtime {
 
     pub(in crate::native::asynchronous) fn capture_uniforms(
         &mut self,
-        ranges: Vec<crate::native::replay::Range>,
+        ranges: Vec<crate::native::constant_window::Capture>,
         storage: Vec<crate::native::replay::Range>,
         fixed: Vec<crate::native::replay::Range>,
         root_storage: Vec<crate::native::replay::Range>,

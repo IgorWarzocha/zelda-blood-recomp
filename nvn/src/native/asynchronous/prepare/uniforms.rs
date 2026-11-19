@@ -1,4 +1,5 @@
 //! Select original binding versions at their actual immutable shader consumers.
+use crate::native::constant_window::{self, Capture};
 use crate::native::replay::Range;
 use shader::native as n;
 mod statistics;
@@ -6,12 +7,12 @@ const ALL: u32 = (1 << 18) - 1;
 
 struct Candidate {
     range: Range,
-    required: bool,
+    bytes: u64,
 }
 
 pub(super) struct Uniforms {
     current: [[usize; 18]; 8],
-    unrequired: [u32; 8],
+    incomplete: [u32; 8],
     candidates: Vec<Candidate>,
     statistics: statistics::Counts,
 }
@@ -24,14 +25,14 @@ impl Uniforms {
                 let index = candidates.len();
                 candidates.push(Candidate {
                     range: bindings[stage][slot],
-                    required: false,
+                    bytes: 0,
                 });
                 index
             })
         });
         Self {
             current,
-            unrequired: [ALL; 8],
+            incomplete: [ALL; 8],
             candidates,
             statistics: Default::default(),
         }
@@ -39,11 +40,8 @@ impl Uniforms {
 
     pub(super) fn bind(&mut self, stage: usize, slot: usize, range: Range) {
         self.current[stage][slot] = self.candidates.len();
-        self.unrequired[stage] |= 1 << slot;
-        self.candidates.push(Candidate {
-            range,
-            required: false,
-        });
+        self.incomplete[stage] |= 1 << slot;
+        self.candidates.push(Candidate { range, bytes: 0 });
     }
 
     pub(super) fn require(&mut self, stage: usize, analysis: Option<&n::Analysis>) {
@@ -54,11 +52,16 @@ impl Uniforms {
             // and consumed by prepare_native_shader_admitted. Indexed/flat
             // reads and constant image handles already contribute to it.
             for constant in &analysis.constants {
-                match constant.bank {
-                    3..=16 => mask |= 1 << (constant.bank - 3),
-                    17 if stage == 2 => mask |= 1 << 14,
+                let slot = match constant.bank {
+                    3..=16 => usize::from(constant.bank - 3),
+                    17 if stage == 2 => 14,
                     // Other banks have source/driver/root owners, not UBOs.
-                    _ => (),
+                    _ => continue,
+                };
+                if self.incomplete[stage] & (1 << slot) != 0 {
+                    let range = self.candidates[self.current[stage][slot]].range;
+                    let bytes = constant_window::bytes(constant, range.size);
+                    self.require_bytes(stage, slot, bytes);
                 }
             }
             if analysis.global_access != 0 {
@@ -79,18 +82,26 @@ impl Uniforms {
             self.statistics.conservative_consumers += 1;
             mask = ALL;
         }
-        // Demand is monotonic for one binding version. A rebind alone resets
-        // its bit, so repeated consumers do not revisit selected entries.
-        mask &= self.unrequired[stage];
-        self.unrequired[stage] &= !mask;
+        // Full alternatives are monotonic. A shorter static use can still be
+        // followed by a larger or indexed consumer of this same binding version.
+        mask &= self.incomplete[stage];
         while mask != 0 {
             let slot = mask.trailing_zeros() as usize;
-            self.candidates[self.current[stage][slot]].required = true;
+            self.require_bytes(stage, slot, u64::MAX);
             mask &= mask - 1;
         }
     }
 
-    pub(super) fn into_ranges(mut self) -> Vec<Range> {
+    fn require_bytes(&mut self, stage: usize, slot: usize, bytes: u64) {
+        let candidate = &mut self.candidates[self.current[stage][slot]];
+        let complete = candidate.range.size.min(65536);
+        candidate.bytes = candidate.bytes.max(bytes.min(complete));
+        if candidate.bytes == complete {
+            self.incomplete[stage] &= !(1 << slot);
+        }
+    }
+
+    pub(super) fn into_ranges(mut self) -> Vec<Capture> {
         let mut ranges = Vec::new();
         // Preserve inherited/bind order, including distinct versions of the
         // same slot. A later rebind cannot replace an earlier consumer's cut.
@@ -102,11 +113,16 @@ impl Uniforms {
             self.statistics.candidates += 1;
             let bytes = range.size.min(65536);
             self.statistics.candidate_bytes = self.statistics.candidate_bytes.saturating_add(bytes);
-            if candidate.required {
+            if candidate.bytes != 0 {
                 self.statistics.selected += 1;
-                self.statistics.selected_bytes =
-                    self.statistics.selected_bytes.saturating_add(bytes);
-                ranges.push(range);
+                self.statistics.selected_bytes = self
+                    .statistics
+                    .selected_bytes
+                    .saturating_add(candidate.bytes);
+                ranges.push(Capture {
+                    range,
+                    bytes: candidate.bytes,
+                });
             }
         }
         self.statistics.record();
