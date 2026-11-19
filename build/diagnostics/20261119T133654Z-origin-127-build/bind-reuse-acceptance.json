@@ -1,0 +1,28 @@
+{
+  "decision": "Integrate Origin #127 only: confirmed redundant Vulkan binds removed. No isolated FPS measurement; combined FPS is not a veto or attribution.",
+  "accepted": {
+    "pr": 127,
+    "source": "b38973cf3ccde3ea24ade17ed03bfe89cbbffcb9",
+    "executable": "e17025cc99980a7c2b3b04cf8c115378ac8e4d179142336f2a1a70a8fb1d443f",
+    "release_build_seconds": 50.48,
+    "build_exit_code": 0
+  },
+  "game_witness": {
+    "run": "20261119T133150.042928Z-performance",
+    "source": "1060ca511270d0d19aaf7dd83f24bae4d8a704df",
+    "executable": "8de9ecbd69b33792536ae9313fefeec1b3b51da45d44cc4da34859b910291cb3",
+    "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+    "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "scope": "Identical Vulkan draw source exercised with #112 also present. Matched Kokiri Talk view, FSR Quality; counts are run-wide lower bounds.",
+    "intervals": 16,
+    "trace_footer": "# capture_end frames=16 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "skipped_binds_lower_bound": {
+      "vertex": 65536,
+      "index": 65536
+    },
+    "combined_fps": {
+      "baseline": 1.125279,
+      "candidate": 1.042453
+    }
+  }
+}
