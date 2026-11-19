@@ -6,9 +6,9 @@ use super::{ENVELOPE_BYTES, MAGIC, MAX_BLOB, fingerprint};
 use ash::vk;
 use std::{
     ffi::c_void,
-    fs::{self, File, OpenOptions},
+    fs::File,
     io,
-    os::unix::{fs::OpenOptionsExt, io::AsRawFd},
+    os::unix::io::AsRawFd,
     path::{Path, PathBuf},
     ptr::NonNull,
 };
@@ -151,13 +151,11 @@ fn device_header(payload: &[u8], properties: &vk::PhysicalDeviceProperties) -> b
 }
 
 pub(super) struct Snapshot {
-    file: File,
+    staging: super::staging::Staging,
     path: PathBuf,
-    temporary: PathBuf,
     mapping: Option<NonNull<u8>>,
     mapped_length: usize,
     payload_length: usize,
-    committed: bool,
 }
 
 impl Snapshot {
@@ -188,31 +186,13 @@ impl Snapshot {
         let mapped_length = size
             .checked_add(ENVELOPE_BYTES as usize)
             .ok_or_else(|| io::Error::other("cache mapping length overflow"))?;
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent)?;
-        }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temporary = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
         let mut snapshot = Self {
-            file,
+            staging: super::staging::Staging::new(path, mapped_length)?,
             path: path.to_owned(),
-            temporary,
             mapping: None,
             mapped_length,
             payload_length: 0,
-            committed: false,
         };
-        snapshot.file.set_len(mapped_length as u64)?;
         // Linux ABI: PROT_READ|PROT_WRITE=3, MAP_SHARED=1. The file owns all
         // mapped bytes; no anonymous Vec or duplicate write buffer is created.
         let pointer = unsafe {
@@ -221,7 +201,7 @@ impl Snapshot {
                 mapped_length,
                 3,
                 1,
-                snapshot.file.as_raw_fd(),
+                snapshot.staging.file.as_raw_fd(),
                 0,
             )
         };
@@ -275,11 +255,11 @@ impl Snapshot {
             return Err(io::Error::last_os_error());
         }
         self.unmap()?;
-        self.file
+        self.staging
+            .file
             .set_len(ENVELOPE_BYTES + self.payload_length as u64)?;
-        self.file.sync_all()?;
-        fs::rename(&self.temporary, &self.path)?;
-        self.committed = true;
+        self.staging.file.sync_all()?;
+        self.staging.publish(&self.path)?;
         Ok(self.payload_length)
     }
 
@@ -297,9 +277,6 @@ impl Drop for Snapshot {
     fn drop(&mut self) {
         if let Err(error) = self.unmap() {
             eprintln!("vk.pipeline_cache cleanup unmap failed: {error}");
-        }
-        if !self.committed {
-            let _ = fs::remove_file(&self.temporary);
         }
     }
 }

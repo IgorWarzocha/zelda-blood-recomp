@@ -6,6 +6,7 @@ mod initialization;
 mod mapped;
 mod mirror;
 mod progress;
+mod staging;
 use std::{
     path::Path,
     sync::{

@@ -10,5 +10,6 @@ description = "Discrete RADV replay, command recording, and presentation."
 [dependencies]
 ash = "0.38"
 fsr = { path = "../fsr" }
+libc = "0.2.191"
 memory = { path = "../memory" }
 platform = { path = "../platform" }
