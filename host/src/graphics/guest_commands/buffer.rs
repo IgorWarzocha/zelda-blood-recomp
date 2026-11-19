@@ -22,10 +22,10 @@ pub(super) struct Buffer {
     callback_data: u64,
     command_callback: bool,
     control_callback: bool,
-    // Size reflects the guest's SDK declaration; Free and debits cannot
-    // promise bytes past a short pool tail used by the guest allocator.
+    // Size is the SDK declaration. Only a supplied pool has bytes which
+    // GetUsed may advance the guest's real cursor over.
     command_size: u64,
-    command_usable: u64,
+    command_capacity: Option<u64>,
     command_used: u64,
     control_base: u64,
     control_size: u64,
@@ -44,7 +44,7 @@ impl Buffer {
             command_callback: true,
             control_callback: true,
             command_size: 0,
-            command_usable: 0,
+            command_capacity: None,
             command_used: 0,
             control_base: 0,
             control_size: 0,
@@ -61,7 +61,7 @@ impl Buffer {
     }
 
     fn charge(&mut self, bytes: u64) -> Result<(), BootFault> {
-        debug_assert!(self.short_tail_fits(bytes));
+        debug_assert!(self.can_charge(bytes));
         let used = add(self.command_used, bytes)?;
         let list = self.list()?;
         list.command_bytes = add(list.command_bytes, bytes)?;
@@ -69,15 +69,23 @@ impl Buffer {
         Ok(())
     }
 
-    fn short_tail_fits(&self, bytes: u64) -> bool {
-        self.command_usable == self.command_size
-            || bytes <= self.command_usable.saturating_sub(self.command_used)
+    fn command_free(&self) -> u64 {
+        self.command_capacity
+            .unwrap_or(self.command_size)
+            .saturating_sub(self.command_used)
     }
 
-    fn refill_short_tail(&self, call: &mut Call<'_>, bytes: u64) -> Result<(), BootFault> {
-        let left = self.command_usable.saturating_sub(self.command_used);
+    fn can_charge(&self, bytes: u64) -> bool {
+        self.command_capacity.is_none() || bytes <= self.command_free()
+    }
+
+    fn refill_command(&self, call: &mut Call<'_>, bytes: u64) -> Result<(), BootFault> {
         if !self.command_callback || self.callback == 0 {
-            return Err(fault(("NVN command pool tail exhausted", bytes, left)));
+            return Err(fault((
+                "NVN command pool exhausted",
+                bytes,
+                self.command_free(),
+            )));
         }
         let mut args = self.callback_args(call.cpu.x[0], false);
         args[2] = COMMAND_MIN.max(bytes);
@@ -156,8 +164,8 @@ pub(super) fn invoke(
     macro_rules! charge {
         ($bytes:expr) => {{
             let bytes = $bytes;
-            if !buffer.short_tail_fits(bytes) {
-                buffer.refill_short_tail(call, bytes)?;
+            if !buffer.can_charge(bytes) {
+                buffer.refill_command(call, bytes)?;
                 return Ok(true);
             }
             buffer.charge(bytes)?;
@@ -224,7 +232,7 @@ pub(super) fn invoke(
             None
         }
         "nvnCommandBufferAddCommandMemory" => {
-            let usable = if x[1] != 0 {
+            let capacity = if x[1] != 0 {
                 if !x[2].is_multiple_of(4) {
                     return Err(fault(("unaligned NVN command memory offset", x[2])));
                 }
@@ -232,15 +240,19 @@ pub(super) fn invoke(
                 // end of a pool. The minimum is a logical recorder budget,
                 // not a lease on guest bytes: Vulkan owns all encoding memory.
                 let checked = if x[3] == COMMAND_MIN { 1 } else { x[3] };
-                guest
-                    .resources
-                    .pool_remaining(x[1], x[2], checked)?
-                    .min(x[3])
+                Some(
+                    guest
+                        .resources
+                        .pool_remaining(x[1], x[2], checked)?
+                        .min(x[3]),
+                )
             } else {
-                x[3]
+                // Zelda also records without a pool to measure a future
+                // allocation. The nominal size cannot cap that measurement.
+                None
             };
             buffer.command_size = x[3];
-            buffer.command_usable = usable;
+            buffer.command_capacity = capacity;
             buffer.command_used = 0;
             None
         }
@@ -264,12 +276,8 @@ pub(super) fn invoke(
             None
         }
         "nvnCommandBufferGetCommandMemorySize" => Some(buffer.command_size),
-        "nvnCommandBufferGetCommandMemoryUsed" => {
-            Some(buffer.command_used.min(buffer.command_size))
-        }
-        "nvnCommandBufferGetCommandMemoryFree" => {
-            Some(buffer.command_usable.saturating_sub(buffer.command_used))
-        }
+        "nvnCommandBufferGetCommandMemoryUsed" => Some(buffer.command_used),
+        "nvnCommandBufferGetCommandMemoryFree" => Some(buffer.command_free()),
         "nvnCommandBufferGetControlMemorySize" => Some(buffer.control_size),
         "nvnCommandBufferGetControlMemoryUsed" => {
             Some(buffer.control_used.min(buffer.control_size))
@@ -445,13 +453,13 @@ pub(super) fn invoke(
                         Arc::make_mut(&mut context.graphics).record(&guest.resources, call, name)
                     }
                 };
-                if !buffer.short_tail_fits(16) {
+                if !buffer.can_charge(16) {
                     // Keep the recording unchanged before a refill. Unknown
                     // commands still report unsupported instead of refilling.
                     if !record(&mut buffer.list()?.context.clone())? {
                         return Ok(false);
                     }
-                    buffer.refill_short_tail(call, 16)?;
+                    buffer.refill_command(call, 16)?;
                     return Ok(true);
                 }
                 if !record(&mut buffer.list()?.context)? {
