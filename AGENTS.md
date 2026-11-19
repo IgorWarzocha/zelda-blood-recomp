@@ -104,8 +104,7 @@ correctness and benchmark wins are not game acceptance.
   PRs and validate them in the game.
 - The checkout has a shared index. Commit with `git commit --only -- <owned paths>`
   after adding owned new files; never consume another owner's staged changes.
-- Use `explorer` for sustained investigation and `general` for implementation,
-  switching the informed agent when its work changes. Keep Fast off. No reviewer
+- Omit the role argument when switching contexts. Keep Fast off. No reviewer
   agents or review cycles unless Igor asks.
   Explorers name where a mechanism can apply and the strongest experiment to
   try. State uncertainties that change its design or validation. Missing
