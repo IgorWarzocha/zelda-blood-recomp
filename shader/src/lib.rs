@@ -5,6 +5,7 @@
 pub mod ampere;
 pub mod archive;
 pub mod native;
+pub mod scene;
 
 mod formats;
 mod identity;

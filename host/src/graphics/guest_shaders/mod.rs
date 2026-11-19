@@ -8,6 +8,7 @@ mod program;
 mod resident;
 mod roots;
 mod sampler;
+mod scene;
 mod stages;
 
 use super::native_backend::{Call, GuestDevice};
@@ -20,6 +21,7 @@ pub(super) use graphics::GraphicsInterface;
 pub(super) use program::Program;
 pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
+pub(super) use scene::{SceneImage, ScenePatch, SceneSpan, SceneStage};
 pub(super) use stages::{RootWords, StageRequest};
 
 #[derive(Default)]

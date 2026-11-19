@@ -22,36 +22,29 @@ pub(super) struct ResolvedWindow {
 
 /// Constant and span BDAs here come from the already-resolved owners that the
 /// command packet keeps alive. Encoding does not lookup guest memory.
-pub(super) fn encode_spans(spans: &[ResolvedWindow]) -> (Vec<u8>, u32) {
-    let spans = disjoint(spans);
-    (
-        words(spans.iter().copied().flat_map(n::MemorySpan::words)),
-        spans.len() as u32,
-    )
+pub(super) fn span_bytes(spans: &[n::MemorySpan]) -> Vec<u8> {
+    words(spans.iter().copied().flat_map(n::MemorySpan::words))
 }
 
-pub(super) fn encode_root(
+pub(super) fn state(
     constants: [n::ConstantBank; n::CBUF_COUNT],
     memory: (u64, u32),
     image: (u64, u32),
     fault_address: u64,
     driver: super::stages::RootWords,
-) -> Vec<u8> {
-    words(
-        n::RootState {
-            flags: driver.flags,
-            constants,
-            memory_address: memory.0,
-            memory_count: memory.1,
-            image_address: image.0,
-            image_count: image.1,
-            fault_address,
-            alpha_reference: driver.alpha_reference,
-            first_mesh_group: driver.first_mesh_group,
-            ..Default::default()
-        }
-        .words(),
-    )
+) -> n::RootState {
+    n::RootState {
+        flags: driver.flags,
+        constants,
+        memory_address: memory.0,
+        memory_count: memory.1,
+        image_address: image.0,
+        image_count: image.1,
+        fault_address,
+        alpha_reference: driver.alpha_reference,
+        first_mesh_group: driver.first_mesh_group,
+        ..Default::default()
+    }
 }
 
 pub(super) fn windows(
@@ -153,7 +146,7 @@ pub(super) fn windows(
 /// Partition *resident* overlapping intervals by exact access. Preserve a
 /// range owner across interior edges when it proves continuity over that edge.
 /// Adjacency of guest or physical addresses alone does not prove it.
-fn disjoint(windows: &[ResolvedWindow]) -> Vec<n::MemorySpan> {
+pub(super) fn disjoint(windows: &[ResolvedWindow]) -> Vec<n::MemorySpan> {
     #[derive(Default)]
     struct Edge {
         added: Vec<usize>,

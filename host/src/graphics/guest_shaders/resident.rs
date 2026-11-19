@@ -83,6 +83,7 @@ pub(crate) struct StagePacket {
     pub subgroup32: bool,
     has_guest_mappings: bool,
     witnesses: Arc<[DescriptorWitness]>,
+    pub(super) scene: Option<Box<scene::Original>>,
 }
 
 impl StagePacket {
@@ -203,8 +204,8 @@ impl Recipe<CheckedView> {
                 access: window.access,
             });
         }
-        let (memory_bytes, memory_count) = roots::encode_spans(&windows);
-        let memory_offset = seed.add(&memory_bytes);
+        let spans = roots::disjoint(&windows);
+        let memory_offset = seed.add(&roots::span_bytes(&spans));
         let image_offset = seed.add(&roots::words(
             self.descriptors.map().flat_map(n::ImageMapEntry::words),
         ));
@@ -219,7 +220,7 @@ impl Recipe<CheckedView> {
                 constants[slot] = constant(slice.address() + offset.0, offset.1)?;
             }
             if memory_offset.1 != 0 {
-                memory = (slice.address() + memory_offset.0, memory_count);
+                memory = (slice.address() + memory_offset.0, spans.len() as u32);
             }
             if image_offset.1 != 0 {
                 image = (
@@ -277,20 +278,16 @@ impl Recipe<CheckedView> {
                 });
             }
         }
+        let state = roots::state(constants, memory, image, device.fault_address(), self.words);
         let root = device
-            .constant(&roots::encode_root(
-                constants,
-                memory,
-                image,
-                device.fault_address(),
-                self.words,
-            ))
+            .constant(&roots::words(state.words()))
             .map_err(fault)?;
         let address = root.address();
         uses.push(PhysicalUse {
             range: root,
             write: false,
         });
+        let scene = scene::Original::retain(&self.source, &self.banks, state, spans)?;
         Ok(StagePacket {
             artifact: Arc::clone(&self.artifact),
             root: address,
@@ -301,6 +298,7 @@ impl Recipe<CheckedView> {
             subgroup32: device.caps().subgroup32_stages.contains(stage),
             has_guest_mappings,
             witnesses: Arc::clone(&self.witnesses),
+            scene,
         })
     }
 }
