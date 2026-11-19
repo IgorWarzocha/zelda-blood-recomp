@@ -1,0 +1,10 @@
+{
+  "source": "972d4d33",
+  "host": "87394f6dfe662cdcdc056b62eded64231d04b7efe38ea6d4be9ff6d25ce5b44f",
+  "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "shader": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "workload": "FSR Quality, native movie prefix, original Vulkan renderer, bounded 8 displayed frames",
+  "before": "233048.753503Z: 24 event observations deferred to CPU publication",
+  "after": "No event observation deferred; 32 waits and 8 signals satisfied.",
+  "acceptance": "Prefix only; not 60 FPS."
+}
