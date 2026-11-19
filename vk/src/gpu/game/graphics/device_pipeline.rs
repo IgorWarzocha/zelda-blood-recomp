@@ -161,7 +161,7 @@ pub unsafe fn create_device_compute(
     layout: vk::PipelineLayout,
     shader: &DeviceShaderStage<'_>,
 ) -> Result<vk::Pipeline, vk::Result> {
-    unsafe { create_device_compute_artifact(device, layout, shader, None) }
+    unsafe { create_device_compute_artifact(device, layout, shader, None, false) }
 }
 
 /// Create a compute pipeline using its device-qualified driver data when available.
@@ -169,11 +169,13 @@ pub unsafe fn create_device_compute(
 /// # Safety
 /// Same device, shader and layout requirements as `create_device_compute`.
 /// The optional artifact directory must belong to this physical device.
+/// Cache-only creation requires the enabled pipelineCreationCacheControl feature.
 pub unsafe fn create_device_compute_artifact(
     device: &ash::Device,
     layout: vk::PipelineLayout,
     shader: &DeviceShaderStage<'_>,
     artifact: Option<(&super::DeviceArtifacts, &[u8; 32])>,
+    cache_only: bool,
 ) -> Result<vk::Pipeline, vk::Result> {
     let shard = artifact.map(|(a, k)| a.job(device, k)).transpose()?;
     let mut s = Stage::new(device, shader)?;
@@ -185,6 +187,11 @@ pub unsafe fn create_device_compute_artifact(
         s.subgroup32.then_some(&mut s.subgroup),
     );
     let info = vk::ComputePipelineCreateInfo::default()
+        .flags(if cache_only {
+            vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED
+        } else {
+            vk::PipelineCreateFlags::empty()
+        })
         .stage(stage)
         .layout(layout);
     pipeline_result(

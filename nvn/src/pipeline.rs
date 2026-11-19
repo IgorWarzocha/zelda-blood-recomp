@@ -171,6 +171,34 @@ impl PipelineCompiler {
         bindings: &[BindingLayout],
         fingerprint: &[u8; 32],
     ) -> Result<Pipeline, Error> {
+        self.create_compute(shader, bindings, fingerprint, false)
+    }
+
+    /// May restore a real executable under memory pressure, but may not
+    /// enter the driver's cold compiler. A miss has no executable to install.
+    pub fn try_cached_compute_artifact(
+        &self,
+        shader: &DeviceShaderStage<'_>,
+        bindings: &[BindingLayout],
+        fingerprint: &[u8; 32],
+    ) -> Result<Option<Pipeline>, Error> {
+        if !self.caps().pipeline_cache_control {
+            return Ok(None);
+        }
+        match self.create_compute(shader, bindings, fingerprint, true) {
+            Ok(pipeline) => Ok(Some(pipeline)),
+            Err(Error::Vulkan(vk::Result::PIPELINE_COMPILE_REQUIRED)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn create_compute(
+        &self,
+        shader: &DeviceShaderStage<'_>,
+        bindings: &[BindingLayout],
+        fingerprint: &[u8; 32],
+        cache_only: bool,
+    ) -> Result<Pipeline, Error> {
         if shader.stage != vk::ShaderStageFlags::COMPUTE {
             return Err(Error::Invalid("non-compute stage in compute pipeline"));
         }
@@ -186,6 +214,7 @@ impl PipelineCompiler {
                     layout,
                     shader,
                     ctx.artifacts.get().map(|a| (a, fingerprint)),
+                    cache_only,
                 )
             },
         )

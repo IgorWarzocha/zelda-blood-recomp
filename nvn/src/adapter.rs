@@ -24,6 +24,7 @@ pub struct GpuCaps {
     pub denorm_flush_32: bool,
     pub mirror_clamp: bool,
     pub dynamic_texture_offsets: bool,
+    pub pipeline_cache_control: bool,
     pub depth_clip_control: bool,
     pub provoking_last: bool,
     pub mesh_shader: bool,
@@ -192,6 +193,7 @@ impl Adapter {
                     ),
                 mirror_clamp: b.sampler_mirror_clamp_to_edge != 0,
                 dynamic_texture_offsets: offsets.enabled != 0,
+                pipeline_cache_control: c.pipeline_creation_cache_control != 0,
                 depth_clip_control: clip.depth_clip_control != 0,
                 provoking_last: provoking.provoking_vertex_last != 0,
                 mesh_shader: mesh.mesh_shader != 0,
@@ -245,6 +247,7 @@ impl Adapter {
             let mut c = vk::PhysicalDeviceVulkan13Features::default()
                 .dynamic_rendering(true)
                 .synchronization2(true)
+                .pipeline_creation_cache_control(caps.pipeline_cache_control)
                 .subgroup_size_control(c.subgroup_size_control != 0)
                 .maintenance4(c.maintenance4 != 0);
             let queue_infos = queues.create_infos();

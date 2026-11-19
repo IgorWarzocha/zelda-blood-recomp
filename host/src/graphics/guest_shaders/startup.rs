@@ -208,7 +208,10 @@ impl State {
                             cached += usize::from(hit);
                             built += usize::from(!hit);
                             match outcome {
-                                Some(Ok(Install::Created(pipeline))) => {
+                                Some(Ok(Install::Created {
+                                    pipeline,
+                                    cache_only,
+                                })) => {
                                     self.stable.publish_compute(
                                         artifact.fingerprint,
                                         layout,
@@ -216,7 +219,7 @@ impl State {
                                         true,
                                     );
                                     pipelines += 1;
-                                    installed(source.identity(), *key, &artifact, hit);
+                                    installed(source.identity(), *key, &artifact, hit, cache_only);
                                 }
                                 Some(Ok(Install::Waiting(_))) => {
                                     waiting.push((nth, hit, artifact, layout))
@@ -244,6 +247,7 @@ impl State {
             },
         )?;
         let mut driver_deferred = 0;
+        let mut driver_cache_only = 0;
         let pending = waiting.len();
         if pending != 0 {
             let workers = startup_workers(pending);
@@ -261,7 +265,10 @@ impl State {
                         let (nth, hit, artifact, layout) = &waiting[index];
                         let (source, _, key, _) = &jobs[*nth];
                         match result {
-                            Ok(Install::Created(pipeline)) => {
+                            Ok(Install::Created {
+                                pipeline,
+                                cache_only,
+                            }) => {
                                 self.stable.publish_compute(
                                     artifact.fingerprint,
                                     Arc::clone(layout),
@@ -269,12 +276,13 @@ impl State {
                                     true,
                                 );
                                 pipelines += 1;
-                                installed(source.identity(), *key, artifact, *hit);
+                                driver_cache_only += usize::from(cache_only);
+                                installed(source.identity(), *key, artifact, *hit, cache_only);
                             }
                             Ok(Install::Waiting(wait)) => {
                                 driver_deferred += 1;
                                 eprintln!(
-                                    "native.startup compute driver deferred key={} words={}: {wait:?}",
+                                    "native.startup compute driver deferred key={} words={} cache_only=miss_or_unavailable: {wait:?}",
                                     hex(*key),
                                     artifact.spirv.len()
                                 );
@@ -293,7 +301,7 @@ impl State {
             )?;
         }
         eprintln!(
-            "native.startup compute observed={} selected={total} workers={workers} cache_hits={cached} compiled={built} installed={pipelines} shared_psos={shared} driver_deferred={driver_deferred} unsupported={unsupported} missing={missing} duplicates={duplicates} failed={errors} elapsed_ms={} compiler={}",
+            "native.startup compute observed={} selected={total} workers={workers} cache_hits={cached} compiled={built} installed={pipelines} shared_psos={shared} driver_cache_only={driver_cache_only} driver_deferred={driver_deferred} unsupported={unsupported} missing={missing} duplicates={duplicates} failed={errors} elapsed_ms={} compiler={}",
             files.len(),
             started.elapsed().as_millis(),
             n::compiler_identity()
@@ -303,7 +311,10 @@ impl State {
 }
 
 enum Install {
-    Created(Pipeline),
+    Created {
+        pipeline: Pipeline,
+        cache_only: bool,
+    },
     Waiting(CompilationWait),
 }
 
@@ -328,8 +339,27 @@ fn install_compute(
                 // Do not starve compiler children by holding required priority
                 // across the mixed phase. In the driver-only phase, wait for
                 // admitted driver work, but not for unrelated desktop memory.
-                if !driver_only || (wait.active == 0 && wait.pressure_bytes() != 0) {
+                if !driver_only {
                     return Ok(Install::Waiting(wait));
+                }
+                if wait.active == 0 && wait.pressure_bytes() != 0 {
+                    // This branch must never enter heavy driver compilation.
+                    // A real cache-only pipeline needs no cold-job reservation.
+                    drop(request);
+                    let pipeline = compiler
+                        .try_cached_compute_artifact(
+                            &device_stage(artifact, compiler.caps()),
+                            layout,
+                            &artifact.fingerprint,
+                        )
+                        .map_err(fault)?;
+                    return Ok(match pipeline {
+                        Some(pipeline) => Install::Created {
+                            pipeline,
+                            cache_only: true,
+                        },
+                        None => Install::Waiting(wait),
+                    });
                 }
                 request.wait_for_change(cancel).map_err(fault)?;
             }
@@ -343,16 +373,20 @@ fn install_compute(
         )
         .map_err(fault)?;
     permit.driver_completed();
-    Ok(Install::Created(pipeline))
+    Ok(Install::Created {
+        pipeline,
+        cache_only: false,
+    })
 }
 
-fn installed(source: [u8; 32], key: [u8; 32], artifact: &n::Artifact, hit: bool) {
+fn installed(source: [u8; 32], key: [u8; 32], artifact: &n::Artifact, hit: bool, cache_only: bool) {
     eprintln!(
-        "native.startup compute installed source={} key={} artifact={} cache={}",
+        "native.startup compute installed source={} key={} artifact={} cache={} driver={}",
         hex(source),
         hex(key),
         hex(artifact.fingerprint),
         if hit { "hit" } else { "compiled" },
+        if cache_only { "cache-only" } else { "admitted" },
     );
 }
 
