@@ -156,6 +156,11 @@ impl Drop for CpuGuardBroker {
                 std::process::abort();
             }
         }
+        let mut state = self
+            .guard
+            .state()
+            .expect("native CPU guard history available after broker shutdown");
+        state.sync.clear_source_receipts();
         self.guard.0.running.store(false, Ordering::Release);
     }
 }

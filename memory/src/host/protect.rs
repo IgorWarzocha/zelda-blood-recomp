@@ -23,6 +23,7 @@ impl super::HostMap {
         self.preserve_cpu_generations(addr, len)?;
         self.maps[index].change_cpu_topology();
         self.harvest(index, addr, len)?;
+        self.invalidate_source_receipts(addr, addr + len);
         // MADV_DONTNEED can discard bytes even if the following mprotect
         // fails. Invalidate observations before that first destructive call.
         self.maps[index].cpu_written_range(start, count);
@@ -85,6 +86,7 @@ impl super::HostMap {
         let (index, start, count) = self.find_span(addr, len)?;
         self.maps[index].change_cpu_topology();
         self.harvest(index, addr, len)?;
+        self.invalidate_source_receipts(addr, addr + len);
         if unsafe { mprotect(addr as *mut c_void, len as usize, prot) } != 0 {
             return Err(Fail { addr, size: len });
         }
@@ -99,7 +101,10 @@ impl super::HostMap {
                 .expect("registered native write watch")
                 .arm(addr, len)
                 .map_err(|error| {
-                    self.maps[index].watch_failed = true;
+                    let mapping = &mut self.maps[index];
+                    mapping.watch_failed = true;
+                    let (start, end) = (mapping.addr, mapping.addr + mapping.len);
+                    self.invalidate_source_receipts(start, end);
                     eprintln!("memory: write watch re-arm {addr:#x}+{len:#x} failed: {error}");
                     Fail { addr, size: len }
                 })?;

@@ -14,7 +14,7 @@ impl HostMap {
         {
             return Err(Fail { addr, size: len });
         }
-        self.insert_pin(addr, len)
+        self.insert_pin(addr, len, write)
     }
 
     pub(crate) fn pin(&mut self, addr: u64, len: u64) -> Result<u64, Fail> {
@@ -22,15 +22,15 @@ impl HostMap {
         if len == 0 || !self.maps[index].state.allow(first, count, true) {
             return Err(Fail { addr, size: len });
         }
-        self.insert_pin(addr, len)
+        self.insert_pin(addr, len, false)
     }
 
-    fn insert_pin(&mut self, addr: u64, len: u64) -> Result<u64, Fail> {
+    fn insert_pin(&mut self, addr: u64, len: u64, cpu_write: bool) -> Result<u64, Fail> {
         let id = self
             .next_pin
             .checked_add(1)
             .ok_or(Fail { addr, size: len })?;
-        self.pins.insert(id, (addr, len));
+        self.pins.insert(id, (addr, len, cpu_write));
         self.next_pin = id;
         Ok(id)
     }
@@ -40,6 +40,14 @@ impl HostMap {
     }
 
     pub(crate) fn pinned_overlap(&self, addr: u64, len: u64) -> bool {
+        self.pinned_overlap_if(addr, len, |_| true)
+    }
+
+    pub(super) fn pinned_cpu_write(&self, addr: u64, len: u64) -> bool {
+        self.pinned_overlap_if(addr, len, |cpu_write| cpu_write)
+    }
+
+    fn pinned_overlap_if(&self, addr: u64, len: u64, include: impl Fn(bool) -> bool) -> bool {
         if len == 0 {
             return false;
         }
@@ -48,6 +56,6 @@ impl HostMap {
         };
         self.pins
             .values()
-            .any(|&(base, size)| addr < base + size && base < end)
+            .any(|&(base, size, cpu_write)| include(cpu_write) && addr < base + size && base < end)
     }
 }

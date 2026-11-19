@@ -246,4 +246,21 @@ impl super::AddressSpace {
                 size: failure.size,
             })
     }
+
+    /// Compare original stamps and subscribe to pre-write invalidation at one
+    /// history cut. Only already-synchronous, currently readable ranges qualify.
+    pub fn subscribe_cpu_write_stamps(
+        &mut self,
+        stamps: &[crate::CpuWriteStamp],
+        valid: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<bool, Error> {
+        self.ready()?;
+        self.host
+            .subscribe_cpu_write_stamps(stamps, valid)
+            .map_err(|failure| Error::Host {
+                what: "synchronous CPU source receipt",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
 }

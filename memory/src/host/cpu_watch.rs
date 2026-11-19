@@ -4,6 +4,7 @@ use std::sync::Arc;
 mod checkpoint;
 mod epochs;
 mod generation;
+mod receipts;
 mod source;
 pub use checkpoint::CpuWriteCheckpoint;
 pub(super) use epochs::PageEpochs;
@@ -107,7 +108,7 @@ impl HostMap {
             .as_ref()
             .expect("registered native write watch");
         let mapping = &mut self.maps[index];
-        watcher
+        let result = watcher
             .harvest(addr, len, |region| {
                 let first = ((region.start - mapping.addr) / PAGE_SIZE) as usize;
                 let count = ((region.end - region.start) / PAGE_SIZE) as usize;
@@ -121,7 +122,12 @@ impl HostMap {
                 mapping.watch_failed = true;
                 eprintln!("memory: native write watch scan {addr:#x}+{len:#x} failed: {error}");
                 Fail { addr, size: len }
-            })
+            });
+        if result.is_err() {
+            let (start, end) = (mapping.addr, mapping.addr + mapping.len);
+            self.invalidate_source_receipts(start, end);
+        }
+        result
     }
 
     pub fn cpu_write_stamp(&mut self, addr: u64, len: u64) -> Result<Option<CpuWriteStamp>, Fail> {
@@ -322,6 +328,7 @@ impl HostMap {
 
     fn record_write_pages(&mut self, addr: u64, end: u64, canonical: bool) {
         let selected = self.overlapping_maps(addr, end);
+        self.invalidate_source_receipts_in(selected.clone(), addr, end);
         for mapping in &mut self.maps[selected] {
             let lo = addr.max(mapping.addr);
             let hi = end.min(mapping.addr + mapping.len);

@@ -9,6 +9,7 @@ use std::{io, sync::Arc};
 mod dirty;
 mod generations;
 mod preservation;
+mod receipts;
 
 #[derive(Default)]
 pub(super) struct Synchronous {
@@ -17,6 +18,7 @@ pub(super) struct Synchronous {
     // Conservative PTE permission state, separate from unharvested writes.
     writable: dirty::DirtyRanges,
     generations: generations::PendingGenerations,
+    source_readers: receipts::Readers,
 }
 
 impl Synchronous {
@@ -121,6 +123,7 @@ impl Synchronous {
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
         for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
             if sync {
+                self.expire_first_write(lo, hi);
                 self.dirty.insert(lo, hi);
                 self.writable.insert(lo, hi);
             }
@@ -142,6 +145,18 @@ impl Synchronous {
         // Called under history ownership after successful PTE revocation.
         // Native writes still require the broker before a writable PTE returns.
         self.writable.remove(start, end);
+    }
+
+    pub(super) fn harvest_source_cut(
+        &mut self,
+        fd: i32,
+        start: u64,
+        end: u64,
+    ) -> io::Result<Vec<(u64, u64)>> {
+        self.protect_writable(fd, start, end)?;
+        let dirty = self.dirty.intersections(start, end);
+        self.dirty.remove(start, end);
+        Ok(dirty)
     }
 }
 
@@ -219,6 +234,7 @@ impl CpuGuard {
             // Account stores before WP release, including any partially
             // successful ioctl. Retain history and dirtiness on failure; no
             // copy executes and no GPU guard or missing PTE is released here.
+            state.sync.expire_first_write(start, end);
             state.sync.dirty.insert(start, end);
             state.sync.writable.insert(start, end);
             native_watch::write_protect(self.fd(true), start, end - start, false)?;

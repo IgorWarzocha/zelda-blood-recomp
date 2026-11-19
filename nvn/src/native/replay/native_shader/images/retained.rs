@@ -56,7 +56,7 @@ impl Executor {
         self.operation_textures
             .retained_preflight
             .remove(&plan.retained_key());
-        report(true);
+        report(true, retained.as_ref().unwrap().mapped());
         Ok(Some(
             plan.bindings
                 .lock()
@@ -108,17 +108,19 @@ impl Executor {
             .as_ref()
             .map_or(Ok(false), |receipt| receipt.reusable(runtime))?
         {
-            report(false);
+            report(false, receipt.as_ref().unwrap().mapped());
         }
         *plan.retained.lock().unwrap_or_else(|p| p.into_inner()) = receipt;
         Ok(())
     }
 }
 
-fn report(hit: bool) {
+fn report(hit: bool, mapped: bool) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static BUILT: AtomicU64 = AtomicU64::new(0);
     static REUSED: AtomicU64 = AtomicU64::new(0);
+    static MAPPED_BUILT: AtomicU64 = AtomicU64::new(0);
+    static MAPPED_REUSED: AtomicU64 = AtomicU64::new(0);
     let count = if hit { &REUSED } else { &BUILT }.fetch_add(1, Relaxed) + 1;
     if count.is_power_of_two() {
         eprintln!(
@@ -126,5 +128,15 @@ fn report(hit: bool) {
             BUILT.load(Relaxed),
             REUSED.load(Relaxed),
         );
+    }
+    if mapped {
+        let count = if hit { &MAPPED_REUSED } else { &MAPPED_BUILT }.fetch_add(1, Relaxed) + 1;
+        if count.is_power_of_two() {
+            eprintln!(
+                "nvn: synchronous CPU sampled tables retained={} reused={}",
+                MAPPED_BUILT.load(Relaxed),
+                MAPPED_REUSED.load(Relaxed),
+            );
+        }
     }
 }
