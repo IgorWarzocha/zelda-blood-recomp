@@ -70,7 +70,7 @@ impl Clear {
             graphics
                 .targets
                 .as_ref()
-                .ok_or_else(|| fault("clear has no local NVN render-target binding"))
+                .ok_or_else(|| fault("NVN clear has no attachments in its resolved queue state"))
         };
         let (binding, aspects, value) = match self {
             Self::Color { slot, write, value } => {

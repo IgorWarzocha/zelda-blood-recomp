@@ -40,10 +40,9 @@ impl Dispatch {
         requirements: &mut Requirements,
     ) -> Result<(), BootFault> {
         let stage = &inputs.stages[5];
-        let source = stage
-            .source
-            .as_ref()
-            .ok_or_else(|| fault("NVN dispatch has no local compute program binding"))?;
+        let source = stage.source.as_ref().ok_or_else(|| {
+            fault("NVN dispatch has no compute program in its resolved queue state")
+        })?;
         let launch = match self {
             Self::Direct(groups) => Launch::Compute(groups),
             Self::Indirect(_) => Launch::ComputeIndirect,

@@ -119,7 +119,7 @@ impl Cache {
         let targets = graphics
             .targets
             .as_ref()
-            .ok_or_else(|| fault("draw has no local NVN render-target binding"))?;
+            .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
         let attachments = Attachments::get(device, targets)?;
         let input_key = InterfaceKey {
             attributes: graphics.attributes.unwrap_or_default(),
@@ -160,7 +160,9 @@ impl Cache {
             let stage = &register.stages[i];
             let Some(source) = &stage.source else {
                 if i == 0 {
-                    return Err(fault("draw has no local NVN vertex shader binding"));
+                    return Err(fault(
+                        "NVN draw has no vertex shader in its resolved queue state",
+                    ));
                 }
                 continue;
             };

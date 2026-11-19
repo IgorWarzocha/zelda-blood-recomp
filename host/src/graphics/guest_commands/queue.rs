@@ -356,8 +356,9 @@ fn submit(
             ));
         }
         bytes = add(bytes, list.command_bytes)?;
-        realized.push(list.realize(&context, owner)?);
-        context = context.apply(&list.patch);
+        let (native, outgoing) = list.realize(&context, owner)?;
+        realized.push(native);
+        context = outgoing;
     }
     let control_bytes = add(queue.control_bytes, lists.len() as u64 * 64)?;
     let mut native = Cow::Borrowed(&[][..]);

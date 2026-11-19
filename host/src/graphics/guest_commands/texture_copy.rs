@@ -3,7 +3,7 @@ use super::{BootFault, Call, fault};
 use crate::graphics::guest_memory::{Resources, TextureBinding};
 use nvn::{Device, PhysicalSlice, Recording, Surface, TextureRegion};
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
 pub(super) struct Strides {
     pub row: Option<u64>,
     pub image: Option<u64>,
