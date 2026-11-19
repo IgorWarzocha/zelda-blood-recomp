@@ -94,6 +94,50 @@ pub(crate) fn parameters(
     Ok(object[4..].try_into().unwrap())
 }
 
+fn query(call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
+    let (builder, kind) = if let Some(kind) = name.strip_prefix("nvnSamplerBuilderGet") {
+        (true, kind)
+    } else if let Some(kind) = name.strip_prefix("nvnSamplerGet") {
+        (false, kind)
+    } else {
+        return Ok(false);
+    };
+    let x = call.cpu.x;
+    if builder && kind == "Device" {
+        call.cpu.x[0] = u64::from_le_bytes(call.read_array::<8>(x[0])?);
+        return Ok(true);
+    }
+    let integer_fields: &[usize] = match kind {
+        "MinMagFilter" => &[0, 1],
+        "WrapMode" => &[2, 3, 4],
+        "Compare" => &[5, 6],
+        "LodClamp" | "LodBias" | "MaxAnisotropy" | "BorderColor" | "ReductionFilter" => &[],
+        "LodSnap" if builder => &[],
+        _ => return Ok(false),
+    };
+    let p = parameters(call, x[0], builder)?;
+    if !integer_fields.is_empty() {
+        for (&field, &output) in integer_fields.iter().zip(&x[1..]) {
+            call.write(output, &u32::from(p[field]).to_le_bytes())?;
+        }
+        return Ok(true);
+    }
+    let float = |offset: usize| f32::from_le_bytes(p[offset..offset + 4].try_into().unwrap());
+    match kind {
+        "LodClamp" => {
+            call.write(x[1], &p[8..12])?;
+            call.write(x[2], &p[12..16])?;
+        }
+        "LodBias" => call.cpu.set_vsf32(0, float(16)),
+        "MaxAnisotropy" => call.cpu.set_vsf32(0, float(20)),
+        "BorderColor" => call.write(x[1], &p[24..40])?,
+        "LodSnap" => call.cpu.set_vsf32(0, float(40)),
+        "ReductionFilter" => call.cpu.x[0] = u64::from(p[7]),
+        _ => unreachable!("query kind checked above"),
+    }
+    Ok(true)
+}
+
 pub(in crate::graphics) fn invoke(call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
     let x = call.cpu.x;
     let address = x[0];
@@ -128,9 +172,6 @@ pub(in crate::graphics) fn invoke(call: &mut Call<'_>, name: &str) -> Result<boo
             call.write(address, &bytes)?;
         }
         "nvnSamplerBuilderSetDevice" => call.write(address, &x[1].to_le_bytes())?,
-        "nvnSamplerBuilderGetDevice" => {
-            call.cpu.x[0] = u64::from_le_bytes(call.read_array::<8>(address)?)
-        }
         "nvnSamplerBuilderSetMinMagFilter" => call.write(at(8)?, &[x[1] as u8, x[2] as u8])?,
         "nvnSamplerBuilderSetWrapMode" => {
             call.write(at(10)?, &[x[1] as u8, x[2] as u8, x[3] as u8])?
@@ -158,7 +199,7 @@ pub(in crate::graphics) fn invoke(call: &mut Call<'_>, name: &str) -> Result<boo
             call.cpu.x[0] = 1;
         }
         "nvnSamplerFinalize" => call.write(address, &[0; 4])?,
-        _ => return Ok(false),
+        _ => return query(call, name),
     }
     Ok(true)
 }
