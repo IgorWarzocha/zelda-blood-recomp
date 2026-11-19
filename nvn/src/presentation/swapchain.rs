@@ -1,0 +1,164 @@
+use super::{PresentSample, frame::Frame, window::WindowSurface};
+use crate::{Error, context::Context};
+use ash::vk;
+use std::{collections::VecDeque, sync::Arc};
+
+const FRAME_SLOTS: usize = 3;
+
+pub(super) struct Swapchain {
+    _ctx: Arc<Context>,
+    pub api: ash::khr::swapchain::Device,
+    pub handle: vk::SwapchainKHR,
+    pub extent: vk::Extent2D,
+    pub requested: [u32; 2],
+    pub srgb: bool,
+    pub invalid: bool,
+    pub images: Vec<vk::Image>,
+    pub slots: Vec<Frame>,
+    pub observations: VecDeque<PresentSample>,
+    next_slot: usize,
+}
+
+impl Swapchain {
+    pub fn new(
+        ctx: &Arc<Context>,
+        window: &WindowSurface,
+        size: [u32; 2],
+        srgb: bool,
+    ) -> Result<Option<Self>, Error> {
+        let surface = window.handle()?;
+        let capabilities = unsafe {
+            window
+                .loader
+                .get_physical_device_surface_capabilities(ctx.physical, surface)
+        }?;
+        let extent = if capabilities.current_extent.width != u32::MAX {
+            capabilities.current_extent
+        } else {
+            vk::Extent2D {
+                width: size[0].clamp(
+                    capabilities.min_image_extent.width,
+                    capabilities.max_image_extent.width,
+                ),
+                height: size[1].clamp(
+                    capabilities.min_image_extent.height,
+                    capabilities.max_image_extent.height,
+                ),
+            }
+        };
+        if extent.width == 0 || extent.height == 0 {
+            return Ok(None);
+        }
+        let formats = unsafe {
+            window
+                .loader
+                .get_physical_device_surface_formats(ctx.physical, surface)
+        }?;
+        // Match the source's encoding, rather than applying an extra sRGB
+        // transform to the already-encoded channels of a UNORM guest image.
+        let preferred = if srgb {
+            [vk::Format::B8G8R8A8_SRGB, vk::Format::R8G8B8A8_SRGB]
+        } else {
+            [vk::Format::B8G8R8A8_UNORM, vk::Format::R8G8B8A8_UNORM]
+        };
+        let format = preferred
+            .into_iter()
+            .find(|format| {
+                formats.iter().any(|f| {
+                    (f.format == *format || f.format == vk::Format::UNDEFINED)
+                        && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+                }) && format_features(ctx, *format).contains(vk::FormatFeatureFlags::BLIT_DST)
+            })
+            .ok_or(Error::NoDevice(
+                "surface needs an SDR blit target with matching encoding",
+            ))?;
+        let usage = vk::ImageUsageFlags::TRANSFER_DST;
+        if !capabilities.supported_usage_flags.contains(usage) {
+            return Err(Error::NoDevice("Vulkan surface does not accept transfers"));
+        }
+        let count = capabilities.min_image_count.saturating_add(1);
+        let count = if capabilities.max_image_count == 0 {
+            count
+        } else {
+            count.min(capabilities.max_image_count)
+        };
+        let alpha = [
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+        ]
+        .into_iter()
+        .find(|a| capabilities.supported_composite_alpha.contains(*a))
+        .ok_or(Error::NoDevice("surface lacks a composite alpha mode"))?;
+        let info = vk::SwapchainCreateInfoKHR::default()
+            .surface(surface)
+            .min_image_count(count)
+            .image_format(format)
+            .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+            .image_extent(extent)
+            .image_array_layers(1)
+            .image_usage(usage)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(capabilities.current_transform)
+            .composite_alpha(alpha)
+            .present_mode(vk::PresentModeKHR::FIFO)
+            .clipped(true);
+        let api = ash::khr::swapchain::Device::new(&ctx.instance, &ctx.vk);
+        let handle = unsafe { api.create_swapchain(&info, None) }?;
+        let mut result = Self {
+            _ctx: ctx.clone(),
+            api,
+            handle,
+            extent,
+            requested: size,
+            srgb,
+            invalid: false,
+            images: Vec::new(),
+            slots: Vec::new(),
+            observations: VecDeque::with_capacity(FRAME_SLOTS),
+            next_slot: 0,
+        };
+        result.images = unsafe { result.api.get_swapchain_images(handle) }?;
+        for _ in 0..FRAME_SLOTS.min(result.images.len()) {
+            result.slots.push(Frame::new(ctx)?);
+        }
+        if result.slots.is_empty() {
+            return Err(Error::Invalid("empty Vulkan swapchain"));
+        }
+        Ok(Some(result))
+    }
+
+    pub fn frame_index(&mut self) -> Result<usize, Error> {
+        let mut index = self.next_slot;
+        for offset in 0..self.slots.len() {
+            let candidate = (self.next_slot + offset) % self.slots.len();
+            if self.slots[candidate].ready()? {
+                index = candidate;
+                break;
+            }
+        }
+        self.slots[index].reset()?;
+        self.next_slot = (index + 1) % self.slots.len();
+        Ok(index)
+    }
+
+    pub fn drain_frames(&mut self) {
+        self.slots.clear();
+    }
+}
+
+impl Drop for Swapchain {
+    fn drop(&mut self) {
+        self.drain_frames();
+        unsafe { self.api.destroy_swapchain(self.handle, None) };
+    }
+}
+
+pub(super) fn format_features(ctx: &Context, format: vk::Format) -> vk::FormatFeatureFlags {
+    unsafe {
+        ctx.instance
+            .get_physical_device_format_properties(ctx.physical, format)
+    }
+    .optimal_tiling_features
+}
