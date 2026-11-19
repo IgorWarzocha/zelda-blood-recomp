@@ -1,13 +1,12 @@
-use super::{BootFault, Call, GuestDevice, List, Point, State, add, fault, handles};
+use super::{BootFault, Call, DeviceRef, GuestDevice, List, Point, State, add, fault, handles};
 use crate::graphics::guest_memory::Resources;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-#[derive(Default)]
 pub(super) struct Queue {
     tail: Option<nvn::Submission>,
     identity: u32,
-    device_object: u64,
+    device: DeviceRef,
     command_bytes: u64,
     control_bytes: u64,
 }
@@ -101,12 +100,13 @@ pub(super) fn invoke(
             }
             let builder: [u8; 16] = call.read_array(x[1])?;
             let device_object = u64::from_le_bytes(builder[..8].try_into().unwrap());
+            let owner = guest.device_abi.reference(device_object)?;
             let affinity = u32::from_le_bytes(builder[12..16].try_into().unwrap());
             if affinity != 0
                 && state
                     .queue_identities
                     .get(&affinity)
-                    .is_none_or(|&queue| state.queues[&queue].device_object != device_object)
+                    .is_none_or(|&queue| !state.queues[&queue].device.same_device(&owner))
             {
                 return Err(fault(
                     "NVN primary queue was retired or belongs to another device",
@@ -128,9 +128,11 @@ pub(super) fn invoke(
             state.queues.insert(
                 x[0],
                 Queue {
-                    device_object,
+                    device: owner,
                     identity,
-                    ..Default::default()
+                    tail: None,
+                    command_bytes: 0,
+                    control_bytes: 0,
                 },
             );
             call.cpu.x[0] = 1;
@@ -328,6 +330,19 @@ fn submit(
     lists: &[Arc<List>],
 ) -> Result<(), BootFault> {
     let bytes = lists.iter().try_fold(queue.command_bytes, |bytes, list| {
+        if !queue.device.same_device(&list.device) {
+            return Err(fault(
+                "submitted NVN command list belongs to another device",
+            ));
+        }
+        if let Some(modes) = list.requirements.modes
+            && queue.device.modes()? != modes
+        {
+            return Err(fault(
+                "NVN command list raster modes changed after recording",
+            ));
+        }
+        list.requirements.validate(resources)?;
         add(bytes, list.command_bytes)
     })?;
     let control_bytes = add(queue.control_bytes, lists.len() as u64 * 64)?;

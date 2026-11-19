@@ -9,7 +9,7 @@ pub(super) const POLYGON: u32 = 1 << 2 | 2 << 3;
 pub(super) const DEPTH: u64 =
     2 | 2 << 2 | 8 << 7 | 8 << 11 | 1 << 15 | 1 << 19 | 1 << 23 | 1 << 27 | 1 << 31 | 1 << 35;
 
-pub(super) fn invoke(call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
+pub(in crate::graphics) fn invoke(call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
     let Some((object, op)) = name.strip_prefix("nvn").and_then(|s| s.split_once("State")) else {
         return Ok(false);
     };

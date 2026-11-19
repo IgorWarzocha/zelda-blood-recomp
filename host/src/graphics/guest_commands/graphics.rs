@@ -3,12 +3,12 @@
 use super::{BootFault, Call, count, fault};
 use crate::graphics::guest_memory::{Resources, TextureBinding};
 use crate::graphics::guest_shaders::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-#[derive(Clone)]
 pub(super) struct Targets {
     pub colors: Box<[Option<TextureBinding>]>,
     pub depth: Option<TextureBinding>,
+    pub native: OnceLock<Arc<super::attachments::Attachments>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -279,7 +279,11 @@ fn targets(resources: &Resources, call: &Call<'_>) -> Result<Targets, BootFault>
         .map(|(address, view)| attachment(resources, address, view))
         .collect::<Result<_, _>>()?;
     let depth = attachment(resources, x[4], x[5])?;
-    Ok(Targets { colors, depth })
+    Ok(Targets {
+        colors,
+        depth,
+        native: OnceLock::new(),
+    })
 }
 
 fn attachment(

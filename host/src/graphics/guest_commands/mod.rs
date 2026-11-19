@@ -1,16 +1,24 @@
 //! Guest command-buffer and queue lifetimes. Finished handles own native work;
 //! the queue never walks guest draw/state commands.
+mod attachments;
 mod bindings;
 mod buffer;
+mod clear;
+mod compute;
+mod draw_args;
 mod events;
 mod graphics;
 mod queue;
+mod raster;
+mod render;
+mod requirements;
 mod state_objects;
 mod transfer;
+mod vertices;
 
 use super::{
     BootFault, fault,
-    native_backend::{Call, GuestDevice},
+    native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -26,9 +34,12 @@ pub(crate) struct State {
     next_queue_identity: u32,
     syncs: BTreeMap<u64, queue::SyncPoint>,
     events: BTreeMap<u64, events::Event>,
+    render: render::Cache,
 }
 
 struct List {
+    device: DeviceRef,
+    requirements: requirements::Requirements,
     programs: Vec<nvn::Program>,
     points: Vec<(usize, Point)>,
     command_bytes: u64,
@@ -75,8 +86,10 @@ pub(crate) fn invoke(
         guest.commands.finalize_handle(call.cpu.x[1])?;
         return Ok(true);
     }
-    state_objects::invoke(call, name)
+    Ok(false)
 }
+
+pub(super) use state_objects::invoke as invoke_state_object;
 
 impl State {
     fn finalize_handle(&mut self, id: u64) -> Result<(), BootFault> {

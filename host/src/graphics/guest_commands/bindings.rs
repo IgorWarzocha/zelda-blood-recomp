@@ -121,11 +121,11 @@ impl Registers {
                     Some(shaders.program(x[1])?)
                 };
                 for stage in stages(x[2]) {
-                    self.set(
-                        stage,
-                        Slot::Program,
-                        Value::Program(program.as_ref().and_then(|p| p.source(stage))),
-                    );
+                    let source = program.as_ref().and_then(|p| p.source(stage));
+                    if let Some(source) = &source {
+                        source.queue_analysis();
+                    }
+                    self.set(stage, Slot::Program, Value::Program(source));
                 }
             }
             "nvnCommandBufferBindUniformBuffer"

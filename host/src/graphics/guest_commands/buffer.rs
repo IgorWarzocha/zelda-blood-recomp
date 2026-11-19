@@ -1,5 +1,6 @@
 use super::{
-    BootFault, Call, GuestDevice, List, Point, add, bindings::Registers, fault, handles,
+    BootFault, Call, DeviceRef, GuestDevice, List, Point, add, bindings::Registers, clear::Clear,
+    compute::Dispatch, draw_args::Draw, fault, handles, requirements::Requirements,
     transfer::Transfer,
 };
 use std::sync::Arc;
@@ -9,6 +10,7 @@ const CONTROL_MIN: u64 = 256;
 const CONTROL_RECORDING: u64 = 64;
 
 pub(super) struct Buffer {
+    device: DeviceRef,
     callback: u64,
     callback_data: u64,
     command_callback: bool,
@@ -28,6 +30,7 @@ struct Draft {
     command_bytes: u64,
     registers: Registers,
     graphics: super::graphics::Graphics,
+    requirements: Requirements,
 }
 
 enum DraftPart {
@@ -37,8 +40,10 @@ enum DraftPart {
 }
 
 impl Draft {
-    fn finish(self, control: Option<u64>) -> List {
+    fn finish(self, device: DeviceRef, control: Option<u64>) -> List {
         let mut list = List {
+            device,
+            requirements: self.requirements,
             programs: Vec::new(),
             points: Vec::new(),
             command_bytes: self.command_bytes,
@@ -58,8 +63,9 @@ impl Draft {
 }
 
 impl Buffer {
-    fn new() -> Self {
+    fn new(device: DeviceRef) -> Self {
         Self {
+            device,
             callback: 0,
             callback_data: 0,
             command_callback: true,
@@ -119,12 +125,13 @@ pub(super) fn invoke(
         if state.buffers.contains_key(&address) {
             return Err(fault(("NVN command buffer already initialized", address)));
         }
+        let owner = guest.device_abi.reference(x[1])?;
         let mut bytes = [0; 0xa0];
         bytes[..4].copy_from_slice(b"CMDB");
         bytes[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
         bytes[0x40..0x48].copy_from_slice(&x[1].to_le_bytes());
         call.write(address, &bytes)?;
-        state.buffers.insert(address, Buffer::new());
+        state.buffers.insert(address, Buffer::new(owner));
         call.cpu.x[0] = 1;
         return Ok(true);
     }
@@ -243,9 +250,16 @@ pub(super) fn invoke(
                 state.control_owners.entry(owner).or_default().insert(id);
             }
             buffer.control_used = used;
-            state
-                .lists
-                .insert(id, Arc::new(buffer.open.take().unwrap().finish(owner)));
+            state.lists.insert(
+                id,
+                Arc::new(
+                    buffer
+                        .open
+                        .take()
+                        .unwrap()
+                        .finish(buffer.device.clone(), owner),
+                ),
+            );
             Some(id)
         }
         "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {
@@ -253,10 +267,14 @@ pub(super) fn invoke(
             if let Some(called) = called.filter(|lists| !lists.is_empty()) {
                 buffer.seal_chunk(device)?;
                 for list in called {
+                    if !buffer.device.same_device(&list.device) {
+                        return Err(fault("NVN called command list belongs to another device"));
+                    }
                     if name == "nvnCommandBufferCopyCommands" {
                         buffer.charge(list.command_bytes)?;
                     }
                     let draft = buffer.list()?;
+                    draft.requirements.include(&list.requirements)?;
                     draft.registers.merge(&list.bindings);
                     draft.graphics.merge(&list.graphics);
                     draft.parts.push(DraftPart::Call(list));
@@ -284,7 +302,53 @@ pub(super) fn invoke(
             None
         }
         _ => {
-            if let Some(transfer) = Transfer::decode(call, name)? {
+            if let Some(clear) = Clear::decode(call, name)? {
+                let modes = buffer.device.modes()?;
+                buffer.charge(32)?;
+                buffer.list()?.requirements.modes(modes)?;
+                let recording = buffer
+                    .recording
+                    .get_or_insert_with(|| device.begin_recording());
+                clear.record(
+                    &buffer.open.as_ref().unwrap().graphics,
+                    modes,
+                    device,
+                    recording,
+                )?;
+            } else if let Some(dispatch) = Dispatch::decode(call, name)? {
+                buffer.charge(16)?;
+                let draft = buffer.open.as_mut().unwrap();
+                let recording = buffer
+                    .recording
+                    .get_or_insert_with(|| device.begin_recording());
+                dispatch.encode(
+                    &draft.registers,
+                    &mut guest.shaders,
+                    &guest.resources,
+                    device,
+                    recording,
+                    &mut draft.requirements,
+                )?;
+            } else if let Some(draw) = Draw::decode(call, name)? {
+                let modes = buffer.device.modes()?;
+                buffer.charge(32)?;
+                let draft = buffer.open.as_mut().unwrap();
+                draft.requirements.modes(modes)?;
+                let recording = buffer
+                    .recording
+                    .get_or_insert_with(|| device.begin_recording());
+                state.render.record(
+                    draw,
+                    &draft.graphics,
+                    &draft.registers,
+                    modes,
+                    &mut guest.shaders,
+                    &guest.resources,
+                    device,
+                    recording,
+                    &mut draft.requirements,
+                )?;
+            } else if let Some(transfer) = Transfer::decode(call, name)? {
                 buffer.charge(32)?;
                 let recording = buffer
                     .recording
