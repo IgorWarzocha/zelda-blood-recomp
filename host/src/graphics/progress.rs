@@ -5,9 +5,13 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct Progress {
     pub(crate) guest: Arc<Wake>,
+    #[cfg(feature = "legacy-nvn")]
     pub(super) capture: Arc<Wake>,
+    #[cfg(feature = "legacy-nvn")]
     pub(super) visibility: Arc<Wake>,
+    #[cfg(feature = "legacy-nvn")]
     pub(super) replay: Wake,
+    #[cfg(feature = "legacy-nvn")]
     pub(super) completion: Wake,
 }
 
@@ -15,9 +19,13 @@ impl Progress {
     pub(crate) fn stop_guests(&self) {
         self.guest.notify_stop();
         // The native fault broker has no guest scheduler wake.
+        #[cfg(feature = "legacy-nvn")]
         self.visibility.notify();
     }
+}
 
+#[cfg(feature = "legacy-nvn")]
+impl Progress {
     pub(super) fn queue_changed(&self) {
         self.replay.notify();
         self.guest.notify();

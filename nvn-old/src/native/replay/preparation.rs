@@ -1,7 +1,6 @@
 //! Explicit host preparation UI, never a guest frame or a readiness substitute.
 //! The existing image upload/present path owns its real GPU work and retirement.
 use super::{Error, Executor};
-use vk::graphics::{self as g, api as v};
 
 pub(super) mod jobs;
 mod model;
@@ -10,17 +9,13 @@ mod transport;
 pub(super) use model::{HybridProgress, RemoteProgress, SourceProgress};
 
 use player::preparation::{HEIGHT, WIDTH};
-// Executor's guest resource allocator starts at one. Zero is reserved for this
-// short-lived host image and is destroyed before interactive replay begins.
-const IMAGE: u64 = 0;
 
 pub type Window = Box<dyn FnMut() -> Result<Option<[u32; 2]>, Error> + Send>;
 
 pub struct Screen {
     window: Window,
-    created: bool,
+    surface: vk::PreparationSurface,
     model: model::Model,
-    last: Option<std::time::Instant>,
 }
 
 impl Screen {
@@ -35,9 +30,8 @@ impl Screen {
         model.cpu_limit = transport::configured_percent("ZELDA_NATIVE_PREP_CPU_LIMIT", 1)?;
         Ok(Self {
             window,
-            created: false,
+            surface: Default::default(),
             model,
-            last: None,
         })
     }
 
@@ -90,97 +84,18 @@ impl Screen {
         {
             return Err(Error::Unsupported(cause));
         }
-        // The SDL owner keeps processing input while a native compile blocks.
-        // Check close/resize at every source or native-pipeline boundary.
-        let Some([width, height]) = (self.window)()? else {
-            return Ok(());
-        };
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        // One throttle for all concurrent producers, not one per changing label.
-        if !self.model.ready
-            && self
-                .last
-                .is_some_and(|last| last.elapsed() < std::time::Duration::from_millis(100))
-        {
-            return Ok(());
-        }
-        let first = !self.created;
-        if first {
-            gpu.create_texture(
-                IMAGE,
-                &g::TextureSpec {
-                    format: v::Format::R8G8B8A8_UNORM,
-                    extent: v::Extent3D {
-                        width: WIDTH,
-                        height: HEIGHT,
-                        depth: 1,
-                    },
-                    levels: 1,
-                    layers: 1,
-                    kind: v::ImageType::TYPE_2D,
-                    view_kind: v::ImageViewType::TYPE_2D,
-                    usage: v::ImageUsageFlags::TRANSFER_SRC | v::ImageUsageFlags::TRANSFER_DST,
-                    view_formats: &[],
-                },
-            )
-            .map_err(Error::Renderer)?;
-            self.created = true;
-        }
-        let pixels = render::pixels(&self.model);
-        gpu.upload_texture(
-            IMAGE,
-            &[g::TextureUpload {
-                level: 0,
-                layer: 0,
-                offset: v::Offset3D::default(),
-                extent: v::Extent3D {
-                    width: WIDTH,
-                    height: HEIGHT,
-                    depth: 1,
-                },
-                bytes: &pixels,
-            }],
+        self.surface.show(
+            gpu,
+            [WIDTH, HEIGHT],
+            self.model.ready,
+            &mut self.window,
+            || render::pixels(&self.model),
+            Error::Renderer,
         )
-        .map_err(Error::Renderer)?;
-        // WSI can return NOT_READY until the compositor maps the first window.
-        // Retry that initial acquire while retaining bounded window cancellation.
-        let attempts = if first { 30 } else { 1 };
-        for attempt in 0..attempts {
-            let outcome = gpu
-                .present_guest(
-                    IMAGE,
-                    v::Rect2D::default().extent(v::Extent2D {
-                        width: WIDTH,
-                        height: HEIGHT,
-                    }),
-                    v::Extent2D { width, height },
-                )
-                .map_err(Error::Renderer)?;
-            match outcome {
-                vk::PresentOutcome::Displayed(()) => break,
-                vk::PresentOutcome::NotDisplayed(reason) => {
-                    if attempt + 1 == attempts {
-                        eprintln!(
-                            "nvn: preparation UI not displayed={reason:?}; native work readiness is independent of window availability"
-                        );
-                    } else {
-                        (self.window)()?;
-                        std::thread::sleep(std::time::Duration::from_millis(8));
-                    }
-                }
-            }
-        }
-        self.last = Some(std::time::Instant::now());
-        Ok(())
     }
 
     pub fn finish(self, gpu: &mut vk::GameRenderer) -> Result<(), Error> {
-        if self.created {
-            gpu.destroy_texture(IMAGE).map_err(Error::Renderer)?;
-        }
-        Ok(())
+        self.surface.finish(gpu).map_err(Error::Renderer)
     }
 }
 

@@ -16,7 +16,7 @@ fsr-assets is the FSR 4.1.1 INT8 directory, with t1080_m0 and the other sets.
 native-code defaults to build/compiled-guest/oot-update.so. It must be built from
 matching generated guest code; there is no interpreter fallback.
 profile defaults to build/profile-rust, separate from the C version's saves.
-ZELDA_NVN_BACKEND selects nvn or nvn-old (default: nvn-old).
+The host uses native NVN. ZELDA_NVN_BACKEND=nvn-old requires --features legacy-nvn.
 Unsupported runtime or graphics operations stop with a named error.
 ";
 

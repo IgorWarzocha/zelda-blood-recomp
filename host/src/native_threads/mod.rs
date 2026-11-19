@@ -13,7 +13,9 @@ mod wake;
 mod worker;
 
 pub(crate) use events::EventNotifier;
-pub(crate) use wake::{CallbackSubscription, Wake};
+#[cfg(feature = "legacy-nvn")]
+pub(crate) use wake::CallbackSubscription;
+pub(crate) use wake::Wake;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};

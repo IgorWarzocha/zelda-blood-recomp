@@ -29,6 +29,14 @@ class Desktop:
                 *map(str, arguments)]
 
     def verify(self):
+        binary = self.session.cpu_executable
+        if binary == self.session.root / "target/release/prepare-shaders" and not binary.exists():
+            # The game build does not compile the offline producer.
+            self.session.run(self.command([
+                "cargo", "build", "--manifest-path", self.session.root / "host/Cargo.toml",
+                "--release", "--locked", "--offline", "--features", "legacy-nvn",
+                "--bin", "prepare-shaders",
+            ]))
         output = self.session.directory / "desktop-compiler-id"
         with output.open("xb") as stream:
             self.session.run(self.command([self.session.cpu_executable, "--compiler-id"]), stdout=stream)

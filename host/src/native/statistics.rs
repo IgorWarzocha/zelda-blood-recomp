@@ -20,7 +20,7 @@ fn capture() -> Option<(Instant, Duration)> {
     {
         return None;
     }
-    let origin = nvn_old::native::first_displayed_present_time()?;
+    let origin = crate::presentation::first_displayed_present_time()?;
     let elapsed = origin.elapsed();
     if elapsed >= Duration::from_secs(60) {
         if !FINISHED.swap(true, Relaxed) {

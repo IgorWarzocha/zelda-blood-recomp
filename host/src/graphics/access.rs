@@ -1,7 +1,8 @@
 //! Short frontend admission; yield a guest core only on real contention/waits.
-use super::{BootFault, Progress, State, active};
-use crate::native_threads::Wake;
-use std::sync::{Arc, Mutex, TryLockError};
+use super::{BootFault, State, active};
+use std::sync::{Mutex, TryLockError};
+#[cfg(feature = "legacy-nvn")]
+use {super::Progress, crate::native_threads::Wake, std::sync::Arc};
 
 pub(super) fn try_state<T>(
     graphics: &Mutex<State>,
@@ -55,6 +56,7 @@ pub(super) fn state<T>(
     result
 }
 
+#[cfg(feature = "legacy-nvn")]
 pub(super) fn wait_until(
     cpu: &mut cpu::Cpu,
     ready: impl FnMut(&mut State) -> Result<bool, BootFault>,
@@ -62,6 +64,7 @@ pub(super) fn wait_until(
     wait_on(cpu, |progress| &progress.guest, ready)
 }
 
+#[cfg(feature = "legacy-nvn")]
 pub(super) fn wait_on(
     cpu: &mut cpu::Cpu,
     source: fn(&Progress) -> &Arc<Wake>,

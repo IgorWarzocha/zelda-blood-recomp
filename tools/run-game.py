@@ -253,7 +253,8 @@ def main():
         gate.checkpoint("build-started", 0)
         with (out / "build.log").open("x") as log:
             built = subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host",
-                                    "--bin", "host", "--bin", "prepare-shaders"],
+                                    *(["--features", "legacy-nvn"] if env.get("ZELDA_NVN_BACKEND") == "nvn-old" else []),
+                                    "--bin", "host"],
                                    env=build_env, stdout=log, stderr=subprocess.STDOUT)
         (out / "build-result.json").write_text(json.dumps(dict(
             exit_code=built.returncode, elapsed_seconds=time.monotonic() - build_start)))

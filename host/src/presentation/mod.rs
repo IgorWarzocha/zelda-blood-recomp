@@ -26,11 +26,11 @@ pub(crate) fn install(
     Ok(())
 }
 
-fn host_overlay() -> Result<(Option<nvn_old::native::PresentOverlay>, [u32; 2]), String> {
+fn host_overlay() -> Result<(Option<vk::PresentOverlay>, [u32; 2]), String> {
     let size = input::window::GameWindow::attached().client_size();
     let overlay = player::prepare_frame().map_err(|error| error.to_string())?;
     Ok((
-        overlay.map(|frame| nvn_old::native::PresentOverlay {
+        overlay.map(|frame| vk::PresentOverlay {
             width: frame.width,
             height: frame.height,
             rgba: frame.rgba,
@@ -39,11 +39,11 @@ fn host_overlay() -> Result<(Option<nvn_old::native::PresentOverlay>, [u32; 2]),
     ))
 }
 
-pub(crate) fn before() -> Result<Option<nvn_old::native::PresentOverlay>, String> {
+pub(crate) fn before() -> Result<Option<vk::PresentOverlay>, String> {
     check_focus()?;
     player::prepare_frame()
         .map(|frame| {
-            frame.map(|frame| nvn_old::native::PresentOverlay {
+            frame.map(|frame| vk::PresentOverlay {
                 width: frame.width,
                 height: frame.height,
                 rgba: frame.rgba,
@@ -52,7 +52,8 @@ pub(crate) fn before() -> Result<Option<nvn_old::native::PresentOverlay>, String
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn after(timings: nvn_old::native::PresentTimings) -> Result<(), String> {
+pub(crate) fn after(timings: vk::PresentTimings) -> Result<(), String> {
+    FIRST_DISPLAY.get_or_init(Instant::now);
     player::presented(player::PresentSample {
         now_ns: now_ns(),
         acquire_ns: timings.acquire_ns,
@@ -65,6 +66,12 @@ pub(crate) fn after(timings: nvn_old::native::PresentTimings) -> Result<(), Stri
         gpu_frame_ns: timings.gpu_frame_ns,
     })
     .map_err(|error| error.to_string())
+}
+
+static FIRST_DISPLAY: OnceLock<Instant> = OnceLock::new();
+
+pub(crate) fn first_displayed_present_time() -> Option<Instant> {
+    FIRST_DISPLAY.get().copied()
 }
 
 fn now_ns() -> u64 {

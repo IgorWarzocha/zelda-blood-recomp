@@ -66,6 +66,7 @@ fn main() -> ExitCode {
     if let Some(status) = graphics::startup_shader_worker() {
         return status;
     }
+    #[cfg(feature = "legacy-nvn")]
     if let Some(status) = nvn_old::native::native_preparation_worker() {
         return status;
     }

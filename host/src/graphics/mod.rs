@@ -4,22 +4,35 @@ mod access;
 mod guest_commands;
 mod guest_memory;
 mod guest_shaders;
+#[cfg(feature = "legacy-nvn")]
 mod invoke;
+#[cfg(feature = "legacy-nvn")]
+pub(crate) mod legacy_guard;
+#[cfg(feature = "legacy-nvn")]
+mod legacy_renderer;
 pub(crate) mod native_backend;
 pub(crate) mod native_guard;
 mod native_scene;
 mod native_window;
+#[cfg(feature = "legacy-nvn")]
 mod preparation;
 mod progress;
+#[cfg(feature = "legacy-nvn")]
 mod visibility;
-use access::{state, try_state, wait_on, wait_until};
+use access::state;
+#[cfg(feature = "legacy-nvn")]
+use access::{try_state, wait_on, wait_until};
 mod procs;
+#[cfg(feature = "legacy-nvn")]
 mod worker;
 pub(crate) use guest_commands::Worker as NativeQueueWorker;
 pub(crate) use guest_shaders::startup_shader_worker;
+#[cfg(feature = "legacy-nvn")]
 pub(crate) use invoke::drive_cpu_access;
+#[cfg(feature = "legacy-nvn")]
 use invoke::invoke;
 pub(crate) use progress::Progress;
+#[cfg(feature = "legacy-nvn")]
 pub(crate) use worker::ReplayWorker;
 mod sdk;
 mod table;
@@ -37,9 +50,11 @@ pub(crate) type Procedures = BTreeMap<&'static str, u64>;
 
 enum Backend {
     Native(native_backend::SharedDevice),
+    #[cfg(feature = "legacy-nvn")]
     Legacy(Box<nvn_old::native::Runtime>),
 }
 
+#[cfg(feature = "legacy-nvn")]
 #[derive(Clone)]
 pub(crate) struct LegacyCpu {
     pub(crate) api: nvn_old::native::CpuApi,
@@ -58,12 +73,13 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn new(
         selection: Selection,
-        space: Arc<Mutex<memory::AddressSpace>>,
+        _space: Arc<Mutex<memory::AddressSpace>>,
         cache: &std::path::Path,
     ) -> Result<Self, BootFault> {
         let backend = match selection {
             Selection::Native => Backend::Native(native_backend::Owners::open(cache)?),
-            Selection::Legacy => Backend::Legacy(Box::new(nvn_old::native::Runtime::new(space))),
+            #[cfg(feature = "legacy-nvn")]
+            Selection::Legacy => Backend::Legacy(Box::new(nvn_old::native::Runtime::new(_space))),
         };
         Ok(Self {
             backend,
@@ -75,6 +91,7 @@ impl State {
         })
     }
 
+    #[cfg(feature = "legacy-nvn")]
     pub(crate) fn legacy_cpu(&self) -> Option<LegacyCpu> {
         match &self.backend {
             Backend::Legacy(runtime) => Some(LegacyCpu {
@@ -88,12 +105,14 @@ impl State {
     pub(crate) fn native_device(&self) -> Option<native_backend::SharedDevice> {
         match &self.backend {
             Backend::Native(device) => Some(device.clone()),
+            #[cfg(feature = "legacy-nvn")]
             Backend::Legacy(_) => None,
         }
     }
 
     // These callers are the registered legacy SDK callbacks and workers,
     // which are installed only alongside a legacy runtime.
+    #[cfg(feature = "legacy-nvn")]
     fn legacy(&mut self) -> &mut nvn_old::native::Runtime {
         match &mut self.backend {
             Backend::Legacy(runtime) => runtime,
@@ -122,7 +141,7 @@ impl State {
         cache: &std::path::Path,
         scene: Option<crate::resolution::Scene>,
     ) -> Result<(), BootFault> {
-        let runtime = match &mut self.backend {
+        match &mut self.backend {
             Backend::Native(device) => {
                 let mut guest = native_backend::lock_device(device)?;
                 let guest = &mut *guest;
@@ -131,7 +150,7 @@ impl State {
                     .device
                     .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
                     .map_err(fault)?;
-                let mut preparation = native_window::preparation()?;
+                let mut preparation = native_window::Screen::new();
                 let renderer = &mut guest.renderer;
                 eprintln!(
                     "nvn: pipeline preparation PREPARING; vk::GameRenderer, retained NVN lists"
@@ -177,49 +196,11 @@ impl State {
                     )?);
                     player::register_scene_consumer();
                 }
-                return Ok(());
+                Ok(())
             }
-            Backend::Legacy(runtime) => runtime,
-        };
-        eprintln!("graphics: guest NVN backend = nvn-old");
-        runtime.set_present_hooks(crate::presentation::before, crate::presentation::after);
-        runtime
-            .set_counter_clock(crate::ticks::now, crate::ticks::HZ)
-            .map_err(fault)?;
-        let window = input::window::GameWindow::attached();
-        let extensions = window.instance_extensions();
-        if extensions.is_empty() {
-            return Err(fault("SDL game window is not available"));
+            #[cfg(feature = "legacy-nvn")]
+            Backend::Legacy(runtime) => legacy_renderer::open(runtime, cache, scene),
         }
-        runtime
-            .open_renderer_preparing_on(
-                cache,
-                extensions,
-                |instance| {
-                    input::window::GameWindow::attached()
-                        .surface(input::window::GraphicsPtr(instance as usize))
-                        .0 as u64
-                },
-                || {
-                    let window = input::window::GameWindow::attached();
-                    if window.close_requested() {
-                        return Err(nvn_old::native::Error::Unsupported(
-                            "window closed during pipeline preparation".into(),
-                        ));
-                    }
-                    let size = window.client_size();
-                    Ok(Some([size.width.max(0) as u32, size.height.max(0) as u32]))
-                },
-            )
-            .map_err(fault)?;
-        let fsr_enabled = scene.is_some();
-        runtime
-            .configure_scene(scene.map(|scene| scene.settings))
-            .map_err(fault)?;
-        if fsr_enabled {
-            player::register_scene_consumer();
-        }
-        Ok(())
     }
 }
 
@@ -230,6 +211,7 @@ pub(crate) fn register_procs(
     let mut table = BTreeMap::new();
     let groups = match selection {
         Selection::Native => procs::NATIVE_GROUPS,
+        #[cfg(feature = "legacy-nvn")]
         Selection::Legacy => procs::PROCEDURE_GROUPS,
     };
     for &(name, function) in groups.iter().flat_map(|group| group.iter()) {

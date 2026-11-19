@@ -55,13 +55,17 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         mut cpu,
     } = scheduled;
     let workers = crate::native_threads::Workers::new()?;
-    let (legacy_graphics, native_graphics) = {
+    let native_graphics = {
         let state = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-        (state.legacy_cpu(), state.native_device())
+        state.native_device()
     };
-    let legacy = legacy_graphics.is_some();
+    #[cfg(feature = "legacy-nvn")]
+    let legacy_graphics = graphics
+        .lock()
+        .map_err(|_| BootFault::Poisoned { what: "graphics" })?
+        .legacy_cpu();
     let mut ipc = ipc::SessionStore::new();
     ipc.register_runtime_services()
         .map_err(|detail| BootFault::Ipc { detail })?;
@@ -74,7 +78,9 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
         .map_err(|detail| BootFault::Ipc { detail })?;
     let failure = Arc::new(Mutex::new(None));
-    let replay = legacy
+    #[cfg(feature = "legacy-nvn")]
+    let replay = legacy_graphics
+        .is_some()
         .then(|| {
             crate::graphics::ReplayWorker::start(
                 graphics.clone(),
@@ -98,9 +104,11 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             )
         })
         .transpose()?;
-    let native_guard = legacy
+    #[cfg(feature = "legacy-nvn")]
+    let native_guard = legacy_graphics
+        .is_some()
         .then(|| {
-            crate::graphics::native_guard::start(
+            crate::graphics::legacy_guard::start(
                 &space,
                 graphics.clone(),
                 workers.graphics_progress().clone(),
@@ -128,6 +136,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             graphics,
             procedures: Arc::new(procedures),
             native_graphics,
+            #[cfg(feature = "legacy-nvn")]
             legacy_graphics,
             fibers: Arc::new(Mutex::new(crate::native_fibers::State::default())),
             native,
@@ -148,10 +157,12 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     // Stop retained queue issue before removing native CPU publication.
     drop(native_queue);
     // Keep the legacy completion owner alive through the legacy broker's join.
+    #[cfg(feature = "legacy-nvn")]
     drop(native_guard);
     drop(page_broker);
     // Guest continuations cannot outlive their renderer. Join it before any
     // graphics/window/mapping owner is released, without holding its mutex.
+    #[cfg(feature = "legacy-nvn")]
     drop(replay);
     // Service destruction joins audio producers. Keep the kernel alive, but
     // hold neither its lock nor the session-store lock across those joins.

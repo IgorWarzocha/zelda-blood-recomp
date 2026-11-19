@@ -3,12 +3,12 @@
 use host_cb::HostEntry;
 use memory::GuestAddr;
 
-use crate::{
-    active,
-    fault::BootFault,
-    graphics::{Selection, drive_cpu_access, fault as graphics_fault},
-};
+use crate::{active, fault::BootFault, graphics::Selection};
 
+#[cfg(feature = "legacy-nvn")]
+use crate::graphics::{drive_cpu_access, fault as graphics_fault};
+
+#[cfg(feature = "legacy-nvn")]
 const LEGACY: &[HostEntry] = &[HostEntry {
     name: "memcpy",
     function: legacy_copy,
@@ -21,11 +21,13 @@ const NATIVE: &[HostEntry] = &[HostEntry {
 
 pub(crate) fn overrides(selection: Selection) -> &'static [HostEntry] {
     match selection {
+        #[cfg(feature = "legacy-nvn")]
         Selection::Legacy => LEGACY,
         Selection::Native => NATIVE,
     }
 }
 
+#[cfg(feature = "legacy-nvn")]
 extern "C" fn legacy_copy(cpu: *mut cpu::Cpu) {
     copy(cpu, guarded_legacy_copy);
 }
@@ -66,6 +68,7 @@ fn checked_copy(dst: u64, src: u64, size: u64) -> Result<(), memory::Error> {
     memory::CpuMemoryCopy::new(space, GuestAddr::new(dst), GuestAddr::new(src), size)?.execute()
 }
 
+#[cfg(feature = "legacy-nvn")]
 fn guarded_legacy_copy(cpu: &mut cpu::Cpu, dst: u64, src: u64, size: u64) -> Result<(), BootFault> {
     // One reservation for both operands, retained even across the fallback.
     let reservations = active::with_rest(|rest| rest.legacy_graphics().reservations.clone());

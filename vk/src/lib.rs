@@ -15,6 +15,8 @@ mod event;
 mod gpu;
 mod ids;
 mod image;
+mod preparation;
+pub use preparation::PreparationSurface;
 mod record;
 mod replay;
 #[allow(unsafe_code)]

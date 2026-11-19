@@ -45,6 +45,7 @@ pub(crate) struct Rest {
     pub graphics: Arc<Mutex<crate::graphics::State>>,
     pub procedures: Arc<crate::graphics::Procedures>,
     pub native_graphics: Option<crate::graphics::native_backend::SharedDevice>,
+    #[cfg(feature = "legacy-nvn")]
     pub legacy_graphics: Option<crate::graphics::LegacyCpu>,
     pub fibers: Arc<Mutex<crate::native_fibers::State>>,
     pub native: Arc<compiled_guest::NativeGuest>,
@@ -54,6 +55,7 @@ pub(crate) struct Rest {
 }
 
 impl Rest {
+    #[cfg(feature = "legacy-nvn")]
     pub(crate) fn legacy_graphics(&self) -> &crate::graphics::LegacyCpu {
         self.legacy_graphics
             .as_ref()

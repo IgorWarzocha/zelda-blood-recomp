@@ -139,7 +139,7 @@ def ensure(session, identity, revision, source, base):
         target = "/home/igorw/Work/zelda-rust/build/native-cpu-preparation-target"
         build = ("cd " + shlex.quote(source) + " && env -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH "
                  "CARGO_PROFILE_RELEASE_DEBUG=2 CARGO_TARGET_DIR=" + shlex.quote(target) +
-                 " cargo build --release --offline --locked -p host --bin prepare-shaders && " +
+                 " cargo build --release --offline --locked -p host --features legacy-nvn --bin prepare-shaders && " +
                  remote_command(["cp", target + "/release/prepare-shaders", executable]))
         session._owned(build)
     identity_path = session.directory / "remote-compiler-id"

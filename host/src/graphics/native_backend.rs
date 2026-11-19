@@ -33,6 +33,7 @@ impl Owners {
 #[derive(Clone, Copy)]
 pub(crate) enum Selection {
     Native,
+    #[cfg(feature = "legacy-nvn")]
     Legacy,
 }
 
@@ -40,8 +41,13 @@ impl Selection {
     pub(crate) fn configured() -> Result<Self, BootFault> {
         match std::env::var("ZELDA_NVN_BACKEND") {
             Ok(name) if name == "nvn" => Ok(Self::Native),
+            #[cfg(feature = "legacy-nvn")]
             Ok(name) if name == "nvn-old" => Ok(Self::Legacy),
-            Err(std::env::VarError::NotPresent) => Ok(Self::Legacy),
+            #[cfg(not(feature = "legacy-nvn"))]
+            Ok(name) if name == "nvn-old" => Err(fault(
+                "nvn-old requires building host with --features legacy-nvn",
+            )),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Native),
             _ => Err(BootFault::Graphics {
                 detail: "ZELDA_NVN_BACKEND must be nvn or nvn-old".into(),
             }),

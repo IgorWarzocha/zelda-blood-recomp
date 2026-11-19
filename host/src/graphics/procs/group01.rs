@@ -1,5 +1,5 @@
 //! SDK procedure catalog from runtime/nvn_procs.inc + nvn_procs_nvn2.inc.
-use super::{invoke, run};
+
 procedures![
     nvnCommandBufferBindUniformBuffer => CpuRecord,
     nvnCommandBufferBindUniformBuffers => Operands,

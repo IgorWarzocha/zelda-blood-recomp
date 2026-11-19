@@ -3,6 +3,8 @@
 
 mod builder;
 mod frames;
+mod preparation;
+pub(super) use preparation::Screen;
 
 use super::{
     fault,
@@ -43,21 +45,6 @@ pub(super) fn open_renderer(cache: &std::path::Path) -> Result<vk::GameRenderer,
         names,
         create_surface,
         Some(&cache.join("vulkan-pipelines")),
-    )
-    .map_err(fault)
-}
-pub(super) fn preparation() -> Result<nvn_old::native::PreparationScreen, BootFault> {
-    nvn_old::native::PreparationScreen::new(
-        Box::new(|| {
-            let window = GameWindow::attached();
-            if window.close_requested() {
-                return Err(nvn_old::native::Error::Unsupported(
-                    "window closed during shader preparation".into(),
-                ));
-            }
-            Ok(Some(frames::drawable_size(&window)))
-        }),
-        false,
     )
     .map_err(fault)
 }
