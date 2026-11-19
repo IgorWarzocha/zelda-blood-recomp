@@ -6,7 +6,7 @@ use super::{
     raster,
 };
 use crate::graphics::native_scene::Effects;
-use nvn::{BindingLayout, Device, Pipeline, abi as vk, graphics::GraphicsRecipe};
+use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk, graphics::GraphicsRecipe};
 use shader::native as n;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
@@ -162,7 +162,7 @@ impl Key {
 
     fn install(
         &self,
-        device: &Device,
+        device: &PipelineCompiler,
         e: Executable<'_>,
         prepared: bool,
     ) -> Result<Installed, InstallError> {
@@ -269,7 +269,7 @@ impl Cache {
                 let installed = e
                     .key()
                     .install(
-                        device,
+                        &device.pipeline_compiler(),
                         Executable {
                             artifacts,
                             bindings: &inputs.vertices.bindings,

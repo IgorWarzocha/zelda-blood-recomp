@@ -35,15 +35,14 @@ impl StableCache {
         artifact: &n::Artifact,
         stage_layout: &Arc<[BindingLayout]>,
         stage: nvn::graphics::DeviceShaderStage<'_>,
-        startup: bool,
     ) -> Result<Pipeline, BootFault> {
         let identity = artifact.fingerprint;
-        let entries = self.compute.entry(identity).or_default();
-        if let Some(installed) = entries
-            .iter_mut()
-            .find(|entry| Arc::ptr_eq(&entry.layout, stage_layout) || &entry.layout == stage_layout)
-        {
-            if !startup && std::mem::take(&mut installed.startup) {
+        if let Some(installed) = self.compute.get_mut(&identity).and_then(|entries| {
+            entries.iter_mut().find(|entry| {
+                Arc::ptr_eq(&entry.layout, stage_layout) || &entry.layout == stage_layout
+            })
+        }) {
+            if std::mem::take(&mut installed.startup) {
                 eprintln!(
                     "native.startup compute PSO consumed artifact={}",
                     super::startup::hex(identity)
@@ -54,13 +53,27 @@ impl StableCache {
         let pipeline = device
             .compute_artifact(&stage, stage_layout, &artifact.fingerprint)
             .map_err(fault)?;
+        self.publish_compute(identity, Arc::clone(stage_layout), pipeline.clone(), false);
+        Ok(pipeline)
+    }
+
+    pub(super) fn publish_compute(
+        &mut self,
+        identity: [u8; 32],
+        layout: Arc<[BindingLayout]>,
+        pipeline: Pipeline,
+        startup: bool,
+    ) {
+        let entries = self.compute.entry(identity).or_default();
+        if entries.iter().any(|entry| entry.layout == layout) {
+            return;
+        }
         entries.push(InstalledCompute {
-            layout: Arc::clone(stage_layout),
-            pipeline: pipeline.clone(),
+            layout: Arc::clone(&layout),
+            pipeline,
             startup,
         });
-        self.installed_compute
-            .push_back((identity, Arc::clone(stage_layout)));
+        self.installed_compute.push_back((identity, layout));
         if self.installed_compute.len() > CACHE_ENTRIES {
             let (identity, layout) = self.installed_compute.pop_front().unwrap();
             let entries = self.compute.get_mut(&identity).unwrap();
@@ -69,7 +82,6 @@ impl StableCache {
                 self.compute.remove(&identity);
             }
         }
-        Ok(pipeline)
     }
 }
 const CACHE_ENTRIES: usize = 256;

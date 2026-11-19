@@ -1,0 +1,392 @@
+//! Bounded stage dependency graph and single-owner executable publication.
+use super::*;
+use platform::memory::{CompilationWait, DriverAdmission, DriverAdmissionRequest, DriverKind};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+};
+
+pub(super) struct Dispatcher<'a> {
+    send: &'a mpsc::Sender<Work>,
+    paths: VecDeque<PathBuf>,
+    parked: VecDeque<Box<Job>>,
+    retry: bool,
+    window: usize,
+    inflight: usize,
+    next: usize,
+    waiting: HashMap<usize, Candidate>,
+    stages: HashMap<Request, Stage>,
+    idle: VecDeque<Request>,
+    seen: HashSet<Key>,
+    pub totals: Totals,
+}
+
+#[derive(Default)]
+pub(super) struct Totals {
+    pub done: usize,
+    pub installed: usize,
+    pub driver_only: usize,
+    pub duplicate: usize,
+    pub incompatible: usize,
+    pub missing: usize,
+    pub errors: usize,
+    pub retried: usize,
+    pub pressure: usize,
+}
+
+struct Stage {
+    users: usize,
+    state: StageState,
+}
+
+enum StageState {
+    Preparing(Vec<usize>),
+    Ready(Result<Option<Arc<n::Artifact>>, String>),
+}
+
+struct Candidate {
+    outstanding: usize,
+    input: Input,
+}
+
+enum Input {
+    Fresh(PathBuf, Box<record::Record>),
+    Retry(Box<Job>),
+}
+
+impl Input {
+    fn record(&self) -> &record::Record {
+        match self {
+            Self::Fresh(_, record) => record,
+            Self::Retry(job) => &job.record,
+        }
+    }
+}
+
+impl<'a> Dispatcher<'a> {
+    pub fn new(
+        paths: impl IntoIterator<Item = PathBuf>,
+        workers: usize,
+        send: &'a mpsc::Sender<Work>,
+    ) -> Self {
+        Self {
+            send,
+            paths: paths.into_iter().collect(),
+            parked: Default::default(),
+            retry: false,
+            window: workers * 4,
+            inflight: 0,
+            next: 0,
+            waiting: Default::default(),
+            stages: Default::default(),
+            idle: Default::default(),
+            seen: Default::default(),
+            totals: Default::default(),
+        }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.inflight == 0 && self.paths.is_empty() && self.parked.is_empty()
+    }
+
+    pub fn fill(&mut self, caps: &nvn::GpuCaps) -> Result<(), BootFault> {
+        if self.paths.is_empty() && self.inflight == 0 && !self.retry {
+            self.retry = true;
+            self.totals.retried = self.parked.len();
+        }
+        // Final retries run with the other driver calls drained: a deferred
+        // key must not lose its last attempt to another retry's reservation.
+        let window = if self.retry { 1 } else { self.window };
+        while self.inflight < window {
+            let input = if self.retry {
+                let Some(job) = self.parked.pop_front() else {
+                    break;
+                };
+                Input::Retry(job)
+            } else {
+                let Some(path) = self.paths.pop_front() else {
+                    break;
+                };
+                match record::Record::read(&path, caps) {
+                    Ok(Some(record)) => Input::Fresh(path, Box::new(record)),
+                    Ok(None) => {
+                        self.totals.incompatible += 1;
+                        self.totals.done += 1;
+                        continue;
+                    }
+                    Err(error) => {
+                        self.count_error(InstallError::State(error))?;
+                        self.totals.done += 1;
+                        continue;
+                    }
+                }
+            };
+            self.queue(input)?;
+        }
+        Ok(())
+    }
+
+    fn queue(&mut self, input: Input) -> Result<(), BootFault> {
+        let ticket = self.next;
+        self.next += 1;
+        self.inflight += 1;
+        let mut outstanding = 0;
+        for &key in &input.record().requests {
+            let stage = match self.stages.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    self.send.send(Work::Stage(key)).map_err(|_| stopped())?;
+                    e.insert(Stage {
+                        users: 0,
+                        state: StageState::Preparing(Vec::new()),
+                    })
+                }
+            };
+            if stage.users == 0 && matches!(stage.state, StageState::Ready(_)) {
+                self.idle.retain(|candidate| *candidate != key);
+            }
+            stage.users += 1;
+            if let StageState::Preparing(tickets) = &mut stage.state {
+                tickets.push(ticket);
+                outstanding += 1;
+            }
+        }
+        if outstanding == 0 {
+            self.ready(input)?;
+        } else {
+            self.waiting
+                .insert(ticket, Candidate { outstanding, input });
+        }
+        Ok(())
+    }
+
+    fn ready(&mut self, input: Input) -> Result<(), BootFault> {
+        let mut artifacts = [None, None];
+        let mut bad = None;
+        let mut missing = false;
+        let mut incompatible = false;
+        for &key in &input.record().requests {
+            let stage = self.stages.get_mut(&key).expect("queued stage must exist");
+            let StageState::Ready(result) = &stage.state else {
+                unreachable!("all stage dependencies are complete")
+            };
+            match result {
+                Ok(Some(artifact)) => {
+                    let slot = match artifact.stage {
+                        n::Stage::Vertex => Some(0),
+                        n::Stage::Fragment => Some(1),
+                        _ => None,
+                    };
+                    if let Some(slot) = slot.filter(|&i| {
+                        artifacts[i].is_none() && !artifact.interface.writes_shading_rate
+                    }) {
+                        artifacts[slot] = Some(artifact.clone());
+                    } else {
+                        incompatible = true;
+                    }
+                }
+                Ok(None) => missing = true,
+                Err(error) => bad = Some(error.clone()),
+            }
+            stage.users -= 1;
+            if stage.users == 0 {
+                self.idle.push_back(key);
+            }
+        }
+        while self.idle.len() > RETAINED_STAGES {
+            let key = self.idle.pop_front().unwrap();
+            self.stages.remove(&key);
+        }
+        if let Some(bad) = bad {
+            self.count_error(InstallError::State(fault(bad)))?;
+        } else if missing {
+            self.totals.missing += 1;
+        } else if incompatible || artifacts[0].is_none() {
+            self.totals.incompatible += 1;
+        } else {
+            let refs = artifacts.each_ref().map(Option::as_deref);
+            let job = match input {
+                Input::Fresh(path, record) => {
+                    let descriptors = refs
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|a| guest_shaders::artifact_layout(a).to_vec())
+                        .collect::<Arc<_>>();
+                    let key = Key::new(
+                        refs,
+                        descriptors,
+                        Arc::new(Fetch::new(&record.bindings, &record.attributes)),
+                        record.colors.clone(),
+                        record.fixed.clone(),
+                    );
+                    if !self.seen.insert(key.clone()) {
+                        self.totals.duplicate += 1;
+                        self.done();
+                        return Ok(());
+                    }
+                    Box::new(Job {
+                        path,
+                        key,
+                        record,
+                        request: None,
+                    })
+                }
+                Input::Retry(mut job) => {
+                    if refs.map(|stage| stage.map(|a| a.fingerprint)) != job.key.stages {
+                        self.count_error(InstallError::State(fault(
+                            "parked graphics stage fingerprint changed",
+                        )))?;
+                        self.done();
+                        return Ok(());
+                    }
+                    job.request
+                        .as_mut()
+                        .expect("parked request")
+                        .set_required(true);
+                    job
+                }
+            };
+            self.send
+                .send(Work::Driver { job, artifacts })
+                .map_err(|_| stopped())?;
+            return Ok(());
+        }
+        self.done();
+        Ok(())
+    }
+
+    pub fn receive(
+        &mut self,
+        reply: Reply,
+        shaders: &mut guest_shaders::State,
+        cache: &mut HashMap<Key, Installed>,
+    ) -> Result<(), BootFault> {
+        match reply {
+            Reply::Stage(key, product) => {
+                let result = match product {
+                    Ok(p) => Ok(shaders.publish_graphics_startup(key, p)),
+                    Err(error) => Err(error.to_string()),
+                };
+                let stage = self.stages.get_mut(&key).expect("known dependency");
+                let StageState::Preparing(tickets) =
+                    std::mem::replace(&mut stage.state, StageState::Ready(result))
+                else {
+                    unreachable!("one producer per stage request");
+                };
+                for ticket in tickets {
+                    let row = self
+                        .waiting
+                        .get_mut(&ticket)
+                        .expect("live recipe dependency");
+                    row.outstanding -= 1;
+                    if row.outstanding == 0 {
+                        let row = self.waiting.remove(&ticket).unwrap();
+                        self.ready(row.input)?;
+                    }
+                }
+            }
+            Reply::Driver(job, result) => {
+                match result {
+                    Ok(Install::Created(pipeline)) if self.totals.installed < RESIDENT_PSOS => {
+                        cache.insert(job.key, pipeline);
+                        self.totals.installed += 1;
+                    }
+                    Ok(Install::Created(_)) => self.totals.driver_only += 1,
+                    Ok(Install::Pressure(_)) if !self.retry => self.parked.push_back(job),
+                    Ok(Install::Pressure(wait)) => {
+                        eprintln!(
+                            "nvn: graphics PSO pressure-deferred record={} available_bytes={} required_bytes={}; ordinary live dependency retained",
+                            job.path.file_name().unwrap_or_default().to_string_lossy(),
+                            wait.available_bytes,
+                            wait.required_bytes(),
+                        );
+                        self.totals.pressure += 1;
+                    }
+                    Err(e) => self.count_error(e)?,
+                }
+                self.done();
+            }
+        }
+        Ok(())
+    }
+
+    fn done(&mut self) {
+        self.inflight -= 1;
+        if !self.retry {
+            self.totals.done += 1;
+        }
+    }
+
+    fn count_error(&mut self, e: InstallError) -> Result<(), BootFault> {
+        match e {
+            InstallError::Startup(e) => Err(e),
+            e @ InstallError::Device(nvn::Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) => {
+                Err(e.boot())
+            }
+            e => {
+                self.totals.errors += 1;
+                if self.totals.errors == 1 {
+                    eprintln!("nvn: retained graphics recipe declined: {e:?}");
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn stopped() -> BootFault {
+    fault("native graphics preparation workers stopped")
+}
+
+pub(super) struct Job {
+    path: PathBuf,
+    key: Key,
+    record: Box<record::Record>,
+    request: Option<DriverAdmissionRequest>,
+}
+
+pub(super) enum Install {
+    Created(Installed),
+    Pressure(CompilationWait),
+}
+
+impl Job {
+    pub fn install(
+        &mut self,
+        device: &PipelineCompiler,
+        artifacts: [Option<&n::Artifact>; 2],
+        workers: usize,
+        cancel: &AtomicBool,
+        measurements: &Measurements,
+    ) -> Result<Install, InstallError> {
+        let request = self.request.get_or_insert_with(|| {
+            let words = artifacts.iter().flatten().map(|a| a.spirv.len()).sum();
+            DriverAdmissionRequest::for_pipeline(words, DriverKind::Graphics, workers, true)
+        });
+        let mut permit = match request
+            .poll(cancel)
+            .map_err(|e| InstallError::Startup(fault(e)))?
+        {
+            DriverAdmission::Granted(permit) => permit,
+            DriverAdmission::Waiting(wait) => {
+                // Park just the checked recipe/key when other jobs can progress;
+                // an oversized job may never fit this machine's headroom.
+                request.set_required(false);
+                return Ok(Install::Pressure(wait));
+            }
+        };
+        let _running = measurements.driver.enter();
+        let pipeline = self.key.install(
+            device,
+            Executable {
+                artifacts,
+                bindings: &self.record.bindings,
+                attributes: &self.record.attributes,
+                graphics: &self.record.graphics,
+            },
+            true,
+        )?;
+        permit.driver_completed();
+        Ok(Install::Created(pipeline))
+    }
+}

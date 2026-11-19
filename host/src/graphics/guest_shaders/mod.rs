@@ -13,6 +13,7 @@ mod scene;
 mod stages;
 mod startup;
 mod startup_graphics;
+mod startup_work;
 
 use super::native_backend::{Call, GuestDevice};
 use super::{BootFault, fault};
@@ -28,6 +29,8 @@ pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_paramet
 pub(super) use scene::{SceneImage, ScenePatch, SceneSpan};
 pub(super) use stages::{RootWords, StageRequest};
 pub(super) use startup::{artifact_layout, device_stage};
+pub(super) use startup_graphics::GraphicsStartupProduct;
+pub(super) use startup_work::startup_workers;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -100,7 +103,7 @@ impl State {
         stage: &StagePacket,
     ) -> Result<nvn::Pipeline, BootFault> {
         self.stable
-            .compute_pipeline(device, &stage.artifact, &stage.layout, stage.stage(), false)
+            .compute_pipeline(device, &stage.artifact, &stage.layout, stage.stage())
     }
 }
 

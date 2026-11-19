@@ -1,17 +1,17 @@
 //! Known startup work is recovered from checked, already observed requests.
 //! No archive walk, guessed bindings, guest payload, or old renderer.
 use super::cold_startup;
+use super::startup_work::{drive_startup, startup_workers};
 use super::*;
-use nvn::{BindingLayout, Device, abi as vk};
+use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk};
 use platform::memory::{CompilationWait, DriverAdmission, DriverAdmissionRequest, DriverKind};
 use shader::compute_requests;
 use std::{
     collections::HashSet,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Mutex, atomic::AtomicBool},
     time::Instant,
 };
 
-pub(super) const WORKERS: usize = 3;
 pub(super) const RETAINED_GRAPHICS: usize = 256;
 
 pub(super) fn hex(key: [u8; 32]) -> String {
@@ -162,49 +162,44 @@ impl State {
             }
         }
         let total = jobs.len();
-        let stopped = AtomicBool::new(false);
         let caps = ShaderCaps::from(device.caps());
-        let (mut cached, mut built, mut pipelines) = (0, 0, 0);
+        let driver = device.pipeline_compiler();
+        let template = self.compilation.compiler.fork_worker();
+        let workers = startup_workers(total);
+        let claimed = Mutex::new(HashSet::new());
+        let (mut cached, mut built, mut pipelines, mut shared) = (0, 0, 0, 0);
         let mut waiting = Vec::new();
+        let mut done = 0;
         progress(device, "Known compute shaders", 0, total)?;
-        std::thread::scope(|scope| -> Result<(), BootFault> {
-            let (out, results) = std::sync::mpsc::sync_channel(WORKERS);
-            let _cancel = cold_startup::CancelOnDrop(&stopped);
-            for worker in 0..WORKERS.min(total) {
-                let out = out.clone();
-                let mut compiler = self.compilation.compiler.fork_worker();
-                let jobs = &jobs;
-                let stopped = &stopped;
-                scope.spawn(move || {
-                    for nth in (worker..jobs.len()).step_by(WORKERS) {
-                        if stopped.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let (source, spec, key, path) = &jobs[nth];
-                        let result = cold_startup::product(
-                            &mut compiler,
-                            root,
-                            cold_startup::Request::Compute(path),
-                            caps,
-                            source,
-                            spec,
-                            stopped,
-                        );
-                        if out.send((nth, *key, result)).is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-            drop(out);
-            let mut done = 0;
-            while done < total {
-                match results.recv_timeout(std::time::Duration::from_millis(75)) {
-                    Ok((nth, key, result)) => {
-                        done += 1;
-                        let (source, spec, _, _) = &jobs[nth];
-                        match result.and_then(|(hit, artifact)| {
-                            graphics::qualify(&artifact, device.caps())?;
+        drive_startup(
+            &jobs,
+            || template.fork_worker(),
+            |compiler, (source, spec, _, path), cancel| -> Result<_, BootFault> {
+                let (hit, artifact) = cold_startup::product(
+                    compiler,
+                    root,
+                    cold_startup::Request::Compute(path),
+                    caps,
+                    source,
+                    spec,
+                    cancel,
+                )?;
+                graphics::qualify(&artifact, driver.caps())?;
+                let layout = artifact_layout(&artifact);
+                let new = claimed
+                    .lock()
+                    .map_err(|_| fault("startup compute claims poisoned"))?
+                    .insert((artifact.fingerprint, Arc::clone(&layout)));
+                let outcome = new
+                    .then(|| install_compute(&driver, &artifact, &layout, workers, cancel, false));
+                Ok((hit, artifact, layout, outcome))
+            },
+            |result| {
+                if let Some((nth, result)) = result {
+                    done += 1;
+                    let (source, spec, key, _) = &jobs[nth];
+                    match result {
+                        Ok((hit, artifact, layout, outcome)) => {
                             self.compilation.install_startup(
                                 source.identity(),
                                 spec.clone(),
@@ -212,102 +207,143 @@ impl State {
                             );
                             cached += usize::from(hit);
                             built += usize::from(!hit);
-                            if self.try_install_compute(device, &artifact)?.is_some() {
-                                waiting.push((nth, hit, artifact));
-                            } else {
-                                pipelines += 1;
-                                installed(source.identity(), key, &artifact, hit);
+                            match outcome {
+                                Some(Ok(Install::Created(pipeline))) => {
+                                    self.stable.publish_compute(
+                                        artifact.fingerprint,
+                                        layout,
+                                        pipeline,
+                                        true,
+                                    );
+                                    pipelines += 1;
+                                    installed(source.identity(), *key, &artifact, hit);
+                                }
+                                Some(Ok(Install::Waiting(_))) => {
+                                    waiting.push((nth, hit, artifact, layout))
+                                }
+                                Some(Err(error)) => {
+                                    errors += 1;
+                                    eprintln!(
+                                        "native.startup compute driver unavailable key={}: {error}",
+                                        hex(*key)
+                                    );
+                                }
+                                None => shared += 1,
                             }
-                            Ok(())
-                        }) {
-                            Ok(()) => {}
+                        }
+                        Err(error) => {
+                            errors += 1;
+                            eprintln!(
+                                "native.startup compute unavailable key={}: {error}",
+                                hex(*key)
+                            );
+                        }
+                    }
+                }
+                progress(device, "Known compute shaders", done, total)
+            },
+        )?;
+        let mut driver_deferred = 0;
+        let pending = waiting.len();
+        if pending != 0 {
+            let workers = startup_workers(pending);
+            let mut done = 0;
+            progress(device, "Known compute pipelines", done, pending)?;
+            drive_startup(
+                &waiting,
+                || (),
+                |(), (_, _, artifact, layout), cancel| {
+                    install_compute(&driver, artifact, layout, workers, cancel, true)
+                },
+                |result| {
+                    if let Some((index, result)) = result {
+                        done += 1;
+                        let (nth, hit, artifact, layout) = &waiting[index];
+                        let (source, _, key, _) = &jobs[*nth];
+                        match result {
+                            Ok(Install::Created(pipeline)) => {
+                                self.stable.publish_compute(
+                                    artifact.fingerprint,
+                                    Arc::clone(layout),
+                                    pipeline,
+                                    true,
+                                );
+                                pipelines += 1;
+                                installed(source.identity(), *key, artifact, *hit);
+                            }
+                            Ok(Install::Waiting(wait)) => {
+                                driver_deferred += 1;
+                                eprintln!(
+                                    "native.startup compute driver deferred key={} words={}: {wait:?}",
+                                    hex(*key),
+                                    artifact.spirv.len()
+                                );
+                            }
                             Err(error) => {
                                 errors += 1;
                                 eprintln!(
-                                    "native.startup compute unavailable key={}: {error}",
-                                    hex(key)
+                                    "native.startup compute driver unavailable key={}: {error}",
+                                    hex(*key)
                                 );
                             }
                         }
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err(fault(
-                            "native startup compute workers stopped before finishing",
-                        ));
-                    }
-                }
-                progress(device, "Known compute shaders", done, total)?;
-            }
-            Ok(())
-        })?;
-        let mut driver_deferred = 0;
-        let pending = waiting.len();
-        for (done, (nth, hit, artifact)) in waiting.into_iter().enumerate() {
-            progress(device, "Known compute pipelines", done, pending)?;
-            let (source, _, key, _) = &jobs[nth];
-            match self.try_install_compute(device, &artifact) {
-                Ok(None) => {
-                    pipelines += 1;
-                    installed(source.identity(), *key, &artifact, hit);
-                }
-                Ok(Some(wait)) => {
-                    driver_deferred += 1;
-                    eprintln!(
-                        "native.startup compute driver deferred key={} words={}: {wait:?}",
-                        hex(*key),
-                        artifact.spirv.len()
-                    );
-                }
-                Err(error) => {
-                    errors += 1;
-                    eprintln!(
-                        "native.startup compute unavailable key={}: {error}",
-                        hex(*key)
-                    );
-                }
-            }
-        }
-        if pending != 0 {
-            progress(device, "Known compute pipelines", pending, pending)?;
+                    progress(device, "Known compute pipelines", done, pending)
+                },
+            )?;
         }
         eprintln!(
-            "native.startup compute observed={} selected={total} cache_hits={cached} compiled={built} installed={pipelines} driver_deferred={driver_deferred} unsupported={unsupported} missing={missing} duplicates={duplicates} failed={errors} elapsed_ms={} compiler={}",
+            "native.startup compute observed={} selected={total} workers={workers} cache_hits={cached} compiled={built} installed={pipelines} shared_psos={shared} driver_deferred={driver_deferred} unsupported={unsupported} missing={missing} duplicates={duplicates} failed={errors} elapsed_ms={} compiler={}",
             files.len(),
             started.elapsed().as_millis(),
             n::compiler_identity()
         );
         Ok(())
     }
+}
 
-    fn try_install_compute(
-        &mut self,
-        device: &Device,
-        artifact: &n::Artifact,
-    ) -> Result<Option<CompilationWait>, BootFault> {
-        let mut request = DriverAdmissionRequest::for_pipeline(
-            artifact.spirv.len(),
-            DriverKind::Compute,
-            1,
-            true,
-        );
-        // Holding this ticket while waiting would prevent cold workers from
-        // starting. The ready artifact survives until the post-worker retry.
-        let mut permit = match request.poll(&AtomicBool::new(false)).map_err(fault)? {
-            DriverAdmission::Granted(permit) => permit,
-            DriverAdmission::Waiting(wait) => return Ok(Some(wait)),
-        };
-        let layout = artifact_layout(artifact);
-        self.stable.compute_pipeline(
-            device,
-            artifact,
-            &layout,
-            device_stage(artifact, device.caps()),
-            true,
-        )?;
-        permit.driver_completed();
-        Ok(None)
-    }
+enum Install {
+    Created(Pipeline),
+    Waiting(CompilationWait),
+}
+
+fn install_compute(
+    compiler: &PipelineCompiler,
+    artifact: &n::Artifact,
+    layout: &[BindingLayout],
+    ceiling: usize,
+    cancel: &AtomicBool,
+    driver_only: bool,
+) -> Result<Install, BootFault> {
+    let mut request = DriverAdmissionRequest::for_pipeline(
+        artifact.spirv.len(),
+        DriverKind::Compute,
+        ceiling,
+        true,
+    );
+    let mut permit = loop {
+        match request.poll(cancel).map_err(fault)? {
+            DriverAdmission::Granted(permit) => break permit,
+            DriverAdmission::Waiting(wait) => {
+                // Do not starve compiler children by holding required priority
+                // across the mixed phase. In the driver-only phase, wait for
+                // admitted driver work, but not for unrelated desktop memory.
+                if !driver_only || (wait.active == 0 && wait.pressure_bytes() != 0) {
+                    return Ok(Install::Waiting(wait));
+                }
+                request.wait_for_change(cancel).map_err(fault)?;
+            }
+        }
+    };
+    let pipeline = compiler
+        .compute_artifact(
+            &device_stage(artifact, compiler.caps()),
+            layout,
+            &artifact.fingerprint,
+        )
+        .map_err(fault)?;
+    permit.driver_completed();
+    Ok(Install::Created(pipeline))
 }
 
 fn installed(source: [u8; 32], key: [u8; 32], artifact: &n::Artifact, hit: bool) {
