@@ -20,7 +20,7 @@ pub(super) struct Resources {
 }
 
 pub(super) use descriptor::{DescriptorPool, DescriptorWitness};
-pub(super) use pool::{BufferRange, EventWord};
+pub(super) use pool::EventWord;
 pub(super) use residency::SceneImageKey;
 pub(super) use texture::{PreparedTextureView, TextureBinding, TextureUsage};
 

@@ -91,14 +91,6 @@ impl Plans {
 }
 
 impl Resources {
-    pub(in crate::graphics) fn submit(
-        &mut self,
-        device: &mut nvn::Device,
-        programs: &[nvn::Program],
-    ) -> Result<nvn::Submission, BootFault> {
-        self.submit_on(device, &shared_space(), programs)
-    }
-
     pub(in crate::graphics) fn submit_on(
         &mut self,
         device: &mut nvn::Device,

@@ -10,7 +10,6 @@ pub(in crate::graphics) struct CopyRegions {
     pub row_bytes: u64,
     pub image_bytes: u64,
     pub span_bytes: u64,
-    pub full_texture: bool,
 }
 
 impl TextureBinding {
@@ -35,7 +34,6 @@ impl TextureBinding {
             row_bytes: strides.row,
             image_bytes: strides.image,
             span_bytes: span,
-            full_texture: region.covers_all(self),
         })
     }
 }

@@ -24,8 +24,7 @@ impl PreparedTextureView {
         &self,
         device: &mut nvn::Device,
     ) -> Result<nvn::TextureView, BootFault> {
-        self.binding
-            .realize_view(device, self.usage, Some(&self.info))
+        self.binding.realize_view(device, self.usage, &self.info)
     }
 }
 
@@ -198,14 +197,6 @@ impl TextureBinding {
         self.materialize(device, &mut image, complete_overwrite)
     }
 
-    pub(in crate::graphics) fn native_view(
-        &self,
-        device: &mut nvn::Device,
-        usage: TextureUsage,
-    ) -> Result<nvn::TextureView, BootFault> {
-        self.realize_view(device, usage, None)
-    }
-
     pub(in crate::graphics) fn prepare_view(
         &self,
         usage: TextureUsage,
@@ -221,18 +212,14 @@ impl TextureBinding {
         &self,
         device: &mut nvn::Device,
         usage: TextureUsage,
-        info: Option<&nvn::TextureViewInfo>,
+        info: &nvn::TextureViewInfo,
     ) -> Result<nvn::TextureView, BootFault> {
         let mut image = self.owner.image.lock().map_err(fault)?;
         if let Some(view) = image.views.get(&(self.view, usage)) {
             return Ok(view.clone());
         }
-        let info = match info {
-            Some(info) => info.clone(),
-            None => self.view_info(usage)?,
-        };
         let surface = self.materialize(device, &mut image, false)?;
-        let view = device.texture_view(&surface, info).map_err(fault)?;
+        let view = device.texture_view(&surface, info.clone()).map_err(fault)?;
         image.views.insert((self.view, usage), view.clone());
         Ok(view)
     }

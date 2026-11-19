@@ -20,12 +20,6 @@ const GPU_NO_ACCESS: u32 = 8;
 const PHYSICAL: u32 = 0x100;
 const VIRTUAL: u32 = 0x200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::graphics) struct BufferRange {
-    pub address: u64,
-    pub size: u64,
-}
-
 pub(super) struct Pool {
     pub serial: u64,
     pub address: u64,
@@ -356,16 +350,5 @@ impl Resources {
         let p = self.pools.get(object)?;
         fit(offset, size, p.size)?;
         Ok(p.cpu().map(|a| a + offset))
-    }
-
-    pub(in crate::graphics) fn buffer_range(
-        &self,
-        address: u64,
-        size: u64,
-    ) -> Result<BufferRange, BootFault> {
-        if size != 0 {
-            self.pools.lookup(address, size)?;
-        }
-        Ok(BufferRange { address, size })
     }
 }
