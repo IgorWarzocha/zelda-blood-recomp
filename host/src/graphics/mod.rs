@@ -2,6 +2,7 @@
 //! before executing guest memory callbacks, which may reenter NVN.
 mod access;
 mod invoke;
+mod native_backend;
 pub(crate) mod native_guard;
 mod preparation;
 mod progress;
@@ -23,8 +24,21 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) use table::OVERRIDES;
 
+pub(crate) use native_backend::Selection;
+
+enum Backend {
+    Native(Box<native_backend::GuestDevice>),
+    Legacy(Box<nvn_old::native::Runtime>),
+}
+
+#[derive(Clone)]
+pub(crate) struct LegacyCpu {
+    pub(crate) api: nvn_old::native::CpuApi,
+    pub(crate) reservations: nvn_old::CpuAccessReservations,
+}
+
 pub(crate) struct State {
-    pub(super) runtime: nvn_old::native::Runtime,
+    backend: Backend,
     pub(super) nv: ipc::graphics::Nv,
     pub(super) identities: Option<[u64; 3]>,
     pub(super) procedures: BTreeMap<&'static str, u64>,
@@ -34,33 +48,52 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub(crate) fn new(space: Arc<Mutex<memory::AddressSpace>>) -> Self {
-        Self {
-            runtime: nvn_old::native::Runtime::new(space),
+    pub(crate) fn new(
+        selection: Selection,
+        space: Arc<Mutex<memory::AddressSpace>>,
+    ) -> Result<Self, BootFault> {
+        let backend = match selection {
+            Selection::Native => Backend::Native(Box::new(native_backend::GuestDevice::open()?)),
+            Selection::Legacy => Backend::Legacy(Box::new(nvn_old::native::Runtime::new(space))),
+        };
+        Ok(Self {
+            backend,
             nv: ipc::graphics::Nv::install(),
             identities: None,
             procedures: BTreeMap::new(),
             event_functions: None,
             vsync: None,
             vsync_address: None,
-        }
+        })
     }
 
     pub(crate) fn set_procedures(&mut self, procedures: BTreeMap<&'static str, u64>) {
         self.procedures = procedures;
     }
-    pub(crate) fn cpu_access_reservations(&self) -> nvn_old::CpuAccessReservations {
-        self.runtime.cpu_access_reservations()
+    pub(crate) fn legacy_cpu(&self) -> Option<LegacyCpu> {
+        match &self.backend {
+            Backend::Legacy(runtime) => Some(LegacyCpu {
+                api: runtime.cpu_api(),
+                reservations: runtime.cpu_access_reservations(),
+            }),
+            Backend::Native(_) => None,
+        }
     }
-    pub(crate) fn cpu_api(&self) -> nvn_old::native::CpuApi {
-        self.runtime.cpu_api()
+
+    fn native(&mut self) -> Result<&mut native_backend::GuestDevice, BootFault> {
+        match &mut self.backend {
+            Backend::Native(device) => Ok(device),
+            Backend::Legacy(_) => Err(fault("native callback registered with legacy graphics")),
+        }
     }
-    pub(crate) fn set_present_hooks(
-        &mut self,
-        before: nvn_old::native::BeforePresent,
-        after: nvn_old::native::AfterPresent,
-    ) {
-        self.runtime.set_present_hooks(before, after);
+
+    // These callers are the registered legacy SDK callbacks and workers,
+    // which are installed only alongside a legacy runtime.
+    fn legacy(&mut self) -> &mut nvn_old::native::Runtime {
+        match &mut self.backend {
+            Backend::Legacy(runtime) => runtime,
+            Backend::Native(_) => unreachable!("legacy graphics owner on native backend"),
+        }
     }
     pub(crate) fn set_symbols(
         &mut self,
@@ -79,9 +112,22 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn open_renderer(&mut self, cache: &std::path::Path) -> Result<(), BootFault> {
+    pub(crate) fn open_renderer(
+        &mut self,
+        cache: &std::path::Path,
+        scene: Option<nvn_old::native::SceneSettings>,
+    ) -> Result<(), BootFault> {
+        let Backend::Legacy(runtime) = &mut self.backend else {
+            if scene.is_some() {
+                return Err(BootFault::Graphics {
+                    detail: "nvn FSR presentation unavailable; set TOTK_FSR411_PRESET=off for early boot diagnostics".into(),
+                });
+            }
+            return Ok(());
+        };
         eprintln!("graphics: guest NVN backend = nvn-old");
-        self.runtime
+        runtime.set_present_hooks(crate::presentation::before, crate::presentation::after);
+        runtime
             .set_counter_clock(crate::ticks::now, crate::ticks::HZ)
             .map_err(fault)?;
         let window = input::window::GameWindow::attached();
@@ -89,7 +135,7 @@ impl State {
         if extensions.is_empty() {
             return Err(fault("SDL game window is not available"));
         }
-        self.runtime
+        runtime
             .open_renderer_preparing_on(
                 cache,
                 extensions,
@@ -109,18 +155,26 @@ impl State {
                     Ok(Some([size.width.max(0) as u32, size.height.max(0) as u32]))
                 },
             )
-            .map_err(fault)
+            .map_err(fault)?;
+        let fsr_enabled = scene.is_some();
+        runtime.configure_scene(scene).map_err(fault)?;
+        if fsr_enabled {
+            player::register_scene_consumer();
+        }
+        Ok(())
     }
 }
 
 pub(crate) fn register_procs(
     registry: &host_cb::HostRegistry,
+    selection: Selection,
 ) -> Result<BTreeMap<&'static str, u64>, BootFault> {
     let mut table = BTreeMap::new();
-    for &(name, function) in procs::PROCEDURE_GROUPS
-        .iter()
-        .flat_map(|group| group.iter())
-    {
+    let groups = match selection {
+        Selection::Native => procs::NATIVE_GROUPS,
+        Selection::Legacy => procs::PROCEDURE_GROUPS,
+    };
+    for &(name, function) in groups.iter().flat_map(|group| group.iter()) {
         let address = registry
             .register(name, function)
             .map_err(BootFault::Host)?

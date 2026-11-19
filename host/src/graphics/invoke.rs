@@ -10,8 +10,9 @@ pub(super) fn invoke(
         // neither admits guest PTEs nor weakens the ordinary operand path.
         let address = cpu.x[1];
         let value = active::with_rest(|rest| {
-            rest.cpu_graphics
-                .try_counter_timestamp(&rest.cpu_access_reservations, address)
+            rest.legacy_graphics()
+                .api
+                .try_counter_timestamp(&rest.legacy_graphics().reservations, address)
         })
         .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
         if let Some(value) = value {
@@ -32,7 +33,7 @@ pub(super) fn invoke(
         if let Some(range) = call.range() {
             vec![range]
         } else {
-            return active::with_rest(|rest| call.record(&rest.cpu_graphics))
+            return active::with_rest(|rest| call.record(&rest.legacy_graphics().api))
                 .map_err(|e| invocation_error(name, &cpu.x, e));
         }
     } else if route == nvn_old::native::Route::CpuValue {
@@ -46,16 +47,19 @@ pub(super) fn invoke(
     // ABI value structs can share a guarded page with a GPU-produced value.
     // Admit the actual CPU operands before either dispatch path, retaining
     // their reservation through callbacks and the complete SDK operation.
-    let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
+    let reservations = active::with_rest(|rest| rest.legacy_graphics().reservations.clone());
     let mut access = reservations.reserve_cpu_access(&ranges).map_err(fault)?;
     if reservations
         .cpu_access_needs_visibility(&access)
         .map_err(fault)?
     {
         if let Some(call) = &record {
-            let admitted =
-                active::with_rest(|rest| rest.cpu_graphics.try_record_canonical(call, access))
-                    .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
+            let admitted = active::with_rest(|rest| {
+                rest.legacy_graphics()
+                    .api
+                    .try_record_canonical(call, access)
+            })
+            .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
             let Some(original) = admitted else {
                 return Ok(());
             };
@@ -64,7 +68,7 @@ pub(super) fn invoke(
         drive_cpu_access(cpu, name, &access)?;
     }
     if let Some(call) = &record {
-        return active::with_rest(|rest| rest.cpu_graphics.record_admitted(call, access))
+        return active::with_rest(|rest| rest.legacy_graphics().api.record_admitted(call, access))
             .map_err(|detail| invocation_error(name, &cpu.x, detail));
     }
     access
@@ -72,7 +76,11 @@ pub(super) fn invoke(
         .map_err(fault)?
 }
 
-fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn_old::native::Error) -> BootFault {
+fn invocation_error(
+    name: &str,
+    registers: &[u64; 32],
+    detail: nvn_old::native::Error,
+) -> BootFault {
     let args = registers[..8]
         .iter()
         .map(|value| format!("{value:#x}"))
@@ -97,7 +105,7 @@ fn invoke_inner(
         let height = u32::try_from(size.height).map_err(fault)?;
         state(cpu, |state, _| {
             state
-                .runtime
+                .legacy()
                 .set_window_extent(width, height)
                 .map_err(fault)
         })?;
@@ -112,11 +120,11 @@ fn invoke_inner(
         route,
         nvn_old::native::Route::CpuValue | nvn_old::native::Route::CpuRecord
     ) {
-        return active::with_rest(|rest| rest.cpu_graphics.invoke(route, name, cpu))
+        return active::with_rest(|rest| rest.legacy_graphics().api.invoke(route, name, cpu))
             .map_err(&call_error);
     }
     let mut outcome = frontend_state(cpu, name, &call_error, |state, cpu| {
-        state.runtime.invoke(route, name, cpu).map_err(&call_error)
+        state.legacy().invoke(route, name, cpu).map_err(&call_error)
     })?;
     loop {
         match outcome {
@@ -137,7 +145,7 @@ fn invoke_inner(
                 }
                 if name == "nvnQueueSubmitCommands" {
                     wait_until(cpu, |s| {
-                        s.runtime
+                        s.legacy()
                             .replay_backpressure()
                             .map(|p| !p)
                             .map_err(&call_error)
@@ -145,7 +153,7 @@ fn invoke_inner(
                 }
                 if name == "nvnQueuePresentTexture" {
                     wait_until(cpu, |s| {
-                        s.runtime
+                        s.legacy()
                             .present_backpressure()
                             .map(|p| !p)
                             .map_err(&call_error)
@@ -167,12 +175,12 @@ fn invoke_inner(
                     ""
                 };
                 outcome = frontend_state(cpu, continuation, &call_error, |state, cpu| {
-                    state.runtime.resume(resume, cpu).map_err(&call_error)
+                    state.legacy().resume(resume, cpu).map_err(&call_error)
                 })?;
             }
             nvn_old::native::Outcome::Prepare { id, waits } => {
                 for ticket in waits {
-                    wait_until(cpu, |s| Ok(s.runtime.ticket_done(ticket)))?;
+                    wait_until(cpu, |s| Ok(s.legacy().ticket_done(ticket)))?;
                 }
                 super::visibility::drive(cpu, |runtime| {
                     runtime
@@ -200,7 +208,7 @@ fn invoke_inner(
                     )
                 };
                 let poll = |s: &mut State| {
-                    if s.runtime.ticket_done(ticket) {
+                    if s.legacy().ticket_done(ticket) {
                         return Ok(Some(true));
                     }
                     if timeout_ns != u64::MAX
@@ -223,10 +231,10 @@ fn invoke_inner(
                 return Ok(());
             }
             nvn_old::native::Outcome::Finish { queue } => {
-                let ticket = state(cpu, |s, _| Ok(s.runtime.last_ticket(queue)))?;
-                wait_until(cpu, |s| Ok(s.runtime.ticket_done(ticket)))?;
+                let ticket = state(cpu, |s, _| Ok(s.legacy().last_ticket(queue)))?;
+                wait_until(cpu, |s| Ok(s.legacy().ticket_done(ticket)))?;
                 return frontend_state(cpu, "nvnQueueFinish", &call_error, |state, _| {
-                    state.runtime.finish_queue(queue).map_err(&call_error)
+                    state.legacy().finish_queue(queue).map_err(&call_error)
                 });
             }
         }
@@ -273,31 +281,31 @@ fn frontend_state<T>(
     let mut visibility_ticket = None;
     loop {
         let admission = state(cpu, |s, cpu| {
-            if s.runtime.preparation_blocks_call(name) {
+            if s.legacy().preparation_blocks_call(name) {
                 return Ok(Admission::Capturing);
             }
             if let Some(ticket) = *visibility_ticket
-                .get_or_insert_with(|| s.runtime.visibility_barrier(name, cpu.x[0]))
+                .get_or_insert_with(|| s.legacy().visibility_barrier(name, cpu.x[0]))
             {
                 let queue_only = matches!(name, "nvnQueueFinalize" | "nvnQueueInitialize");
                 let done = if queue_only {
-                    s.runtime.ticket_done(ticket)
+                    s.legacy().ticket_done(ticket)
                 } else {
-                    s.runtime.order_done(ticket)
+                    s.legacy().order_done(ticket)
                 };
                 if !done {
                     return Ok(Admission::Ticket(ticket, queue_only));
                 }
             }
             if let Some(epoch) = s
-                .runtime
+                .legacy()
                 .frontend_replay_barrier(name, cpu)
                 .map_err(&call_error)?
             {
                 return Ok(Admission::Wait(epoch));
             }
             if let Some(work) = s
-                .runtime
+                .legacy()
                 .take_visibility_work(name, cpu)
                 .map_err(&call_error)?
             {
@@ -310,21 +318,21 @@ fn frontend_state<T>(
                 wait_on(
                     cpu,
                     |progress| &progress.capture,
-                    |s| Ok(!s.runtime.preparation_blocks_call(name)),
+                    |s| Ok(!s.legacy().preparation_blocks_call(name)),
                 )?;
             }
             Admission::Ticket(ticket, queue_only) => {
                 wait_until(cpu, |s| {
                     Ok(if queue_only {
-                        s.runtime.ticket_done(ticket)
+                        s.legacy().ticket_done(ticket)
                     } else {
-                        s.runtime.order_done(ticket)
+                        s.legacy().order_done(ticket)
                     })
                 })?;
             }
             Admission::Ready(value) => return Ok(value),
             Admission::Wait(epoch) => {
-                wait_until(cpu, |s| Ok(s.runtime.replay_epoch_done(epoch)))?;
+                wait_until(cpu, |s| Ok(s.legacy().replay_epoch_done(epoch)))?;
             }
             Admission::Visibility(work) => {
                 // This is a real CPU consumer, so release its virtual core

@@ -43,13 +43,20 @@ pub(crate) struct Rest {
     pub network: Arc<crate::network_calls::State>,
     pub system: Arc<Mutex<crate::system_calls::State>>,
     pub graphics: Arc<Mutex<crate::graphics::State>>,
-    pub cpu_access_reservations: nvn_old::CpuAccessReservations,
-    pub cpu_graphics: nvn_old::native::CpuApi,
+    pub legacy_graphics: Option<crate::graphics::LegacyCpu>,
     pub fibers: Arc<Mutex<crate::native_fibers::State>>,
     pub native: Arc<compiled_guest::NativeGuest>,
     pub overrides: Arc<Vec<u64>>,
     pub workers: Arc<crate::native_threads::Workers>,
     pub failure: Arc<Mutex<Option<BootFault>>>,
+}
+
+impl Rest {
+    pub(crate) fn legacy_graphics(&self) -> &crate::graphics::LegacyCpu {
+        self.legacy_graphics
+            .as_ref()
+            .expect("legacy callback registered only with legacy graphics")
+    }
 }
 
 pub(crate) struct Guard;

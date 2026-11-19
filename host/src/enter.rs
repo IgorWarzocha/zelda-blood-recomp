@@ -27,7 +27,6 @@ pub(crate) struct Process {
     pub native: Arc<compiled_guest::NativeGuest>,
     pub bindings: crate::bindings::Bindings,
     pub graphics: Arc<Mutex<crate::graphics::State>>,
-    pub cpu_access_reservations: nvn_old::CpuAccessReservations,
     pub media: crate::media_calls::State,
     pub network: Arc<crate::network_calls::State>,
 }
@@ -41,7 +40,6 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         native,
         bindings,
         graphics,
-        cpu_access_reservations,
         media,
         network,
     } = process;
@@ -55,10 +53,11 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         mut cpu,
     } = scheduled;
     let workers = crate::native_threads::Workers::new()?;
-    let cpu_graphics = graphics
+    let legacy_graphics = graphics
         .lock()
         .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-        .cpu_api();
+        .legacy_cpu();
+    let legacy = legacy_graphics.is_some();
     let mut ipc = ipc::SessionStore::new();
     ipc.register_runtime_services()
         .map_err(|detail| BootFault::Ipc { detail })?;
@@ -71,17 +70,25 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
         .map_err(|detail| BootFault::Ipc { detail })?;
     let failure = Arc::new(Mutex::new(None));
-    let replay = crate::graphics::ReplayWorker::start(
-        graphics.clone(),
-        failure.clone(),
-        workers.graphics_progress().clone(),
-    )?;
-    let native_guard = crate::graphics::native_guard::start(
-        &space,
-        graphics.clone(),
-        workers.graphics_progress().clone(),
-        failure.clone(),
-    )?;
+    let replay = legacy
+        .then(|| {
+            crate::graphics::ReplayWorker::start(
+                graphics.clone(),
+                failure.clone(),
+                workers.graphics_progress().clone(),
+            )
+        })
+        .transpose()?;
+    let native_guard = legacy
+        .then(|| {
+            crate::graphics::native_guard::start(
+                &space,
+                graphics.clone(),
+                workers.graphics_progress().clone(),
+                failure.clone(),
+            )
+        })
+        .transpose()?;
     let mut boot = Boot {
         registry: Arc::new(registry),
         rest: Rest {
@@ -100,8 +107,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             media: Arc::new(Mutex::new(media)),
             network,
             graphics,
-            cpu_access_reservations,
-            cpu_graphics,
+            legacy_graphics,
             fibers: Arc::new(Mutex::new(crate::native_fibers::State::default())),
             native,
             overrides,

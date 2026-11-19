@@ -14,11 +14,11 @@ pub(super) fn commit<T>(
         .lock()
         .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
     let result = state
-        .runtime
+        .legacy()
         .commit_visibility_work(completion)
         .map_err(error)
         .and_then(|()| after(&mut state));
-    let pending = state.runtime.completion_pending();
+    let pending = state.legacy().completion_pending();
     drop(state);
     progress.visibility_committed(pending);
     result
@@ -38,7 +38,7 @@ pub(super) fn drive(
             let mut state = graphics
                 .lock()
                 .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-            admit(&mut state.runtime)?
+            admit(state.legacy())?
         };
         match admission {
             CpuVisibilityAdmission::Ready => Ok(Some(())),
@@ -47,8 +47,8 @@ pub(super) fn drive(
                     let mut state = graphics
                         .lock()
                         .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-                    state.runtime.fault_visibility_release(error.clone());
-                    let pending = state.runtime.completion_pending();
+                    state.legacy().fault_visibility_release(error.clone());
+                    let pending = state.legacy().completion_pending();
                     drop(state);
                     progress.visibility_committed(pending);
                     return Err(fault(error));

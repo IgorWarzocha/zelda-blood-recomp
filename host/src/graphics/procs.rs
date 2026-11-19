@@ -6,6 +6,11 @@ macro_rules! procedures {
     ($($name:ident => $route:ident),* $(,)?) => {
         $(extern "C" fn $name(cpu: *mut cpu::Cpu) { run(cpu, |cpu| invoke(nvn_old::native::Route::$route,stringify!($name), cpu)); })*
         pub(super) const PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
+        pub(super) mod native {
+            use crate::graphics::{native_backend, run};
+            $(extern "C" fn $name(cpu: *mut cpu::Cpu) { run(cpu, |cpu| native_backend::invoke(stringify!($name), cpu)); })*
+            pub(crate) const PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
+        }
     };
 }
 
@@ -19,14 +24,12 @@ mod group06;
 mod group07;
 mod group08;
 
-pub(super) const PROCEDURE_GROUPS: &[&[(&str, cpu::GuestFn)]] = &[
-    group00::PROCEDURES,
-    group01::PROCEDURES,
-    group02::PROCEDURES,
-    group03::PROCEDURES,
-    group04::PROCEDURES,
-    group05::PROCEDURES,
-    group06::PROCEDURES,
-    group07::PROCEDURES,
-    group08::PROCEDURES,
-];
+macro_rules! catalogues {
+    ($($group:ident),+) => {
+        pub(super) const PROCEDURE_GROUPS: &[&[(&str, cpu::GuestFn)]] = &[$($group::PROCEDURES),+];
+        pub(super) const NATIVE_GROUPS: &[&[(&str, cpu::GuestFn)]] = &[$($group::native::PROCEDURES),+];
+    }
+}
+catalogues!(
+    group00, group01, group02, group03, group04, group05, group06, group07, group08
+);

@@ -70,7 +70,7 @@ fn publish_page(
     let admission = graphics
         .lock()
         .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-        .runtime
+        .legacy()
         .take_native_gpu_visibility_work(page.address)
         .map_err(fault)?;
     match admission {

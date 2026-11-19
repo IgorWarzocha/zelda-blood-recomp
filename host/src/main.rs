@@ -113,6 +113,7 @@ fn run(
     native: &Path,
     profile: &Path,
 ) -> Result<(), Error> {
+    let selection = graphics::Selection::configured().map_err(Error::Boot)?;
     if let Err(error) = platform::time::precise_timers() {
         eprintln!("host: precise timer slack unavailable: {error}; OS timer coalescing retained");
     }
@@ -126,7 +127,7 @@ fn run(
         parameters,
     } = resolution::configure(&mut native, profile, fsr_assets)?;
     let native = Arc::new(native);
-    presentation::install(settings, profile, fsr_assets).map_err(Error::Boot)?;
+    presentation::install(settings, profile, fsr_assets, selection).map_err(Error::Boot)?;
     let audio = audio::host::Host::uninitialized().init().map_err(|error| {
         Error::Boot(fault::BootFault::Media {
             detail: error.to_string(),
@@ -166,30 +167,20 @@ fn run(
     entries.extend_from_slice(native_fibers::OVERRIDES);
     entries.extend_from_slice(network_calls::OVERRIDES);
     let bindings = bindings::Bindings::new(&entries).map_err(Error::Boot)?;
-    let procedures = graphics::register_procs(&bindings.registry).map_err(Error::Boot)?;
-    let mut graphics = graphics::State::new(space.clone());
-    graphics.set_procedures(procedures);
-    graphics.set_present_hooks(presentation::before, presentation::after);
     let _window = input::GameWindow::open();
+    let mut graphics = graphics::State::new(selection, space.clone()).map_err(Error::Boot)?;
+    let procedures =
+        graphics::register_procs(&bindings.registry, selection).map_err(Error::Boot)?;
+    graphics.set_procedures(procedures);
     presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;
     graphics
-        .open_renderer(&profile.join("shader-cache"))
+        .open_renderer(&profile.join("shader-cache"), scene)
         .map_err(Error::Boot)?;
-    let fsr_enabled = scene.is_some();
-    graphics.runtime.configure_scene(scene).map_err(|error| {
-        Error::Boot(fault::BootFault::Native {
-            detail: format!("{error:?}"),
-        })
-    })?;
-    if fsr_enabled {
-        player::register_scene_consumer();
-    }
     player::validate_consumer().map_err(|error| {
         Error::Boot(fault::BootFault::Media {
             detail: error.to_string(),
         })
     })?;
-    let cpu_access_reservations = graphics.cpu_access_reservations();
     let graphics = Arc::new(Mutex::new(graphics));
     let patches: Vec<_> = native
         .image_patches()
@@ -223,7 +214,6 @@ fn run(
         native,
         bindings,
         graphics,
-        cpu_access_reservations,
         media: media_calls::State::with_symbols(&symbols).map_err(Error::Boot)?,
         network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
     };

@@ -376,6 +376,7 @@ dependencies = [
  "kernel",
  "lifter",
  "memory",
+ "nvn",
  "nvn-old",
  "platform",
  "player",

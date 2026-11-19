@@ -10,7 +10,7 @@ pub(super) fn drive(cpu: &mut cpu::Cpu, id: u64) -> Result<(), BootFault> {
         let analysis = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-            .runtime
+            .legacy()
             .take_preparation_analysis(id)
             .map_err(fault)?;
         let Some(analysis) = analysis else {
@@ -20,7 +20,7 @@ pub(super) fn drive(cpu: &mut cpu::Cpu, id: u64) -> Result<(), BootFault> {
         let work = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-            .runtime
+            .legacy()
             .take_preparation_work(analyzed)
             .map_err(fault);
         let work = match work {
@@ -34,7 +34,7 @@ pub(super) fn drive(cpu: &mut cpu::Cpu, id: u64) -> Result<(), BootFault> {
         let result = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-            .runtime
+            .legacy()
             .commit_preparation_work(completion)
             .map_err(fault);
         workers.graphics_progress().capture_released();

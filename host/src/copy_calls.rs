@@ -37,8 +37,18 @@ extern "C" fn copy(cpu: *mut cpu::Cpu) {
 }
 
 fn guest_copy(cpu: &mut cpu::Cpu, dst: u64, src: u64, size: u64) -> Result<(), BootFault> {
+    let copy = || {
+        let space = active::with_rest(|rest| rest.space.clone());
+        memory::CpuMemoryCopy::new(space, GuestAddr::new(dst), GuestAddr::new(src), size)?.execute()
+    };
     // One reservation for both operands, retained even across the fallback.
-    let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
+    let Some(reservations) = active::with_rest(|rest| {
+        rest.legacy_graphics
+            .as_ref()
+            .map(|legacy| legacy.reservations.clone())
+    }) else {
+        return copy().map_err(|detail| BootFault::Memory { detail });
+    };
     let access = reservations
         .reserve_cpu_copy(dst, src, size)
         .map_err(graphics_fault)?;
@@ -64,11 +74,7 @@ fn guest_copy(cpu: &mut cpu::Cpu, dst: u64, src: u64, size: u64) -> Result<(), B
         drive_cpu_access(cpu, "memcpy", &access)?;
     }
     access
-        .run(|| {
-            let space = active::with_rest(|rest| rest.space.clone());
-            memory::CpuMemoryCopy::new(space, GuestAddr::new(dst), GuestAddr::new(src), size)?
-                .execute()
-        })
+        .run(copy)
         .map_err(graphics_fault)?
         .map_err(|detail| BootFault::Memory { detail })
 }

@@ -116,10 +116,10 @@ impl ReplayWorker {
             // preparation leases before waiting for replay: their prerequisites
             // can finish while the guest no longer exists to consume them.
             match self.graphics.lock() {
-                Ok(mut graphics) => graphics.runtime.stop_replay(),
+                Ok(mut graphics) => graphics.legacy().stop_replay(),
                 Err(poison) => {
                     retain_failure(&self.failure, BootFault::Poisoned { what: "graphics" });
-                    poison.into_inner().runtime.fault_replay();
+                    poison.into_inner().legacy().fault_replay();
                 }
             }
         }
@@ -164,13 +164,9 @@ fn pump(graphics: &Mutex<State>, stop: &AtomicBool, progress: &Progress) -> Resu
             let mut graphics = graphics
                 .lock()
                 .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-            let work = graphics.runtime.take_replay_work().map_err(fault)?;
-            (
-                work,
-                !graphics
-                    .runtime
-                    .order_done(graphics.runtime.issued_ticket()),
-            )
+            let runtime = graphics.legacy();
+            let work = runtime.take_replay_work().map_err(fault)?;
+            (work, !runtime.order_done(runtime.issued_ticket()))
         };
         if let Some(work) = work {
             // This returns submitted work, not fabricated GPU completion. No
@@ -180,7 +176,7 @@ fn pump(graphics: &Mutex<State>, stop: &AtomicBool, progress: &Progress) -> Resu
                 .lock()
                 .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
             graphics
-                .runtime
+                .legacy()
                 .commit_replay_work(completion)
                 .map_err(fault)?;
             drop(graphics);
@@ -227,7 +223,7 @@ fn shutdown(graphics: &Mutex<State>, progress: &Progress) -> Result<(), BootFaul
         let pending = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-            .runtime
+            .legacy()
             .completion_pending();
         if !pending {
             break;
@@ -241,7 +237,7 @@ fn shutdown(graphics: &Mutex<State>, progress: &Progress) -> Result<(), BootFaul
     let work = graphics
         .lock()
         .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-        .runtime
+        .legacy()
         .take_shutdown_work()
         .map_err(fault)?;
     if let Some(work) = work {
@@ -249,14 +245,14 @@ fn shutdown(graphics: &Mutex<State>, progress: &Progress) -> Result<(), BootFaul
         graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-            .runtime
+            .legacy()
             .commit_shutdown_work(completion)
             .map_err(fault)?;
     }
     graphics
         .lock()
         .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-        .runtime
+        .legacy()
         .cancel_replay();
     Ok(())
 }
@@ -266,7 +262,10 @@ fn complete(graphics: &Mutex<State>, progress: &Progress) -> Result<bool, BootFa
         let mut graphics = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-        graphics.runtime.take_completion_work(true).map_err(fault)?
+        graphics
+            .legacy()
+            .take_completion_work(true)
+            .map_err(fault)?
     };
     let Some(work) = work else {
         return Ok(false);
@@ -276,7 +275,7 @@ fn complete(graphics: &Mutex<State>, progress: &Progress) -> Result<bool, BootFa
         .lock()
         .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
     let result = graphics
-        .runtime
+        .legacy()
         .commit_completion_work(completion)
         .map_err(fault);
     drop(graphics);
@@ -309,7 +308,7 @@ fn worker_failed(
     // Even a poisoned frontend must wake reservations. Recovery here is only
     // for sticky failure publication, never for normal replay or admission.
     let mut graphics = graphics.lock().unwrap_or_else(|poison| poison.into_inner());
-    graphics.runtime.fault_replay();
+    graphics.legacy().fault_replay();
     drop(graphics);
     progress.replay.notify();
     progress.stop_guests();

@@ -20,6 +20,7 @@ input = { path = "../input" }
 kernel = { path = "../kernel" }
 lifter = { path = "../lifter" }
 memory = { path = "../memory" }
+nvn = { path = "../nvn" }
 nvn-old = { path = "../nvn-old" }
 platform = { path = "../platform" }
 player = { path = "../player" }

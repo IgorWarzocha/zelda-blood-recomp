@@ -16,12 +16,15 @@ pub(crate) fn install(
     settings: cfg::Settings,
     profile: &Path,
     fsr_assets: &Path,
+    selection: crate::graphics::Selection,
 ) -> Result<(), BootFault> {
     let _ = now_ns();
     player::install(settings, profile, fsr_assets).map_err(|error| BootFault::Media {
         detail: error.to_string(),
     })?;
-    nvn_old::native::install_host_overlay_hooks(host_overlay);
+    if matches!(selection, crate::graphics::Selection::Legacy) {
+        nvn_old::native::install_host_overlay_hooks(host_overlay);
+    }
     Ok(())
 }
 
