@@ -1,6 +1,7 @@
 //! Resolve only mismatched live backing bytes in the native command order.
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use std::borrow::Cow;
+mod replicas;
 
 #[derive(Clone)]
 pub(super) struct Image {
@@ -24,12 +25,14 @@ enum OwnerPlane {
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
     current: Intervals<OwnerPlane>,
+    replicas: replicas::Replicas,
     reported: u8,
 }
 
 pub(super) struct Cut<'a> {
     accepted: &'a Aliases,
     pending: Aliases,
+    saved_probes: usize,
 }
 
 pub(super) struct Access {
@@ -181,6 +184,7 @@ impl Resources {
         device.submit(&[work]).map_err(fault)?;
         let pending = cut.finish();
         self.aliases.current.commit(pending.current);
+        self.aliases.replicas = pending.replicas;
         Ok(())
     }
 }
@@ -197,12 +201,17 @@ impl Aliases {
     pub fn cut(&self) -> Cut<'_> {
         Cut {
             accepted: self,
-            pending: Self::default(),
+            pending: Self {
+                replicas: self.replicas.clone(),
+                ..Default::default()
+            },
+            saved_probes: 0,
         }
     }
 
     pub fn commit(&mut self, batch: AliasBatch<'_>) {
         self.current.commit(batch.pending.current);
+        self.replicas = batch.pending.replicas;
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;
             eprintln!(
@@ -213,10 +222,12 @@ impl Aliases {
     }
 
     pub fn retire(&mut self, range: Range<u64>) {
+        self.replicas.invalidate(&range, None);
         self.current.remove(range);
     }
 
     pub fn raw_write(&mut self, range: Range<u64>) {
+        self.replicas.invalidate(&range, None);
         self.current.set(range, OwnerPlane::Raw);
     }
 
@@ -263,6 +274,14 @@ impl Aliases {
                 .interleave_aliases(&programs[index], &transfers)
                 .map_err(fault)?;
         }
+        platform::frame_trace::event(
+            "nvn_alias",
+            format_args!(
+                "programs={} saved_range_visits={}",
+                programs.len(),
+                cut.saved_probes
+            ),
+        );
         Ok(AliasBatch {
             programs: selected,
             pending: cut.finish(),
@@ -283,19 +302,9 @@ impl Cut<'_> {
         images: &[Access],
     ) -> Result<Copies, BootFault> {
         let mut work = Copies::default();
+        replicas::check_writers(raw, images)?;
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
-            if bytes.write
-                && images
-                    .iter()
-                    .filter(|a| a.write)
-                    .any(|a| a.image.geometry.ranges.iter().any(|r| overlap(r, &span)))
-            {
-                return Err(unsupported(
-                    "NVN alias",
-                    "one native operation writes both image and raw bytes",
-                ));
-            }
             if bytes.read || (bytes.write && !bytes.overwrite) {
                 self.visit(span, |part, source| {
                     if let OwnerPlane::Image {
@@ -308,23 +317,13 @@ impl Cut<'_> {
                 });
             }
         }
-        for (index, access) in images.iter().enumerate() {
+        for access in images.iter().filter(|a| a.read) {
             let image = &access.image;
+            if self.pending.replicas.has(image) {
+                self.saved_probes += image.geometry.ranges.len();
+                continue;
+            }
             for span in &image.geometry.ranges {
-                if access.write
-                    && images[..index].iter().filter(|a| a.write).any(|a| {
-                        a.image.surface.identity() != image.surface.identity()
-                            && a.image.geometry.ranges.iter().any(|r| overlap(r, span))
-                    })
-                {
-                    return Err(unsupported(
-                        "NVN alias",
-                        "one native operation writes two image interpretations",
-                    ));
-                }
-                if !access.read {
-                    continue;
-                }
                 self.visit(span.clone(), |part, source| {
                     if let OwnerPlane::Image {
                         image: prior,
@@ -366,11 +365,18 @@ impl Cut<'_> {
                 );
             }
         }
+        for access in images.iter().filter(|a| a.read || a.write) {
+            self.pending.replicas.admit(&access.image);
+        }
         for bytes in raw.iter().filter(|bytes| bytes.write) {
             let range = bytes.address..bytes.address + bytes.size;
             self.pending.raw_write(range);
         }
         for access in images.iter().filter(|a| a.write) {
+            self.pending.replicas.invalidate(
+                &replicas::bounds(&access.image),
+                Some(access.image.surface.identity()),
+            );
             for span in &access.image.geometry.ranges {
                 self.pending.current.set(
                     span.clone(),
