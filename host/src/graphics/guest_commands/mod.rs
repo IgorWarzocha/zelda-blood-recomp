@@ -22,6 +22,8 @@ pub(crate) struct State {
     control_owners: BTreeMap<u64, BTreeSet<u64>>,
     next_handle: u64,
     queues: BTreeMap<u64, queue::Queue>,
+    queue_identities: BTreeMap<u32, u64>,
+    next_queue_identity: u32,
     syncs: BTreeMap<u64, queue::SyncPoint>,
     events: BTreeMap<u64, events::Event>,
 }

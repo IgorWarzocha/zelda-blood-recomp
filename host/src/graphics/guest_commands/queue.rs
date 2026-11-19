@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub(super) struct Queue {
     tail: Option<nvn::Submission>,
+    identity: u32,
+    device_object: u64,
     command_bytes: u64,
     control_bytes: u64,
 }
@@ -90,18 +92,47 @@ pub(super) fn invoke(
     let device = &mut guest.device;
     let x = call.cpu.x;
     if name.starts_with("nvnQueueBuilder") {
-        return builder(call, name);
+        return builder(state, call, name);
     }
     match name {
         "nvnQueueInitialize" => {
             if state.queues.contains_key(&x[0]) {
                 return Err(fault(("NVN queue already initialized", x[0])));
             }
+            let builder: [u8; 16] = call.read_array(x[1])?;
+            let device_object = u64::from_le_bytes(builder[..8].try_into().unwrap());
+            let affinity = u32::from_le_bytes(builder[12..16].try_into().unwrap());
+            if affinity != 0
+                && state
+                    .queue_identities
+                    .get(&affinity)
+                    .is_none_or(|&queue| state.queues[&queue].device_object != device_object)
+            {
+                return Err(fault(
+                    "NVN primary queue was retired or belongs to another device",
+                ));
+            }
+            // Each admitted affinity resolves to the same physical Vulkan queue.
+            // The logical queue still owns independent state and a separate tail.
+            let identity = state
+                .next_queue_identity
+                .checked_add(1)
+                .ok_or_else(|| fault("NVN queue identities exhausted"))?;
             let mut object = [0; 40];
             object[..4].copy_from_slice(b"QUEU");
-            object[8..16].copy_from_slice(&call.read(x[1], 8)?);
+            object[8..16].copy_from_slice(&device_object.to_le_bytes());
+            object[32..40].copy_from_slice(&u64::from(identity).to_le_bytes());
             call.write(x[0], &object)?;
-            state.queues.insert(x[0], Queue::default());
+            state.next_queue_identity = identity;
+            state.queue_identities.insert(identity, x[0]);
+            state.queues.insert(
+                x[0],
+                Queue {
+                    device_object,
+                    identity,
+                    ..Default::default()
+                },
+            );
             call.cpu.x[0] = 1;
         }
         "nvnQueueFinalize" | "nvnQueueFinish" => {
@@ -112,7 +143,11 @@ pub(super) fn invoke(
             }
             if name.ends_with("Finalize") {
                 call.write(x[0], &[0; 4])?;
-                state.queues.remove(&x[0]);
+                let retired = state
+                    .queues
+                    .remove(&x[0])
+                    .expect("finalizing validated queue");
+                state.queue_identities.remove(&retired.identity);
             }
         }
         "nvnQueueFlush" => {
@@ -207,7 +242,7 @@ fn defer_wait(
     })
 }
 
-fn builder(call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
+fn builder(state: &State, call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
     let x = call.cpu.x;
     let read64 = |offset| -> Result<u64, BootFault> {
         Ok(u64::from_le_bytes(
@@ -227,6 +262,15 @@ fn builder(call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
         }
         "nvnQueueBuilderSetFlags" => {
             call.write(add(x[0], 8)?, &(x[1] as u32).to_le_bytes())?;
+            None
+        }
+        "nvnQueueBuilderSetPrimaryQueue" => {
+            let identity = if x[1] == 0 {
+                0
+            } else {
+                state.queue(x[1])?.identity
+            };
+            call.write(add(x[0], 12)?, &identity.to_le_bytes())?;
             None
         }
         "nvnQueueBuilderGetFlags" => Some(u64::from(u32::from_le_bytes(
