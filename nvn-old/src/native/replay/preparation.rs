@@ -14,9 +14,9 @@ use player::preparation::{HEIGHT, WIDTH};
 // short-lived host image and is destroyed before interactive replay begins.
 const IMAGE: u64 = 0;
 
-pub(super) type Window = Box<dyn FnMut() -> Result<Option<[u32; 2]>, Error> + Send>;
+pub type Window = Box<dyn FnMut() -> Result<Option<[u32; 2]>, Error> + Send>;
 
-pub(super) struct Screen {
+pub struct Screen {
     window: Window,
     created: bool,
     model: model::Model,
@@ -30,7 +30,7 @@ impl Screen {
     pub(super) fn set_driver_jobs(&mut self, jobs: vk::NativePreparationProgress) {
         self.model.driver_jobs = Some(jobs);
     }
-    pub(super) fn new(window: Window, capture_only: bool) -> Result<Self, Error> {
+    pub fn new(window: Window, capture_only: bool) -> Result<Self, Error> {
         let mut model = model::Model::new(capture_only);
         model.cpu_limit = transport::configured_percent("ZELDA_NATIVE_PREP_CPU_LIMIT", 1)?;
         Ok(Self {
@@ -41,7 +41,7 @@ impl Screen {
         })
     }
 
-    pub(super) fn show(
+    pub fn show(
         &mut self,
         gpu: &mut vk::GameRenderer,
         phase: &'static str,
@@ -176,7 +176,7 @@ impl Screen {
         Ok(())
     }
 
-    pub(super) fn finish(self, gpu: &mut vk::GameRenderer) -> Result<(), Error> {
+    pub fn finish(self, gpu: &mut vk::GameRenderer) -> Result<(), Error> {
         if self.created {
             gpu.destroy_texture(IMAGE).map_err(Error::Renderer)?;
         }

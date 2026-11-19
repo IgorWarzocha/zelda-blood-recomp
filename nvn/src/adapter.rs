@@ -2,43 +2,7 @@ use crate::{Error, presentation::WindowSurface};
 use ash::{ext, khr, vk};
 use std::ffi::CStr;
 
-/// Device facts used when choosing an executable shader variant. These are the
-/// enabled features, not a promise based on a vendor or a Vulkan version.
-pub struct GpuCaps {
-    pub core: vk::PhysicalDeviceFeatures,
-    pub limits: vk::PhysicalDeviceLimits,
-    pub subgroup_size: u32,
-    pub subgroup32_stages: vk::ShaderStageFlags,
-    pub subgroup_stages: vk::ShaderStageFlags,
-    pub subgroup_operations: vk::SubgroupFeatureFlags,
-    pub float16: bool,
-    pub int8: bool,
-    pub storage8: bool,
-    pub storage16: bool,
-    pub runtime_arrays: bool,
-    pub sampled_nonuniform: bool,
-    pub storage_nonuniform: bool,
-    pub int64_buffer_atomics: bool,
-    pub int64_shared_atomics: bool,
-    pub preserved_float16: bool,
-    pub denorm_flush_32: bool,
-    pub mirror_clamp: bool,
-    pub dynamic_texture_offsets: bool,
-    pub pipeline_cache_control: bool,
-    pub cooperative_matrix: bool,
-    pub depth_clip_control: bool,
-    pub provoking_last: bool,
-    pub mesh_shader: bool,
-    pub task_shader: bool,
-    pub mesh_groups: [u32; 3],
-    pub mesh_group_total: u32,
-    pub task_groups: [u32; 3],
-    pub task_group_total: u32,
-    pub index8: bool,
-    /// Nonzero only when DEVICE calibration is enabled on the graphics device.
-    pub timestamp_bits: u32,
-    pub fsr: Option<native_vk::scene::FsrFacts>,
-}
+pub use native_vk::graphics::GpuCaps;
 pub(crate) struct Adapter {
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,

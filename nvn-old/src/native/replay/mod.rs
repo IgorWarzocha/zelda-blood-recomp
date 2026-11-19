@@ -29,6 +29,7 @@ mod operation_textures;
 pub(super) mod phase_profile;
 pub(in crate::native) mod pools;
 mod preparation;
+pub use preparation::Screen as PreparationScreen;
 mod present;
 mod progress;
 mod provenance;

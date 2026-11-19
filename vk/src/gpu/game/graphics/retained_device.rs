@@ -1,0 +1,149 @@
+//! Device loan for pre-encoded native command lists. The renderer remains the
+//! sole owner of queue synchronisation, device destruction and the SDL surface.
+use super::super::{GameRenderer, submission::DeviceLifetime};
+use ash::vk;
+use std::sync::{Arc, MutexGuard};
+
+/// Device facts used when choosing an executable shader variant. These are the
+/// enabled features, not a promise based on a vendor or a Vulkan version.
+#[derive(Clone)]
+pub struct GpuCaps {
+    pub core: vk::PhysicalDeviceFeatures,
+    pub limits: vk::PhysicalDeviceLimits,
+    pub subgroup_size: u32,
+    pub subgroup32_stages: vk::ShaderStageFlags,
+    pub subgroup_stages: vk::ShaderStageFlags,
+    pub subgroup_operations: vk::SubgroupFeatureFlags,
+    pub float16: bool,
+    pub int8: bool,
+    pub storage8: bool,
+    pub storage16: bool,
+    pub runtime_arrays: bool,
+    pub sampled_nonuniform: bool,
+    pub storage_nonuniform: bool,
+    pub int64_buffer_atomics: bool,
+    pub int64_shared_atomics: bool,
+    pub preserved_float16: bool,
+    pub denorm_flush_32: bool,
+    pub mirror_clamp: bool,
+    pub dynamic_texture_offsets: bool,
+    pub pipeline_cache_control: bool,
+    pub cooperative_matrix: bool,
+    pub depth_clip_control: bool,
+    pub provoking_last: bool,
+    pub mesh_shader: bool,
+    pub task_shader: bool,
+    pub mesh_groups: [u32; 3],
+    pub mesh_group_total: u32,
+    pub task_groups: [u32; 3],
+    pub task_group_total: u32,
+    pub index8: bool,
+    /// Nonzero only when DEVICE calibration is enabled on the graphics device.
+    pub timestamp_bits: u32,
+    pub fsr: Option<fsr::Facts>,
+}
+pub struct RetainedDevice {
+    owner: Arc<DeviceLifetime>,
+    pub physical: vk::PhysicalDevice,
+    pub caps: GpuCaps,
+    pub heaps: vk::PhysicalDeviceMemoryProperties,
+    pub name: String,
+}
+impl GameRenderer {
+    pub fn retained_device(&self) -> RetainedDevice {
+        let l = &self.logical;
+        let mesh = l.mesh_limits.as_ref();
+        let timestamp_bits = if l.calibrated_timestamps {
+            (unsafe {
+                self.loaded
+                    .instance()
+                    .get_physical_device_queue_family_properties(self.adapter.physical)
+            })[l.family as usize]
+                .timestamp_valid_bits
+        } else {
+            0
+        };
+        RetainedDevice {
+            owner: self.lifetime.clone(),
+            physical: self.adapter.physical,
+            heaps: self.adapter.memory,
+            name: self.adapter.name.clone(),
+            caps: GpuCaps {
+                core: l.core_features,
+                limits: l.limits,
+                subgroup_size: l.native_subgroup_size,
+                subgroup32_stages: l.native_subgroup32_stages,
+                subgroup_stages: l.native_subgroup_stages,
+                subgroup_operations: l.native_subgroup_operations,
+                float16: l.shader_float16,
+                int8: l.shader_int8,
+                storage8: l.storage_buffer8,
+                storage16: l.storage_buffer16,
+                runtime_arrays: l.native_bindless,
+                sampled_nonuniform: l.native_bindless,
+                storage_nonuniform: l.storage_nonuniform,
+                int64_buffer_atomics: l.buffer_int64_atomics,
+                int64_shared_atomics: l.shared_int64_atomics,
+                preserved_float16: l.preserved_float16,
+                denorm_flush_32: l.denorm_flush_32,
+                mirror_clamp: l.sampler_mirror_clamp_to_edge,
+                dynamic_texture_offsets: l.dynamic_texture_offsets,
+                pipeline_cache_control: l.pipeline_cache_control,
+                cooperative_matrix: l.cooperative_matrix,
+                depth_clip_control: l.depth_clip_control,
+                provoking_last: l.provoking_last,
+                mesh_shader: l.mesh.is_some(),
+                task_shader: l.task,
+                mesh_groups: mesh.map_or([0; 3], |m| m.mesh_count),
+                mesh_group_total: mesh.map_or(0, |m| m.mesh_total),
+                task_groups: mesh.map_or([0; 3], |m| m.task_count),
+                task_group_total: mesh.map_or(0, |m| m.task_total),
+                index8: l.index_type_uint8,
+                timestamp_bits,
+                fsr: l.fsr.clone(),
+            },
+        }
+    }
+}
+impl RetainedDevice {
+    /// # Safety
+    /// Commands and synchronization objects must belong to this device, and
+    /// their caller must retain them through the submitted signal.
+    pub unsafe fn submit(
+        &self,
+        infos: &[vk::SubmitInfo2<'_>],
+        fence: vk::Fence,
+    ) -> Result<(), vk::Result> {
+        self.check().map_err(|_| vk::Result::ERROR_DEVICE_LOST)?;
+        let _lock = self.queue_lock();
+        unsafe { self.device().queue_submit2(self.queue(), infos, fence) }
+    }
+    pub(super) fn belongs_to(&self, renderer: &GameRenderer) -> bool {
+        Arc::ptr_eq(&self.owner, &renderer.lifetime)
+    }
+    pub fn device(&self) -> &ash::Device {
+        &self.owner.logical.device
+    }
+    pub fn instance(&self) -> &ash::Instance {
+        self.owner.loaded.instance()
+    }
+    pub fn entry(&self) -> &ash::Entry {
+        self.owner.loaded.entry()
+    }
+    pub fn family(&self) -> u32 {
+        self.owner.logical.family
+    }
+    pub fn queue(&self) -> vk::Queue {
+        self.owner.logical.queue
+    }
+    pub fn queue_lock(&self) -> MutexGuard<'_, ()> {
+        self.owner
+            .logical
+            .queue_access
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+    pub fn check(&self) -> Result<(), crate::Error> {
+        self.owner.check_device_faults()
+    }
+}

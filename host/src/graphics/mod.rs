@@ -59,11 +59,12 @@ impl State {
     pub(crate) fn new(
         selection: Selection,
         space: Arc<Mutex<memory::AddressSpace>>,
+        cache: &std::path::Path,
     ) -> Result<Self, BootFault> {
         let backend = match selection {
-            Selection::Native => {
-                Backend::Native(Arc::new(Mutex::new(native_backend::GuestDevice::open()?)))
-            }
+            Selection::Native => Backend::Native(Arc::new(Mutex::new(
+                native_backend::GuestDevice::open(cache)?,
+            ))),
             Selection::Legacy => Backend::Legacy(Box::new(nvn_old::native::Runtime::new(space))),
         };
         Ok(Self {
@@ -134,28 +135,40 @@ impl State {
                     .device
                     .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
                     .map_err(fault)?;
-                let mut preparation = native_window::Preparation::new(&mut guest.device)?;
+                let mut preparation = native_window::preparation()?;
+                let renderer = &mut guest.renderer;
+                eprintln!(
+                    "nvn: pipeline preparation PREPARING; vk::GameRenderer, retained NVN lists"
+                );
                 guest.shaders.prepare_startup(
                     &mut guest.device,
                     &root,
-                    |device, phase, done, total| preparation.update(device, phase, done, total),
+                    |_, phase, done, total| {
+                        preparation
+                            .show(renderer, phase, done, total)
+                            .map_err(fault)
+                    },
                 )?;
                 guest.commands.prepare_graphics_startup(
                     &mut guest.shaders,
                     &mut guest.device,
                     &root,
-                    |device, done, total| {
-                        preparation.update(device, "Known graphics pipelines", done, total)
+                    |_, done, total| {
+                        preparation
+                            .show(renderer, "Known graphics pipelines", done, total)
+                            .map_err(fault)
                     },
                 )?;
                 guest.shaders.prepare_graphics_inventory(
                     &mut guest.device,
                     &root,
-                    |device, done, total| {
-                        preparation.update(device, "Known graphics shaders", done, total)
+                    |_, done, total| {
+                        preparation
+                            .show(renderer, "Known graphics shaders", done, total)
+                            .map_err(fault)
                     },
                 )?;
-                preparation.finish(&mut guest.window)?;
+                preparation.finish(renderer).map_err(fault)?;
                 eprintln!(
                     "nvn: pipeline preparation finished native=true compiler={}; known executable products only",
                     shader::native::compiler_identity()

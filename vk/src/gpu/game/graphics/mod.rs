@@ -3,6 +3,9 @@
 //! Native stages, texel buffers and multisample attachments preserve the same
 //! ownership and physical-completion boundaries. Uploads/readbacks are tightly
 //! packed; NVN owns guest tiling and descriptor-backed resource lifetimes.
+mod retained_device;
+mod retained_present;
+pub use retained_device::{GpuCaps, RetainedDevice};
 mod astc;
 pub use astc::{ASTC_TABLES, AstcBinding, AstcPipeline, create_astc_pipeline};
 mod blit;

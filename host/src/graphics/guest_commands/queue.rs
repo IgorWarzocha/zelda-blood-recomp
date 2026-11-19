@@ -37,19 +37,7 @@ impl State {
         }
         Ok(queue.tail.clone())
     }
-    pub(crate) fn queue_tail_mut(
-        &mut self,
-        queue: u64,
-    ) -> Result<&mut Option<nvn::Submission>, BootFault> {
-        let queue = self
-            .queues
-            .get_mut(&queue)
-            .ok_or_else(|| fault(("invalid NVN queue", queue)))?;
-        if !queue.work.is_empty() {
-            return Err(fault("NVN queue has an unissued logical suffix"));
-        }
-        Ok(&mut queue.tail)
-    }
+
     pub(crate) fn sync_fence(
         &mut self,
         sync: u64,

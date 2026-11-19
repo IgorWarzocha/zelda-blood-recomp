@@ -24,7 +24,8 @@ pub(crate) struct Context {
     pub window: Option<WindowSurface>,
     present: Option<PresentQueue>,
     shared_queue: Option<Mutex<()>>,
-    _entry: Entry,
+    _entry: Option<Entry>,
+    pub renderer: Option<native_vk::graphics::RetainedDevice>,
 }
 
 struct PresentQueue {
@@ -33,6 +34,38 @@ struct PresentQueue {
 }
 
 impl Context {
+    pub fn on_renderer(renderer: &native_vk::GameRenderer) -> Arc<Self> {
+        let lease = renderer.retained_device();
+        let instance = lease.instance().clone();
+        let vk = lease.device().clone();
+        Arc::new(Self {
+            artifacts: Default::default(),
+            timestamps: crate::timestamp::Support::load(
+                lease.entry(),
+                &instance,
+                lease.physical,
+                &vk,
+                &lease.caps,
+            ),
+            mesh: lease
+                .caps
+                .mesh_shader
+                .then(|| ash::ext::mesh_shader::Device::new(&instance, &vk)),
+            vk,
+            instance,
+            physical: lease.physical,
+            name: lease.name.clone(),
+            caps: lease.caps.clone(),
+            queue: lease.queue(),
+            family: lease.family(),
+            heaps: lease.heaps,
+            window: None,
+            present: None,
+            shared_queue: None,
+            _entry: None,
+            renderer: Some(lease),
+        })
+    }
     pub fn open(config: Option<WindowConfig<'_>>) -> Result<Arc<Self>, Error> {
         let entry = unsafe { Entry::load() }.map_err(|e| Error::Loader(e.to_string()))?;
         let app = vk::ApplicationInfo::default()
@@ -116,7 +149,8 @@ impl Context {
             window,
             present,
             shared_queue: shared_queue.then(Mutex::default),
-            _entry: entry,
+            _entry: Some(entry),
+            renderer: None,
         }))
     }
 
@@ -128,6 +162,9 @@ impl Context {
     }
 
     pub(crate) fn graphics_queue_lock(&self) -> Option<MutexGuard<'_, ()>> {
+        if let Some(renderer) = &self.renderer {
+            return Some(renderer.queue_lock());
+        }
         self.shared_queue
             .as_ref()
             .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()))
@@ -148,6 +185,9 @@ impl Context {
 }
 impl Drop for Context {
     fn drop(&mut self) {
+        if self.renderer.is_some() {
+            return;
+        }
         unsafe {
             self.vk.destroy_device(None);
             drop(self.window.take());

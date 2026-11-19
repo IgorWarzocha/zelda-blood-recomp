@@ -102,7 +102,7 @@ impl State {
         &mut self,
         device: &mut Device,
         root: &Path,
-        mut progress: impl FnMut(&mut Device, &str, usize, usize) -> Result<(), BootFault>,
+        mut progress: impl FnMut(&mut Device, &'static str, usize, usize) -> Result<(), BootFault>,
     ) -> Result<(), BootFault> {
         let started = Instant::now();
         self.set_directory(root);

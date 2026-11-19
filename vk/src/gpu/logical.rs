@@ -477,6 +477,7 @@ impl Logical {
             native_subgroup32_stages,
             native_shader_stages,
             null_descriptor,
+            storage_nonuniform: timeline.shader_storage_image_array_non_uniform_indexing != 0,
             native_bindless,
             native_graphics,
             shader_draw_parameters: supported11.shader_draw_parameters != 0,

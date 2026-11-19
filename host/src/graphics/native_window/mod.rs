@@ -3,8 +3,6 @@
 
 mod builder;
 mod frames;
-mod preparation;
-pub(super) use preparation::Preparation;
 
 use super::{
     fault,
@@ -13,7 +11,7 @@ use super::{
 };
 use crate::fault::BootFault;
 use input::window::{GameWindow, GraphicsPtr};
-use std::{collections::BTreeMap, ffi::CString};
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -33,23 +31,34 @@ struct Window {
 struct TextureSlot {
     binding: TextureBinding,
     acquired: bool,
-    consumer: Option<nvn::Submission>,
 }
 
-pub(super) fn open_device() -> Result<nvn::Device, BootFault> {
+pub(super) fn open_renderer(cache: &std::path::Path) -> Result<vk::GameRenderer, BootFault> {
     let names = GameWindow::attached().instance_extensions();
     if names.is_empty() {
         return Err(fault("SDL game window is not available"));
     }
-    let names = names
-        .iter()
-        .map(|name| CString::new(*name).map_err(fault))
-        .collect::<Result<Vec<_>, _>>()?;
-    let extensions = names.iter().map(|name| name.as_c_str()).collect::<Vec<_>>();
-    // SDL makes a fresh surface on the window thread without allocation
-    // callbacks. The game window owns video for the process lifetime.
-    let window = unsafe { nvn::WindowConfig::new(&extensions, create_surface) };
-    nvn::Device::open_window(window).map_err(fault)
+    vk::GameRenderer::open_with_surface_cache(
+        names,
+        create_surface,
+        Some(&cache.join("vulkan-pipelines")),
+    )
+    .map_err(fault)
+}
+pub(super) fn preparation() -> Result<nvn_old::native::PreparationScreen, BootFault> {
+    nvn_old::native::PreparationScreen::new(
+        Box::new(|| {
+            let window = GameWindow::attached();
+            if window.close_requested() {
+                return Err(nvn_old::native::Error::Unsupported(
+                    "window closed during shader preparation".into(),
+                ));
+            }
+            Ok(Some(frames::drawable_size(&window)))
+        }),
+        false,
+    )
+    .map_err(fault)
 }
 
 fn create_surface(instance: u64) -> u64 {
@@ -86,7 +95,6 @@ pub(super) fn invoke(
                 Ok(TextureSlot {
                     binding: guest.resources.texture(id, 0)?,
                     acquired: false,
-                    consumer: None,
                 })
             })
             .collect::<Result<Vec<_>, BootFault>>()?;
@@ -144,16 +152,10 @@ pub(super) fn invoke(
                 return Ok(true);
             };
             let slot = &mut w.textures[index];
-            let consumer = slot.consumer.clone();
+            // GameRenderer transfers a private copy to its presentation owner.
+            // Its reply follows the copy's physical receipt, even on WSI unavailability.
             if x[1] != 0 {
-                guest.commands.sync_fence(x[1], consumer)?;
-            } else if let Some(consumer) = consumer {
-                call.defer_host(move || {
-                    if !consumer.wait_timeout(u64::MAX).map_err(fault)? {
-                        return Err(fault("NVN window texture consumer wait timed out"));
-                    }
-                    Ok(None)
-                })?;
+                guest.commands.sync_fence(x[1], None)?;
             }
             call.write(x[2], &(index as u32).to_le_bytes())?;
             slot.acquired = true;
@@ -184,7 +186,7 @@ impl Window {
 }
 
 fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Result<(), BootFault> {
-    let tail = guest.commands.queue_tail_mut(queue)?;
+    guest.commands.queue_tail(queue)?;
     let w = guest
         .window
         .windows
@@ -200,15 +202,14 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
     if let Some(scene) = &guest.scene {
         scene.before_present()?;
     }
-    let consumer =
-        guest
-            .window
-            .display
-            .present(&mut guest.device, &source, window, w.crop, w.interval)?;
-    if let Some(submission) = consumer {
-        *tail = Some(submission.clone());
-        slot.consumer = Some(submission);
-    }
+    guest.window.display.present(
+        &guest.device,
+        &mut guest.renderer,
+        &source,
+        window,
+        w.crop,
+        w.interval,
+    )?;
     slot.acquired = false;
     if let Some(scene) = &mut guest.scene {
         scene.after_present();

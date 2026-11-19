@@ -67,6 +67,7 @@ mod virtual_pool;
 mod window;
 pub use cpu_calls::{CpuApi, RecordCall, cpu_value_ranges};
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
+pub use replay::PreparationScreen;
 pub use replay::ReplayProgress;
 pub use replay::phase_profile::first_displayed_present_time;
 pub use replay::{

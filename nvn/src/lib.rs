@@ -41,6 +41,7 @@ pub use presentation::{
     PresentOutcome, PresentOverlay, PresentSample, PresentUnavailable, Presenter, WindowConfig,
 };
 mod readback;
+mod renderer;
 mod resource_read;
 pub mod scene;
 pub use footprint::BufferAccess;

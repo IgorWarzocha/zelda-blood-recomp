@@ -171,7 +171,9 @@ fn run(
     entries.extend_from_slice(network_calls::OVERRIDES);
     let bindings = bindings::Bindings::new(&entries).map_err(Error::Boot)?;
     let _window = input::GameWindow::open();
-    let mut graphics = graphics::State::new(selection, space.clone()).map_err(Error::Boot)?;
+    let mut graphics =
+        graphics::State::new(selection, space.clone(), &profile.join("shader-cache"))
+            .map_err(Error::Boot)?;
     let procedures =
         graphics::register_procs(&bindings.registry, selection).map_err(Error::Boot)?;
     presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;

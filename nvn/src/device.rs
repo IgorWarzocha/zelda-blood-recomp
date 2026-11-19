@@ -26,6 +26,9 @@ pub struct Device {
 }
 
 impl Device {
+    pub fn on_renderer(renderer: &native_vk::GameRenderer) -> Result<Self, Error> {
+        Self::from_context(Context::on_renderer(renderer))
+    }
     pub fn open() -> Result<Self, Error> {
         Self::from_context(Context::open(None)?)
     }
@@ -314,7 +317,9 @@ impl Device {
             .command_buffer_infos(&buffers)
             .wait_semaphore_infos(wait.as_slice())
             .signal_semaphore_infos(&signals[..1 + usize::from(signal.is_some())])];
-        let submitted = {
+        let submitted = if let Some(owner) = &self.ctx.renderer {
+            unsafe { owner.submit(&submit, fence) }
+        } else {
             let _queue = self.ctx.graphics_queue_lock();
             unsafe { self.ctx.vk.queue_submit2(self.ctx.queue, &submit, fence) }
         };

@@ -36,6 +36,7 @@ impl Selection {
 
 pub(crate) struct GuestDevice {
     pub(crate) device: nvn::Device,
+    pub(super) renderer: vk::GameRenderer,
     pub(super) device_abi: devices::Devices,
     pub(super) resources: guest_memory::Resources,
     pub(super) commands: guest_commands::State,
@@ -45,19 +46,22 @@ pub(crate) struct GuestDevice {
 }
 
 impl GuestDevice {
-    pub(super) fn open() -> Result<Self, BootFault> {
-        let mut device = native_window::open_device().map_err(|error| BootFault::Graphics {
-            detail: format!("nvn device creation: {error}"),
-        })?;
+    pub(super) fn open(cache: &std::path::Path) -> Result<Self, BootFault> {
+        let renderer = native_window::open_renderer(cache)?;
+        let mut device =
+            nvn::Device::on_renderer(&renderer).map_err(|error| BootFault::Graphics {
+                detail: format!("nvn device creation: {error}"),
+            })?;
         device
             .set_timestamp_clock(crate::ticks::now, crate::ticks::HZ)
             .map_err(fault)?;
         eprintln!(
-            "graphics: guest NVN backend = nvn; GPU = {}; no legacy renderer",
+            "graphics: guest NVN backend = nvn; renderer = vk::GameRenderer; GPU = {}; retained native commands, no old NVN replay",
             device.name(),
         );
         Ok(Self {
             device,
+            renderer,
             device_abi: Default::default(),
             resources: Default::default(),
             commands: Default::default(),
