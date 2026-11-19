@@ -363,20 +363,8 @@ impl Executor {
                             budget,
                             command,
                         );
-                        if super::draw_tape::DrawTape::direct(command)
-                            && self.can_plan_draw_pair(runtime, budget)
-                            && let Some(next) = pending.commands.get(pending.cursor + 1)
-                        {
-                            self.draw_stream.preview(
-                                crate::native::provenance::Command {
-                                    queue,
-                                    submission: sequence,
-                                    cursor: pending.cursor + 1,
-                                    operation: next.op().name(),
-                                    parameters: None,
-                                },
-                                next,
-                            );
+                        if super::draw_tape::DrawTape::direct(command) {
+                            self.preview_draw_pair(runtime, queue, &pending, budget);
                         }
                         let result = self.command(runtime, command).map_err(context);
                         let extra = self.draw_stream.finish();
@@ -387,7 +375,7 @@ impl Executor {
                             post_issue_error = result.err();
                         }
                         self.note_guest_command(command);
-                        for _ in 0..extra {
+                        if extra != 0 {
                             self.note_guest_launch();
                         }
                     }

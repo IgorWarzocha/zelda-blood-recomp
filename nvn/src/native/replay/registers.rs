@@ -3,6 +3,41 @@ use super::{Executor, Range};
 use crate::recording::Registers;
 
 impl Executor {
+    /// A proven no-op setter run does not change either generated row's
+    /// inherited bindings. Unknown graphics patches remain a serial boundary.
+    pub(super) fn draw_pair_registers_unchanged(&self, registers: &Registers) -> bool {
+        registers.graphics.is_none()
+            && registers.pools[0].is_none_or(|pool| self.images.texture_pool == Some(pool))
+            && registers.pools[1].is_none_or(|pool| self.images.sampler_pool == Some(pool))
+            && registers.buffers.iter().all(|binding| {
+                let old = if binding.storage {
+                    self.ssbos[binding.stage][binding.slot]
+                } else {
+                    self.ubos[binding.stage][binding.slot]
+                };
+                (old.address, old.size) == (binding.range.address.value(), binding.range.size)
+            })
+            && registers.roots.iter().all(|root| {
+                let stages: &[usize] = if root.group == 1 {
+                    &[5]
+                } else {
+                    &[0, 1, 2, 3, 4, 6, 7]
+                };
+                stages.iter().all(|&stage| {
+                    self.roots[stage][root.table][root.first..root.first + root.values.len()]
+                        == *root.values
+                })
+            })
+            && registers.handles.iter().all(|binding| {
+                let current: &[u64] = match binding.group {
+                    2 => &self.images.images[binding.table],
+                    1 => &self.images.samplers[binding.table],
+                    _ => &self.images.textures[binding.table],
+                };
+                current[binding.first..binding.first + binding.values.len()] == *binding.values
+            })
+    }
+
     pub(super) fn apply_registers(&mut self, registers: &Registers) {
         self.guest_operation_recorded = false;
         self.canonical_pause = None;

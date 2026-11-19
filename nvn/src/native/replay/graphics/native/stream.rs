@@ -11,11 +11,17 @@ pub(in crate::native::replay) struct Stream {
     next: Option<(Command, Draw)>,
     additional: usize,
     previews: u64,
+    misses: [u64; 8],
     backend_calls: u64,
     pairs: u64,
 }
 
 impl Stream {
+    pub(super) fn reject(&mut self, reason: Rejection) -> bool {
+        self.misses[reason as usize] += 1;
+        false
+    }
+
     pub(super) fn has_next(&self) -> bool {
         self.next.is_some()
     }
@@ -29,8 +35,8 @@ impl Stream {
             self.previews += 1;
             if self.previews.is_power_of_two() {
                 eprintln!(
-                    "nvn: ordered draw stream adjacent previews={} closed_backend_calls={} recorded_pairs={}; preview grants no execution or commitment",
-                    self.previews, self.backend_calls, self.pairs,
+                    "nvn: ordered draw stream previews={} closed_backend_calls={} recorded_pairs={} rejected_stage_shape_fixed_rate_destination_source_next_close={:?}",
+                    self.previews, self.backend_calls, self.pairs, self.misses,
                 );
             }
         }
@@ -40,6 +46,18 @@ impl Stream {
         self.next = None;
         std::mem::take(&mut self.additional)
     }
+}
+
+#[repr(usize)]
+pub(super) enum Rejection {
+    Stage,
+    Shape,
+    Fixed,
+    Rate,
+    Destination,
+    Source,
+    Next,
+    Close,
 }
 
 pub(super) struct FixedProof {
@@ -52,7 +70,7 @@ pub(super) struct FixedProof {
 
 impl Executor {
     pub(super) fn draw_pair_fixed_proof(
-        &self,
+        &mut self,
         runtime: &Runtime,
         state: &Snapshot,
         draw: &Draw,
@@ -67,7 +85,6 @@ impl Executor {
             || self.audit.needs_individual_draws()
             || self.scene_graph_active()
             || self.recording_attention_pending(runtime)
-            || !compatible(draw, &next_draw)
             || self.native_pointer_reads.contains_command((
                 next.queue,
                 next.submission,
@@ -76,6 +93,11 @@ impl Executor {
         {
             return Ok(None);
         }
+        if !compatible(draw, &next_draw) {
+            self.draw_stream.reject(Rejection::Shape);
+            return Ok(None);
+        }
+        self.draw_stream.misses[Rejection::Fixed as usize] += 1;
         let index = if let Some((address, kind)) = draw.index {
             let (_, stride) = super::super::enums::index(kind)?;
             let next_range = Range {
@@ -135,6 +157,7 @@ impl Executor {
         let Some(sources) = runtime.draw_tape_sources(&spans)? else {
             return Ok(None);
         };
+        self.draw_stream.misses[Rejection::Fixed as usize] -= 1;
         Ok(Some(FixedProof {
             next,
             draw: next_draw,
@@ -161,7 +184,6 @@ impl Executor {
         primitive: i32,
     ) -> Result<bool, Error> {
         if packet.indirect.is_some()
-            || packet.shading_rate.is_some()
             || self.queued_input_scope.is_some()
             || self.recording_attention_pending(runtime)
             || !bindings.written.is_empty()
@@ -171,13 +193,20 @@ impl Executor {
                 .map(|v| v.buffer)
                 .chain(packet.index.iter().map(|i| i.buffer))
                 .any(|buffer| self.pools.by_id(buffer).is_some())
-            || !self
-                .stream_attachment_spans(runtime, targets)
-                .is_ok_and(|v| v.is_some())
-            || !proof.current(runtime)
-            || !self.draw_pair_stage_current(runtime, readonly)
         {
-            return Ok(false);
+            return Ok(self.draw_stream.reject(Rejection::Fixed));
+        }
+        if !self
+            .stream_attachment_spans(runtime, targets)
+            .is_ok_and(|v| v.is_some())
+        {
+            return Ok(self.draw_stream.reject(Rejection::Destination));
+        }
+        if !proof.current(runtime) || !self.draw_pair_stage_current(runtime, readonly) {
+            return Ok(self.draw_stream.reject(Rejection::Source));
+        }
+        if packet.shading_rate.is_some() && !self.draw_pair_rate_source(runtime, readonly) {
+            return Ok(self.draw_stream.reject(Rejection::Rate));
         }
         let Some(second) = self
             .prepare_draw_pair_stages(
@@ -190,18 +219,19 @@ impl Executor {
             .ok()
             .flatten()
         else {
-            return Ok(false);
+            return Ok(self.draw_stream.reject(Rejection::Next));
         };
         // Private roots were the only new resources. Close the shared source
         // and destination witnesses again before issue; no late row admission.
         if self.recording_attention_pending(runtime)
             || !proof.current(runtime)
             || !self.draw_pair_stage_current(runtime, readonly)
+            || (packet.shading_rate.is_some() && !self.draw_pair_rate_source(runtime, readonly))
             || !self
                 .stream_attachment_spans(runtime, targets)
                 .is_ok_and(|v| v.is_some())
         {
-            return Ok(false);
+            return Ok(self.draw_stream.reject(Rejection::Close));
         }
         let mut uses = bindings.uses.clone();
         let mut roots = [0; n::STAGE_COUNT];
@@ -253,7 +283,11 @@ impl Executor {
         };
         // Never retry either row past this point, including a Vulkan status
         // failure or a failed fault/publication receipt below.
-        self.draw_stream.additional = 1;
+        self.draw_stream.additional = proof.next.cursor
+            - self
+                .command_cursor
+                .expect("generated stream owns original replay cursor")
+                .2;
         self.guest_operation_recorded = true;
         self.draw_bakes.cut();
         self.draw_stream.pairs += 1;

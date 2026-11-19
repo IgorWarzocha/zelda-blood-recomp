@@ -141,6 +141,9 @@ impl Executor {
                     .ok()
                     .flatten()
             } else {
+                if self.draw_stream.has_next() {
+                    self.draw_stream.reject(stream::Rejection::Stage);
+                }
                 None
             };
             let (vertices, index) = self.graphics_fixed_inputs(
