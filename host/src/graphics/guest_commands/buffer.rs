@@ -201,10 +201,14 @@ pub(super) fn invoke(
         }
         "nvnCommandBufferAddCommandMemory" => {
             if x[1] != 0 {
-                // This range supplies the guest command budget. Native
-                // encoding owns its Vulkan command memory and never accesses
-                // the guest pool from the GPU; CPU-only pools are valid.
-                guest.resources.pool_cpu_range(x[1], x[2], x[3])?;
+                if !x[2].is_multiple_of(4) {
+                    return Err(fault(("unaligned NVN command memory offset", x[2])));
+                }
+                // Zelda supplies max(remaining, COMMAND_MIN) even at the
+                // end of a pool. The minimum is a logical recorder budget,
+                // not a lease on guest bytes: Vulkan owns all encoding memory.
+                let checked = if x[3] == COMMAND_MIN { 1 } else { x[3] };
+                guest.resources.pool_cpu_range(x[1], x[2], checked)?;
             }
             buffer.command_size = x[3];
             buffer.command_used = 0;
