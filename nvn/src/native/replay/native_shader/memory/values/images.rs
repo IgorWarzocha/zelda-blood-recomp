@@ -110,7 +110,7 @@ impl<'a> Words<'a> {
         &mut self,
         expression: &n::ScalarExpr,
     ) -> Result<Option<Vec<u32>>, Error> {
-        if let Some(Some((min, max))) = self.retained_bounds(expression)?
+        if let Some(Some((min, max))) = self.retained_bounds(expression, bounds::Kind::Exact)?
             && min == max
         {
             return Ok(Some(vec![min]));
@@ -147,6 +147,7 @@ impl<'a> Words<'a> {
                 inputs.dedup();
                 self.bounds.insert(
                     expression.runtime_identity(),
+                    bounds::Kind::Exact,
                     bounds::Fact {
                         _expression: expression.clone(),
                         inputs,
