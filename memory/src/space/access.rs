@@ -246,23 +246,4 @@ impl super::AddressSpace {
                 size: failure.size,
             })
     }
-
-    /// Retain original stamps within this observation period. Tracked writes,
-    /// harvests and mapping changes expire the caller's one-way validity flag.
-    /// The caller must still discard it at every native observation boundary.
-    pub fn subscribe_cpu_write_stamps(
-        &mut self,
-        stamps: &[crate::CpuWriteStamp],
-        valid: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-        observation: &mut crate::CpuWriteObservation,
-    ) -> Result<bool, Error> {
-        self.ready()?;
-        self.host
-            .subscribe_cpu_write_stamps(stamps, valid, observation)
-            .map_err(|failure| Error::Host {
-                what: "CPU source observation subscription",
-                addr: failure.addr,
-                size: failure.size,
-            })
-    }
 }

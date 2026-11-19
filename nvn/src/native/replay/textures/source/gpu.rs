@@ -19,24 +19,22 @@ pub(in crate::native::replay::textures) struct Proof {
 impl Proof {
     pub(in crate::native::replay::textures) fn retained_source(
         &self,
-    ) -> (
-        Span,
-        u64,
-        u64,
-        &[(u64, u64, u64, u64)],
-        Option<::memory::CpuWriteStamp>,
-    ) {
+    ) -> (Span, u64, u64, &[(u64, u64, u64, u64)]) {
         (
             self.backing,
             self.native_version,
             self.buffer,
             &self.input_copies,
-            self.stamp.clone(),
         )
     }
 }
 
 impl Texture {
+    pub(in crate::native::replay::textures) fn source_has_cpu_stamp(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.stamp.is_some())
+            || self.gpu_source.as_ref().is_some_and(|s| s.stamp.is_some())
+    }
+
     pub(in crate::native::replay::textures) fn source_backing(&self) -> Option<Span> {
         self.source
             .as_ref()

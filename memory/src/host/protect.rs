@@ -85,7 +85,6 @@ impl super::HostMap {
         let (index, start, count) = self.find_span(addr, len)?;
         self.maps[index].change_cpu_topology();
         self.harvest(index, addr, len)?;
-        self.maps[index].cpu_readers.invalidate(start, count);
         if unsafe { mprotect(addr as *mut c_void, len as usize, prot) } != 0 {
             return Err(Fail { addr, size: len });
         }
@@ -101,7 +100,6 @@ impl super::HostMap {
                 .arm(addr, len)
                 .map_err(|error| {
                     self.maps[index].watch_failed = true;
-                    self.maps[index].cpu_readers.clear();
                     eprintln!("memory: write watch re-arm {addr:#x}+{len:#x} failed: {error}");
                     Fail { addr, size: len }
                 })?;

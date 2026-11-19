@@ -10,7 +10,6 @@ pub(in crate::native::replay) struct SourceReceipt {
     ready: bool,
     packet: Receipt,
     cpu_epoch: u64,
-    cpu_guard: Option<::memory::CpuGuard>,
 }
 
 impl SourceReceipt {
@@ -23,11 +22,7 @@ impl SourceReceipt {
             && runtime.frame_dump.is_none()
             && self.valid.0.current()
             && self.packet.current()
-            && self.cpu_epoch == runtime.source_publication_epoch()
-            && self
-                .cpu_guard
-                .as_ref()
-                .is_none_or(|guard| guard.is_active()))
+            && self.cpu_epoch == runtime.source_publication_epoch())
     }
 }
 
@@ -47,7 +42,6 @@ impl Executor {
             ready: false,
             packet: Receipt::default(),
             cpu_epoch,
-            cpu_guard: None,
         };
         let valid = receipt.valid.0.clone();
         let Some(packet) = runtime.image_table_source_receipt(&[], &valid)? else {
@@ -63,13 +57,20 @@ impl Executor {
             let owner = self.operation_textures.owner(serial);
             let native = self.textures.get(&serial);
             let backing = native.and_then(|native| native.source_backing());
+            // Native guest stores can precede the next dirty-page harvest.
+            // Only device storage has a mutation-owned verdict on this path.
+            let cpu_backed = backing.is_some_and(|span| span.cpu_address.is_some())
+                || native.is_some_and(|native| native.source_has_cpu_stamp());
             let unsupported = owner != serial
                 || self.image_consumers.pinned(serial)
                 || native.is_none_or(|native| {
                     native.resident.is_some() || native.progress.pending() || backing.is_none()
                 })
                 || backing.is_some_and(|span| self.texture_residents.has_overlap(&[span]));
-            if unsupported {
+            if unsupported || cpu_backed {
+                if cpu_backed {
+                    report_cpu_source_fallback();
+                }
                 self.textures.subscribe(serial, &valid);
                 if owner != serial {
                     self.textures.subscribe(owner, &valid);
@@ -82,7 +83,6 @@ impl Executor {
         }
         let mut sources = Vec::with_capacity(serials.len());
         let mut backings = Vec::with_capacity(serials.len());
-        let mut stamps = Vec::new();
         for &serial in serials {
             if self.operation_textures.owner(serial) != serial
                 || self.image_consumers.pinned(serial)
@@ -98,12 +98,9 @@ impl Executor {
                 return Ok(None);
             }
             let (backing, version, gpu) = if let Some(source) = &native.source {
-                if let Some(stamp) = &source.stamp {
-                    stamps.push(stamp.clone());
-                }
                 (source.backing(), source.retained_version(), false)
             } else if let Some(source) = &native.gpu_source {
-                let (backing, version, buffer, copies, stamp) = source.retained_source();
+                let (backing, version, buffer, copies) = source.retained_source();
                 if self
                     .pools
                     .get(&backing.serial)
@@ -122,9 +119,6 @@ impl Executor {
                         return Ok(None);
                     }
                 }
-                if let Some(stamp) = stamp {
-                    stamps.push(stamp);
-                }
                 (backing, version, true)
             } else {
                 return Ok(None);
@@ -132,15 +126,6 @@ impl Executor {
             // A pre-existing alternate image owner needs its original route.
             // New overlapping owners invalidate this exact physical/CPU range.
             if self.texture_residents.has_overlap(&[backing]) {
-                return Ok(None);
-            }
-            if backing.cpu_address.is_some()
-                && (native.source.as_ref().is_some_and(|s| s.stamp.is_none())
-                    || native
-                        .gpu_source
-                        .as_ref()
-                        .is_some_and(|s| s.retained_source().4.is_none()))
-            {
                 return Ok(None);
             }
             self.textures.subscribe(serial, &valid);
@@ -173,29 +158,23 @@ impl Executor {
                 return Ok(None);
             }
         }
-        self.sync_source_observation(runtime);
-        let cpu_guard = if stamps.is_empty() {
-            None
-        } else {
-            let mut memory = runtime.memory.lock().map_err(|_| Error::Argument)?;
-            let Some(guard) = memory.cpu_guard().filter(|guard| guard.is_active()) else {
-                return Ok(None);
-            };
-            if !memory
-                .subscribe_cpu_write_stamps(&stamps, &valid.0, &mut self.source_observation)
-                .map_err(|_| Error::Argument)?
-            {
-                return Ok(None);
-            }
-            Some(guard)
-        };
         if !packet.current() || !receipt.packet.current() {
             return Ok(None);
         }
-        receipt.cpu_guard = cpu_guard;
         receipt.ready = true;
         self.pools.ensure_healthy(runtime)?;
         Ok(receipt.current(runtime)?.then_some(receipt))
+    }
+}
+
+fn report_cpu_source_fallback() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static REJECTED: AtomicU64 = AtomicU64::new(0);
+    let count = REJECTED.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: immutable sampled table CPU-source receipt rejections={count}; ordinary source admission"
+        );
     }
 }
 
