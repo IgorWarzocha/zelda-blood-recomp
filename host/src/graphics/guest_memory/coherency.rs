@@ -56,6 +56,23 @@ fn mem(detail: memory::Error) -> BootFault {
 }
 
 impl Coherence {
+    // A native PTE guard covers its entire page. An SDK event acquire
+    // observes four aligned bytes and must not materialize unrelated writes.
+    pub(super) fn canonical_word(&self, address: u64) -> bool {
+        let page = address & !(PAGE_SIZE - 1);
+        let end = address + 4;
+        self.guards.at(page).is_some()
+            && self.raw.overlaps(address..end).next().is_none()
+            && self.images.get(&page).is_none_or(|row| {
+                row.iter().all(|image| {
+                    image
+                        .parts
+                        .iter()
+                        .all(|part| part.cpu.end <= address || part.cpu.start >= end)
+                })
+            })
+    }
+
     pub fn retire(&mut self, serial: u64) {
         self.stamps.retain(|(owner, _, _), _| *owner != serial);
         self.plans.retire(serial);

@@ -24,7 +24,17 @@ impl EventWord {
         }
     }
 
-    pub fn read(&self, space: &SharedSpace) -> Result<Option<u32>, BootFault> {
+    pub fn read(&self, space: &SharedSpace, owner: &Resources) -> Result<Option<u32>, BootFault> {
+        if owner.coherence.canonical_word(self.address) {
+            self.check_live()?;
+            let memory = space
+                .lock()
+                .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+            return memory
+                .canonical_atomic_load_u32(GuestAddr::new(self.address))
+                .map(Some)
+                .map_err(|detail| BootFault::Memory { detail });
+        }
         self.access(space, false, |memory, at| memory.atomic_load_u32(at))
     }
 

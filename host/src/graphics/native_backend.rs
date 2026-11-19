@@ -247,6 +247,7 @@ fn with_memory<T>(
 }
 
 pub(super) fn invoke(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    let _call = platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={name}"));
     let args: [u64; 8] = cpu.x[..8].try_into().unwrap();
     let lr = cpu.x[30];
     invoke_checked(owner, name, cpu).map_err(|error| match error {

@@ -127,7 +127,7 @@ impl Batch {
                         {
                             Some(Block::Physical(tail.clone()))
                         } else {
-                            match action.observe(gpu.space)? {
+                            match action.observe(gpu.space, gpu.resources)? {
                                 Some(true) => {
                                     if matches!(action, super::events::Action::Signal { .. }) {
                                         gpu.wake.notify();

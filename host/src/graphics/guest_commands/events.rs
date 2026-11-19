@@ -67,9 +67,10 @@ impl Action {
     pub(super) fn observe(
         &self,
         space: &crate::map::SharedSpace,
+        owner: &crate::graphics::guest_memory::Resources,
     ) -> Result<Option<bool>, BootFault> {
-        Ok(match self {
-            Self::Wait { word, wrap, value } => word.read(space)?.map(|current| {
+        let result = match self {
+            Self::Wait { word, wrap, value } => word.read(space, owner)?.map(|current| {
                 if *wrap {
                     current.wrapping_sub(*value) as i32 >= 0
                 } else {
@@ -77,7 +78,16 @@ impl Action {
                 }
             }),
             Self::Signal { word, add, value } => word.signal(space, *add, *value)?.map(|()| true),
-        })
+        };
+        platform::frame_trace::event(
+            "nvn_event",
+            format_args!(
+                "word={} signal={} ready={result:?}",
+                self.word().address(),
+                matches!(self, Self::Signal { .. })
+            ),
+        );
+        Ok(result)
     }
 }
 
@@ -158,7 +168,7 @@ pub(super) fn invoke(
         "nvnEventGetMemoryOffset" => call.cpu.x[0] = open()?.offset,
         "nvnEventGetValue" => {
             let word = &open()?.word;
-            if let Some(value) = word.read(&space)? {
+            if let Some(value) = word.read(&space, &guest.resources)? {
                 call.cpu.x[0] = u64::from(value);
             } else {
                 return publish(call, word);
@@ -170,6 +180,7 @@ pub(super) fn invoke(
                 return publish(call, word);
             }
             guest.commands.wake.notify();
+            platform::frame_trace::event("nvn_cpu_signal", format_args!("word={}", word.address()));
         }
         _ => return Ok(false),
     }

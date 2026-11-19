@@ -101,6 +101,10 @@ impl Resources {
         space: &SharedSpace,
         programs: &[nvn::Program],
     ) -> Result<nvn::Submission, BootFault> {
+        let _issue = platform::frame_trace::Span::begin(
+            "nvn_issue",
+            format_args!("programs={}", programs.len()),
+        );
         let plans: Vec<_> = programs
             .iter()
             .map(|p| self.coherence.plans.select(&self.pools, &self.images, p))

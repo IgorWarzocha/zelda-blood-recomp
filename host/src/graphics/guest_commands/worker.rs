@@ -141,6 +141,10 @@ fn drive(
         let timeout = guest_word.then(|| Duration::from_millis(1));
         word_rechecks += u64::from(guest_word);
         if let Some(receipt) = physical {
+            let _park = platform::frame_trace::Span::begin(
+                "nvn_gpu_park",
+                format_args!("value={} word={guest_word}", receipt.value()),
+            );
             physical_waits += 1;
             gate.wait(
                 &receipt,
@@ -149,6 +153,10 @@ fn drive(
             )
             .map_err(fault)?;
         } else {
+            let _park = platform::frame_trace::Span::begin(
+                "nvn_host_park",
+                format_args!("word={guest_word}"),
+            );
             wake.wait(observed, timeout);
         }
     }
