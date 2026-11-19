@@ -8,7 +8,9 @@ use std::{collections::VecDeque, sync::Arc};
 pub struct Device {
     ctx: Arc<Context>,
     timeline: Arc<Timeline>,
-    maps: Maps,
+    pub(crate) maps: Maps,
+    pub(crate) uploads: crate::upload_arena::Uploads,
+    pub(crate) fault: Arc<Buffer>,
     submitted: u64,
     pending: VecDeque<(u64, Program)>,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
@@ -29,7 +31,15 @@ impl Device {
     }
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
+        let fault = Buffer::upload(
+            &ctx,
+            &[1u32, 0, 0, 0, 0, 0, 0, 0x4e564e31]
+                .map(u32::to_le_bytes)
+                .concat(),
+        )?;
         Ok(Self {
+            fault,
+            uploads: Default::default(),
             ctx,
             timeline,
             maps: Default::default(),
@@ -98,6 +108,7 @@ impl Device {
         let result = record(&mut Recorder {
             ctx: &self.ctx,
             maps: &self.maps,
+            uploads: &self.uploads,
             used: &mut owned.used,
             ops: &mut owned.ops,
             footprint: &mut owned.footprint,

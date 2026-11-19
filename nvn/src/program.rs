@@ -34,6 +34,7 @@ impl Program {
     }
 }
 pub(crate) struct Compiled {
+    pub has_shaders: bool,
     pub ctx: Arc<Context>,
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
@@ -181,6 +182,7 @@ impl Compiled {
             }
         };
         Ok(Program(Arc::new(Self {
+            has_shaders: false,
             ctx: ctx.clone(),
             pool,
             cmd,

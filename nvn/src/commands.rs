@@ -48,6 +48,7 @@ impl Recording {
     }
 }
 pub struct Recorder<'a> {
+    pub(crate) uploads: &'a crate::upload_arena::Uploads,
     pub(crate) ctx: &'a Arc<Context>,
     pub(crate) maps: &'a Maps,
     pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
@@ -75,11 +76,7 @@ impl Recorder<'_> {
         }
         let n = bytes.len() as u64;
         let dst = self.resolve_access(destination, n, false, true, true)?;
-        let stage = Span {
-            buffer: Buffer::upload(self.ctx, bytes)?,
-            offset: 0,
-            len: n,
-        };
+        let stage = self.uploads.capture(self.ctx, bytes)?;
         self.copy_spans(&[stage], &dst);
         Ok(())
     }

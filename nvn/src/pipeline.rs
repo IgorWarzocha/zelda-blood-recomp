@@ -1,0 +1,168 @@
+//! Pipeline installation owns the shader ABI; recorded commands retain the installed object.
+use crate::{Device, Error, context::Context};
+use ash::vk;
+use native_vk::graphics::{
+    DeviceGraphicsOptions, DeviceShaderStage, GraphicsRecipe, create_device_compute,
+    create_device_graphics,
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BindingLayout {
+    pub binding: u32,
+    pub kind: vk::DescriptorType,
+    pub count: u32,
+    pub stages: vk::ShaderStageFlags,
+}
+
+#[derive(Clone)]
+pub struct Pipeline(pub(crate) Arc<Installed>);
+pub(crate) struct Installed {
+    pub cache: std::sync::Mutex<
+        std::collections::HashMap<usize, std::sync::Weak<crate::descriptor::Bound>>,
+    >,
+    pub ctx: Arc<Context>,
+    pub handle: vk::Pipeline,
+    pub layout: vk::PipelineLayout,
+    pub set: vk::DescriptorSetLayout,
+    pub bindings: BTreeMap<u32, BindingLayout>,
+    pub point: vk::PipelineBindPoint,
+    pub stages: vk::ShaderStageFlags,
+}
+impl Drop for Installed {
+    fn drop(&mut self) {
+        unsafe {
+            self.ctx.vk.destroy_pipeline(self.handle, None);
+            self.ctx.vk.destroy_pipeline_layout(self.layout, None);
+            self.ctx.vk.destroy_descriptor_set_layout(self.set, None);
+        }
+    }
+}
+impl Device {
+    fn install(
+        &self,
+        bindings: &[BindingLayout],
+        point: vk::PipelineBindPoint,
+        stages: vk::ShaderStageFlags,
+        create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
+    ) -> Result<Pipeline, Error> {
+        let ctx = self.context();
+        let mut slots = BTreeMap::new();
+        for &b in bindings {
+            if b.count == 0
+                || b.stages.is_empty()
+                || !stages.contains(b.stages)
+                || slots.insert(b.binding, b).is_some()
+            {
+                return Err(Error::Invalid("invalid pipeline descriptor slot"));
+            }
+        }
+        let rows = slots
+            .values()
+            .map(|b| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(b.binding)
+                    .descriptor_type(b.kind)
+                    .descriptor_count(b.count)
+                    .stage_flags(b.stages)
+            })
+            .collect::<Vec<_>>();
+        let set = unsafe {
+            ctx.vk.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&rows),
+                None,
+            )
+        }?;
+        let range = [vk::PushConstantRange::default()
+            .stage_flags(stages)
+            .size(64)];
+        let sets = [set];
+        let layout = match unsafe {
+            ctx.vk.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&sets)
+                    .push_constant_ranges(&range),
+                None,
+            )
+        } {
+            Ok(l) => l,
+            Err(e) => {
+                unsafe { ctx.vk.destroy_descriptor_set_layout(set, None) };
+                return Err(e.into());
+            }
+        };
+        match create(layout) {
+            Ok(handle) => Ok(Pipeline(Arc::new(Installed {
+                ctx: ctx.clone(),
+                handle,
+                layout,
+                set,
+                bindings: slots,
+                point,
+                stages,
+                cache: Default::default(),
+            }))),
+            Err(e) => {
+                unsafe {
+                    ctx.vk.destroy_pipeline_layout(layout, None);
+                    ctx.vk.destroy_descriptor_set_layout(set, None)
+                };
+                Err(e.into())
+            }
+        }
+    }
+    pub fn compute_stage(
+        &self,
+        shader: &DeviceShaderStage<'_>,
+        bindings: &[BindingLayout],
+    ) -> Result<Pipeline, Error> {
+        if shader.stage != vk::ShaderStageFlags::COMPUTE {
+            return Err(Error::Invalid("non-compute stage in compute pipeline"));
+        }
+        self.install(
+            bindings,
+            vk::PipelineBindPoint::COMPUTE,
+            shader.stage,
+            |layout| unsafe { create_device_compute(&self.context().vk, layout, shader) },
+        )
+    }
+    pub fn graphics(
+        &self,
+        recipe: &GraphicsRecipe<'_>,
+        stages: &[DeviceShaderStage<'_>],
+        bindings: &[BindingLayout],
+        samples: vk::SampleCountFlags,
+        sample_shading: bool,
+        patch_control_points: u32,
+    ) -> Result<Pipeline, Error> {
+        if recipe.negative_one_to_one || recipe.raster.provoking_vertex_last {
+            return Err(Error::Invalid("requested raster extension not enabled"));
+        }
+        let flags = stages
+            .iter()
+            .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
+        if !flags.contains(vk::ShaderStageFlags::VERTEX)
+            || !vk::ShaderStageFlags::ALL_GRAPHICS.contains(flags)
+        {
+            return Err(Error::Invalid("unsupported graphics stage combination"));
+        }
+        self.install(
+            bindings,
+            vk::PipelineBindPoint::GRAPHICS,
+            flags,
+            |layout| unsafe {
+                create_device_graphics(
+                    &self.context().vk,
+                    recipe,
+                    stages,
+                    &DeviceGraphicsOptions {
+                        layout,
+                        samples,
+                        sample_shading,
+                        patch_control_points,
+                    },
+                )
+            },
+        )
+    }
+}

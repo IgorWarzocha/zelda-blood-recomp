@@ -1,0 +1,83 @@
+use crate::{
+    Error,
+    allocation::{Buffer, Span},
+    context::Context,
+};
+use ash::vk;
+use std::{
+    ptr::NonNull,
+    sync::{Arc, Mutex},
+};
+
+struct Page {
+    buffer: Arc<Buffer>,
+    mapped: NonNull<u8>,
+    used: u64,
+}
+// Access to the bump cursor and CPU writes is exclusive under Uploads' mutex;
+// only previously unexposed bytes can be granted, even when the GPU is still reading this page.
+unsafe impl Send for Page {}
+impl Drop for Page {
+    fn drop(&mut self) {
+        unsafe { self.buffer.ctx.vk.unmap_memory(self.buffer.memory) }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Uploads(Mutex<Option<Page>>);
+impl Uploads {
+    pub fn capture(&self, ctx: &Arc<Context>, bytes: &[u8]) -> Result<Span, Error> {
+        let n = bytes.len() as u64;
+        if n == 0 {
+            return Err(Error::Invalid("empty native data"));
+        }
+        let align = 256u64
+            .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
+            .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
+        let mut slot = self
+            .0
+            .lock()
+            .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+        if let Some(p) = slot.as_mut()
+            && Arc::strong_count(&p.buffer) == 1
+        {
+            p.used = 0
+        }
+        let offset = slot
+            .as_ref()
+            .and_then(|p| p.used.checked_next_multiple_of(align))
+            .unwrap_or(0);
+        let offset = if slot
+            .as_ref()
+            .is_some_and(|p| offset <= p.buffer.size && n <= p.buffer.size - offset)
+        {
+            offset
+        } else {
+            let buffer = Buffer::new(ctx, n.max(1024 * 1024), true)?;
+            let dest = unsafe {
+                ctx.vk
+                    .map_memory(buffer.memory, 0, buffer.size, vk::MemoryMapFlags::empty())
+            }?;
+            *slot = Some(Page {
+                buffer,
+                mapped: NonNull::new(dest.cast()).expect("successful memory mapping"),
+                used: 0,
+            });
+            0
+        };
+        let p = slot.as_mut().unwrap();
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                p.mapped.as_ptr().add(offset as usize),
+                bytes.len(),
+            )
+        };
+        p.used = offset + n;
+        Ok(Span {
+            buffer: p.buffer.clone(),
+            offset,
+            len: n,
+        })
+    }
+}

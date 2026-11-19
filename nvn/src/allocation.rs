@@ -38,7 +38,7 @@ pub(crate) fn allocate(
 pub(crate) struct Buffer {
     pub ctx: Arc<Context>,
     pub handle: vk::Buffer,
-    memory: vk::DeviceMemory,
+    pub(crate) memory: vk::DeviceMemory,
     pub size: u64,
     pub address: u64,
     host: bool,

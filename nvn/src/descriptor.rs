@@ -1,0 +1,194 @@
+use crate::{Device, Error, PhysicalSlice, PhysicalUse, Pipeline, TextureView, context::Context};
+use ash::vk;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub struct Sampler(Arc<SampleState>);
+struct SampleState {
+    ctx: Arc<Context>,
+    handle: vk::Sampler,
+}
+impl Drop for SampleState {
+    fn drop(&mut self) {
+        unsafe { self.ctx.vk.destroy_sampler(self.handle, None) }
+    }
+}
+impl Device {
+    pub fn sampler(&self, info: &vk::SamplerCreateInfo) -> Result<Sampler, Error> {
+        if !info.p_next.is_null() {
+            return Err(Error::Invalid("unsupported sampler chain"));
+        }
+        let ctx = self.context();
+        let handle = unsafe { ctx.vk.create_sampler(info, None) }?;
+        Ok(Sampler(Arc::new(SampleState {
+            ctx: ctx.clone(),
+            handle,
+        })))
+    }
+}
+#[derive(Clone)]
+pub enum DescriptorValue {
+    Texture(TextureView),
+    Sampler(Sampler),
+    Combined(TextureView, Sampler),
+    Buffer(PhysicalSlice),
+}
+#[derive(Clone)]
+pub struct Descriptor {
+    pub binding: u32,
+    pub element: u32,
+    pub value: DescriptorValue,
+}
+#[derive(Clone)]
+pub struct ShaderPacket {
+    pub roots: [u64; 8],
+    pub uses: Arc<[PhysicalUse]>,
+    pub descriptors: Arc<[Descriptor]>,
+}
+
+pub(crate) struct Bound {
+    ctx: Arc<Context>,
+    pool: vk::DescriptorPool,
+    pub set: vk::DescriptorSet,
+    pub descriptors: Arc<[Descriptor]>,
+}
+impl Drop for Bound {
+    fn drop(&mut self) {
+        unsafe { self.ctx.vk.destroy_descriptor_pool(self.pool, None) }
+    }
+}
+impl Pipeline {
+    pub(crate) fn bind(&self, entries: &Arc<[Descriptor]>) -> Result<Option<Arc<Bound>>, Error> {
+        let p = &self.0;
+        if entries.is_empty() && p.bindings.is_empty() {
+            return Ok(None);
+        }
+        let key = entries.as_ptr() as usize;
+        let mut cache = p
+            .cache
+            .lock()
+            .map_err(|_| Error::Invalid("descriptor cache poisoned"))?;
+        if let Some(b) = cache.get(&key).and_then(std::sync::Weak::upgrade) {
+            return Ok(Some(b));
+        }
+        let mut counts = HashMap::<vk::DescriptorType, u32>::new();
+        for b in p.bindings.values() {
+            *counts.entry(b.kind).or_default() += b.count;
+        }
+        if counts.values().map(|n| *n as usize).sum::<usize>() != entries.len() {
+            return Err(Error::Invalid("incomplete descriptor packet"));
+        }
+        let sizes = counts
+            .into_iter()
+            .map(|(ty, descriptor_count)| vk::DescriptorPoolSize {
+                ty,
+                descriptor_count,
+            })
+            .collect::<Vec<_>>();
+        let ctx = &p.ctx;
+        let pool = unsafe {
+            ctx.vk.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(1)
+                    .pool_sizes(&sizes),
+                None,
+            )
+        }?;
+        let mut bound = Bound {
+            ctx: ctx.clone(),
+            pool,
+            set: vk::DescriptorSet::null(),
+            descriptors: entries.clone(),
+        };
+        let layouts = [p.set];
+        bound.set = unsafe {
+            ctx.vk.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(pool)
+                    .set_layouts(&layouts),
+            )
+        }?[0];
+        let mut images = Vec::with_capacity(entries.len());
+        let mut buffers = Vec::with_capacity(entries.len());
+        let mut used = HashSet::new();
+        for d in entries.iter() {
+            let b = p
+                .bindings
+                .get(&d.binding)
+                .ok_or(Error::Invalid("absent descriptor slot"))?;
+            if d.element >= b.count || !used.insert((d.binding, d.element)) {
+                return Err(Error::Invalid("descriptor array element"));
+            }
+            use DescriptorValue as V;
+            use vk::DescriptorType as T;
+            let mut img = vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::GENERAL);
+            let mut buf = vk::DescriptorBufferInfo::default();
+            match (&d.value, b.kind) {
+                (V::Texture(v), T::SAMPLED_IMAGE | T::STORAGE_IMAGE)
+                | (V::Combined(v, _), T::COMBINED_IMAGE_SAMPLER) => {
+                    let usage = if b.kind == T::STORAGE_IMAGE {
+                        vk::ImageUsageFlags::STORAGE
+                    } else {
+                        vk::ImageUsageFlags::SAMPLED
+                    };
+                    if !v.info().usage.contains(usage) {
+                        return Err(Error::Invalid("descriptor view usage"));
+                    }
+                    if !Arc::ptr_eq(ctx, &v.surface().0.ctx) {
+                        return Err(Error::WrongDevice);
+                    }
+                    img.image_view = v.0.handle;
+                }
+                (V::Sampler(_), T::SAMPLER) => {}
+                (V::Buffer(s), T::UNIFORM_BUFFER | T::STORAGE_BUFFER) => {
+                    if !Arc::ptr_eq(ctx, &s.span.buffer.ctx) {
+                        return Err(Error::WrongDevice);
+                    }
+                    buf = buf
+                        .buffer(s.span.buffer.handle)
+                        .offset(s.span.offset)
+                        .range(s.size());
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "descriptor value does not match installed slot",
+                    ));
+                }
+            }
+            if let V::Sampler(s) | V::Combined(_, s) = &d.value {
+                if !Arc::ptr_eq(ctx, &s.0.ctx) {
+                    return Err(Error::WrongDevice);
+                }
+                img.sampler = s.0.handle;
+            }
+            images.push(img);
+            buffers.push(buf);
+        }
+        let writes = entries
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let w = vk::WriteDescriptorSet::default()
+                    .dst_set(bound.set)
+                    .dst_binding(d.binding)
+                    .dst_array_element(d.element)
+                    .descriptor_type(p.bindings[&d.binding].kind);
+                if matches!(d.value, DescriptorValue::Buffer(_)) {
+                    w.buffer_info(&buffers[i..=i])
+                } else {
+                    w.image_info(&images[i..=i])
+                }
+            })
+            .collect::<Vec<_>>();
+        unsafe { ctx.vk.update_descriptor_sets(&writes, &[]) };
+        let bound = Arc::new(bound);
+        if cache.len() >= 128 && cache.len() % 64 == 0 {
+            cache.retain(|_, b| b.strong_count() != 0);
+        }
+        cache.insert(key, Arc::downgrade(&bound));
+        Ok(Some(bound))
+    }
+}

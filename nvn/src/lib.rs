@@ -5,11 +5,23 @@ mod allocation;
 pub use adapter::GpuCaps;
 mod commands;
 mod context;
+mod descriptor;
 mod device;
 mod footprint;
 pub mod guest_layout;
 mod hazards;
 mod map;
+mod physical;
+pub use descriptor::{Descriptor, DescriptorValue, Sampler, ShaderPacket};
+mod pipeline;
+mod upload_arena;
+pub use physical::{PhysicalSlice, PhysicalUse};
+pub use pipeline::{BindingLayout, Pipeline};
+pub mod graphics {
+    pub use native_vk::graphics::{
+        ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState,
+    };
+}
 mod presentation;
 mod program;
 pub use presentation::{
@@ -34,6 +46,7 @@ pub use timeline::Submission;
 use ash::vk;
 #[derive(Debug)]
 pub enum Error {
+    ShaderFault([u32; 8]),
     Loader(String),
     NoDevice(&'static str),
     Vulkan(vk::Result),
