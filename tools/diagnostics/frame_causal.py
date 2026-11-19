@@ -146,7 +146,7 @@ def read_capture(path, boundaries_only=False):
     return header, footer, sorted(rows)
 
 
-def compare_display(first, second):
+def display_comparison(first, second):
     def read(path):
         header, footer, boundaries = read_capture(path, boundaries_only=True)
         return guest_display(boundaries, header, footer), boundaries
@@ -180,11 +180,15 @@ def compare_display(first, second):
         else:
             blockers.append("no shared initial displayed interval")
     change = (comparison["after_fps"] / comparison["before_fps"] - 1) * 100 if comparison else None
-    print(json.dumps(dict(before=before, after=after, displayed_fps_change_pct=change,
-                          comparison=comparison, blockers=blockers,
-                          scope="Display coverage only; verify matching workload and settings separately."),
-                     indent=2))
-    return 2 if blockers else 0
+    return dict(before=before, after=after, displayed_fps_change_pct=change,
+                comparison=comparison, blockers=blockers,
+                scope="Display coverage only; verify matching workload and settings separately.")
+
+
+def compare_display(first, second):
+    result = display_comparison(first, second)
+    print(json.dumps(result, indent=2))
+    return 2 if result["blockers"] else 0
 
 
 def analyze(path):

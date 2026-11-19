@@ -12,6 +12,7 @@ Same-value and ABA writes can invalidate ownership without changing bytes. A con
 Make readers pay for changes:
 
 - Maintain live membership and interval indexes at transitions instead of repeatedly scanning the population. Keep live decision inputs out of structural caches.
+- Attach reusable receipts to the source owner. Registering one proof per consumer can move repeated validation into pruning and sorting the same subscriber list.
 - Retain immutable roots and payloads through their real consumers. Preserve allocation identity and source offsets across slices, splits and copies.
 - Query uncovered gaps first. Coalesce compatible regions before expensive admission, preserving holes, permissions, generations, physical identity and offset interpretation.
 - Consume an immediately adjacent admission only when no relevant execution or mutation intervenes.

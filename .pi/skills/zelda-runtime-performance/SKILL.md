@@ -58,6 +58,11 @@ the merged runtime tree matches the measured candidate. Rebuild the host and
 query the actual shader compiler identity. Shader-source changes require their
 normal new cache identity; lifter changes additionally require fresh guest code.
 
+Run `python3 tools/compare_replay.py BASE_RUN CANDIDATE_RUN` for completed
+replay captures. It joins displayed intervals, replay wall time and official
+replay-thread CPU samples, and brackets the dark-to-light transition from
+recorded window samples. Use `--preview IMAGE` only when the scene needs inspection.
+
 Separate diagnostic captures from normal runs. Compare actual displays in
 matched scenes. If presentation is interrupted, use only the shared initial
 displayed intervals and label the result as a prefix comparison. Do not assign
