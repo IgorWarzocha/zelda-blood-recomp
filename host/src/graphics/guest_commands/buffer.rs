@@ -5,7 +5,7 @@ use super::{
     counter::Counter,
     draw_args::Draw,
     events, fault, handles,
-    list::{Draft, Launch, Part},
+    list::{Context, Draft, Launch, Part},
     texture_copy,
     transfer::Transfer,
 };
@@ -22,7 +22,10 @@ pub(super) struct Buffer {
     callback_data: u64,
     command_callback: bool,
     control_callback: bool,
+    // Size reflects the guest's SDK declaration; Free and debits cannot
+    // promise bytes past a short pool tail used by the guest allocator.
     command_size: u64,
+    command_usable: u64,
     command_used: u64,
     control_base: u64,
     control_size: u64,
@@ -41,6 +44,7 @@ impl Buffer {
             command_callback: true,
             control_callback: true,
             command_size: 0,
+            command_usable: 0,
             command_used: 0,
             control_base: 0,
             control_size: 0,
@@ -57,11 +61,27 @@ impl Buffer {
     }
 
     fn charge(&mut self, bytes: u64) -> Result<(), BootFault> {
+        debug_assert!(self.short_tail_fits(bytes));
         let used = add(self.command_used, bytes)?;
         let list = self.list()?;
         list.command_bytes = add(list.command_bytes, bytes)?;
         self.command_used = used;
         Ok(())
+    }
+
+    fn short_tail_fits(&self, bytes: u64) -> bool {
+        self.command_usable == self.command_size
+            || bytes <= self.command_usable.saturating_sub(self.command_used)
+    }
+
+    fn refill_short_tail(&self, call: &mut Call<'_>, bytes: u64) -> Result<(), BootFault> {
+        let left = self.command_usable.saturating_sub(self.command_used);
+        if !self.command_callback || self.callback == 0 {
+            return Err(fault(("NVN command pool tail exhausted", bytes, left)));
+        }
+        let mut args = self.callback_args(call.cpu.x[0], false);
+        args[2] = COMMAND_MIN.max(bytes);
+        call.defer_retry(self.callback, args)
     }
 
     fn seal_chunk(&mut self, device: &nvn::Device) -> Result<(), BootFault> {
@@ -72,13 +92,7 @@ impl Buffer {
         Ok(())
     }
 
-    fn launch(
-        &mut self,
-        device: &nvn::Device,
-        operation: Launch,
-        bytes: u64,
-    ) -> Result<(), BootFault> {
-        self.charge(bytes)?;
+    fn launch(&mut self, device: &nvn::Device, operation: Launch) -> Result<(), BootFault> {
         self.seal_chunk(device)?;
         let draft = self.list()?;
         draft.parts.push(Part::Launch {
@@ -139,8 +153,18 @@ pub(super) fn invoke(
         .buffers
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN command buffer", address)))?;
+    macro_rules! charge {
+        ($bytes:expr) => {{
+            let bytes = $bytes;
+            if !buffer.short_tail_fits(bytes) {
+                buffer.refill_short_tail(call, bytes)?;
+                return Ok(true);
+            }
+            buffer.charge(bytes)?;
+        }};
+    }
     if let Some(event) = event {
-        buffer.charge(24)?;
+        charge!(24);
         buffer.seal_chunk(device)?;
         buffer.list()?.parts.push(Part::Point(Point::Event(event)));
         return Ok(true);
@@ -175,13 +199,13 @@ pub(super) fn invoke(
         "nvnCommandBufferSetCopyRowStride" | "nvnCommandBufferSetCopyImageStride" => {
             let stride =
                 u64::try_from(x[1] as i64).map_err(|_| fault("negative NVN texture copy pitch"))?;
+            charge!(16);
             let strides = &mut buffer.list()?.context.strides;
             if name.ends_with("RowStride") {
                 strides.row = Some(stride);
             } else {
                 strides.image = Some(stride);
             }
-            buffer.charge(16)?;
             None
         }
         "nvnCommandBufferSetMemoryCallbackData" => {
@@ -200,7 +224,7 @@ pub(super) fn invoke(
             None
         }
         "nvnCommandBufferAddCommandMemory" => {
-            if x[1] != 0 {
+            let usable = if x[1] != 0 {
                 if !x[2].is_multiple_of(4) {
                     return Err(fault(("unaligned NVN command memory offset", x[2])));
                 }
@@ -208,9 +232,15 @@ pub(super) fn invoke(
                 // end of a pool. The minimum is a logical recorder budget,
                 // not a lease on guest bytes: Vulkan owns all encoding memory.
                 let checked = if x[3] == COMMAND_MIN { 1 } else { x[3] };
-                guest.resources.pool_cpu_range(x[1], x[2], checked)?;
-            }
+                guest
+                    .resources
+                    .pool_remaining(x[1], x[2], checked)?
+                    .min(x[3])
+            } else {
+                x[3]
+            };
             buffer.command_size = x[3];
+            buffer.command_usable = usable;
             buffer.command_used = 0;
             None
         }
@@ -238,7 +268,7 @@ pub(super) fn invoke(
             Some(buffer.command_used.min(buffer.command_size))
         }
         "nvnCommandBufferGetCommandMemoryFree" => {
-            Some(buffer.command_size.saturating_sub(buffer.command_used))
+            Some(buffer.command_usable.saturating_sub(buffer.command_used))
         }
         "nvnCommandBufferGetControlMemorySize" => Some(buffer.control_size),
         "nvnCommandBufferGetControlMemoryUsed" => {
@@ -252,7 +282,7 @@ pub(super) fn invoke(
             // NVN selects a hardware compute lane or its QMD scheduling group.
             // We issue both engines on one Vulkan queue with a fixed priority;
             // the driver may overlap independent work on that queue.
-            buffer.charge(8)?;
+            charge!(8);
             None
         }
         "nvnCommandBufferSetConservativeRasterEnable"
@@ -266,7 +296,7 @@ pub(super) fn invoke(
                     "NVN conservative rasterization is not enabled on the Vulkan device",
                 ));
             }
-            buffer.charge(16)?;
+            charge!(16);
             None
         }
         "nvnCommandBufferSetShaderScratchMemory" => {
@@ -278,7 +308,7 @@ pub(super) fn invoke(
             }
             // Ampere local memory lowers to invocation-private SPIR-V. Vulkan
             // owns physical spill storage, not the guest's scratch allocation.
-            buffer.charge(24)?;
+            charge!(24);
             None
         }
         "nvnCommandBufferBeginRecording" => {
@@ -335,14 +365,21 @@ pub(super) fn invoke(
         "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {
             buffer.list()?;
             if let Some(called) = called.filter(|lists| !lists.is_empty()) {
-                buffer.seal_chunk(device)?;
-                for list in called {
+                let copy = name == "nvnCommandBufferCopyCommands";
+                let mut bytes = 0;
+                for list in &called {
                     if !buffer.device.same_device(&list.device) {
                         return Err(fault("NVN called command list belongs to another device"));
                     }
-                    if name == "nvnCommandBufferCopyCommands" {
-                        buffer.charge(list.command_bytes)?;
+                    if copy {
+                        bytes = add(bytes, list.command_bytes)?;
                     }
+                }
+                if copy {
+                    charge!(bytes);
+                }
+                buffer.seal_chunk(device)?;
+                for list in called {
                     let draft = buffer.list()?;
                     let prefix = draft.context.clone();
                     draft.context = draft.context.apply(&list.patch);
@@ -360,7 +397,7 @@ pub(super) fn invoke(
             if name.ends_with("FenceSync") {
                 super::queue::fence_parameters(x[2], x[3])?;
             }
-            buffer.charge(16)?;
+            charge!(16);
             buffer.seal_chunk(device)?;
             let point = if name.ends_with("FenceSync") {
                 Point::Fence(sync)
@@ -372,19 +409,23 @@ pub(super) fn invoke(
         }
         _ => {
             if let Some(clear) = Clear::decode(call, name)? {
-                buffer.launch(device, Launch::Clear(clear), 32)?;
+                charge!(32);
+                buffer.launch(device, Launch::Clear(clear))?;
             } else if let Some(dispatch) = Dispatch::decode(call, name)? {
-                buffer.launch(device, Launch::Dispatch(dispatch), 16)?;
+                charge!(16);
+                buffer.launch(device, Launch::Dispatch(dispatch))?;
             } else if let Some(draw) = Draw::decode(call, name)? {
-                buffer.launch(device, Launch::Draw(draw), 32)?;
+                charge!(32);
+                buffer.launch(device, Launch::Draw(draw))?;
             } else if let Some(copy) = texture_copy::Transfer::decode(&guest.resources, call, name)?
             {
-                buffer.launch(device, Launch::Texture(Box::new(copy)), 32)?;
+                charge!(32);
+                buffer.launch(device, Launch::Texture(Box::new(copy)))?;
             } else if let Some(counter) = Counter::decode(call, name)? {
-                buffer.charge(counter.command_bytes())?;
+                charge!(counter.command_bytes());
                 counter.record(device, &mut buffer.recording)?;
             } else if let Some(transfer) = Transfer::decode(call, name)? {
-                buffer.charge(32)?;
+                charge!(32);
                 let recording = buffer
                     .recording
                     .get_or_insert_with(|| device.begin_recording());
@@ -392,18 +433,28 @@ pub(super) fn invoke(
                     .record(recording, |record| transfer.encode(record))
                     .map_err(fault)?;
             } else {
-                let context = &mut buffer.list()?.context;
-                let handled = if super::bindings::owns(name) {
-                    Arc::make_mut(&mut context.registers).record(
-                        &guest.shaders,
-                        &guest.resources,
-                        call,
-                        name,
-                    )?
-                } else {
-                    Arc::make_mut(&mut context.graphics).record(&guest.resources, call, name)?
+                let record = |context: &mut Context| {
+                    if super::bindings::owns(name) {
+                        Arc::make_mut(&mut context.registers).record(
+                            &guest.shaders,
+                            &guest.resources,
+                            call,
+                            name,
+                        )
+                    } else {
+                        Arc::make_mut(&mut context.graphics).record(&guest.resources, call, name)
+                    }
                 };
-                if !handled {
+                if !buffer.short_tail_fits(16) {
+                    // Keep the recording unchanged before a refill. Unknown
+                    // commands still report unsupported instead of refilling.
+                    if !record(&mut buffer.list()?.context.clone())? {
+                        return Ok(false);
+                    }
+                    buffer.refill_short_tail(call, 16)?;
+                    return Ok(true);
+                }
+                if !record(&mut buffer.list()?.context)? {
                     return Ok(false);
                 }
                 buffer.charge(16)?;

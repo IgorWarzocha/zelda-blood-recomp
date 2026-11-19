@@ -348,14 +348,14 @@ impl Resources {
         p.range(offset, size)
     }
 
-    pub(in crate::graphics) fn pool_cpu_range(
+    pub(in crate::graphics) fn pool_remaining(
         &self,
         object: u64,
         offset: u64,
         size: u64,
-    ) -> Result<Option<u64>, BootFault> {
+    ) -> Result<u64, BootFault> {
         let p = self.pools.get(object)?;
         fit(offset, size, p.size)?;
-        Ok(p.cpu().map(|a| a + offset))
+        Ok(p.size - offset)
     }
 }
