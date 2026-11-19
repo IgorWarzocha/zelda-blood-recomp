@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(crate) struct Context {
+    pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
     pub vk: ash::Device,
@@ -97,6 +98,7 @@ impl Context {
             }
         }
         Ok(Arc::new(Self {
+            artifacts: Default::default(),
             timestamps: crate::timestamp::Support::load(
                 &entry, &instance, physical, &device, &caps,
             ),

@@ -2,7 +2,7 @@
 use crate::{Device, Error, context::Context};
 use ash::vk;
 use native_vk::graphics::{
-    DeviceGraphicsOptions, DeviceShaderStage, GraphicsRecipe, create_device_compute,
+    DeviceGraphicsOptions, DeviceShaderStage, GraphicsRecipe, create_device_compute_artifact,
     create_device_graphics,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -38,6 +38,15 @@ impl Drop for Installed {
     }
 }
 impl Device {
+    pub fn set_pipeline_cache_directory(&mut self, path: &std::path::Path) -> Result<(), Error> {
+        let ctx = self.context();
+        let artifacts =
+            unsafe { native_vk::graphics::DeviceArtifacts::new(&ctx.instance, ctx.physical, path) };
+        ctx.artifacts
+            .set(artifacts)
+            .map_err(|_| Error::Invalid("pipeline cache directory already installed"))
+    }
+
     fn install(
         &self,
         bindings: &[BindingLayout],
@@ -112,10 +121,11 @@ impl Device {
             }
         }
     }
-    pub fn compute_stage(
+    pub fn compute_artifact(
         &self,
         shader: &DeviceShaderStage<'_>,
         bindings: &[BindingLayout],
+        fingerprint: &[u8; 32],
     ) -> Result<Pipeline, Error> {
         if shader.stage != vk::ShaderStageFlags::COMPUTE {
             return Err(Error::Invalid("non-compute stage in compute pipeline"));
@@ -125,7 +135,15 @@ impl Device {
             vk::PipelineBindPoint::COMPUTE,
             shader.stage,
             None,
-            |layout| unsafe { create_device_compute(&self.context().vk, layout, shader) },
+            |layout| unsafe {
+                let ctx = self.context();
+                create_device_compute_artifact(
+                    &ctx.vk,
+                    layout,
+                    shader,
+                    ctx.artifacts.get().map(|a| (a, fingerprint)),
+                )
+            },
         )
     }
     pub fn graphics(
@@ -173,6 +191,7 @@ impl Device {
                         sample_shading,
                         patch_control_points,
                     },
+                    self.context().artifacts.get(),
                 )
             },
         )

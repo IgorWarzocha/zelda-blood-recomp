@@ -97,7 +97,11 @@ pub unsafe fn create_device_graphics(
     recipe: &GraphicsRecipe<'_>,
     stages: &[DeviceShaderStage<'_>],
     options: &DeviceGraphicsOptions,
+    artifacts: Option<&super::DeviceArtifacts>,
 ) -> Result<vk::Pipeline, vk::Result> {
+    let shard = artifacts
+        .map(|a| a.shaders(device, stages.iter().map(|s| (s.stage, s.spirv))))
+        .transpose()?;
     let mut stages = stages
         .iter()
         .map(|s| Stage::new(device, s))
@@ -134,9 +138,15 @@ pub unsafe fn create_device_graphics(
         &DYNAMIC_RECTANGLES,
     );
     let info = fixed.info(&stage_infos, options.layout, mesh);
-    pipeline_result(device, unsafe {
-        device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-    })
+    pipeline_result(
+        device,
+        match &shard {
+            Some(job) => job.cache().create_graphics(device, &[info]),
+            None => unsafe {
+                device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+            },
+        },
+    )
 }
 
 /// Create a compute pipeline with the same prepared shader ABI as graphics.
@@ -151,6 +161,21 @@ pub unsafe fn create_device_compute(
     layout: vk::PipelineLayout,
     shader: &DeviceShaderStage<'_>,
 ) -> Result<vk::Pipeline, vk::Result> {
+    unsafe { create_device_compute_artifact(device, layout, shader, None) }
+}
+
+/// Create a compute pipeline using its device-qualified driver data when available.
+///
+/// # Safety
+/// Same device, shader and layout requirements as `create_device_compute`.
+/// The optional artifact directory must belong to this physical device.
+pub unsafe fn create_device_compute_artifact(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    shader: &DeviceShaderStage<'_>,
+    artifact: Option<(&super::DeviceArtifacts, &[u8; 32])>,
+) -> Result<vk::Pipeline, vk::Result> {
+    let shard = artifact.map(|(a, k)| a.job(device, k)).transpose()?;
     let mut s = Stage::new(device, shader)?;
     let spec = s.constants.info();
     let stage = Stage::info(
@@ -162,7 +187,13 @@ pub unsafe fn create_device_compute(
     let info = vk::ComputePipelineCreateInfo::default()
         .stage(stage)
         .layout(layout);
-    pipeline_result(device, unsafe {
-        device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
-    })
+    pipeline_result(
+        device,
+        match &shard {
+            Some(job) => job.cache().create_compute(device, &[info]),
+            None => unsafe {
+                device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+            },
+        },
+    )
 }

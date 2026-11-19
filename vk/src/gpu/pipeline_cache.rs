@@ -1,6 +1,7 @@
 //! Driver compilation data, not pipeline recipes: this speeds later creation,
 //! but cannot make unseen graphics state ready before its first use.
 mod artifact;
+pub use artifact::DeviceArtifacts;
 mod initialization;
 mod mapped;
 mod mirror;
@@ -50,30 +51,8 @@ impl PipelineCache {
         device: &ash::Device,
         directory: Option<&Path>,
     ) -> Self {
-        let mut id = vk::PhysicalDeviceIDProperties::default();
-        let mut driver = vk::PhysicalDeviceDriverProperties::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default()
-            .push_next(&mut id)
-            .push_next(&mut driver);
-        unsafe {
-            loaded
-                .instance()
-                .get_physical_device_properties2(adapter.physical, &mut properties)
-        };
-        let p = properties.properties;
-        let path = directory.map(|directory| {
-            directory.join(format!(
-                "v1-{:08x}-{:08x}-{:08x}-{}-{}-{}-{}.bin",
-                p.vendor_id,
-                p.device_id,
-                p.driver_version,
-                driver.driver_id.as_raw(),
-                hex(&id.device_uuid),
-                hex(&id.driver_uuid),
-                hex(&p.pipeline_cache_uuid),
-            ))
-        });
-        Self::open_path(device, path, Some(p), true)
+        let (name, p) = unsafe { cache_identity(loaded.instance(), adapter.physical) };
+        Self::open_path(device, directory.map(|d| d.join(name)), Some(p), true)
     }
 
     fn open_path(
@@ -262,6 +241,30 @@ fn cache_updates(
                 && !item.flags.contains(hit)
         })
         .count() as u64
+}
+
+unsafe fn cache_identity(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+) -> (String, vk::PhysicalDeviceProperties) {
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default()
+        .push_next(&mut id)
+        .push_next(&mut driver);
+    unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
+    let p = properties.properties;
+    let name = format!(
+        "v1-{:08x}-{:08x}-{:08x}-{}-{}-{}-{}.bin",
+        p.vendor_id,
+        p.device_id,
+        p.driver_version,
+        driver.driver_id.as_raw(),
+        hex(&id.device_uuid),
+        hex(&id.driver_uuid),
+        hex(&p.pipeline_cache_uuid)
+    );
+    (name, p)
 }
 
 fn hex(bytes: &[u8]) -> String {
