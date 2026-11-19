@@ -244,6 +244,18 @@ pub(super) fn invoke(
             Some(buffer.control_size.saturating_sub(buffer.control_used))
         }
         "nvnCommandBufferIsRecording" => Some(u64::from(buffer.open.is_some())),
+        "nvnCommandBufferSetShaderScratchMemory" => {
+            buffer.list()?;
+            if x[1] != 0 {
+                guest.resources.pool_range(x[1], x[2], x[3])?;
+            } else if x[2] != 0 || x[3] != 0 {
+                return Err(fault("NVN shader scratch range has no memory pool"));
+            }
+            // Ampere local memory lowers to invocation-private SPIR-V. Vulkan
+            // owns physical spill storage, not the guest's scratch allocation.
+            buffer.charge(24)?;
+            None
+        }
         "nvnCommandBufferBeginRecording" => {
             if buffer.open.is_some() {
                 return Err(fault(("NVN command buffer is already recording", address)));
