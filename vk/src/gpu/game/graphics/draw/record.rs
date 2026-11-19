@@ -64,7 +64,7 @@ impl GameRenderer {
         shading_rate: Option<&super::super::shading_rate::Attachment>,
         feedback: &[u64],
         native: Option<&super::super::super::native::Invocation<'_>>,
-        mut accesses: Vec<super::super::super::dependencies::Access>,
+        mut accesses: super::super::super::dependencies::Accesses<'_>,
     ) -> Result<(), Error> {
         let samples = self.graphics.pipelines[&packet.pipeline].samples;
         let scope = if feedback.is_empty() {
@@ -99,14 +99,19 @@ impl GameRenderer {
             self.graphics.pipelines[&packet.pipeline].handle,
         )?;
         if let Some(native) = native {
-            accesses.extend(self.native_accesses(
+            let native_accesses = self.native_accesses(
                 native.roots,
                 native.buffers,
                 self.graphics.pipelines[&packet.pipeline].stages,
-            )?);
+            )?;
+            if accesses.entries.is_empty() {
+                accesses.entries = native_accesses;
+            } else {
+                accesses.entries.extend(native_accesses);
+            }
         }
         for vertex in packet.vertices {
-            accesses.push(self.buffer_range_access(
+            accesses.entries.push(self.buffer_range_access(
                 vertex.buffer,
                 vertex.offset,
                 vertex.size,
@@ -115,7 +120,7 @@ impl GameRenderer {
             ));
         }
         if let Some(index) = &packet.index {
-            accesses.push(self.buffer_range_access(
+            accesses.entries.push(self.buffer_range_access(
                 index.buffer,
                 index.offset,
                 index.size,
@@ -124,7 +129,7 @@ impl GameRenderer {
             ));
         }
         if let Some(args) = packet.indirect {
-            accesses.push(self.buffer_range_access(
+            accesses.entries.push(self.buffer_range_access(
                 args.buffer,
                 args.offset,
                 20,
@@ -141,7 +146,7 @@ impl GameRenderer {
             }) => {
                 if count != 0 {
                     let size = u64::from(count - 1) * u64::from(stride) + 12;
-                    accesses.push(self.buffer_range_access(
+                    accesses.entries.push(self.buffer_range_access(
                         buffer,
                         offset,
                         size,
@@ -160,7 +165,7 @@ impl GameRenderer {
             }) => {
                 if max_count != 0 {
                     let size = u64::from(max_count - 1) * u64::from(stride) + 12;
-                    accesses.push(self.buffer_range_access(
+                    accesses.entries.push(self.buffer_range_access(
                         buffer,
                         offset,
                         size,
@@ -168,7 +173,7 @@ impl GameRenderer {
                         false,
                     ));
                 }
-                accesses.push(self.buffer_range_access(
+                accesses.entries.push(self.buffer_range_access(
                     count_buffer,
                     count_offset,
                     4,
@@ -179,21 +184,21 @@ impl GameRenderer {
             _ => {}
         }
         for target in packet.colors.iter().filter_map(|c| c.view) {
-            accesses.push(self.image_access(
+            accesses.entries.push(self.image_access(
                 target,
                 vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                 true,
             ));
         }
         if let Some(target) = &packet.depth {
-            accesses.push(self.image_access(
+            accesses.entries.push(self.image_access(
                 target.view,
                 vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
                     | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
                 true,
             ));
         }
-        self.order_accesses(command, accesses);
+        self.order_prepared_accesses(command, accesses);
         let pipeline = self
             .graphics
             .pipelines

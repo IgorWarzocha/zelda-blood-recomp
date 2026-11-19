@@ -59,10 +59,12 @@ impl DrawBindings {
         }
     }
 
-    pub fn take_accesses(&mut self) -> Vec<crate::gpu::game::dependencies::Access> {
+    pub fn take_accesses(&mut self) -> crate::gpu::game::dependencies::Accesses<'_> {
         match self {
-            Self::Local(_, uses) => std::mem::take(&mut uses.accesses),
-            Self::Retained(recipe) => recipe.uses.accesses.clone(),
+            Self::Local(_, uses) => {
+                crate::gpu::game::dependencies::Accesses::local(std::mem::take(&mut uses.accesses))
+            }
+            Self::Retained(recipe) => recipe.accesses(),
         }
     }
 

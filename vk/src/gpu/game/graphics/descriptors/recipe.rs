@@ -2,6 +2,7 @@
 mod metrics;
 use super::super::{ImageBindings, heap, pipeline::Pipeline};
 use super::*;
+use crate::gpu::game::dependencies::{Accesses, ImageAccesses};
 use std::sync::Mutex;
 
 // NVN exposes at most eight color slots. Other packets still use the validator.
@@ -18,11 +19,16 @@ pub(in crate::gpu::game::graphics) struct Prepared {
     // Recheck view incarnations and initialization before consuming this
     // template. The actual draw still applies and retains every access.
     pub uses: Uses,
+    images: ImageAccesses,
     disjoint_targets: Mutex<Option<AttachmentKey>>,
     heap: Mutex<Option<(Vec<u64>, heap::WeakBound)>>,
 }
 
 impl Prepared {
+    pub(in crate::gpu::game::graphics) fn accesses(&self) -> Accesses<'_> {
+        self.images.alongside(self.uses.accesses.clone())
+    }
+
     pub(in crate::gpu::game::graphics) fn resolved(&self) -> ResolvedDescriptors {
         self.resolved.clone()
     }
@@ -139,12 +145,14 @@ impl Prepared {
         owner: &ImageBindings,
         pipeline: &Pipeline,
         resolved: ResolvedDescriptors,
-        uses: Uses,
+        mut uses: Uses,
     ) -> Arc<Self> {
+        let images = ImageAccesses::retain(&mut uses.accesses);
         let prepared = Arc::new(Self {
             pipeline: pipeline.identity,
             resolved,
             uses,
+            images,
             disjoint_targets: Mutex::default(),
             heap: Mutex::default(),
         });
