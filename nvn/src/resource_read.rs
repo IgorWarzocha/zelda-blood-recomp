@@ -39,6 +39,9 @@ impl Device {
             let (plan, n, align) = match source {
                 Source::Buffer(s) => (Planned::Buffer(s), s.size(), 1),
                 Source::Texture(image, r) => {
+                    if image.0.astc.is_some() {
+                        return Err(Error::Invalid("ASTC read requires compressed backing"));
+                    }
                     if !Arc::ptr_eq(self.context(), &image.0.ctx) {
                         return Err(Error::WrongDevice);
                     }

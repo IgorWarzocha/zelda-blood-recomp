@@ -41,6 +41,7 @@ pub(crate) struct Compiled {
     pub has_shaders: bool,
     _launches: Vec<Arc<crate::execute::Launch>>,
     _clears: Vec<Arc<crate::clear::Clear>>,
+    _decodes: Vec<Arc<crate::astc::Decode>>,
     pub ctx: Arc<Context>,
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
@@ -100,6 +101,7 @@ impl Compiled {
             let mut footprint = crate::image_footprint::ImageFootprint::default();
             let mut launches = Vec::new();
             let mut clears = Vec::new();
+            let mut decodes = Vec::new();
             for op in &r.ops {
                 footprint.op(op);
                 let mut add = |s: &Span| {
@@ -110,6 +112,13 @@ impl Compiled {
                         .insert(s.offset, s.offset + s.len)
                 };
                 match op {
+                    Op::Astc(d) => {
+                        d.spans(add);
+                        writes
+                            .entry(d.image().0.handle)
+                            .or_insert_with(|| d.image().clone());
+                        decodes.push(d.clone());
+                    }
                     Op::CopyImage(c) => {
                         surfaces
                             .entry(c.src.0.handle)
@@ -222,21 +231,24 @@ impl Compiled {
                 writes.into_values().collect(),
                 launches,
                 clears,
+                decodes,
                 footprint.finish(),
             ))
         };
-        let (cmd, keep, surfaces, writes, launches, clears, texture_accesses) = match record() {
-            Ok(v) => v,
-            Err(e) => {
-                unsafe { ctx.vk.destroy_command_pool(pool, None) };
-                return Err(e);
-            }
-        };
+        let (cmd, keep, surfaces, writes, launches, clears, decodes, texture_accesses) =
+            match record() {
+                Ok(v) => v,
+                Err(e) => {
+                    unsafe { ctx.vk.destroy_command_pool(pool, None) };
+                    return Err(e);
+                }
+            };
         Ok(Program(Arc::new(Self {
             texture_accesses,
             has_shaders: !launches.is_empty(),
             _launches: launches,
             _clears: clears,
+            _decodes: decodes,
             ctx: ctx.clone(),
             pool,
             cmd,
@@ -280,6 +292,11 @@ fn record_op(
     images: &mut HashMap<vk::Image, Transfer>,
 ) {
     let conflict = match op {
+        Op::Astc(d) => {
+            let mut hit = false;
+            d.spans(|s| hit |= seen.conflicts(s, false));
+            hit
+        }
         Op::Regions(r) => seen.conflicts(&r.buffer, r.read),
         Op::Launch(l) => {
             let mut hit = false;
@@ -299,6 +316,11 @@ fn record_op(
         seen.clear()
     }
     match op {
+        Op::Astc(d) => {
+            d.spans(|s| seen.record(s, false));
+            d.record(cmd);
+            images.insert(d.image().0.handle, Transfer::Write);
+        }
         Op::CopyImage(c) => {
             c.record(cmd);
             images.insert(c.src.0.handle, Transfer::Read);

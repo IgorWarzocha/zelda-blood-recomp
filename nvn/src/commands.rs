@@ -12,6 +12,7 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) enum Op {
+    Astc(Arc<crate::astc::Decode>),
     CopyImage(crate::texture_copy::ImageCopy),
     Regions(crate::region::TransferRegions),
     Clear(Arc<crate::clear::Clear>),
@@ -52,6 +53,7 @@ impl Recording {
     }
 }
 pub struct Recorder<'a> {
+    pub(crate) astc: &'a crate::astc::Decoder,
     pub(crate) uploads: &'a crate::upload_arena::Uploads,
     pub(crate) ctx: &'a Arc<Context>,
     pub(crate) maps: &'a Maps,

@@ -101,6 +101,14 @@ impl Device {
             return Err(Error::Invalid("image view subresource range"));
         }
         let [r, g, b, a] = info.swizzle;
+        let format = if image.astc.is_some() {
+            if info.format != image.info.format || info.usage != vk::ImageUsageFlags::SAMPLED {
+                return Err(Error::Invalid("incompatible decoded ASTC view"));
+            }
+            image.format
+        } else {
+            info.format
+        };
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(info.aspects)
             .base_mip_level(info.levels.start)
@@ -115,7 +123,7 @@ impl Device {
             .push_next(&mut usage)
             .image(image.handle)
             .view_type(info.kind)
-            .format(info.format)
+            .format(format)
             .components(vk::ComponentMapping { r, g, b, a })
             .subresource_range(range);
         let handle = unsafe { image.ctx.vk.create_image_view(&create, None) }?;
@@ -131,6 +139,23 @@ impl Device {
         uploads: &[TextureUpload<'_>],
     ) -> Result<crate::Submission, Error> {
         let image = &target.0;
+        if image.astc.is_some() {
+            let regions = uploads
+                .iter()
+                .map(|u| crate::TextureRegionUpload {
+                    region: crate::TextureRegion {
+                        level: u.level,
+                        layer: u.layer,
+                        aspects: u.aspects,
+                        offset: [0; 3],
+                        extent: u.extent,
+                    },
+                    bytes: u.bytes,
+                })
+                .collect::<Vec<_>>();
+            let list = self.compile(|r| r.upload_texture_regions(target, &regions))?;
+            return self.submit(&[list]);
+        }
         if !Arc::ptr_eq(self.context(), &image.ctx) {
             return Err(Error::WrongDevice);
         }

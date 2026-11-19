@@ -30,6 +30,7 @@ impl Surface {
     }
 }
 pub(crate) struct Image {
+    pub astc: Option<crate::astc::Format>,
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
     memory: vk::DeviceMemory,
@@ -67,6 +68,18 @@ impl Image {
     pub(crate) fn allocate(ctx: &Arc<Context>, desc: crate::TextureInfo) -> Result<Surface, Error> {
         let [width, height, depth] = desc.extent;
         let tiling = vk::ImageTiling::OPTIMAL;
+        let astc = crate::astc::Format::of(desc.format)
+            .filter(|_| ctx.caps.core.texture_compression_astc_ldr == 0);
+        let format = astc.map_or(desc.format, |f| f.decoded());
+        if astc.is_some()
+            && (desc.samples != 1
+                || !(vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST)
+                    .contains(desc.usage))
+        {
+            return Err(Error::Invalid("decoded ASTC texture usage"));
+        }
         let samples = vk::SampleCountFlags::from_raw(desc.samples);
         if desc.samples.count_ones() != 1
             || desc.extent.contains(&0)
@@ -79,7 +92,7 @@ impl Image {
         let limits = unsafe {
             ctx.instance.get_physical_device_image_format_properties(
                 ctx.physical,
-                desc.format,
+                format,
                 desc.kind,
                 tiling,
                 desc.usage,
@@ -102,7 +115,7 @@ impl Image {
         };
         let info = vk::ImageCreateInfo::default()
             .image_type(desc.kind)
-            .format(desc.format)
+            .format(format)
             .flags(desc.flags)
             .tiling(tiling)
             .extent(extent)
@@ -133,7 +146,8 @@ impl Image {
             handle,
             memory,
             extent,
-            format: desc.format,
+            astc,
+            format,
             info: desc,
             writer: 0.into(),
             bytes: if desc.samples == 1

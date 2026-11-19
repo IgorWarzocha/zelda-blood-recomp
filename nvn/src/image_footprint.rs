@@ -133,6 +133,11 @@ impl ImageFootprint {
     }
     pub fn op(&mut self, op: &Op) {
         match op {
+            Op::Astc(d) => {
+                for r in d.regions() {
+                    self.add(d.image(), r, false, true, true)
+                }
+            }
             Op::CopyImage(c) => {
                 let r = c.region;
                 let extent = [r.extent.width, r.extent.height, r.extent.depth];

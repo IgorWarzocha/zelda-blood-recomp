@@ -18,6 +18,7 @@ pub struct BindingLayout {
 #[derive(Clone)]
 pub struct Pipeline(pub(crate) Arc<Installed>);
 pub(crate) struct Installed {
+    pub output: Option<crate::output::Output>,
     pub cache: std::sync::Mutex<crate::descriptor::BindingCache>,
     pub ctx: Arc<Context>,
     pub handle: vk::Pipeline,
@@ -42,6 +43,7 @@ impl Device {
         bindings: &[BindingLayout],
         point: vk::PipelineBindPoint,
         stages: vk::ShaderStageFlags,
+        output: Option<crate::output::Output>,
         create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
     ) -> Result<Pipeline, Error> {
         let ctx = self.context();
@@ -98,6 +100,7 @@ impl Device {
                 bindings: slots,
                 point,
                 stages,
+                output,
                 cache: Default::default(),
             }))),
             Err(e) => {
@@ -121,6 +124,7 @@ impl Device {
             bindings,
             vk::PipelineBindPoint::COMPUTE,
             shader.stage,
+            None,
             |layout| unsafe { create_device_compute(&self.context().vk, layout, shader) },
         )
     }
@@ -141,15 +145,23 @@ impl Device {
         let flags = stages
             .iter()
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
-        if !flags.contains(vk::ShaderStageFlags::VERTEX)
-            || !vk::ShaderStageFlags::ALL_GRAPHICS.contains(flags)
-        {
+        use vk::ShaderStageFlags as S;
+        let mesh = flags.contains(S::MESH_EXT);
+        let supported = if mesh {
+            self.caps().mesh_shader
+                && (S::MESH_EXT | S::TASK_EXT | S::FRAGMENT).contains(flags)
+                && (!flags.contains(S::TASK_EXT) || self.caps().task_shader)
+        } else {
+            flags.contains(S::VERTEX) && S::ALL_GRAPHICS.contains(flags)
+        };
+        if !supported {
             return Err(Error::Invalid("unsupported graphics stage combination"));
         }
         self.install(
             bindings,
             vk::PipelineBindPoint::GRAPHICS,
             flags,
+            Some(crate::output::Output::new(recipe, samples)),
             |layout| unsafe {
                 create_device_graphics(
                     &self.context().vk,

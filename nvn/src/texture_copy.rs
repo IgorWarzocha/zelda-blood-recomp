@@ -15,6 +15,14 @@ impl Recorder<'_> {
         download: bool,
     ) -> Result<(), Error> {
         let i = &image.0;
+        if i.astc.is_some() {
+            if download {
+                return Err(Error::Invalid(
+                    "compressed read requires original ASTC backing",
+                ));
+            }
+            return self.decode_astc_buffer(image, region, buffer, row_bytes, image_bytes);
+        }
         if !Arc::ptr_eq(self.ctx, &i.ctx) {
             return Err(Error::WrongDevice);
         }
@@ -113,6 +121,11 @@ impl Recorder<'_> {
         dst: &Surface,
         to: TextureRegion,
     ) -> Result<(), Error> {
+        if src.0.astc.is_some() || dst.0.astc.is_some() {
+            return Err(Error::Invalid(
+                "decoded image copy requires compressed backing",
+            ));
+        }
         if !Arc::ptr_eq(self.ctx, &src.0.ctx) || !Arc::ptr_eq(self.ctx, &dst.0.ctx) {
             return Err(Error::WrongDevice);
         }

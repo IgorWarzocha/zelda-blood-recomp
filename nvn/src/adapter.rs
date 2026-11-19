@@ -28,6 +28,10 @@ pub struct GpuCaps {
     pub provoking_last: bool,
     pub mesh_shader: bool,
     pub task_shader: bool,
+    pub mesh_groups: [u32; 3],
+    pub mesh_group_total: u32,
+    pub task_groups: [u32; 3],
+    pub task_group_total: u32,
     pub index8: bool,
 }
 pub(crate) struct Adapter {
@@ -114,6 +118,15 @@ impl Adapter {
             }
             unsafe { instance.get_physical_device_features2(physical, &mut features) };
             let core = features.features;
+            let mut mp = vk::PhysicalDeviceMeshShaderPropertiesEXT::default();
+            if mesh.mesh_shader != 0 {
+                unsafe {
+                    instance.get_physical_device_properties2(
+                        physical,
+                        &mut vk::PhysicalDeviceProperties2::default().push_next(&mut mp),
+                    )
+                }
+            }
             if c.synchronization2 == 0
                 || c.dynamic_rendering == 0
                 || b.timeline_semaphore == 0
@@ -172,6 +185,10 @@ impl Adapter {
                 provoking_last: provoking.provoking_vertex_last != 0,
                 mesh_shader: mesh.mesh_shader != 0,
                 task_shader: mesh.task_shader != 0,
+                mesh_groups: mp.max_mesh_work_group_count,
+                mesh_group_total: mp.max_mesh_work_group_total_count,
+                task_groups: mp.max_task_work_group_count,
+                task_group_total: mp.max_task_work_group_total_count,
                 index8: index8.index_type_uint8 != 0,
             };
             // The query pNext pointers above must not survive into a new chain.

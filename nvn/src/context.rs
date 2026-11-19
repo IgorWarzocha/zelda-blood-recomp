@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(crate) struct Context {
+    pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub vk: ash::Device,
     pub queue: vk::Queue,
     pub family: u32,
@@ -95,6 +96,9 @@ impl Context {
             }
         }
         Ok(Arc::new(Self {
+            mesh: caps
+                .mesh_shader
+                .then(|| ash::ext::mesh_shader::Device::new(&instance, &device)),
             vk: device,
             queue,
             family,

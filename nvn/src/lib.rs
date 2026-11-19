@@ -2,6 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod adapter;
 mod allocation;
+mod astc;
 pub use adapter::GpuCaps;
 mod clear;
 mod commands;
@@ -20,6 +21,7 @@ pub use image_footprint::TextureAccess;
 pub mod guest_layout;
 mod hazards;
 mod map;
+mod output;
 mod physical;
 mod texture_copy;
 pub use descriptor::{Descriptor, DescriptorValue, Sampler, ShaderPacket};

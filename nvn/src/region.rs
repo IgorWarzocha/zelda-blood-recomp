@@ -123,6 +123,9 @@ impl Recorder<'_> {
         image: &Surface,
         uploads: &[TextureRegionUpload<'_>],
     ) -> Result<(), Error> {
+        if image.0.astc.is_some() {
+            return self.decode_astc_regions(image, uploads);
+        }
         if !Arc::ptr_eq(self.ctx, &image.0.ctx) {
             return Err(Error::WrongDevice);
         }

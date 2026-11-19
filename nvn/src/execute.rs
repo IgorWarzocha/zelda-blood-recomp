@@ -23,9 +23,14 @@ impl Launch {
             }
         }
         if let Action::Draw(d) = &self.action {
-            for v in d.targets() {
-                f.view(v, Some(d.area), 1, v.info().aspects, true, false)
-            }
+            self.pipeline
+                .0
+                .output
+                .as_ref()
+                .unwrap()
+                .attachments(d, |v, aspect, w| {
+                    f.view(v, Some(d.area), 1, aspect, w, false)
+                });
         }
     }
     pub fn spans(&self, mut visit: impl FnMut(&Span, bool)) {
@@ -54,9 +59,12 @@ impl Launch {
             }
         }
         if let Action::Draw(d) = &self.action {
-            for v in d.targets() {
-                visit(v.surface(), true)
-            }
+            self.pipeline
+                .0
+                .output
+                .as_ref()
+                .unwrap()
+                .attachments(d, |v, _, w| visit(v.surface(), w));
         }
     }
     pub fn encode(&self, cmd: vk::CommandBuffer) {
@@ -74,7 +82,7 @@ impl Launch {
                 Action::Indirect(s) => {
                     vk.cmd_dispatch_indirect(cmd, s.span.buffer.handle, s.span.offset)
                 }
-                Action::Draw(d) => d.encode(vk, cmd),
+                Action::Draw(d) => d.encode(&p.ctx, cmd),
             }
         }
     }
@@ -101,6 +109,7 @@ impl Recorder<'_> {
             Action::Indirect(s) => self.attach(s, true, false, false)?,
             Action::Draw(d) => {
                 d.check()?;
+                p.0.output.as_ref().unwrap().check(d, &p.0)?;
                 for s in d.inputs() {
                     self.attach(s, true, false, false)?
                 }

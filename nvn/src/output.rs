@@ -1,0 +1,93 @@
+use crate::{Draw, DrawArgs, Error, TextureView, graphics::GraphicsRecipe, pipeline::Installed};
+use ash::vk;
+pub(crate) struct Output {
+    colors: Box<[bool]>,
+    depth: bool,
+    stencil: bool,
+}
+impl Output {
+    pub fn new(r: &GraphicsRecipe, _samples: vk::SampleCountFlags) -> Self {
+        let active = !r.raster.discard && r.sample_mask != 0;
+        let stencil = |s: vk::StencilOpState| {
+            s.write_mask != 0
+                && [s.fail_op, s.pass_op, s.depth_fail_op]
+                    .iter()
+                    .any(|&op| op != vk::StencilOp::KEEP)
+        };
+        Self {
+            colors: r
+                .colors
+                .iter()
+                .map(|c| active && !c.blend.color_write_mask.is_empty())
+                .collect(),
+            depth: active && r.depth.test && r.depth.write,
+            stencil: active && r.depth.stencil && (stencil(r.depth.front) || stencil(r.depth.back)),
+        }
+    }
+    pub fn attachments(
+        &self,
+        d: &Draw,
+        mut f: impl FnMut(&TextureView, vk::ImageAspectFlags, bool),
+    ) {
+        let runs = match d.args {
+            DrawArgs::Direct {
+                count, instances, ..
+            }
+            | DrawArgs::Indexed {
+                count, instances, ..
+            } => count != 0 && instances != 0,
+            DrawArgs::Mesh { groups } => !groups.contains(&0),
+            DrawArgs::Indirect { count, .. } => count != 0,
+            DrawArgs::MeshIndirect { .. } => true,
+        };
+        for (v, w) in d.colors.iter().zip(&self.colors) {
+            if let Some(v) = v {
+                f(v, vk::ImageAspectFlags::COLOR, *w && runs)
+            }
+        }
+        if let Some(v) = &d.depth {
+            f(v, vk::ImageAspectFlags::DEPTH, self.depth && runs)
+        }
+        if let Some(v) = &d.stencil {
+            f(v, vk::ImageAspectFlags::STENCIL, self.stencil && runs)
+        }
+    }
+    pub fn check(&self, d: &Draw, p: &Installed) -> Result<(), Error> {
+        use vk::ShaderStageFlags as S;
+        if self.colors.len() != d.colors.len() {
+            return Err(Error::Invalid("attachment/pipeline slot count mismatch"));
+        }
+        if matches!(
+            d.args,
+            DrawArgs::Mesh { .. } | DrawArgs::MeshIndirect { .. }
+        ) != p.stages.contains(S::MESH_EXT)
+        {
+            return Err(Error::Invalid("mesh launch/pipeline mismatch"));
+        }
+        match &d.args {
+            DrawArgs::Mesh { groups } => {
+                let caps = &p.ctx.caps;
+                let (dims, total) = if p.stages.contains(S::TASK_EXT) {
+                    (caps.task_groups, caps.task_group_total)
+                } else {
+                    (caps.mesh_groups, caps.mesh_group_total)
+                };
+                if groups.iter().zip(dims).any(|(&n, max)| n > max)
+                    || groups
+                        .iter()
+                        .try_fold(1u32, |n, &g| n.checked_mul(g))
+                        .is_none_or(|n| n > total)
+                {
+                    return Err(Error::Invalid("mesh launch exceeds device limits"));
+                }
+            }
+            DrawArgs::MeshIndirect { source } => {
+                if source.size() < 12 || source.span.offset % 4 != 0 {
+                    return Err(Error::Invalid("invalid mesh 3D indirect arguments"));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

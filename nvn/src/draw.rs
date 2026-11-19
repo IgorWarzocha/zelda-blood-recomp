@@ -3,6 +3,12 @@ use ash::vk;
 use std::sync::Arc;
 #[derive(Clone)]
 pub enum DrawArgs {
+    Mesh {
+        groups: [u32; 3],
+    },
+    MeshIndirect {
+        source: PhysicalSlice,
+    },
     Direct {
         count: u32,
         instances: u32,
@@ -42,7 +48,9 @@ impl Draw {
             .map(|(_, s)| s)
             .chain(self.index.iter().map(|(s, _)| s))
             .chain(match &self.args {
-                DrawArgs::Indirect { source, .. } => Some(source),
+                DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
+                    Some(source)
+                }
                 _ => None,
             })
     }
@@ -79,7 +87,8 @@ impl Draw {
         }
         Ok(())
     }
-    pub(crate) fn encode(&self, device: &ash::Device, cmd: vk::CommandBuffer) {
+    pub(crate) fn encode(&self, ctx: &crate::context::Context, cmd: vk::CommandBuffer) {
+        let device = &ctx.vk;
         let attachment = |v: &TextureView| {
             vk::RenderingAttachmentInfo::default()
                 .image_view(v.0.handle)
@@ -115,6 +124,20 @@ impl Draw {
                 device.cmd_bind_index_buffer(cmd, s.span.buffer.handle, s.span.offset, *ty)
             }
             match &self.args {
+                DrawArgs::Mesh { groups: [x, y, z] } => ctx
+                    .mesh
+                    .as_ref()
+                    .unwrap()
+                    .cmd_draw_mesh_tasks(cmd, *x, *y, *z),
+                DrawArgs::MeshIndirect { source } => {
+                    ctx.mesh.as_ref().unwrap().cmd_draw_mesh_tasks_indirect(
+                        cmd,
+                        source.span.buffer.handle,
+                        source.span.offset,
+                        1,
+                        12,
+                    )
+                }
                 DrawArgs::Direct {
                     count,
                     instances,
