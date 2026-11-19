@@ -67,7 +67,7 @@ impl GuestDevice {
             Owner::Shader => guest_shaders::invoke(self, call, name)?,
             Owner::Window => native_window::invoke(self, call, name)?,
             Owner::Unsupported => false,
-            Owner::Device | Owner::Sampler => {
+            Owner::Device | Owner::Sampler | Owner::StateObject => {
                 unreachable!("CPU-only NVN device ABI does not use graphics ownership")
             }
         };
@@ -107,18 +107,26 @@ impl Call<'_> {
     /// A device ABI call with no native owner lock may admit its CPU operand
     /// only if the checked ordinary read found a GPU-owned page.
     fn observe_array<const N: usize>(&mut self, address: u64) -> Result<[u8; N], BootFault> {
-        let error = match self.read_array(address) {
-            Ok(bytes) => return Ok(bytes),
-            Err(error) => error,
-        };
         let size = N as u64;
-        let guarded = with_memory(|space| {
-            Ok(space
-                .cpu_guard()
-                .is_some_and(|guard| guard.overlaps(address, size)))
+        let ready = with_memory(|space| {
+            let mut bytes = [0; N];
+            match space.read(memory::GuestAddr::new(address), &mut bytes) {
+                Ok(()) => Ok(Some(bytes)),
+                Err(memory::Error::Host { .. })
+                    if space
+                        .cpu_guard()
+                        .is_some_and(|guard| guard.overlaps(address, size)) =>
+                {
+                    // Decide admission while the failing read still owns
+                    // AddressSpace. A concurrent publisher cannot turn it
+                    // into a spurious memory fault before the decision.
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
         })?;
-        if !guarded {
-            return Err(error);
+        if let Some(bytes) = ready {
+            return Ok(bytes);
         }
         let workers = active::with_rest(|rest| rest.workers.clone());
         workers.wait_host_once(self.cpu, || publish_native_cpu_range(address, size))?;
@@ -211,7 +219,7 @@ pub(super) fn invoke(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(),
 }
 
 fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-    if matches!(owner, Owner::Device | Owner::Sampler) {
+    if matches!(owner, Owner::Device | Owner::Sampler | Owner::StateObject) {
         let mut call = Call {
             cpu,
             deferred: None,
@@ -220,6 +228,7 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
         let handled = match owner {
             Owner::Device => abi::invoke(name, &mut call)?,
             Owner::Sampler => guest_shaders::invoke_sampler(&mut call, name)?,
+            Owner::StateObject => guest_commands::invoke_state_object(&mut call, name)?,
             _ => unreachable!(),
         };
         return handled.then_some(()).ok_or_else(unsupported);
@@ -277,7 +286,7 @@ fn unsupported() -> BootFault {
     }
 }
 
-pub(crate) fn publish_native_cpu_range(address: u64, size: u64) -> Result<(), BootFault> {
+pub(super) fn publish_native_cpu_range(address: u64, size: u64) -> Result<(), BootFault> {
     let (space, native) =
         active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
     let device = native.ok_or_else(|| fault("no native NVN device for CPU publication"))?;

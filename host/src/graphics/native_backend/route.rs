@@ -4,6 +4,7 @@ pub(crate) enum Owner {
     Device,
     DeviceObject,
     Command,
+    StateObject,
     Resource,
     Shader,
     Sampler,
@@ -14,7 +15,7 @@ pub(crate) enum Owner {
 pub(crate) const fn owner(name: &str) -> Owner {
     let name = name.as_bytes();
     match name {
-        b"nvnQueuePresentTexture" | b"nvnQueueAcquireTexture" => return Owner::Window,
+        b"nvnQueuePresentTexture" => return Owner::Window,
         b"nvnDeviceFinalizeCommandHandle" => return Owner::Command,
         b"nvnDeviceInitialize"
         | b"nvnDeviceFinalize"
@@ -39,7 +40,9 @@ pub(crate) const fn owner(name: &str) -> Owner {
         || prefix(name, b"nvnQueue")
         || prefix(name, b"nvnSync")
         || prefix(name, b"nvnEvent")
-        || prefix(name, b"nvnBlendState")
+    {
+        Owner::Command
+    } else if prefix(name, b"nvnBlendState")
         || prefix(name, b"nvnChannelMaskState")
         || prefix(name, b"nvnColorState")
         || prefix(name, b"nvnDepthStencilState")
@@ -48,7 +51,7 @@ pub(crate) const fn owner(name: &str) -> Owner {
         || prefix(name, b"nvnVertexAttribState")
         || prefix(name, b"nvnVertexStreamState")
     {
-        Owner::Command
+        Owner::StateObject
     } else if prefix(name, b"nvnMemoryPool")
         || prefix(name, b"nvnBuffer")
         || prefix(name, b"nvnTexture")
