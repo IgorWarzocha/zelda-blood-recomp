@@ -198,7 +198,7 @@ pub(super) struct Copies {
 type Groups = BTreeMap<usize, (Image, Vec<Range<u64>>)>;
 
 impl Aliases {
-    pub fn cut(&self) -> Cut<'_> {
+    fn cut(&self) -> Cut<'_> {
         Cut {
             accepted: self,
             pending: Self {
@@ -238,6 +238,10 @@ impl Aliases {
         points: impl IntoIterator<Item = &'p [AliasPoint]>,
         seeds: &[Range<u64>],
     ) -> Result<AliasBatch<'a>, BootFault> {
+        let _trace = platform::frame_trace::Span::begin(
+            "nvn_issue_aliases",
+            format_args!("programs={}", programs.len()),
+        );
         let mut cut = self.cut();
         for seed in seeds {
             cut.pending.raw_write(seed.clone());

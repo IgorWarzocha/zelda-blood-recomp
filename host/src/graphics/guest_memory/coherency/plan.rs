@@ -105,10 +105,15 @@ impl Resources {
             "nvn_issue",
             format_args!("programs={}", programs.len()),
         );
+        let select = platform::frame_trace::Span::begin(
+            "nvn_issue_plans",
+            format_args!("programs={}", programs.len()),
+        );
         let plans: Vec<_> = programs
             .iter()
             .map(|p| self.coherence.plans.select(&self.pools, &self.images, p))
             .collect::<Result<_, _>>()?;
+        drop(select);
         if plans
             .iter()
             .all(|p| p.reads.is_empty() && p.writes.is_empty() && p.images.is_empty())
@@ -123,6 +128,10 @@ impl Resources {
             self.aliases.commit(aliases);
             return Ok(receipt);
         }
+        let capture = platform::frame_trace::Span::begin(
+            "nvn_issue_inputs",
+            format_args!("programs={}", programs.len()),
+        );
         let mut reads: Reads = Vec::new();
         let mut writes: Writes = Vec::new();
         let mut images: ImageWrites = BTreeMap::new();
@@ -187,6 +196,7 @@ impl Resources {
             }
             Ok(())
         })();
+        drop(capture);
         let submit = prepare.and_then(|()| {
             let seed = Coherence::seed(device, staged)?;
             let aliases = self.aliases.prepare(
@@ -195,6 +205,10 @@ impl Resources {
                 plans.iter().map(|p| p.aliases.as_slice()),
                 seed.as_ref().map_or(&[][..], |s| s.physical.as_slice()),
             )?;
+            let issue = platform::frame_trace::Span::begin(
+                "nvn_issue_driver",
+                format_args!("programs={}", programs.len()),
+            );
             let receipt = if let Some(seed) = seed {
                 let mut batch = Vec::with_capacity(aliases.programs.len() + 1);
                 batch.push(seed.work);
@@ -205,6 +219,7 @@ impl Resources {
             } else {
                 device.submit(&aliases.programs).map_err(fault)?
             };
+            drop(issue);
             self.aliases.commit(aliases);
             Ok(receipt)
         });

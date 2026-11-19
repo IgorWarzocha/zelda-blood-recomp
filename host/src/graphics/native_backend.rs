@@ -1,6 +1,7 @@
 //! Host SDK entry for the native NVN device. This route cannot admit legacy commands.
 mod abi;
 mod devices;
+mod operand;
 mod route;
 
 use super::{
@@ -144,35 +145,6 @@ impl Call<'_> {
         let mut bytes = [0; N];
         with_memory(|space| space.read(memory::GuestAddr::new(address), &mut bytes))?;
         Ok(bytes)
-    }
-
-    /// A device ABI call with no native owner lock may admit its CPU operand
-    /// only if the checked ordinary read found a GPU-owned page.
-    fn observe_array<const N: usize>(&mut self, address: u64) -> Result<[u8; N], BootFault> {
-        let size = N as u64;
-        let ready = with_memory(|space| {
-            let mut bytes = [0; N];
-            match space.read(memory::GuestAddr::new(address), &mut bytes) {
-                Ok(()) => Ok(Some(bytes)),
-                Err(memory::Error::Host { .. })
-                    if space
-                        .cpu_guard()
-                        .is_some_and(|guard| guard.overlaps(address, size)) =>
-                {
-                    // Decide admission while the failing read still owns
-                    // AddressSpace. A concurrent publisher cannot turn it
-                    // into a spurious memory fault before the decision.
-                    Ok(None)
-                }
-                Err(error) => Err(error),
-            }
-        })?;
-        if let Some(bytes) = ready {
-            return Ok(bytes);
-        }
-        let workers = active::with_rest(|rest| rest.workers.clone());
-        workers.wait_host_once(self.cpu, || publish_native_cpu_range(address, size))?;
-        self.read_array(address)
     }
 
     pub(crate) fn write(&self, address: u64, bytes: &[u8]) -> Result<(), BootFault> {

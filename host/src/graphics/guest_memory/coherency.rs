@@ -56,11 +56,15 @@ fn mem(detail: memory::Error) -> BootFault {
 }
 
 impl Coherence {
-    // A native PTE guard covers its entire page. An SDK event acquire
-    // observes four aligned bytes and must not materialize unrelated writes.
-    pub(super) fn canonical_word(&self, address: u64) -> bool {
+    // The native guard is page-wide; SDK values can be strictly smaller.
+    fn canonical_operand(&self, address: u64, size: u64) -> bool {
         let page = address & !(PAGE_SIZE - 1);
-        let end = address + 4;
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        if size == 0 || end - page > PAGE_SIZE {
+            return false;
+        }
         self.guards.at(page).is_some()
             && self.raw.overlaps(address..end).next().is_none()
             && self.images.get(&page).is_none_or(|row| {
@@ -236,6 +240,10 @@ impl Staging {
 }
 
 impl Resources {
+    pub(in crate::graphics) fn canonical_operand(&self, address: u64, size: u64) -> bool {
+        self.coherence.canonical_operand(address, size)
+    }
+
     pub(in crate::graphics) fn begin_cpu_page(
         &mut self,
         device: &mut nvn::Device,

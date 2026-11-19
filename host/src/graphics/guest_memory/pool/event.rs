@@ -25,7 +25,7 @@ impl EventWord {
     }
 
     pub fn read(&self, space: &SharedSpace, owner: &Resources) -> Result<Option<u32>, BootFault> {
-        if owner.coherence.canonical_word(self.address) {
+        if owner.canonical_operand(self.address, 4) {
             self.check_live()?;
             let memory = space
                 .lock()
