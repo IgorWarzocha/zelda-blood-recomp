@@ -12,6 +12,7 @@ pub(super) use device::Logical;
 use device::command_pool;
 
 use super::adapter::Adapter;
+use super::generated_commands;
 use super::instance::Loaded;
 use crate::error::Error;
 
@@ -168,18 +169,15 @@ impl Logical {
             && supported12.buffer_device_address != 0
             && shader_int64
             && super::native_graphics::supported(loaded, adapter);
-        let dynamic_output = native_graphics
-            && has(ash::ext::extended_dynamic_state2::NAME)
-            && super::native_graphics::output_supported(loaded, adapter);
-        eprintln!(
-            "vk: layout-independent descriptor-heap/GPL capability={native_graphics}; normal graphics use the proven heap-monolithic correctness fallback, GPL library links diagnostic-only; unsupported devices retain descriptor-set monolithic pipelines"
+        let (dynamic_output, mut generated) = policy::heap_routes(
+            loaded,
+            adapter,
+            &has,
+            native_graphics,
+            maintenance5_enabled,
+            capture_request.is_some(),
         );
-        let index_type_uint8 = has_index8 && index8.index_type_uint8 != 0;
-        if index_type_uint8 {
-            eprintln!("vk: native uint8 indices enabled (restart index 0xff)");
-        } else {
-            eprintln!("vk: native uint8 indices unavailable; NVN uses CPU uint16 widening");
-        }
+        let index_type_uint8 = policy::uint8_indices(has_index8 && index8.index_type_uint8 != 0);
         let cooperative_matrix = has_matrix
             && matrix.cooperative_matrix != 0
             && super::cooperative::compatible(loaded, adapter, &supported12, &supported13);
@@ -235,6 +233,7 @@ impl Logical {
             (depth_clip_control, ash::ext::depth_clip_control::NAME),
             (adapter.view_2d, ash::ext::image_2d_view_of_3d::NAME),
             (native_graphics, super::descriptor_heap::NAME),
+            (generated.is_some(), generated_commands::NAME),
             (native_graphics, ash::ext::graphics_pipeline_library::NAME),
             (native_graphics, ash::khr::pipeline_library::NAME),
             (native_graphics, ash::ext::extended_dynamic_state3::NAME),
@@ -326,6 +325,9 @@ impl Logical {
         } else if maintenance5_enabled {
             features = features.push_next(&mut maintenance5);
         }
+        if let Some(generated) = &mut generated {
+            features = features.push_next(&mut generated.features);
+        }
         let mut null_features =
             vk::PhysicalDeviceRobustness2FeaturesEXT::default().null_descriptor(null_descriptor);
         if null_descriptor {
@@ -378,19 +380,14 @@ impl Logical {
                 .create_device(adapter.physical, &info, None)
         }
         .map_err(open_err)?;
-        let device_fault = match super::device_fault::Monitor::load(
-            loaded.instance(),
+        let (device_fault, generated_commands) = device::monitors(
+            loaded,
+            adapter,
             &device,
-            adapter.physical,
+            generated.as_ref(),
             has(c"VK_EXT_physical_device_drm"),
             fault_reporting.then_some((masked_fault_reporting, lost_on_masked)),
-        ) {
-            Ok(monitor) => monitor,
-            Err(error) => {
-                unsafe { device.destroy_device(None) };
-                return Err(error);
-            }
-        };
+        )?;
         let queue = unsafe { device.get_device_queue(adapter.family, 0) };
         let pool = command_pool(&device, adapter.family)?;
         let swapchain = ash::khr::swapchain::Device::new(loaded.instance(), &device);
@@ -478,6 +475,7 @@ impl Logical {
             null_descriptor,
             native_bindless,
             native_graphics,
+            generated_commands,
             shader_draw_parameters: supported11.shader_draw_parameters != 0,
             sampler_anisotropy,
             sampler_mirror_clamp_to_edge: supported12.sampler_mirror_clamp_to_edge != 0,

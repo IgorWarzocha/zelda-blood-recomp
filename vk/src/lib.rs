@@ -28,14 +28,15 @@ pub use gpu::install_host_overlay_hooks;
 pub use gpu::{
     BufferBinding, BufferPublication, BufferReadback, BufferReadbackCookie,
     BufferReadbackCookieFacts, BufferReadbackEvidence, BufferReadbackSourceFacts,
-    BufferReadbackTicket, BufferUpload, Completed, CompletionWaiter, ComputeBinding,
-    ComputeBindingKind, ComputeCaps, CounterClock, CounterCommand, CounterResult, GameRenderer,
-    MAX_PRESENTS_IN_FLIGHT, NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities,
-    NativeComputeJob, NativeComputePreparation, NativeComputePreparationSession,
-    NativePipelineOptions, NativePreparationPermit, NativePreparationProgress, NativeRoots,
-    NativeStageSpecialization, PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable,
-    Recorded, RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
-    SubmittedCounters, anchor_gpu_operation_profile,
+    BufferReadbackTicket, BufferUpload, ClosedNativeDrawSegment, Completed, CompletionWaiter,
+    ComputeBinding, ComputeBindingKind, ComputeCaps, CounterClock, CounterCommand, CounterResult,
+    GameRenderer, MAX_PRESENTS_IN_FLIGHT, NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities,
+    NativeComputeJob, NativeComputePreparation, NativeComputePreparationSession, NativeDrawRow,
+    NativeDrawSegmentOutcome, NativePipelineOptions, NativePreparationPermit,
+    NativePreparationProgress, NativeRoots, NativeStageSpecialization, PresentOutcome,
+    PresentOverlay, PresentTimings, PresentUnavailable, Recorded, RecordedBufferReadback,
+    RecordedCounters, SealedBatch, Submitted, SubmittedBatch, SubmittedCounters,
+    anchor_gpu_operation_profile,
 };
 pub use gpu::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
 pub use ids::{CompletionFence, GuestTicket};

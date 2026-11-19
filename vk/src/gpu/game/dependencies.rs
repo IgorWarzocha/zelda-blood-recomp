@@ -41,6 +41,13 @@ pub(super) struct Access {
 }
 
 impl Access {
+    pub(super) fn image(self) -> Option<vk::Image> {
+        match self.resource {
+            Resource::Image(image, _) => Some(image),
+            _ => None,
+        }
+    }
+
     /// Private staging/scratch has no guest-visible imported alias domain.
     pub(super) fn private_buffer_range(
         buffer: vk::Buffer,
@@ -294,13 +301,7 @@ impl GameRenderer {
     }
 
     pub(super) fn order_accesses(&mut self, command: vk::CommandBuffer, accesses: Vec<Access>) {
-        self.note_image_uses(
-            command,
-            accesses.iter().filter_map(|access| match access.resource {
-                Resource::Image(image, _) => Some(image),
-                _ => None,
-            }),
-        );
+        self.note_image_uses(command, accesses.iter().copied().filter_map(Access::image));
         let attachments = self
             .submissions
             .recording

@@ -2,6 +2,39 @@
 use crate::Error;
 use ash::vk;
 
+pub(super) fn heap_routes(
+    loaded: &super::Loaded,
+    adapter: &super::Adapter,
+    has: &impl Fn(&std::ffi::CStr) -> bool,
+    heap: bool,
+    maintenance5: bool,
+    capture: bool,
+) -> (bool, Option<super::generated_commands::Configuration>) {
+    let dynamic_output = heap
+        && has(ash::ext::extended_dynamic_state2::NAME)
+        && super::super::native_graphics::output_supported(loaded, adapter);
+    let generated = (heap && maintenance5 && !capture && has(super::generated_commands::NAME))
+        .then(|| super::generated_commands::Configuration::query(loaded, adapter))
+        .flatten();
+    eprintln!(
+        "vk: layout-independent descriptor heap={heap}; unsupported devices retain descriptor-set monolithic pipelines"
+    );
+    eprintln!(
+        "vk: ordered generated native draw stream={}; unsupported segments use ordered direct draws",
+        generated.is_some()
+    );
+    (dynamic_output, generated)
+}
+
+pub(super) fn uint8_indices(enabled: bool) -> bool {
+    if enabled {
+        eprintln!("vk: native uint8 indices enabled (restart index 0xff)");
+    } else {
+        eprintln!("vk: native uint8 indices unavailable; NVN uses CPU uint16 widening");
+    }
+    enabled
+}
+
 pub(super) fn capture_features(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,

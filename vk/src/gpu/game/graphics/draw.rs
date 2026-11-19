@@ -1,4 +1,6 @@
+mod capture;
 mod feedback;
+pub(in crate::gpu::game) mod generated;
 pub(super) mod preflight;
 mod record;
 pub(in crate::gpu::game) mod state;
@@ -170,6 +172,7 @@ impl GameRenderer {
             &feedback,
             native.as_ref(),
             bindings.take_accesses(),
+            None,
         );
         if let Some(heap) = heap {
             self.defer_release(move |_| drop(heap));
@@ -242,7 +245,15 @@ impl GameRenderer {
             );
             error
         })?;
-        for (id, level, layer, aspects) in written {
+        self.note_draw_target_writes(packet, &written)
+    }
+
+    fn note_draw_target_writes(
+        &mut self,
+        packet: &DrawPacket<'_>,
+        written: &[(u64, u32, u32, vk::ImageAspectFlags)],
+    ) -> Result<(), Error> {
+        for &(id, level, layer, aspects) in written {
             self.note_texture_write(id)?;
             let image = self.graphics.images.get_mut(&id).ok_or(Error::Missing)?;
             // Only a full attachment render area establishes defined contents for a new image.

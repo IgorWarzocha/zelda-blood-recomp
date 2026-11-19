@@ -249,6 +249,7 @@ pub struct VertexBuffer {
     pub offset: u64,
     pub size: u64,
 }
+#[derive(Clone, Copy)]
 pub struct IndexBuffer {
     pub buffer: u64,
     pub offset: u64,
@@ -259,10 +260,12 @@ pub struct ColorTarget {
     pub view: Option<u64>,
     pub clear: Option<[f32; 4]>,
 }
+#[derive(Clone, Copy)]
 pub struct DepthTarget {
     pub view: u64,
     pub clear: Option<(f32, u32)>,
 }
+#[derive(Clone, Copy)]
 pub struct DrawPacket<'a> {
     pub shading_rate: Option<ShadingRateImage>,
     pub pipeline: u64,
