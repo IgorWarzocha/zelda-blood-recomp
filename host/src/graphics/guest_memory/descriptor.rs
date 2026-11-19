@@ -7,6 +7,23 @@ type Slot = (u64, u64);
 #[derive(Clone)]
 pub(in crate::graphics) struct DescriptorPool(Arc<Directory>);
 
+/// A sealed packet retains only the descriptor directories it consulted.
+#[derive(Clone)]
+pub(in crate::graphics) struct DescriptorWitness {
+    pool: DescriptorPool,
+    revision: (u64, u64),
+}
+
+impl DescriptorWitness {
+    pub fn key(&self) -> [u64; 3] {
+        [self.pool.identity(), self.revision.0, self.revision.1]
+    }
+
+    pub fn current(&self, resources: &Resources) -> bool {
+        resources.descriptor_revision(&self.pool) == self.revision
+    }
+}
+
 struct Directory {
     pool: Arc<Pool>,
     identity: u64,
@@ -56,6 +73,16 @@ impl DescriptorPool {
 }
 
 impl Resources {
+    pub(in crate::graphics) fn descriptor_witness(
+        &self,
+        pool: &DescriptorPool,
+    ) -> DescriptorWitness {
+        DescriptorWitness {
+            pool: pool.clone(),
+            revision: self.descriptor_revision(pool),
+        }
+    }
+
     pub(in crate::graphics) fn descriptor_pool(
         &self,
         address: u64,

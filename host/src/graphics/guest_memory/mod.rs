@@ -17,7 +17,7 @@ pub(super) struct Resources {
     descriptors: descriptor::Descriptors,
 }
 
-pub(super) use descriptor::DescriptorPool;
+pub(super) use descriptor::{DescriptorPool, DescriptorWitness};
 pub(super) use pool::BufferRange;
 pub(super) use texture::{PreparedTextureView, TextureBinding, TextureUsage};
 

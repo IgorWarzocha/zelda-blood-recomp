@@ -1,12 +1,9 @@
 use super::super::pool::Pools;
 use super::*;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Weak},
-};
+use std::{collections::HashMap, sync::Weak};
 
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
-type Writes = BTreeMap<u64, Vec<Range<u64>>>;
+type Writes = BTreeMap<u64, Vec<CpuSpan>>;
 
 struct Plan {
     lifetime: Weak<dyn Send + Sync>,
@@ -54,7 +51,10 @@ impl Plans {
                         while lo < hi {
                             let page = lo & !(PAGE_SIZE - 1);
                             let part_end = hi.min(page + PAGE_SIZE);
-                            plan.writes.entry(page).or_default().push(lo..part_end);
+                            plan.writes.entry(page).or_default().push(CpuSpan {
+                                pool: pool.clone(),
+                                range: lo..part_end,
+                            });
                             lo = part_end;
                         }
                     }
@@ -95,13 +95,13 @@ impl Resources {
             }
         }
         let mut armed = BTreeMap::new();
-        let mut staged = Vec::new();
+        let mut staged = Staging::default();
         let prepare = (|| {
             let mut memory = locked_space(&space)?;
             for (&page, r) in &writes {
                 if !self.coherence.pending.contains_key(&page) {
                     let generation = memory
-                        .arm_gpu_write(GuestAddr::new(r[0].start), r[0].end - r[0].start)
+                        .arm_gpu_write(GuestAddr::new(r[0].range.start), r[0].size())
                         .map_err(mem)?;
                     armed.insert(page, generation);
                 }
@@ -168,12 +168,15 @@ impl Resources {
     }
 }
 
-fn coalesce(ranges: &mut Vec<Range<u64>>) {
-    ranges.sort_unstable_by_key(|r| r.start);
+fn coalesce(ranges: &mut Vec<CpuSpan>) {
+    ranges.sort_unstable_by_key(|r| r.range.start);
     let mut out = 0;
     for i in 0..ranges.len() {
-        if out > 0 && ranges[out - 1].end >= ranges[i].start {
-            ranges[out - 1].end = ranges[out - 1].end.max(ranges[i].end);
+        if out > 0
+            && ranges[out - 1].pool.serial == ranges[i].pool.serial
+            && ranges[out - 1].range.end >= ranges[i].range.start
+        {
+            ranges[out - 1].range.end = ranges[out - 1].range.end.max(ranges[i].range.end);
         } else {
             ranges.swap(out, i);
             out += 1;

@@ -130,7 +130,7 @@ impl Resources {
                     (p, obj, 0, size)
                 };
                 match name {
-                    "nvnBufferGetAddress" => Some(self.pool_range(object, offset, size)?),
+                    "nvnBufferGetAddress" => Some(pool.range(offset, size)?),
                     "nvnBufferGetSize" => Some(size),
                     "nvnBufferGetMemoryPool" => Some(object),
                     "nvnBufferGetMemoryOffset" => Some(offset),

@@ -21,11 +21,11 @@ impl PreparedTextureView {
     }
 
     pub(in crate::graphics) fn realize(
-        self,
+        &self,
         device: &mut nvn::Device,
     ) -> Result<nvn::TextureView, BootFault> {
         self.binding
-            .realize_view(device, self.usage, Some(self.info))
+            .realize_view(device, self.usage, Some(&self.info))
     }
 }
 
@@ -167,7 +167,57 @@ impl TextureBinding {
         device: &mut nvn::Device,
     ) -> Result<nvn::Surface, BootFault> {
         let mut image = self.owner.image.lock().map_err(fault)?;
-        self.materialize(device, &mut image)
+        self.materialize(device, &mut image, false)
+    }
+
+    pub(super) fn written_surface(&self) -> Result<Option<nvn::Surface>, BootFault> {
+        let image = self.owner.image.lock().map_err(fault)?;
+        Ok(image
+            .surface
+            .as_ref()
+            .filter(|s| s.last_write_value().is_some())
+            .cloned())
+    }
+
+    pub(super) fn texel_destination(
+        &self,
+        device: &mut nvn::Device,
+        complete_overwrite: bool,
+    ) -> Result<nvn::Surface, BootFault> {
+        let mut image = self.owner.image.lock().map_err(fault)?;
+        if !complete_overwrite
+            && image.surface.is_none()
+            && image.initial.is_none()
+            && self.owner.pool.source.is_none()
+        {
+            return Err(unsupported(
+                "nvnTextureWriteTexels",
+                "partial initial texels of GPU-only storage",
+            ));
+        }
+        self.materialize(device, &mut image, complete_overwrite)
+    }
+
+    pub(in crate::graphics) fn present_source(&self) -> Result<nvn::Surface, BootFault> {
+        let image = self.owner.image.lock().map_err(fault)?;
+        if !matches!(self.desc.target, 1 | 7)
+            || self.desc.samples > 1
+            || self.desc.level_count() != 1
+            || self.layout.layers != 1
+        {
+            return Err(unsupported("nvnQueuePresentTexture", "non-2D window image"));
+        }
+        let surface = image
+            .surface
+            .as_ref()
+            .filter(|s| s.last_write_value().is_some())
+            .ok_or_else(|| {
+                fault((
+                    "NVN present has no real texture producer",
+                    self.owner.serial,
+                ))
+            })?;
+        Ok(surface.clone())
     }
 
     pub(in crate::graphics) fn native_view(
@@ -193,17 +243,17 @@ impl TextureBinding {
         &self,
         device: &mut nvn::Device,
         usage: TextureUsage,
-        info: Option<nvn::TextureViewInfo>,
+        info: Option<&nvn::TextureViewInfo>,
     ) -> Result<nvn::TextureView, BootFault> {
         let mut image = self.owner.image.lock().map_err(fault)?;
         if let Some(view) = image.views.get(&(self.view, usage)) {
             return Ok(view.clone());
         }
         let info = match info {
-            Some(info) => info,
+            Some(info) => info.clone(),
             None => self.view_info(usage)?,
         };
-        let surface = self.materialize(device, &mut image)?;
+        let surface = self.materialize(device, &mut image, false)?;
         let view = device.texture_view(&surface, info).map_err(fault)?;
         image.views.insert((self.view, usage), view.clone());
         Ok(view)
@@ -213,6 +263,7 @@ impl TextureBinding {
         &self,
         device: &mut nvn::Device,
         state: &mut State,
+        complete_overwrite: bool,
     ) -> Result<nvn::Surface, BootFault> {
         if let Some(surface) = &state.surface {
             return Ok(surface.clone());
@@ -250,7 +301,9 @@ impl TextureBinding {
                 flags,
             })
             .map_err(fault)?;
-        let initial = if let Some(bytes) = &state.initial {
+        let initial = if complete_overwrite {
+            None
+        } else if let Some(bytes) = &state.initial {
             Some(std::borrow::Cow::Borrowed(bytes.as_slice()))
         } else if let Some(source) = self.owner.pool.source {
             let base = source + (self.storage - self.owner.pool.address);

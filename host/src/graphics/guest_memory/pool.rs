@@ -22,9 +22,16 @@ pub(super) struct Pool {
     pub address: u64,
     pub size: u64,
     pub flags: u32,
-    /// A private GPU physical allocation never implies that guest_mem is RAM.
+    /// A GPU-only physical allocation retains no CPU alias.
     pub source: Option<u64>,
     native: Option<nvn::Pool>,
+    directly_mapped: bool,
+}
+
+pub(super) struct StorageSpan {
+    pub pool: Arc<Pool>,
+    pub offset: u64,
+    pub bytes: u64,
 }
 
 impl Pool {
@@ -39,6 +46,21 @@ impl Pool {
 
     fn cpu(&self) -> Option<u64> {
         self.source.filter(|_| self.flags & CPU_NO_ACCESS == 0)
+    }
+
+    pub fn physical(&self, offset: u64, size: u64) -> Result<nvn::PhysicalSlice, BootFault> {
+        self.native
+            .as_ref()
+            .ok_or_else(|| fault(("NVN pool has no physical storage", self.serial)))?
+            .slice(offset, size)
+            .map_err(fault)
+    }
+
+    pub fn cpu_slice(&self, start: u64, size: u64) -> Result<nvn::PhysicalSlice, BootFault> {
+        let base = self
+            .source
+            .ok_or_else(|| fault(("NVN pool has no CPU storage", self.serial)))?;
+        self.physical(start - base, size)
     }
 }
 
@@ -61,6 +83,42 @@ pub(super) struct Pools {
 }
 
 impl Pools {
+    pub fn storage_spans(&self, start: u64, size: u64) -> Result<Vec<StorageSpan>, BootFault> {
+        let owner = self.lookup(start, size)?;
+        if !owner.is_virtual() {
+            return Ok(vec![StorageSpan {
+                pool: owner.clone(),
+                offset: start - owner.address,
+                bytes: size,
+            }]);
+        }
+        let end = start + size;
+        let mut cursor = start;
+        let mut spans: Vec<StorageSpan> = Vec::new();
+        while cursor < end {
+            let page = cursor & !(PAGE - 1);
+            let (pool, offset) = self
+                .pages
+                .get(&page)
+                .ok_or_else(|| fault(("unmapped virtual texture storage", cursor)))?;
+            let offset = offset + cursor - page;
+            let bytes = end.min(page + PAGE) - cursor;
+            if let Some(prev) = spans.last_mut()
+                && prev.pool.serial == pool.serial
+                && prev.offset + prev.bytes == offset
+            {
+                prev.bytes += bytes;
+            } else {
+                spans.push(StorageSpan {
+                    pool: pool.clone(),
+                    offset,
+                    bytes,
+                });
+            }
+            cursor += bytes;
+        }
+        Ok(spans)
+    }
     pub fn descriptor_map_revision(&self) -> u64 {
         self.descriptor_map_revision
     }
@@ -118,12 +176,22 @@ impl Pools {
             .next_back()
             .map_or(start, |(&a, _)| a);
         for (_, pool) in self.addresses.range(from..end) {
-            if pool.source.is_some() {
-                let lo = start.max(pool.address);
-                let hi = end.min(pool.address + pool.size);
-                if lo < hi {
-                    visit(pool, lo, hi);
+            let lo = start.max(pool.address);
+            let hi = end.min(pool.address + pool.size);
+            if lo >= hi {
+                continue;
+            }
+            if pool.is_virtual() {
+                for (&va, (backing, offset)) in self.pages.range((lo & !(PAGE - 1))..hi) {
+                    if let Some(cpu) = backing.source {
+                        let base = cpu + offset;
+                        let start = base + lo.max(va) - va;
+                        let end = base + hi.min(va + PAGE) - va;
+                        visit(backing, start, end);
+                    }
                 }
+            } else if pool.source.is_some() && pool.directly_mapped {
+                visit(pool, lo, hi);
             }
         }
     }
@@ -166,13 +234,8 @@ impl Pools {
         if self.entries.contains_key(&object) {
             return Err(fault(("initialize a live NVN memory pool", object)));
         }
-        if physical && flags & CPU_NO_ACCESS == 0 {
-            return Err(unsupported(
-                "nvnMemoryPoolInitialize",
-                "CPU-visible physical pool",
-            ));
-        }
-        let address = if virtual_ || physical {
+        let gpu_only = flags & CPU_NO_ACCESS != 0;
+        let address = if virtual_ || (physical && gpu_only) {
             self.next_va.max(GPU_BASE)
         } else {
             guest
@@ -192,7 +255,7 @@ impl Pools {
                 "overlapping CPU imports",
             ));
         }
-        let source = (!physical && !virtual_).then_some(guest);
+        let source = (!virtual_ && !(physical && gpu_only)).then_some(guest);
         if let Some(source) = source {
             let readable =
                 crate::active::with_space(|s| Ok(s.readable(memory::GuestAddr::new(source), size)))
@@ -202,7 +265,8 @@ impl Pools {
             }
         }
         let serial = add(self.serial, 1)?;
-        let native = (!virtual_ && flags & GPU_NO_ACCESS == 0)
+        let directly_mapped = !virtual_ && flags & GPU_NO_ACCESS == 0;
+        let native = (physical || directly_mapped)
             .then(|| device.pool(size))
             .transpose()
             .map_err(fault)?;
@@ -215,12 +279,23 @@ impl Pools {
         if address >= GPU_BASE {
             put64(&mut bytes, 40, size);
         }
-        if let Some(native) = &native {
-            device.map(address, native, 0, size).map_err(fault)?;
+        if directly_mapped {
+            device
+                .map(address, native.as_ref().unwrap(), 0, size)
+                .map_err(fault)?;
         }
-        let write = call.write(object, &bytes);
+        let write = (|| {
+            if physical && gpu_only {
+                let range = native.as_ref().unwrap().slice(0, size).map_err(fault)?;
+                let clear = device
+                    .compile(|r| r.clear_physical(&range, 0))
+                    .map_err(fault)?;
+                device.submit(&[clear]).map_err(fault)?;
+            }
+            call.write(object, &bytes)
+        })();
         if let Err(error) = write {
-            if native.is_some() {
+            if directly_mapped {
                 device.unmap(address).map_err(fault)?;
             }
             return Err(error);
@@ -232,6 +307,7 @@ impl Pools {
             flags,
             source,
             native,
+            directly_mapped,
         });
         self.serial = serial;
         if address >= GPU_BASE {
@@ -270,7 +346,7 @@ impl Pools {
             self.pages.remove(&va);
             self.descriptor_map_revision = add(self.descriptor_map_revision, 1)?;
         }
-        if pool.native.is_some() {
+        if pool.directly_mapped {
             device.unmap(pool.address).map_err(fault)?;
         }
         self.addresses.remove(&pool.address);

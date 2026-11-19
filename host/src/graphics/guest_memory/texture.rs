@@ -1,5 +1,6 @@
 mod builder;
 mod image;
+mod region;
 mod view;
 
 use super::{pool::Pool, *};
@@ -152,6 +153,8 @@ impl Resources {
                 self.textures.objects.remove(&obj);
             }
             "SetDebugLabel" => {}
+            "ReadTexels" | "ReadTexelsStrided" | "WriteTexels" | "WriteTexelsStrided"
+            | "FlushTexels" | "InvalidateTexels" => self.texel_call(device, call, op)?,
             _ => self.texture_query(call, op)?,
         }
         Ok(true)

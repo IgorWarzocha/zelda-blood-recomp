@@ -5,7 +5,7 @@ use super::super::native_backend::{SharedDevice, lock_device, publish_native_cpu
 use super::{pool::Pool, *};
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Coherence {
@@ -17,7 +17,19 @@ pub(super) struct Coherence {
 struct Writer {
     generation: u64,
     submission: u64,
-    ranges: Vec<Range<u64>>,
+    ranges: Vec<CpuSpan>,
+}
+
+#[derive(Clone)]
+struct CpuSpan {
+    pool: Arc<Pool>,
+    range: Range<u64>,
+}
+
+impl CpuSpan {
+    fn size(&self) -> u64 {
+        self.range.end - self.range.start
+    }
 }
 
 fn shared_space() -> SharedSpace {
@@ -46,7 +58,8 @@ impl Coherence {
         let mut out = Vec::new();
         let mut cursor = start;
         for (_, pending) in self.pending.range((start & !(PAGE_SIZE - 1))..end) {
-            for r in &pending.ranges {
+            for writer in &pending.ranges {
+                let r = &writer.range;
                 if cursor >= end || r.end <= cursor {
                     continue;
                 }
@@ -65,11 +78,11 @@ impl Coherence {
     fn capture(
         &self,
         space: &mut memory::AddressSpace,
-        pool: &Pool,
+        pool: &Arc<Pool>,
         range: Range<u64>,
         force: bool,
         observation: &mut CpuWriteObservation,
-        staging: &mut Vec<Upload>,
+        staging: &mut Staging,
     ) -> Result<(), BootFault> {
         let Some(base) = pool.source else {
             return Ok(());
@@ -94,41 +107,40 @@ impl Coherence {
                 let stamp = space
                     .cpu_source_stamp_observed(guest, size, observation)
                     .map_err(mem)?;
-                let mut bytes = Vec::new();
+                let run = staging.append(pool, key.1);
                 space
-                    .canonical_read_append(guest, length(size)?, &mut bytes)
+                    .canonical_read_append(guest, length(size)?, run)
                     .map_err(mem)?;
-                staging.push(Upload { key, bytes, stamp });
+                staging.stamps.push((key, stamp));
             }
         }
         Ok(())
     }
 
-    fn seed(device: &nvn::Device, staged: Vec<Upload>) -> Result<Option<Seed>, BootFault> {
-        if staged.is_empty() {
+    fn seed(device: &nvn::Device, staged: Staging) -> Result<Option<Seed>, BootFault> {
+        if staged.runs.is_empty() {
             return Ok(None);
         }
-        let mut runs: Vec<(u64, Vec<u8>)> = Vec::new();
-        let mut stamps = Vec::with_capacity(staged.len());
-        for Upload { key, bytes, stamp } in staged {
-            if let Some((start, run)) = runs.last_mut()
-                && *start + run.len() as u64 == key.1
-            {
-                run.extend(bytes);
-            } else {
-                runs.push((key.1, bytes));
-            }
-            stamps.push((key, stamp));
-        }
+        let runs = staged
+            .runs
+            .into_iter()
+            .map(|(pool, start, bytes)| {
+                let dst = pool.cpu_slice(start, bytes.len() as u64)?;
+                Ok((dst, bytes))
+            })
+            .collect::<Result<Vec<_>, BootFault>>()?;
         let work = device
             .compile(|r| {
-                for (address, bytes) in &runs {
-                    r.upload(*address, bytes)?;
+                for (destination, bytes) in &runs {
+                    r.upload_physical(destination, bytes)?;
                 }
                 Ok(())
             })
             .map_err(fault)?;
-        Ok(Some(Seed { work, stamps }))
+        Ok(Some(Seed {
+            work,
+            stamps: staged.stamps,
+        }))
     }
 
     fn commit_seed(&mut self, stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>) {
@@ -162,12 +174,12 @@ impl Coherence {
     pub fn upload(
         &mut self,
         device: &mut nvn::Device,
-        pool: &Pool,
+        pool: &Arc<Pool>,
         start: u64,
         size: u64,
     ) -> Result<(), BootFault> {
         let space = shared_space();
-        let mut staged = Vec::new();
+        let mut staged = Staging::default();
         self.capture(
             &mut *locked_space(&space)?,
             pool,
@@ -195,17 +207,24 @@ impl Coherence {
         let first = address & !(PAGE_SIZE - 1);
         let end = add(address, size)?;
         let mut pages = Vec::new();
-        let mut reads = Vec::new();
+        let mut reads: Vec<CpuSpan> = Vec::new();
         let mut offset = 0usize;
         for (&address, pending) in self.pending.range(first..end) {
             let mut destinations = Vec::new();
             for r in &pending.ranges {
-                let size = r.end - r.start;
+                let size = r.size();
                 let end = offset
                     .checked_add(length(size)?)
                     .ok_or_else(|| fault("NVN publication size"))?;
-                destinations.push((r.start, offset..end));
-                reads.push((r.start, size));
+                destinations.push((r.range.start, offset..end));
+                if let Some(prev) = reads.last_mut()
+                    && prev.pool.serial == r.pool.serial
+                    && prev.range.end == r.range.start
+                {
+                    prev.range.end = r.range.end;
+                } else {
+                    reads.push(r.clone());
+                }
                 offset = end;
             }
             pages.push(PublishPage {
@@ -218,7 +237,11 @@ impl Coherence {
         if pages.is_empty() {
             return Ok(None);
         }
-        let readback = device.begin_read_ranges(&reads).map_err(fault)?;
+        let sources = reads
+            .into_iter()
+            .map(|r| r.pool.cpu_slice(r.range.start, r.size()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let readback = device.begin_read_physical_ranges(&sources).map_err(fault)?;
         Ok(Some(PagePublication {
             pages,
             readback,
@@ -271,10 +294,21 @@ struct Seed {
     stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
 }
 
-struct Upload {
-    key: SourceRange,
-    bytes: Vec<u8>,
-    stamp: Option<CpuSourceStamp>,
+#[derive(Default)]
+struct Staging {
+    runs: Vec<(Arc<Pool>, u64, Vec<u8>)>,
+    stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
+}
+
+impl Staging {
+    fn append(&mut self, pool: &Arc<Pool>, start: u64) -> &mut Vec<u8> {
+        if !self.runs.last().is_some_and(|(owner, a, bytes)| {
+            owner.serial == pool.serial && a + bytes.len() as u64 == start
+        }) {
+            self.runs.push((pool.clone(), start, Vec::new()));
+        }
+        &mut self.runs.last_mut().unwrap().2
+    }
 }
 
 struct PublishPage {
@@ -363,7 +397,16 @@ impl Resources {
         ranges: [(u64, u64); N],
         retry: bool,
     ) -> Result<bool, BootFault> {
-        let mut needs_publication = false;
+        self.observe_spans(call, ranges, retry)
+    }
+
+    pub(super) fn observe_spans(
+        &self,
+        call: &mut Call<'_>,
+        ranges: impl IntoIterator<Item = (u64, u64)>,
+        retry: bool,
+    ) -> Result<bool, BootFault> {
+        let mut needed = Vec::new();
         for (address, size) in ranges {
             if size != 0
                 && self
@@ -373,14 +416,14 @@ impl Resources {
                     .next()
                     .is_some()
             {
-                needs_publication = true;
+                needed.push((address, size));
             }
         }
-        if !needs_publication {
+        if needed.is_empty() {
             return Ok(false);
         }
         let publish = move || {
-            for (address, size) in ranges {
+            for (address, size) in needed {
                 publish_native_cpu_range(address, size)?;
             }
             Ok(())
