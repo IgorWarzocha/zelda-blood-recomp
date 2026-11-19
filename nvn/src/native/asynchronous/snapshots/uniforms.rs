@@ -63,7 +63,6 @@ impl Runtime {
             index: index::Index::default(),
             missing_storage: Default::default(),
             native_roots: roots::Roots::default(),
-            draw_tape: Default::default(),
             target_checkpoint: None,
         };
         drop(visibility);

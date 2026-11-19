@@ -37,10 +37,6 @@ pub(super) struct Audit {
 }
 
 impl Audit {
-    pub(super) fn needs_individual_draws(&self) -> bool {
-        self.file.is_some() || self.world.is_some()
-    }
-
     pub(super) fn from_env() -> Result<Self, Error> {
         let after_ms = unsigned_env("ZELDA_GPU_AUDIT_AFTER_MS", 0)?;
         let limit = unsigned_env("ZELDA_GPU_AUDIT_MAX_RECORDS", LIMIT as u64)?;

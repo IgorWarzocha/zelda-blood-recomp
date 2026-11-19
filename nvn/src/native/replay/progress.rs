@@ -186,7 +186,6 @@ impl Executor {
         let mut state = self.queues.remove(&queue).unwrap_or_default();
         state.swap(self);
         pending.blocked = None;
-        let mut committed_error = false;
         let result = (|| {
             self.poll_image_consumers(runtime)?;
             self.retire_pools(runtime)?;
@@ -331,12 +330,6 @@ impl Executor {
                         command.op().name()
                     ))
                 };
-                self.draw_bakes.command(
-                    super::draw_tape::DrawTape::direct(command),
-                    matches!(command, Body::BindProgram(_) | Body::SetRt(_)),
-                );
-                let mut consumed = 1;
-                let mut post_issue_error = None;
                 match self.replay_event(runtime, command).map_err(context)? {
                     EventStep::Wait(wait) => {
                         if !pending.reported_wait {
@@ -363,32 +356,14 @@ impl Executor {
                             budget,
                             command,
                         );
-                        if super::draw_tape::DrawTape::direct(command) {
-                            self.preview_draw_pair(runtime, queue, &pending, budget);
-                        }
-                        let result = self.command(runtime, command).map_err(context);
-                        let extra = self.draw_stream.finish();
-                        if extra == 0 {
-                            result?;
-                        } else {
-                            consumed += extra;
-                            post_issue_error = result.err();
-                        }
+                        self.command(runtime, command).map_err(context)?;
                         self.note_guest_command(command);
-                        if extra != 0 {
-                            self.note_guest_launch();
-                        }
                     }
                 }
-                for cursor in pending.cursor..pending.cursor + consumed {
-                    self.native_pointer_reads.finish((queue, sequence, cursor));
-                    self.finish_texture_command((queue, sequence, cursor));
-                }
-                pending.cursor += consumed;
-                if let Some(error) = post_issue_error {
-                    committed_error = true;
-                    return Err(error);
-                }
+                self.native_pointer_reads
+                    .finish((queue, sequence, pending.cursor));
+                self.finish_texture_command((queue, sequence, pending.cursor));
+                pending.cursor += 1;
                 if release {
                     self.release_epoch = Some(runtime.active_replay_epoch()?);
                 }
@@ -409,11 +384,9 @@ impl Executor {
             Ok(ReplayProgress::Complete)
         })();
         self.admission_windows.cut();
-        self.draw_bakes.command(false, false);
-        self.draw_stream.finish();
         let mut dependency_source = None;
         let result = match result {
-            Err(error) if !committed_error && error.native_compilation_pending().is_some() => {
+            Err(error) if error.native_compilation_pending().is_some() => {
                 pending.compilation = error.native_compilation_pending().cloned();
                 self.anticipate_submission(
                     runtime,
@@ -431,7 +404,7 @@ impl Executor {
                 );
                 Ok(ReplayProgress::Yielded("compilation-pending"))
             }
-            Err(error) if !committed_error && error.replay_dependency().is_some() => {
+            Err(error) if error.replay_dependency().is_some() => {
                 let (epoch, site) = error.replay_dependency_site().unwrap();
                 if let Some(reason) = self.recording_budget_yield.take() {
                     Ok(ReplayProgress::Yielded(reason))

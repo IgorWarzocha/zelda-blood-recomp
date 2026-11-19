@@ -1,6 +1,57 @@
 use super::*;
 
 impl GameRenderer {
+    /// Metadata only: the exact attachments about to enter dynamic rendering.
+    fn capture_draw_target(&self, state: &mut String, id: u64) {
+        use std::fmt::Write as _;
+        let Some(view) = self.graphics.views.get(&id) else {
+            return;
+        };
+        let _ = writeln!(
+            state,
+            "target view={id} handle={:?} image={} format={:?} aspect={:?} base_level={} levels={} base_layer={} layers={} depth_slice={} usage={:?}",
+            view.handle,
+            view.image,
+            view.format,
+            view.aspect,
+            view.base_level,
+            view.levels,
+            view.base_layer,
+            view.layers,
+            view.depth_slice,
+            view.usage
+        );
+        if let Some(image) = self.graphics.images.get(&view.image) {
+            let _ = writeln!(
+                state,
+                "target_image id={} handle={:?} format={:?} extent={:?} view_extent={:?} samples={:?} generation={} levels={} layers={} usage={:?} rendering_layout=GENERAL",
+                view.image,
+                image.handle,
+                image.format,
+                image.extent,
+                image.view_extent(view),
+                image.samples,
+                image.generation,
+                image.levels,
+                image.layers,
+                image.usage
+            );
+            for layer in view.base_layer..view.base_layer + view.layers {
+                let initialization_layer = if view.depth_slice { 0 } else { layer };
+                for level in view.base_level..view.base_level + view.levels {
+                    let _ = writeln!(
+                        state,
+                        "target_subresource image={} layer={layer} level={level} initialized_before_draw={:?}",
+                        view.image,
+                        image
+                            .initialized
+                            .get((initialization_layer * image.levels + level) as usize)
+                    );
+                }
+            }
+        }
+    }
+
     pub(super) fn record_draw(
         &mut self,
         packet: &DrawPacket<'_>,
@@ -14,7 +65,6 @@ impl GameRenderer {
         feedback: &[u64],
         native: Option<&super::super::super::native::Invocation<'_>>,
         mut accesses: Vec<super::super::super::dependencies::Access>,
-        mut generated: Option<&mut generated::Recording>,
     ) -> Result<(), Error> {
         let samples = self.graphics.pipelines[&packet.pipeline].samples;
         let scope = if feedback.is_empty() {
@@ -48,9 +98,7 @@ impl GameRenderer {
             mesh,
             self.graphics.pipelines[&packet.pipeline].handle,
         )?;
-        if let Some(native) = native
-            && generated.is_none()
-        {
+        if let Some(native) = native {
             accesses.extend(self.native_accesses(
                 native.roots,
                 native.buffers,
@@ -163,19 +211,81 @@ impl GameRenderer {
         let current_mask = current.map_or(pipeline.sample_mask, |state| state.sample_mask);
         let current_coverage =
             current.map_or(pipeline.alpha_to_coverage, |state| state.alpha_to_coverage);
-        self.capture_draw_state(
-            packet,
-            colors,
-            depth,
-            stencil,
-            mesh,
-            native,
-            current_raster,
-            current_depth,
-            current_negative_one,
-            current_mask,
-            current_coverage,
-        )?;
+        if let Some(capture) = self
+            .logical
+            .pipeline_capture
+            .as_ref()
+            .filter(|c| c.first(packet.pipeline, "draw"))
+        {
+            use std::fmt::Write as _;
+            let mut state = format!(
+                "current_native_fixed_state={current:?}\nviewport={:?}\nscissor={:?}\narea={:?}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={}\nshading_rate={:?}\nlinked_pre={} linked_fs={}\n",
+                packet.viewport,
+                packet.scissor,
+                packet.area,
+                current_raster,
+                current_negative_one,
+                current_depth,
+                current_mask,
+                current_coverage,
+                pipeline.shading_rate,
+                pipeline.pre_raster.is_some(),
+                pipeline.fragment.is_some()
+            );
+            let _ = writeln!(
+                state,
+                "observation=recording_not_completion pipeline={} stages={:?} samples={:?} count={} instances={} first={} vertex_offset={} first_instance={} indexed={} indirect={} mesh={}",
+                packet.pipeline,
+                pipeline.stages,
+                pipeline.samples,
+                packet.count,
+                packet.instances,
+                packet.first,
+                packet.vertex_offset,
+                packet.first_instance,
+                packet.index.is_some(),
+                packet.indirect.is_some(),
+                mesh.is_some()
+            );
+            let _ = writeln!(
+                state,
+                "vertex_bindings={:?}\nvertex_attributes={:?}",
+                pipeline.vertex_bindings, pipeline.attributes
+            );
+            for (slot, target) in packet.colors.iter().enumerate() {
+                let _ = writeln!(
+                    state,
+                    "color[{slot}] view={:?} clear={:?} rendering={:?}",
+                    target.view,
+                    target.clear,
+                    colors.get(slot)
+                );
+                if let Some(view) = target.view {
+                    self.capture_draw_target(&mut state, view);
+                }
+            }
+            if let Some(target) = packet.depth.as_ref() {
+                let _ = writeln!(
+                    state,
+                    "depth view={} clear={:?} rendering={depth:?} stencil={stencil:?}",
+                    target.view, target.clear
+                );
+                self.capture_draw_target(&mut state, target.view);
+            }
+            if let Some(native) = native {
+                let _ = writeln!(
+                    state,
+                    "native_roots={:x?}\nnative_buffers={:?}\nnative_output={:?}",
+                    native.roots,
+                    native.buffers,
+                    native.state.and_then(|state| state.output.as_ref())
+                );
+            }
+            capture.write(
+                &format!("pipeline-{}-draw-state.txt", packet.pipeline),
+                state.as_bytes(),
+            )?;
+        }
         let raster = (pipeline.pre_raster.is_some() || pipeline.dynamic_native)
             .then(|| (current_raster, current_negative_one, pipeline.shading_rate));
         let fragment = (pipeline.fragment.is_some() || pipeline.dynamic_native)
@@ -201,7 +311,6 @@ impl GameRenderer {
         }
         let mut rate_attachment = vk::RenderingFragmentShadingRateAttachmentInfoKHR::default();
         if let Some(rate) = shading_rate {
-            self.note_image_uses(command, [rate.image]);
             rate_attachment = rate_attachment
                 .image_view(rate.view)
                 .image_layout(vk::ImageLayout::FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR)
@@ -224,15 +333,11 @@ impl GameRenderer {
                 );
             }
         }
-        if let Some(native) = native
-            && generated.is_none()
-        {
+        if let Some(native) = native {
             self.push_native_roots(command, layout, stages, native.roots, heap.is_some())?;
         }
         let retained = scope.is_some();
-        let draw_count = generated.as_ref().map_or(1, |stream| stream.rows());
-        let rendering_query =
-            self.counter_prepare_draw(command, mesh.is_some(), retained, draw_count)?;
+        let rendering_query = self.counter_prepare_draw(command, mesh.is_some(), retained)?;
         self.transition_feedback(command, feedback, true);
         self.begin_rendering_scope(command, &rendering, scope);
         unsafe {
@@ -299,19 +404,15 @@ impl GameRenderer {
         }
         unsafe {
             self.profile_start(command, &profile);
-            if let Some(index) = &packet.index {
+            if let Some(mesh) = mesh {
+                self.record_mesh(command, mesh)?;
+            } else if let Some(index) = &packet.index {
                 device.cmd_bind_index_buffer(
                     command,
                     self.buffers[&index.buffer].buffer,
                     index.offset,
                     index.kind,
                 );
-            }
-            if let Some(generated) = generated.as_mut() {
-                generated.issue(self, command)?;
-            } else if let Some(mesh) = mesh {
-                self.record_mesh(command, mesh)?;
-            } else if packet.index.is_some() {
                 if let Some(args) = packet.indirect {
                     device.cmd_draw_indexed_indirect(
                         command,
@@ -345,10 +446,6 @@ impl GameRenderer {
             }
         }
         self.transition_feedback(command, feedback, false);
-        if generated.is_some() {
-            Ok(())
-        } else {
-            self.finish_graphics()
-        }
+        self.finish_graphics()
     }
 }

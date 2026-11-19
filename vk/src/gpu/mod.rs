@@ -12,7 +12,6 @@ mod descriptor_heap;
 mod device_fault;
 mod fence;
 mod game;
-mod generated_commands;
 mod instance;
 mod logical;
 mod memory;
@@ -26,7 +25,6 @@ mod shading_rate;
 mod session;
 
 pub use game::graphics;
-pub use game::graphics::{ClosedNativeDrawSegment, NativeDrawRow, NativeDrawSegmentOutcome};
 pub use game::install_host_overlay_hooks;
 pub use game::{
     BufferBinding, BufferPublication, BufferReadback, BufferReadbackCookie,

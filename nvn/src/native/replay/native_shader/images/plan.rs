@@ -37,14 +37,6 @@ pub(in crate::native::replay::native_shader) struct Plan {
 }
 
 impl Plan {
-    pub(in crate::native::replay::native_shader) fn tape_sampled_images(&self) -> Option<&[u64]> {
-        (!self.dependencies.has_live_null()
-            && self.specializations().iter().all(|spec| {
-                spec.kind != n::ImageKind::Storage && spec.shape != n::ImageShape::Buffer
-            }))
-        .then(|| self.schedule.images())
-    }
-
     pub(in crate::native::replay::native_shader) fn specializations(&self) -> &[n::ImageBinding] {
         self.sampled
             .as_ref()

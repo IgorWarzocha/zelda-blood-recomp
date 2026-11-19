@@ -148,51 +148,12 @@ impl Buffer {
         flags: vk::MemoryPropertyFlags,
         preferred: vk::MemoryPropertyFlags,
     ) -> Result<Self, Error> {
-        Self::create_buffer(device, props, size, usage, flags, preferred, None)
-    }
-
-    pub(super) fn generated_scratch(
-        device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
-        size: vk::DeviceSize,
-        memory_types: u32,
-    ) -> Result<Self, Error> {
-        Self::create_buffer(
-            device,
-            props,
-            size,
-            vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
-            vk::MemoryPropertyFlags::empty(),
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            Some(memory_types),
-        )
-    }
-
-    fn create_buffer(
-        device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
-        size: vk::DeviceSize,
-        usage: vk::BufferUsageFlags,
-        flags: vk::MemoryPropertyFlags,
-        preferred: vk::MemoryPropertyFlags,
-        preprocess_memory_types: Option<u32>,
-    ) -> Result<Self, Error> {
-        let mut info = vk::BufferCreateInfo::default()
+        let info = vk::BufferCreateInfo::default()
             .size(size)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        let mut usage2 = vk::BufferUsageFlags2CreateInfoKHR::default().usage(
-            vk::BufferUsageFlags2KHR::from_raw(u64::from(usage.as_raw()))
-                | super::generated_commands::PREPROCESS_USAGE,
-        );
-        if preprocess_memory_types.is_some() {
-            info = info.push_next(&mut usage2);
-        }
         let buffer = unsafe { device.create_buffer(&info, None) }.map_err(buffer_err)?;
-        let mut requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-        if let Some(allowed) = preprocess_memory_types {
-            requirements.memory_type_bits &= allowed;
-        }
+        let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
         let memory = match memory::allocate_preferred(
             device,
             props,

@@ -17,7 +17,6 @@ pub(super) enum Kind {
     CachedCopySource,
     Readback,
     DescriptorHeap,
-    GeneratedScratch(u32),
 }
 
 #[derive(Default)]
@@ -255,9 +254,6 @@ impl GameRenderer {
                             | vk::BufferUsageFlags::UNIFORM_BUFFER
                             | vk::BufferUsageFlags::STORAGE_BUFFER,
                     )?
-                }
-                Kind::GeneratedScratch(memory_types) => {
-                    Buffer::generated_scratch(device, props, capacity, memory_types)?
                 }
             }
         };

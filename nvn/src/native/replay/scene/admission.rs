@@ -7,21 +7,6 @@ const SCENE_ORIGIN: u64 = 0x2407_c9a1_4d62_a1d6;
 const CAMERA_BYTES: u64 = 21 * 16;
 
 impl Executor {
-    pub(in crate::native::replay) fn scene_allows_draw_stream(
-        &self,
-        fragment: Option<&n::Source>,
-    ) -> bool {
-        fragment.is_none_or(|fragment| {
-            (self.scene.captured.is_some()
-                || fragment
-                    .original_identity()
-                    .is_ok_and(|source| source != SCENE_ORIGIN))
-                && self
-                    .scene_stage(fragment)
-                    .is_ok_and(|stage| stage.is_none())
-        })
-    }
-
     pub(in crate::native::replay) fn capture_scene_before_draw(
         &mut self,
         runtime: &Runtime,

@@ -33,13 +33,13 @@ impl Executor {
         fault_context: &mut storage_fault::NativeContext,
         admission: &mut Admission,
         readonly: Option<&ReadOnlyInputs>,
-    ) -> Result<(u32, Hints<'a>, bool), Error> {
+    ) -> Result<(u32, Hints<'a>), Error> {
         let analysis = &source_plan.analysis;
         if capability::unused(analysis.global_access) {
             // Every actual global load/store/atomic contributes to this
             // compiler union, including unresolved addresses. Constants and
             // typed images have separate live admission in the caller.
-            return Ok((0, Hints::new(&source_plan.hint_keys), true));
+            return Ok((0, Hints::new(&source_plan.hint_keys)));
         }
         let mut timing =
             super::super::phase_profile::Span::begin("native-global", "original-roots");
@@ -141,11 +141,9 @@ impl Executor {
                 (count + 1, bytes.saturating_add(range.size))
             });
         plan.record(source.identity(), serial, analysis, bound, written);
-        let tape_readable = plan.is_captured() && plan.tape_readable();
         Ok((
             plan.facts.unresolved,
             Hints::from_candidates(&source_plan.hint_keys, plan.into_hints()),
-            tape_readable,
         ))
     }
 

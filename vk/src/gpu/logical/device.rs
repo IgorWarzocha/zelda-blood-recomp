@@ -56,7 +56,6 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) null_descriptor: bool,
     pub(in crate::gpu) native_bindless: bool,
     pub(in crate::gpu) native_graphics: Option<super::super::native_graphics::Native>,
-    pub(in crate::gpu) generated_commands: Option<super::super::generated_commands::Device>,
     pub(in crate::gpu) shader_draw_parameters: bool,
     pub(in crate::gpu) sampler_anisotropy: bool,
     pub(in crate::gpu) sampler_mirror_clamp_to_edge: bool,
@@ -70,9 +69,6 @@ pub(in crate::gpu) struct Logical {
 
 impl Logical {
     pub(in crate::gpu) fn destroy(&self) {
-        if let Some(generated) = &self.generated_commands {
-            generated.destroy(&self.device);
-        }
         self.shader_libraries.destroy(&self.device);
         self.pipeline_cache.destroy(&self.device);
         unsafe {
@@ -80,39 +76,6 @@ impl Logical {
             self.device.destroy_device(None);
         }
     }
-}
-
-pub(super) fn monitors(
-    loaded: &super::Loaded,
-    adapter: &super::Adapter,
-    device: &ash::Device,
-    generated: Option<&super::generated_commands::Configuration>,
-    drm: bool,
-    faults: Option<(bool, bool)>,
-) -> Result<
-    (
-        Option<super::super::device_fault::Monitor>,
-        Option<super::generated_commands::Device>,
-    ),
-    Error,
-> {
-    let result = (|| {
-        let generated = generated
-            .map(|config| super::generated_commands::Device::load(loaded, device, config))
-            .transpose()?;
-        let monitor = super::super::device_fault::Monitor::load(
-            loaded.instance(),
-            device,
-            adapter.physical,
-            drm,
-            faults,
-        )?;
-        Ok((monitor, generated))
-    })();
-    if result.is_err() {
-        unsafe { device.destroy_device(None) };
-    }
-    result
 }
 
 pub(super) fn command_pool(device: &ash::Device, family: u32) -> Result<vk::CommandPool, Error> {

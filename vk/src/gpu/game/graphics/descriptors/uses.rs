@@ -72,19 +72,6 @@ impl GameRenderer {
 }
 
 impl Uses {
-    pub(in crate::gpu::game::graphics) fn aliases_attachment(
-        &self,
-        graphics: &super::super::Graphics,
-        written: &[(u64, u32, u32, vk::ImageAspectFlags)],
-    ) -> bool {
-        written.iter().any(|&(id, ..)| {
-            let target = graphics.images[&id].handle;
-            self.accesses
-                .iter()
-                .any(|access| access.image() == Some(target))
-        })
-    }
-
     pub(in crate::gpu::game) fn note_texels(&self, owner: &mut GameRenderer) -> Result<(), Error> {
         owner.note_buffer_ranges(self.texels.iter().copied())
     }

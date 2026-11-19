@@ -23,8 +23,6 @@ use crate::native::texture_layout as layout;
 use crate::record::{AttachedTexture, TextureView};
 use std::collections::HashMap;
 use vk::graphics::{self as g, api as v};
-mod tape_source;
-pub(super) use tape_source::SampledSource;
 
 pub(super) struct Texture {
     definition: std::sync::Arc<crate::native::texture::Texture>,

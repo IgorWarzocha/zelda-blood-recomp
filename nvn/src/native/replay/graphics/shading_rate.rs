@@ -353,30 +353,6 @@ pub(super) fn selector_words(words: &[u32]) -> Selector {
 }
 
 impl Executor {
-    pub(super) fn draw_pair_rate_source(
-        &self,
-        runtime: &Runtime,
-        readonly: &super::super::native_shader::ReadOnlyInputs,
-    ) -> bool {
-        let Some(rate) = self.graphics.snapshot.shading_rate.image else {
-            return false;
-        };
-        let serial = rate.texture.value();
-        let owner = self.operation_textures.owner(serial);
-        // Both the registered source and a resolved alias must be disjoint
-        // from every destination. They may name different guest wrappers.
-        [serial, owner].into_iter().all(|serial| {
-            let Some(texture) = runtime.textures.get(&serial) else {
-                return false;
-            };
-            runtime
-                .gpu_spans(texture.storage, texture.layout.size)
-                .is_ok_and(|spans| {
-                    !spans.is_empty() && spans.iter().all(|span| readonly.disjoint(span))
-                })
-        })
-    }
-
     pub(super) fn graphics_shading_rate_selected(
         &mut self,
         runtime: &Runtime,

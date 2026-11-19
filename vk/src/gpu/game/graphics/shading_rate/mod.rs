@@ -9,19 +9,8 @@ use attachment::Attachment as Allocation;
 
 #[derive(Clone, Copy)]
 pub(super) struct Attachment {
-    pub image: vk::Image,
     pub view: vk::ImageView,
     pub texel: vk::Extent2D,
-}
-
-impl From<&Allocation> for Attachment {
-    fn from(allocation: &Allocation) -> Self {
-        Self {
-            image: allocation.image,
-            view: allocation.view,
-            texel: allocation.texel,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,7 +156,10 @@ impl GameRenderer {
                 .resident
                 .remove(index)
                 .ok_or(Error::Phase)?;
-            let bound = Attachment::from(&entry.1);
+            let bound = Attachment {
+                view: entry.1.view,
+                texel: entry.1.texel,
+            };
             self.graphics.shading_rate.resident.push_back(entry);
             return Ok(Some(bound));
         }
@@ -215,7 +207,6 @@ impl GameRenderer {
             let access =
                 self.image_access(rate.view, vk::PipelineStageFlags2::COMPUTE_SHADER, false);
             self.order_accesses(command, vec![access]);
-            self.note_image_uses(command, [attachment.image]);
             super::command::image_barrier(
                 &device,
                 command,
@@ -293,16 +284,21 @@ impl GameRenderer {
             self.defer_release(move |device| attachment.destroy(device));
             return Err(error);
         }
-        let bound = Attachment::from(&attachment);
+        let bound = Attachment {
+            view: attachment.view,
+            texel: attachment.texel,
+        };
+        if self.graphics.shading_rate.resident.len() >= 32 {
+            if let Some((_, old)) = self.graphics.shading_rate.resident.pop_front() {
+                // The current prefix follows every previous draw using this
+                // cached image. Queue completion, not LRU eviction, frees it.
+                self.defer_release(move |device| old.destroy(device));
+            }
+        }
         self.graphics
             .shading_rate
             .resident
             .push_back((key, attachment));
-        if self.graphics.shading_rate.resident.len() > 32
-            && let Some((_, old)) = self.graphics.shading_rate.resident.pop_front()
-        {
-            self.defer_image_release(old.image, move |device| old.destroy(device))?;
-        }
         Ok(Some(bound))
     }
 }

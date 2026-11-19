@@ -61,7 +61,6 @@ pub(super) struct Packet {
     index: index::Index,
     missing_storage: StorageFailures,
     native_roots: roots::Roots,
-    pub(super) draw_tape: crate::native::replay::draw_tape::DrawTape,
     target_checkpoint: Option<std::sync::Arc<checkpoint::Checkpoint>>,
 }
 

@@ -1,7 +1,7 @@
 //! Command-local candidates select exact admitted metadata, never guest results.
 use super::*;
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub(super) enum Candidate {
     #[default]
     Unknown,

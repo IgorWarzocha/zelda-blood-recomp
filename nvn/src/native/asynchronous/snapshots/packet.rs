@@ -46,7 +46,6 @@ impl Packet {
     ) -> usize {
         self.index.retained_len()
             + self.native_roots.retained_len()
-            + self.draw_tape.retained_bytes()
             + self.target_checkpoint.as_ref().map_or(0, |checkpoint| {
                 if sources.insert(std::sync::Arc::as_ptr(checkpoint) as usize) {
                     checkpoint.retained_len(sources)
@@ -78,21 +77,6 @@ impl Packet {
     }
 }
 impl Runtime {
-    pub(in crate::native) fn queued_draw_group(
-        &self,
-        cursor: usize,
-    ) -> Result<Option<usize>, Error> {
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        Ok(visibility
-            .active
-            .as_ref()
-            .and_then(|packet| packet.draw_tape.group(cursor)))
-    }
-
     pub(in crate::native::asynchronous) fn input_capture_epoch(&self) -> Result<u64, Error> {
         Ok(self
             .asynchronous

@@ -11,29 +11,6 @@ pub(in crate::native) struct PreparedGlobals {
 }
 
 impl PreparedGlobals {
-    pub(in crate::native::replay::native_shader) fn tape_reads(
-        &self,
-        mapping: u64,
-    ) -> Option<impl Iterator<Item = crate::native::virtual_pool::Span> + '_> {
-        (self.plan.mapping == mapping && self.plan.tape_readable())
-            .then(|| self.plan.bindings.iter().map(|binding| binding.physical))
-    }
-
-    pub(in crate::native::replay::native_shader) fn same_tape_plan(&self, other: &Self) -> bool {
-        self.source == other.source
-            && self.failures.same_capture(&other.failures)
-            && self.pointers == other.pointers
-            && match (self.bounds.as_deref(), other.bounds.as_deref()) {
-                (Some(a), Some(b)) => a
-                    .iter()
-                    .map(|r| (r.address, r.size))
-                    .eq(b.iter().map(|r| (r.address, r.size))),
-                (None, None) => true,
-                _ => false,
-            }
-            && self.plan.same_tape_reads(&other.plan)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(in crate::native) fn capture<'a>(
         runtime: &Runtime,

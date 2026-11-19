@@ -22,15 +22,6 @@ struct InputOperation {
 }
 
 impl Executor {
-    pub(super) fn retain_tape_input(&mut self, buffer: u64) -> Result<(), Error> {
-        let operation = &mut self.readonly_storage.operation;
-        if !operation.active {
-            return Err(Error::Argument);
-        }
-        operation.bindings.insert(buffer);
-        Ok(())
-    }
-
     pub(super) fn begin_immutable_input_operation(&mut self) -> Result<(), Error> {
         let operation = &mut self.readonly_storage.operation;
         if operation.active || !operation.retired.is_empty() {

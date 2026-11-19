@@ -36,7 +36,6 @@ impl GameRenderer {
         command: vk::CommandBuffer,
         mesh: bool,
         retained: bool,
-        draw_requests: u64,
     ) -> Result<Option<RenderingQuery>, Error> {
         let batch = self.submissions.recording.as_mut().ok_or(Error::Phase)?;
         if batch.command != command {
@@ -51,7 +50,7 @@ impl GameRenderer {
             {
                 return Err(Error::Phase);
             }
-            active.draw_requests += draw_requests;
+            active.draw_requests += 1;
             if continued_after_counter {
                 log_counter_continuation();
             }
@@ -84,7 +83,7 @@ impl GameRenderer {
             command,
             mesh,
             inside_rendering,
-            draw_requests,
+            draw_requests: 1,
         };
         if inside_rendering {
             if continued_after_counter {

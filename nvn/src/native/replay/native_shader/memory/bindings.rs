@@ -18,10 +18,6 @@ struct Candidate<'a> {
 }
 
 impl Binding {
-    pub(super) fn same_tape_read(&self, other: &Self) -> bool {
-        self.access == other.access && self.same_geometry(other)
-    }
-
     fn same_geometry(&self, other: &Self) -> bool {
         self.range.address == other.range.address
             && self.range.size == other.range.size

@@ -68,10 +68,6 @@ struct FragmentKey {
 }
 
 impl DrawState {
-    pub(in crate::gpu::game) fn invalidate_heap_push_data(&mut self) {
-        self.heap = None;
-    }
-
     pub(in crate::gpu::game) fn bind_heap(
         &mut self,
         native: &Native,

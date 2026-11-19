@@ -225,7 +225,6 @@ impl Executor {
             scene_graph: None,
             diagnostic_image_plan: None,
             snapshot: None,
-            tape: None,
         })
     }
 }

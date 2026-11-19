@@ -70,4 +70,3 @@ pub(in crate::native::replay) use overwrite::{
 };
 mod pool;
 mod runtime;
-mod stream;

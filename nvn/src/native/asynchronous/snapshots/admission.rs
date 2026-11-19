@@ -4,29 +4,6 @@ use super::*;
 type Revision = (u64, u64, u64, usize);
 
 impl Runtime {
-    pub(in crate::native) fn draw_tape_sources(
-        &self,
-        spans: &[crate::native::virtual_pool::Span],
-    ) -> Result<Option<((u64, u64), Vec<u64>)>, Error> {
-        let mut visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        let Some(packet) = &visibility.active else {
-            return Ok(None);
-        };
-        let cut = (packet.ticket, packet.cpu_epoch);
-        let mut versions = Vec::with_capacity(spans.len());
-        for span in spans {
-            versions.push(match visibility.texture_sources.get_mut(&span.serial) {
-                Some(versions) => versions.version(span.offset, span.size)?,
-                None => 0,
-            });
-        }
-        Ok(Some((cut, versions)))
-    }
-
     pub(in crate::native) fn queued_input_range_revision(
         &self,
         span: crate::native::virtual_pool::Span,
