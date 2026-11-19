@@ -12,6 +12,8 @@ use std::{
     ops::Range,
     sync::{Arc, Mutex, Weak},
 };
+mod packing;
+pub(super) use packing::Packing;
 
 #[derive(Clone, Default)]
 pub(super) struct Registry(Arc<Mutex<Entries>>);
@@ -58,6 +60,7 @@ struct Geometry {
     map_revision: u64,
     bytes: usize,
     pages: Vec<(u64, Arc<[ImagePart]>)>,
+    packing: Packing,
 }
 
 pub(super) struct ImagePart {
@@ -70,6 +73,7 @@ pub(super) struct ImageRead {
     pub region: nvn::TextureRegion,
     pub key: RegionKey,
     pub bytes: usize,
+    pub packing: Packing,
 }
 
 #[derive(Clone)]
@@ -119,16 +123,19 @@ impl Registry {
         }
         let mut by_surface = self.0.lock().map_err(fault)?;
         let mut virtual_owner = false;
-        for access in accesses.iter().filter(|a| a.write) {
+        for access in accesses {
             let id = access.surface.identity();
             let Some(owner) = by_surface.owners.get_mut(&id) else {
                 continue;
             };
-            let pool = pools.lookup(owner.storage, owner.layout.size)?;
-            if pool.serial != owner.pool.serial {
+            let pool = &owner.pool;
+            if !pool.is_live() {
                 return Err(fault(("retired NVN image allocation", id)));
             }
             owners.push(owner.pool.serial);
+            if !access.write {
+                continue;
+            }
             let map_revision = if pool.is_virtual() {
                 virtual_owner = true;
                 pools.descriptor_map_revision()
@@ -156,6 +163,7 @@ impl Registry {
                 region,
                 key,
                 bytes: geometry.bytes,
+                packing: geometry.packing,
             });
             for (page, parts) in &geometry.pages {
                 targets.entry(*page).or_default().push(ImagePage {
@@ -188,6 +196,7 @@ impl Owner {
                 map_revision,
                 bytes: 0,
                 pages: Vec::new(),
+                packing: Packing::DIRECT,
             });
         }
         if self.desc.samples > 1 {
@@ -196,16 +205,7 @@ impl Owner {
                 "multisample publication",
             ));
         }
-        let info = guest_layout::format_info(self.desc.format).map_err(fault)?;
-        if info.depth && info.stencil
-            || info.expand_rgb
-            || info.conversion != guest_layout::Conversion::None
-        {
-            return Err(unsupported(
-                "GPU-produced CPU-visible NVN texture",
-                "converted aspect publication",
-            ));
-        }
+        let packing = Packing::new_image(&self.desc, region.aspects)?;
         let (runs, bytes) = native_raw_layout(&self.desc, &self.layout, region)?;
         let mut pages: BTreeMap<u64, Vec<ImagePart>> = BTreeMap::new();
         let mut first = 0;
@@ -230,28 +230,42 @@ impl Owner {
                     let page = cpu & !(PAGE_SIZE - 1);
                     let stop = cpu_end.min(page + PAGE_SIZE);
                     let parts = pages.entry(page).or_default();
-                    if let Some(prev) = parts.last_mut()
-                        && prev.cpu.end == cpu
-                        && prev.packed + (prev.cpu.end - prev.cpu.start) as usize == packed
-                    {
-                        prev.cpu.end = stop;
-                    } else {
-                        parts.push(ImagePart {
-                            cpu: cpu..stop,
-                            packed,
-                        });
-                    }
+                    packing.owned(packed..packed + (stop - cpu) as usize, |owned| {
+                        let at = cpu + (owned.start - packed) as u64;
+                        let end = at + owned.len() as u64;
+                        if let Some(prev) = parts.last_mut()
+                            && prev.cpu.end == at
+                            && prev.packed + (prev.cpu.end - prev.cpu.start) as usize == owned.start
+                        {
+                            prev.cpu.end = end;
+                        } else {
+                            parts.push(ImagePart {
+                                cpu: at..end,
+                                packed: owned.start,
+                            });
+                        }
+                    });
                     packed += (stop - cpu) as usize;
                     cpu = stop;
                 }
             }
         }
+        for parts in pages.values_mut() {
+            parts.sort_unstable_by_key(|p| p.cpu.start);
+            if parts.windows(2).any(|p| p[0].cpu.end > p[1].cpu.start) {
+                return Err(unsupported(
+                    "GPU-produced CPU-visible NVN texture",
+                    "multiple texels alias the same physical bytes",
+                ));
+            }
+        }
         Ok(Geometry {
             map_revision,
             bytes,
+            packing,
             pages: pages
                 .into_iter()
-                .map(|(page, parts)| (page, parts.into()))
+                .filter_map(|(page, parts)| (!parts.is_empty()).then(|| (page, parts.into())))
                 .collect(),
         })
     }

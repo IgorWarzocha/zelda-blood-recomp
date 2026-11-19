@@ -38,6 +38,12 @@ pub(in crate::graphics) struct TextureBinding {
     pub layout: Layout,
 }
 
+impl TextureBinding {
+    pub(super) fn same_descriptor(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.owner, &other.owner) && self.view == other.view
+    }
+}
+
 impl Resources {
     pub(in crate::graphics) fn texture(
         &self,

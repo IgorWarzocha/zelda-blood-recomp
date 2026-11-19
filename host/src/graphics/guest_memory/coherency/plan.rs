@@ -267,22 +267,16 @@ impl Coherence {
             }
         }
         for (&page, planned) in images {
-            let Some(prior) = self.pending.get(&page) else {
-                continue;
-            };
-            if prior
-                .ranges
-                .iter()
-                .any(|r| overlaps_image(&r.range, planned))
-            {
+            let prior = self.pending.get(&page);
+            if prior.is_some_and(|p| p.ranges.iter().any(|r| overlaps_image(&r.range, planned))) {
                 return Err(incompatible());
             }
-            for a in planned {
-                for b in &prior.images {
-                    if a.read.key.surface != b.read.key.surface
-                        && a.parts
-                            .iter()
-                            .any(|x| b.parts.iter().any(|y| overlaps(&x.cpu, &y.cpu)))
+            for (i, a) in planned.iter().enumerate() {
+                let earlier = planned[..i]
+                    .iter()
+                    .chain(prior.iter().flat_map(|p| p.images.iter()));
+                for b in earlier {
+                    if a.read.key.surface != b.read.key.surface && image_overlap(&a.parts, &b.parts)
                     {
                         return Err(incompatible());
                     }
@@ -308,4 +302,19 @@ fn coalesce(ranges: &mut Vec<CpuSpan>) {
         }
     }
     ranges.truncate(out);
+}
+
+fn image_overlap(a: &[residency::ImagePart], b: &[residency::ImagePart]) -> bool {
+    let mut i = 0;
+    let mut j = 0;
+    while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
+        if x.cpu.end <= y.cpu.start {
+            i += 1;
+        } else if y.cpu.end <= x.cpu.start {
+            j += 1;
+        } else {
+            return true;
+        }
+    }
+    false
 }

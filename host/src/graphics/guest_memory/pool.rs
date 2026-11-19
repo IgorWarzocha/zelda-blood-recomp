@@ -4,7 +4,10 @@ mod storage;
 use super::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const PAGE: u64 = 65536;
@@ -30,6 +33,7 @@ pub(super) struct Pool {
     pub source: Option<u64>,
     native: Option<nvn::Pool>,
     directly_mapped: bool,
+    live: AtomicBool,
 }
 
 pub(super) struct StorageSpan {
@@ -41,6 +45,10 @@ pub(super) struct StorageSpan {
 impl Pool {
     pub fn is_virtual(&self) -> bool {
         self.flags & VIRTUAL != 0
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live.load(Ordering::Acquire)
     }
 
     pub fn range(&self, offset: u64, size: u64) -> Result<u64, BootFault> {
@@ -204,6 +212,7 @@ impl Pools {
             source,
             native,
             directly_mapped,
+            live: AtomicBool::new(true),
         });
         self.serial = serial;
         if address >= GPU_BASE {
@@ -229,6 +238,7 @@ impl Pools {
         put64(&mut bytes, 8, reservation);
         put64(&mut bytes, 40, 0);
         call.write(object, &bytes)?;
+        pool.live.store(false, Ordering::Release);
         let aliases = self
             .pages
             .iter()

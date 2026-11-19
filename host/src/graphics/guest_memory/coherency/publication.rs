@@ -1,4 +1,7 @@
-use super::{super::residency::RegionKey, *};
+use super::{
+    super::residency::{Packing, RegionKey},
+    *,
+};
 use std::collections::HashMap;
 
 struct PendingPage {
@@ -13,6 +16,7 @@ pub(in crate::graphics) struct PagePublication {
     pages: Vec<PendingPage>,
     readback: nvn::Readback,
     scope: Range<u64>,
+    codecs: Vec<(Range<usize>, Packing)>,
 }
 
 struct PageBytes {
@@ -29,6 +33,16 @@ pub(in crate::graphics) struct ReadyPage {
 impl PagePublication {
     pub(in crate::graphics) fn finish(self) -> Result<ReadyPage, BootFault> {
         let packed = self.readback.finish().map_err(fault)?;
+        let mut decoded = Vec::new();
+        let packed = if self.codecs.iter().all(|(_, p)| p.direct()) {
+            packed.as_slice()
+        } else {
+            decoded.extend_from_slice(&packed[..self.codecs[0].0.start]);
+            for (native, packing) in self.codecs {
+                packing.append(&packed[native], &mut decoded);
+            }
+            &decoded
+        };
         let mut pages = Vec::with_capacity(self.pages.len());
         for work in self.pages {
             let mut bytes = vec![0; PAGE_SIZE as usize];
@@ -102,6 +116,8 @@ impl Coherence {
             })
             .collect::<Result<Vec<_>, BootFault>>()?;
         let mut image_offsets = HashMap::<RegionKey, usize>::new();
+        let mut native_offset = offset;
+        let mut codecs = Vec::new();
         for page in &mut pages {
             for image in &self.pending[&page.address].images {
                 let base = match image_offsets.entry(image.read.key) {
@@ -113,6 +129,11 @@ impl Coherence {
                         });
                         let base = offset;
                         offset = advance(offset, image.read.bytes)?;
+                        let packing = image.read.packing;
+                        let native_end =
+                            advance(native_offset, packing.native_bytes(image.read.bytes))?;
+                        codecs.push((native_offset..native_end, packing));
+                        native_offset = native_end;
                         slot.insert(base);
                         base
                     }
@@ -130,6 +151,7 @@ impl Coherence {
             pages,
             readback,
             scope: first..end,
+            codecs,
         }))
     }
 

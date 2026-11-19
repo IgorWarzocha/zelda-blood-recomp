@@ -20,7 +20,7 @@ impl DescriptorWitness {
     }
 
     pub fn current(&self, resources: &Resources) -> bool {
-        resources.descriptor_revision(&self.pool) == self.revision
+        self.pool.0.pool.is_live() && resources.descriptor_revision(&self.pool) == self.revision
     }
 }
 
@@ -39,6 +39,16 @@ enum Registered {
     Sampler(Sampler),
 }
 
+impl Registered {
+    fn same_binding(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Sampler(a), Self::Sampler(b)) => a == b,
+            (Self::Texture(a), Self::Texture(b)) => a.same_descriptor(b),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Descriptors {
     objects: BTreeMap<u64, DescriptorPool>,
@@ -55,6 +65,13 @@ impl Descriptors {
     }
 
     fn register(&mut self, slot: Slot, value: Registered) -> Result<(), BootFault> {
+        if self
+            .slots
+            .get(&slot)
+            .is_some_and(|current| current.same_binding(&value))
+        {
+            return Ok(());
+        }
         self.revision = add(self.revision, 1)?;
         self.revisions.insert(slot.0, self.revision);
         self.slots.insert(slot, value);
@@ -91,13 +108,16 @@ impl Resources {
         self.descriptors
             .objects
             .get(&address)
-            .filter(|p| p.0.sampler == sampler)
+            .filter(|p| p.0.sampler == sampler && p.0.pool.is_live())
             .cloned()
             .ok_or_else(|| fault(("unknown NVN descriptor pool", address, sampler)))
     }
 
     fn descriptor_slot(&self, pool: &DescriptorPool, index: u32) -> Result<Slot, BootFault> {
         let d = &pool.0;
+        if !d.pool.is_live() {
+            return Err(fault(("retired NVN descriptor backing", d.identity)));
+        }
         if index >= d.count {
             return Err(fault(("NVN descriptor index outside pool", index, d.count)));
         }

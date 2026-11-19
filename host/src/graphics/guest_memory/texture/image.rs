@@ -199,6 +199,9 @@ impl TextureBinding {
     }
 
     pub(in crate::graphics) fn present_source(&self) -> Result<nvn::Surface, BootFault> {
+        if !self.owner.pool.is_live() {
+            return Err(fault("NVN present texture backing has retired"));
+        }
         let image = self.owner.image.lock().map_err(fault)?;
         if !matches!(self.desc.target, 1 | 7)
             || self.desc.samples > 1
@@ -265,6 +268,9 @@ impl TextureBinding {
         state: &mut State,
         complete_overwrite: bool,
     ) -> Result<nvn::Surface, BootFault> {
+        if !self.owner.pool.is_live() {
+            return Err(fault("NVN texture backing has retired"));
+        }
         if let Some(surface) = &state.surface {
             return Ok(surface.clone());
         }
