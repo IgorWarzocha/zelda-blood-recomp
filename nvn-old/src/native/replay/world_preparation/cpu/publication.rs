@@ -74,7 +74,8 @@ pub(super) fn publish_outcome(
         .join("native-preparation-outcomes")
         .join(n::compiler_identity())
         .join(format!(
-            "{work}-{optimize}-{}-{}-{}-{}-{}",
+            "{work}-{optimize}-{}-{}-{}-{}-{}-{}",
+            target.route(),
             target.compute_subgroup_size,
             u8::from(target.dynamic_texture_offsets),
             u8::from(target.cooperative_matrix),

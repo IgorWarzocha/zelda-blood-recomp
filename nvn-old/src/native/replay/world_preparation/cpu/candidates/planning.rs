@@ -147,7 +147,15 @@ impl Candidates {
                             },
                         )
                         .map_err(|e| e.to_string())?;
-                    candidate.specialization.fault_capture = fault == Some(source.identity());
+                    if target.native_exact {
+                        candidate.specialization = target.project_native(
+                            &source,
+                            candidate.specialization,
+                            subgroup_size,
+                        )?;
+                    } else {
+                        candidate.specialization.fault_capture = fault == Some(source.identity());
+                    }
                     let key = n::compilation_identity(&source, &candidate.specialization)
                         .map_err(|e| e.to_string())?;
                     Ok((candidate.specialization, key))

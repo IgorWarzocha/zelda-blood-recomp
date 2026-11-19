@@ -71,7 +71,7 @@ pub(super) fn original(
         }
         Err(error) => return Err(error.to_string()),
     }
-    let spec = target.original_specialization(&source, fault);
+    let spec = target.original_specialization(&source, fault)?;
     if let Some(artifact) = compiler
         .load_prepared(&source, &spec)
         .map_err(|e| e.to_string())?

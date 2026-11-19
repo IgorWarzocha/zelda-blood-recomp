@@ -12,6 +12,8 @@ use std::{
     time::Instant,
 };
 
+mod offline_target;
+
 pub(super) const RETAINED_GRAPHICS: usize = 256;
 
 pub(super) fn hex(key: [u8; 32]) -> String {
@@ -104,6 +106,9 @@ impl State {
     ) -> Result<(), BootFault> {
         let started = Instant::now();
         self.set_directory(root);
+        if let Err(error) = offline_target::capture(root, device.caps()) {
+            eprintln!("native.startup offline target unavailable: {error}");
+        }
         let files = compute_requests::inventory(root).map_err(fault)?;
         let mut jobs = Vec::new();
         let mut known = HashSet::new();
@@ -423,33 +428,37 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
 }
 
 impl ShaderCaps {
-    pub(super) fn specialize(
-        self,
-        source: &n::Source,
-        mut spec: n::Specialization,
-    ) -> Result<n::Specialization, BootFault> {
-        let info = source.info().map_err(fault)?;
-        let stage = info.stage;
-        spec.preserved_float16 = self.preserved_float16;
-        spec.denorm_flush_32 = self.denorm_flush_32;
-        spec.dynamic_texture_offsets = self.dynamic_texture_offsets;
-        spec.runtime_sampled_images = false;
-        spec.fault_capture = false;
-        spec.subgroup_size = if self
+    fn stage_width(self, stage: n::Stage) -> u32 {
+        if self
             .subgroup32_stages
             .contains(graphics::stage_flags(stage))
         {
             32
         } else {
             self.subgroup_size
-        };
-        spec.cooperative_matrix = self.cooperative_matrix
-            && stage == n::Stage::Compute
+        }
+    }
+
+    fn matrix_wave32(self) -> bool {
+        self.cooperative_matrix
             && self
                 .subgroup32_stages
                 .contains(vk::ShaderStageFlags::COMPUTE)
-            && info.local_size[0].is_multiple_of(32)
-            && source.has_compute_hmma().map_err(fault)?;
-        Ok(spec)
+    }
+
+    pub(super) fn specialize(
+        self,
+        source: &n::Source,
+        spec: n::Specialization,
+    ) -> Result<n::Specialization, BootFault> {
+        n::NativeDeviceSpecialization {
+            subgroup_size: self.stage_width(source.info().map_err(fault)?.stage),
+            cooperative_matrix: self.matrix_wave32(),
+            preserved_float16: self.preserved_float16,
+            denorm_flush_32: self.denorm_flush_32,
+            dynamic_texture_offsets: self.dynamic_texture_offsets,
+        }
+        .project(source, spec)
+        .map_err(fault)
     }
 }

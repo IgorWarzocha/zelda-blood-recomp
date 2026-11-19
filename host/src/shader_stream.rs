@@ -27,7 +27,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
     let version = value("version")?;
-    if !((version == "5" && fields.len() == 13) || (version == "6" && fields.len() == 15))
+    if !matches!((version, fields.len()), ("5", 13) | ("6", 15) | ("7", 16))
         || value("compiler")? != shader::native::compiler_identity()
     {
         return Err("preparation request schema/compiler identity mismatch".into());
@@ -41,6 +41,15 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         return Err("preparation optimizer mode differs from execution request".into());
     }
     let target = nvn_old::native::CpuPreparationTarget {
+        native_exact: if version == "7" {
+            match value("target_route")? {
+                "native" => true,
+                "legacy" => false,
+                _ => return Err("invalid preparation target route".into()),
+            }
+        } else {
+            false
+        },
         compute_subgroup_size: value("compute_subgroup_size")?
             .parse()
             .map_err(|_| "invalid compute subgroup")?,
@@ -49,7 +58,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         preserved_float16: boolean(value("preserved_float16")?)?,
         denorm_flush_32: boolean(value("denorm_flush_32")?)?,
     };
-    let graphics = if version == "6" {
+    let graphics = if version != "5" {
         Some(graphics_device(
             value("graphics_subgroups")?,
             value("sampled_capacity_limit")?,
@@ -69,6 +78,16 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     } else {
         Some(digest(fault)?)
     };
+    if target.native_exact
+        && (fault.is_some()
+            || graphics.is_none_or(|(_, capacity)| capacity != 0)
+            || (target.cooperative_matrix && target.compute_subgroup_size != 32))
+    {
+        return Err(
+            "invalid native exact target (fault capture, sampled capacity or matrix subgroup)"
+                .into(),
+        );
+    }
     let romfs = PathBuf::from(&args[1]);
     let cache = PathBuf::from(&args[2]);
     let mut scope = match value("scope")? {

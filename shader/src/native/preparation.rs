@@ -49,6 +49,39 @@ pub fn cold_source_bytes(source: &Source) -> usize {
         .saturating_add(source.task().map_or(0, |task| task.code().len()))
 }
 
+/// Exact compute and graphics specialization for the native NVN backend.
+#[derive(Clone, Copy)]
+pub struct NativeDeviceSpecialization {
+    pub subgroup_size: u32,
+    /// Device support for cooperative F16 with a required full wave32.
+    pub cooperative_matrix: bool,
+    pub preserved_float16: bool,
+    pub denorm_flush_32: bool,
+    pub dynamic_texture_offsets: bool,
+}
+
+impl NativeDeviceSpecialization {
+    pub fn project(
+        self,
+        source: &Source,
+        mut spec: Specialization,
+    ) -> Result<Specialization, Error> {
+        let info = source.info()?;
+        spec.subgroup_size = self.subgroup_size;
+        spec.preserved_float16 = self.preserved_float16;
+        spec.denorm_flush_32 = self.denorm_flush_32;
+        spec.dynamic_texture_offsets = self.dynamic_texture_offsets;
+        spec.runtime_sampled_images = false;
+        spec.fault_capture = false;
+        spec.cooperative_matrix = self.cooperative_matrix
+            && self.subgroup_size == 32
+            && info.stage == Stage::Compute
+            && info.local_size[0].is_multiple_of(32)
+            && source.has_compute_hmma()?;
+        Ok(spec)
+    }
+}
+
 impl Source {
     /// Match only declared instructions, never the constant tail.
     pub fn has_compute_hmma(&self) -> Result<bool, Error> {

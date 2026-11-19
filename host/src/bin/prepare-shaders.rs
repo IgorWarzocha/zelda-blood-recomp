@@ -83,6 +83,7 @@ fn run() -> Result<(), String> {
         return Err(usage.into());
     }
     let target = nvn_old::native::CpuPreparationTarget {
+        native_exact: false,
         compute_subgroup_size: subgroup,
         dynamic_texture_offsets: offsets,
         cooperative_matrix: matrix,

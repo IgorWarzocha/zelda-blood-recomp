@@ -156,6 +156,7 @@ impl LiveCompiler {
             .persist_cold_request(source, spec)
             .map_err(|e| e.to_string())?;
         let target = CpuPreparationTarget {
+            native_exact: false,
             compute_subgroup_size: spec.subgroup_size,
             dynamic_texture_offsets: spec.dynamic_texture_offsets,
             cooperative_matrix: spec.cooperative_matrix,

@@ -143,7 +143,7 @@ fn run_admitted(
     let initial = CompilationPermit::cold_initial_estimate(code_bytes);
     let retry_budget = estimate.saturating_mul(4);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let args = [
+    let mut args = vec![
         kind.to_owned(),
         token.to_owned(),
         target.compute_subgroup_size.to_string(),
@@ -153,6 +153,9 @@ fn run_admitted(
         u8::from(target.denorm_flush_32).to_string(),
         fault.map_or_else(|| "-".into(), |sha| hex(&sha)),
     ];
+    if target.native_exact && matches!(kind, "original" | "recipe") {
+        args.push(target.route().to_owned());
+    }
     let mut key = root.as_os_str().as_encoded_bytes().to_vec();
     for arg in &args {
         key.extend_from_slice(&(arg.len() as u64).to_le_bytes());

@@ -266,7 +266,7 @@ pub(super) fn compile_one_direct(
         }
         Err(error) => return Err(format!("native original eligibility: {error}")),
     }
-    let spec = target.original_specialization(&source, fault);
+    let spec = target.original_specialization(&source, fault)?;
     match compiler.compile(&source, &spec) {
         Ok(artifact) => Ok(Outcome::Compute(ComputeVariant {
             source: source.identity(),

@@ -66,6 +66,10 @@ pub(super) fn inputs(
             "execution device has no valid graphics subgroup for {stage:?}"
         ));
     }
+    if target.native_exact {
+        let spec = target.project_native(&source, request.specialization.clone(), subgroup)?;
+        return Ok((request, source, spec));
+    }
     let mut spec = request.for_device(
         subgroup,
         target.dynamic_texture_offsets,
@@ -167,7 +171,7 @@ fn variant_inputs(
 ) -> Result<Option<(n::GraphicsRequest, n::Source, n::Specialization)>, String> {
     let (request, source, mut spec) = inputs(root, key, target, device, fault)?;
     if generic {
-        if device.1 < 4 {
+        if target.native_exact || device.1 < 4 {
             return Ok(None);
         }
         let analysis = source.analysis().map_err(|e| e.to_string())?;

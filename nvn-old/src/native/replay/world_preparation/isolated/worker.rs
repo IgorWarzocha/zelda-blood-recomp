@@ -3,13 +3,19 @@ use super::*;
 
 pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    if args.len() != 9 {
+    if args.len() != 9 && args.len() != 10 {
         return Err("invalid native preparation job arguments".into());
     }
     let root = Path::new(&args[0]);
     let kind = args[1].to_str().ok_or("invalid job kind")?;
     let token = args[2].to_str().ok_or("invalid job token")?;
+    let native_exact = match args.get(9) {
+        None => false,
+        Some(route) if route == "native" => true,
+        _ => return Err("invalid native preparation job route".into()),
+    };
     let target = CpuPreparationTarget {
+        native_exact,
         compute_subgroup_size: args[3]
             .to_str()
             .ok_or("invalid subgroup")?
@@ -87,13 +93,17 @@ pub(super) fn run() -> Result<(), String> {
             if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
                 return Err("compute source in graphics job".into());
             }
-            let spec = request.for_device(
-                subgroup_size,
-                target.dynamic_texture_offsets,
-                target.cooperative_matrix,
-                target.preserved_float16,
-                target.denorm_flush_32,
-            );
+            let spec = if target.native_exact {
+                target.project_native(&source, request.specialization, subgroup_size)?
+            } else {
+                request.for_device(
+                    subgroup_size,
+                    target.dynamic_texture_offsets,
+                    target.cooperative_matrix,
+                    target.preserved_float16,
+                    target.denorm_flush_32,
+                )
+            };
             let artifact = compiler
                 .compile(&source, &spec)
                 .map_err(|e| e.to_string())?;

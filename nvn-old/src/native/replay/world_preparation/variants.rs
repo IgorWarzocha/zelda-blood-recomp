@@ -34,13 +34,7 @@ pub(super) fn inputs(
     {
         return Err("native compute recipe names another stage".into());
     }
-    let mut spec = recipe.spec.clone();
-    spec.subgroup_size = target.compute_subgroup_size;
-    spec.cooperative_matrix = target.cooperative_matrix;
-    spec.preserved_float16 = target.preserved_float16;
-    spec.denorm_flush_32 = target.denorm_flush_32;
-    spec.dynamic_texture_offsets = target.dynamic_texture_offsets;
-    spec.fault_capture = fault_source == Some(recipe.identity);
+    let spec = target.compute_specialization(&source, recipe.spec.clone(), fault_source)?;
     Ok((source, spec))
 }
 

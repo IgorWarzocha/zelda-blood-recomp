@@ -256,7 +256,9 @@ pub(super) fn run(
                             let source =
                                 n::Source::load_original(root, &digests[index - recipes.len()])
                                     .map_err(failure)?;
-                            let spec = target.original_specialization(&source, fault_source);
+                            let spec = target
+                                .original_specialization(&source, fault_source)
+                                .map_err(failure)?;
                             (source, spec)
                         };
                         let files = lookup
