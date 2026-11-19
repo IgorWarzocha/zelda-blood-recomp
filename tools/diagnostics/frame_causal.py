@@ -39,7 +39,7 @@ def guest_display(boundaries, header, footer):
     unknown = observed - counts["true"] - counts["false"]
     whole = word(header, "whole_run") == "true"
     planned_ns = number(header, "collection_cap_ns") if whole else None
-    issues = []
+    issues, limits = [], []
     if (len(boundaries) < 2 or boundaries[0][2] != "capture_start"
             or any(kind == "capture_start" for _, _, kind in boundaries[1:])):
         issues.append("no continuous guest display window")
@@ -49,39 +49,42 @@ def guest_display(boundaries, header, footer):
         issues.append("trace loss or missing GPU results")
     if whole and (not planned_ns or footer is None
                   or word(footer, "collection_cap_reached") != "true"):
-        issues.append("configured collection window did not finish")
+        limits.append("configured collection window did not finish")
     if not whole and number(header, "frames") != observed:
-        issues.append("configured frame count did not finish")
-    if not boundaries or boundaries[0][1] != "true" or unknown:
-        issues.append("unknown or unsuccessful initial display boundary")
+        limits.append("configured frame count did not finish")
+    if boundaries and boundaries[0][1] != "true":
+        limits.append("initial boundary not displayed")
+    if unknown:
+        limits.append("unknown display status")
     if counts["false"]:
-        issues.append("host presentation interrupted")
+        limits.append("host presentation interrupted")
     if any(end <= begin for (begin, _, _), (end, _, _) in zip(boundaries, boundaries[1:])):
         issues.append("non-increasing frame times")
     intervals, elapsed = longest
     duration = boundaries[-1][0] - boundaries[0][0] if observed else 0
+    observed_fps = intervals * 1e9 / elapsed if intervals else None
     return dict(guest_intervals=observed, displayed=counts["true"], not_displayed=counts["false"],
                 unknown=unknown, seconds=duration / 1e9,
                 guest_completion_hz=observed * 1e9 / duration if duration > 0 else None,
-                displayed_fps=observed * 1e9 / duration if not issues else None,
+                displayed_fps=observed_fps,
+                full_window=not issues and not limits,
                 uninterrupted=dict(intervals=intervals, seconds=elapsed / 1e9,
-                                   displayed_fps=intervals * 1e9 / elapsed) if intervals else None,
+                                   displayed_fps=observed_fps) if intervals else None,
                 planned=dict(whole=whole, duration_ns=planned_ns,
                              whole_on_trigger=word(header, "whole_on_trigger") if whole else None,
                              frames=None if whole else number(header, "frames")),
-                display_issues=issues)
+                display_limits=limits, display_issues=issues)
 
 
 def report_guest_display(summary):
     print(f"Guest display: {summary['displayed']} displayed, {summary['not_displayed']} not displayed, "
           f"{summary['unknown']} unknown after capture start (excludes host redraws).")
     if run := summary["uninterrupted"]:
-        scope = ("full window" if not summary["display_issues"]
-                 else "uninterrupted segment, not a comparison window")
+        scope = "full window" if summary["full_window"] else "observed uninterrupted segment"
         print(f"Guest display: {run['intervals']} consecutive display intervals in {run['seconds']:.3f} s; "
               f"{run['displayed_fps']:.3f} displayed FPS ({scope}).")
-    if issues := summary["display_issues"]:
-        print("Guest display: no comparable FPS for this capture: " + "; ".join(issues))
+    if limits := summary["display_limits"] + summary["display_issues"]:
+        print("Guest display: restricted coverage: " + "; ".join(limits))
 
 
 def guest_boundary(kind, detail, time):
@@ -146,16 +149,39 @@ def read_capture(path, boundaries_only=False):
 def compare_display(first, second):
     def read(path):
         header, footer, boundaries = read_capture(path, boundaries_only=True)
-        return guest_display(boundaries, header, footer)
+        return guest_display(boundaries, header, footer), boundaries
 
-    before, after = read(first), read(second)
+    def visible_prefix(boundaries):
+        count = 0
+        for _, displayed, _ in boundaries:
+            if displayed != "true":
+                break
+            count += 1
+        return max(0, count - 1)
+
+    (before, before_rows), (after, after_rows) = read(first), read(second)
     blockers = [f"{side}: {issue}" for side, result in (("before", before), ("after", after))
                  for issue in result["display_issues"]]
     if before["planned"] != after["planned"]:
         blockers.append("different configured capture windows")
-    change = None if blockers else (after["displayed_fps"] / before["displayed_fps"] - 1) * 100
+    comparison = None
+    if not blockers:
+        if before["full_window"] and after["full_window"]:
+            comparison = dict(scope="full_window", before_fps=before["displayed_fps"],
+                              after_fps=after["displayed_fps"])
+        elif intervals := min(visible_prefix(before_rows), visible_prefix(after_rows)):
+            # Match the initial rendered frames, not a later/faster streak
+            # from either run. Every interval includes its actual stall time.
+            before_s = (before_rows[intervals][0] - before_rows[0][0]) / 1e9
+            after_s = (after_rows[intervals][0] - after_rows[0][0]) / 1e9
+            comparison = dict(scope="shared_displayed_prefix", intervals=intervals,
+                              before_seconds=before_s, after_seconds=after_s,
+                              before_fps=intervals / before_s, after_fps=intervals / after_s)
+        else:
+            blockers.append("no shared initial displayed interval")
+    change = (comparison["after_fps"] / comparison["before_fps"] - 1) * 100 if comparison else None
     print(json.dumps(dict(before=before, after=after, displayed_fps_change_pct=change,
-                          blockers=blockers,
+                          comparison=comparison, blockers=blockers,
                           scope="Display coverage only; verify matching workload and settings separately."),
                      indent=2))
     return 2 if blockers else 0
@@ -359,7 +385,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--compare-display", type=Path, metavar="CANDIDATE",
-                        help="emit a JSON FPS comparison or reject interrupted, incomplete or differently configured windows")
+                        help="compare full display windows, or their shared initial displayed intervals")
     args = parser.parse_args()
     raise SystemExit(compare_display(args.trace, args.compare_display) if args.compare_display
                      else analyze(args.trace))
