@@ -1,0 +1,32 @@
+{
+  "run": "20261119T185827.580577Z-performance",
+  "build_identity": "nvn-architecture-validation.json",
+  "scope": "18 uninterrupted displayed Kokiri intervals between guest completion timestamps, 15.890305 seconds",
+  "observations": {
+    "tickets_with_replay_spans": 146,
+    "worker_replay_spans_seconds": 13.028409,
+    "large_list_tickets": 18,
+    "large_list_length_range_commands": [35944, 39511],
+    "large_list_total_recorded_commands": 684855,
+    "large_list_replay_spans": 4414,
+    "large_list_replay_span_seconds": 11.694675,
+    "worker_cpu_samples_in_display_window": 2303,
+    "worker_cpu_samples_inside_large_list_spans": 2010,
+    "cpu_sample_hz": 199,
+    "large_list_sampled_leaves": {
+      "range_versions::tree::maximum_above": 38,
+      "Shadow::completed_generation_parts": 27,
+      "Executor::native_image_plan_validated": 27,
+      "Executor::prepare_native_shader_admitted": 24
+    },
+    "native_queue_gap_ms_over_0_1ms_rounded_sum": 10675,
+    "next_measured_work_not_yet_enqueued_ms_rounded_sum": 10042
+  },
+  "method": [
+    "Use the matched release frame-causal.tsv. Select capture_start and guest_present_complete with scope=guest. Join span_begin kind=replay_job to span_end by id, clip both ends to the display window, and group by ticket. All selected replay spans belong to one worker.",
+    "Join replay_cursor submission to the job ticket. Classify lists by commands >= 30000, counting each ticket's recorded length once. The list total is a structural command count, not a draw count.",
+    "Join cpu-profile-private/ips.txt leaf samples by worker TID and CLOCK_MONOTONIC timestamp to the clipped large-list replay spans. 2010 samples / 199 Hz estimates 10.10 CPU seconds, not additional elapsed time.",
+    "Run tools/diagnostics/frame_causal.py on the same trace and sum CPU_not_enqueued_ms across reported gaps. This bounds the time before the next measured body's enqueue, not GPU utilisation. It overlaps replay time and must not be added to it."
+  ],
+  "limit": "Locates the dominant serial work in large-list replay. The capture does not resolve the inclusive CPU cost of every draw, resource proof or callback, or identify one dominant helper."
+}
