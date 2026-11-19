@@ -10,6 +10,7 @@ use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub(super) enum Block {
     Poll,
+    Physical(nvn::Submission),
     Publish(u64),
 }
 
@@ -116,8 +117,10 @@ impl Batch {
                     }
                     Point::Event(action) => {
                         flush(queue, gpu, &mut native)?;
-                        if !prefix_completed(queue)? {
-                            Some(Block::Poll)
+                        if let Some(tail) = &queue.tail
+                            && !tail.completed().map_err(fault)?
+                        {
+                            Some(Block::Physical(tail.clone()))
                         } else {
                             match action.observe(gpu.space)? {
                                 Some(true) => {
@@ -138,7 +141,7 @@ impl Batch {
                         };
                         match marker.materialize(scene, gpu.device, gpu.resources)? {
                             Materialize::Unrelated => None,
-                            Materialize::SlotBusy(_receipt) => Some(Block::Poll),
+                            Materialize::SlotBusy(receipt) => Some(Block::Physical(receipt)),
                             Materialize::Native {
                                 program,
                                 publishes_canvas: false,
@@ -245,13 +248,6 @@ pub(super) fn pump_one(
         pending.remove(&address);
     }
     Ok(blocked)
-}
-
-fn prefix_completed(queue: &Queue) -> Result<bool, BootFault> {
-    queue
-        .tail
-        .as_ref()
-        .map_or(Ok(true), |receipt| receipt.completed().map_err(fault))
 }
 
 fn queue_wait(

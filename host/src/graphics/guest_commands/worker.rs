@@ -85,17 +85,24 @@ fn drive(
     stop: &AtomicBool,
 ) -> Result<(), BootFault> {
     let mut addresses = Vec::new();
+    let (mut physical_waits, mut ready) = (0u64, 0u64);
     while !stop.load(Ordering::Acquire) {
         let observed = wake.snapshot();
+        let mut physical = None;
         let (pending, publication) = {
             let mut guest = lock_device(owner)?;
             addresses.clear();
             addresses.extend(guest.commands.pending.iter().copied());
             let mut publish = None;
             for &address in &addresses {
-                if let Some(Block::Publish(word)) = pump_one(&mut guest, space, progress, address)?
-                {
-                    publish.get_or_insert(word);
+                match pump_one(&mut guest, space, progress, address)? {
+                    Some(Block::Publish(word)) => {
+                        publish.get_or_insert(word);
+                    }
+                    Some(Block::Physical(receipt)) if addresses.len() == 1 => {
+                        physical = Some(receipt);
+                    }
+                    _ => {}
                 }
             }
             let work = if let Some(address) = publish {
@@ -114,10 +121,18 @@ fn drive(
             Resources::finish_cpu_publication(publication, owner, space, address, 4)?;
             continue;
         }
+        if let Some(receipt) = physical {
+            // Wake on the exact GPU dependency, outside SDK state. Bound
+            // the wait so another queue or shutdown still gets attention.
+            physical_waits += 1;
+            ready += u64::from(receipt.wait_timeout(1_000_000).map_err(fault)?);
+            continue;
+        }
         // Native guest stores bypass SDK notifications. Test the retained
         // exact predicate at a bounded interval only while a queue is parked.
         wake.wait(observed, pending.then(|| Duration::from_millis(1)));
     }
+    eprintln!("nvn: queue progress physical waits={physical_waits} ready={ready}");
     Ok(())
 }
 
