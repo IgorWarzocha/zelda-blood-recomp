@@ -1,3 +1,4 @@
+use super::super::super::descriptors::recipe::AttachmentKey;
 use super::super::super::pipeline::Pipeline;
 use super::*;
 
@@ -6,6 +7,7 @@ pub(super) struct Attachments {
     pub depth: Option<vk::RenderingAttachmentInfo<'static>>,
     pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
     pub written: Vec<(u64, u32, u32, vk::ImageAspectFlags)>,
+    pub identity: Option<AttachmentKey>,
 }
 
 impl GameRenderer {
@@ -17,6 +19,7 @@ impl GameRenderer {
     ) -> Attachments {
         let mut colors = Vec::new();
         let mut written = Vec::new();
+        let mut identity = (packet.colors.len() <= 8).then(AttachmentKey::default);
         for (slot, target) in packet.colors.iter().enumerate() {
             let format = pipeline.and_then(|p| p.colors.get(slot)).copied();
             let Some(view_id) = target.view else {
@@ -45,6 +48,9 @@ impl GameRenderer {
                 target.clear.is_some(),
                 validation,
             ) {
+                if let Some(key) = &mut identity {
+                    key.colors[slot] = Some(view.identity);
+                }
                 if let Some(pipeline) = pipeline {
                     let actual = self.graphics.images[&view.image].samples;
                     validation.require(
@@ -121,6 +127,9 @@ impl GameRenderer {
                 target.clear.is_some(),
                 validation,
             ) {
+                if let Some(key) = &mut identity {
+                    key.depth = Some(view.identity);
+                }
                 if let Some(pipeline) = pipeline {
                     let actual = self.graphics.images[&view.image].samples;
                     validation.require(
@@ -186,6 +195,7 @@ impl GameRenderer {
             depth,
             stencil,
             written,
+            identity,
         }
     }
 }

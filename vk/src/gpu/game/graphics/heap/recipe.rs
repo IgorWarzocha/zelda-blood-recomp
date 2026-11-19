@@ -14,7 +14,7 @@ impl GameRenderer {
         &self,
         pipeline: u64,
         plan: &Plan,
-        mut resolved: ResolvedDescriptors,
+        resolve: impl FnOnce() -> ResolvedDescriptors,
         recipe: Option<&Prepared>,
         feedback: &[u64],
         views: &[vk::ImageView],
@@ -24,6 +24,7 @@ impl GameRenderer {
             return Ok(bound);
         }
         // Only a cold/changed layout needs a private descriptor-info array.
+        let mut resolved = resolve();
         resolved.feedback_layout(views);
         let bound = self.heap_descriptors(pipeline, plan, resolved)?;
         if let Some(recipe) = recipe {

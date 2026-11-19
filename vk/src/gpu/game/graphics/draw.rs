@@ -81,9 +81,7 @@ impl GameRenderer {
             mut depth,
             mut stencil,
             written,
-            mut descriptors,
-            descriptor_recipe,
-            mut uses,
+            mut bindings,
             set_layout,
             feedback,
             mut validation,
@@ -116,8 +114,8 @@ impl GameRenderer {
             self.heap_recipe_descriptors(
                 packet.pipeline,
                 &plan,
-                descriptors,
-                descriptor_recipe.as_deref(),
+                || bindings.resolved(),
+                bindings.recipe(),
                 &feedback,
                 &feedback_views,
             )
@@ -129,6 +127,7 @@ impl GameRenderer {
         {
             Ok((None, vk::DescriptorSet::null(), None))
         } else {
+            let mut descriptors = bindings.resolved();
             descriptors.feedback_layout(&feedback_views);
             self.allocate_descriptors(set_layout, descriptors)
                 .map(|lease| {
@@ -170,7 +169,7 @@ impl GameRenderer {
             shading_rate.as_ref(),
             &feedback,
             native.as_ref(),
-            std::mem::take(&mut uses.accesses),
+            bindings.take_accesses(),
         );
         if let Some(heap) = heap {
             self.defer_release(move |_| drop(heap));
@@ -231,6 +230,7 @@ impl GameRenderer {
             }
             _ => {}
         }
+        let uses = bindings.uses();
         uses.note_texels(self)?;
         uses.written_images(self).map_err(|error| {
             self.report_validated_draw_failure(

@@ -3,9 +3,9 @@ mod bindings;
 mod diagnostics;
 mod state;
 
-use super::super::descriptors::{ResolvedDescriptors, Uses};
+use super::super::descriptors::{ResolvedDescriptors, Uses, recipe::Prepared};
 use super::*;
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 /// Empty on the hot path; strings and diagnostic I/O exist only on failure.
 #[derive(Default)]
@@ -33,12 +33,45 @@ pub(super) struct ResolvedDraw {
     pub depth: Option<vk::RenderingAttachmentInfo<'static>>,
     pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
     pub written: Vec<(u64, u32, u32, vk::ImageAspectFlags)>,
-    pub descriptors: ResolvedDescriptors,
-    pub descriptor_recipe: Option<std::sync::Arc<super::super::descriptors::recipe::Prepared>>,
-    pub uses: Uses,
+    pub bindings: DrawBindings,
     pub set_layout: vk::DescriptorSetLayout,
     pub feedback: Vec<u64>,
     pub validation: Validation,
+}
+
+pub(super) enum DrawBindings {
+    Local(ResolvedDescriptors, Uses),
+    Retained(Arc<Prepared>),
+}
+
+impl DrawBindings {
+    pub fn resolved(&self) -> ResolvedDescriptors {
+        match self {
+            Self::Local(resolved, _) => resolved.clone(),
+            Self::Retained(recipe) => recipe.resolved(),
+        }
+    }
+
+    pub fn recipe(&self) -> Option<&Prepared> {
+        match self {
+            Self::Local(..) => None,
+            Self::Retained(recipe) => Some(recipe),
+        }
+    }
+
+    pub fn take_accesses(&mut self) -> Vec<crate::gpu::game::dependencies::Access> {
+        match self {
+            Self::Local(_, uses) => std::mem::take(&mut uses.accesses),
+            Self::Retained(recipe) => recipe.uses.accesses.clone(),
+        }
+    }
+
+    pub fn uses(&self) -> &Uses {
+        match self {
+            Self::Local(_, uses) => uses,
+            Self::Retained(recipe) => &recipe.uses,
+        }
+    }
 }
 
 impl GameRenderer {
@@ -91,6 +124,7 @@ impl GameRenderer {
             depth,
             stencil,
             written,
+            identity,
         } = self.preflight_attachments(packet, pipeline, &mut validation);
 
         let limits = self.adapter.limits;
@@ -99,35 +133,74 @@ impl GameRenderer {
             self.validate_vertices(packet, &mut validation);
         }
 
-        // Both consumers observe these same immutable packet/view relationships.
-        // Keep the exact result within this preflight and its one draw.
-        let feedback = self.feedback_images(packet);
-        let descriptors = self.preflight_bindings(
-            packet,
-            pipeline,
-            &limits,
-            &feedback,
-            images,
-            &mut validation,
-        );
+        // Native roots carry buffers separately. An unrelated owner cannot
+        // certify this packet, and non-heap binding paths retain local plans.
+        let owner = images.filter(|o| {
+            o.owns(packet.images)
+                && packet.buffers.is_empty()
+                && pipeline.is_some_and(|p| p.heap.is_some())
+        });
+        let retained = pipeline.and_then(|p| self.live_descriptor_recipe(p, owner));
+        let disjoint = identity
+            .as_ref()
+            .zip(retained.as_deref())
+            .is_some_and(|(key, recipe)| recipe.disjoint_from(key));
+        let mut feedback = Vec::new();
+        let mut resolved = None;
+        if let Some(pipeline) = pipeline {
+            if !disjoint {
+                feedback = self.feedback_images(packet);
+                self.validate_attachment_aliases(packet, pipeline, &feedback, &mut validation);
+            }
+            if retained.is_none() {
+                resolved = Some(self.validate_descriptors(
+                    &pipeline.bindings,
+                    packet.buffers,
+                    packet.images,
+                    &limits,
+                    pipeline.heap.is_some(),
+                    &mut validation,
+                ));
+            }
+        } else {
+            // Without a declaration, only the supplied buffer and sampler
+            // checks are independent of descriptor kind.
+            for bound in packet.buffers {
+                let _ = self.validate_buffer_descriptor(None, bound, &limits, &mut validation);
+            }
+            for bound in packet.images {
+                let _ = self.validate_bound_sampler(bound, &mut validation);
+            }
+        }
         if let Err(error) = validation.result() {
             self.log_draw_failure(packet, mesh, "preflight", error, &validation, &limits);
             return Err(error);
         }
-        let super::super::descriptors::recipe::Selected {
-            resolved: descriptors,
-            recipe: descriptor_recipe,
-        } = descriptors.ok_or(Error::Missing)?;
-        let uses = self.descriptor_uses(&descriptors)?;
+        let pipeline = pipeline.ok_or(Error::Missing)?;
+        let bindings = if let Some(retained) = retained {
+            DrawBindings::Retained(retained)
+        } else {
+            let resolved = resolved.ok_or(Error::Missing)?;
+            let uses = self.descriptor_uses(&resolved)?;
+            if let Some(owner) = owner {
+                DrawBindings::Retained(Prepared::retain(owner, pipeline, resolved, uses))
+            } else {
+                DrawBindings::Local(resolved, uses)
+            }
+        };
+        if !disjoint
+            && feedback.is_empty()
+            && let Some((key, recipe)) = identity.zip(bindings.recipe())
+        {
+            recipe.remember_disjoint(key);
+        }
         Ok(ResolvedDraw {
             colors,
             depth,
             stencil,
             written,
-            descriptors,
-            descriptor_recipe,
-            uses,
-            set_layout: pipeline.ok_or(Error::Missing)?.set_layout,
+            bindings,
+            set_layout: pipeline.set_layout,
             feedback,
             validation,
         })

@@ -4,18 +4,51 @@ use super::super::{ImageBindings, heap, pipeline::Pipeline};
 use super::*;
 use std::sync::Mutex;
 
+// NVN exposes at most eight color slots. Other packets still use the validator.
+#[derive(Default, PartialEq, Eq)]
+pub(in crate::gpu::game::graphics) struct AttachmentKey {
+    pub colors: [Option<Identity>; 8],
+    pub depth: Option<Identity>,
+}
+
 pub(in crate::gpu::game::graphics) struct Prepared {
     pipeline: Identity,
     resolved: ResolvedDescriptors,
+    // Logical texture/texel views keep their backing registration in place.
+    // Recheck view incarnations and initialization before consuming this
+    // template. The actual draw still applies and retains every access.
+    pub uses: Uses,
+    disjoint_targets: Mutex<Option<AttachmentKey>>,
     heap: Mutex<Option<(Vec<u64>, heap::WeakBound)>>,
 }
 
-pub(in crate::gpu::game::graphics) struct Selected {
-    pub resolved: ResolvedDescriptors,
-    pub recipe: Option<Arc<Prepared>>,
-}
-
 impl Prepared {
+    pub(in crate::gpu::game::graphics) fn resolved(&self) -> ResolvedDescriptors {
+        self.resolved.clone()
+    }
+
+    /// Only use after this recipe's live check. Both sides of the alias proof
+    /// identify immutable view incarnations, not reusable registration IDs.
+    pub(in crate::gpu::game::graphics) fn disjoint_from(&self, targets: &AttachmentKey) -> bool {
+        let hit = self
+            .disjoint_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            == Some(targets);
+        if hit {
+            metrics::disjoint(self.resolved.images.len());
+        }
+        hit
+    }
+
+    pub(in crate::gpu::game::graphics) fn remember_disjoint(&self, targets: AttachmentKey) {
+        *self
+            .disjoint_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(targets);
+    }
+
     pub(in crate::gpu::game::graphics) fn heap(&self, feedback: &[u64]) -> Option<heap::Bound> {
         let saved = self.heap.lock().unwrap_or_else(|p| p.into_inner());
         let (layouts, weak) = saved.as_ref()?;
@@ -78,58 +111,44 @@ impl Prepared {
 }
 
 impl GameRenderer {
-    pub(in crate::gpu::game::graphics) fn descriptor_recipe(
+    pub(in crate::gpu::game::graphics) fn live_descriptor_recipe(
         &self,
         pipeline: &Pipeline,
-        buffers: &[BufferBinding],
-        images: &[ImageBinding],
         owner: Option<&ImageBindings>,
-        limits: &vk::PhysicalDeviceLimits,
-        validation: &mut Validation,
-    ) -> Selected {
-        // Native roots carry buffers separately. Other callers keep the owning
-        // validators; an unrelated owner can never certify this packet's shape.
-        let owner =
-            owner.filter(|o| o.owns(images) && buffers.is_empty() && pipeline.heap.is_some());
-        if let Some(prepared) = owner
+    ) -> Option<Arc<Prepared>> {
+        let prepared = owner
             .and_then(ImageBindings::prepared)
-            .filter(|p| p.pipeline == pipeline.identity)
-        {
-            let (live, visited) = prepared.live(self);
-            metrics::resolve(
-                visited,
-                if live {
-                    prepared.resolved.images.len()
-                } else {
-                    0
-                },
-            );
+            .filter(|p| p.pipeline == pipeline.identity)?;
+        let (live, visited) = prepared.live(self);
+        metrics::resolve(
+            visited,
             if live {
-                return Selected {
-                    resolved: prepared.resolved.clone(),
-                    recipe: Some(prepared),
-                };
-            }
-            // Missing/replaced resources and changed initialization go through
-            // the ordinary validators, preserving their errors and diagnostics.
-        }
-        let resolved = self.validate_descriptors(
-            &pipeline.bindings,
-            buffers,
-            images,
-            limits,
-            pipeline.heap.is_some(),
-            validation,
+                prepared.resolved.images.len()
+            } else {
+                0
+            },
         );
-        let recipe = owner.filter(|_| validation.result().is_ok()).map(|owner| {
-            let prepared = Arc::new(Prepared {
-                pipeline: pipeline.identity,
-                resolved: resolved.clone(),
-                heap: Mutex::default(),
-            });
-            owner.retain(prepared.clone());
-            prepared
+        // Missing/replaced resources and changed initialization go through
+        // the ordinary validators, preserving their errors and diagnostics.
+        live.then_some(prepared)
+    }
+}
+
+impl Prepared {
+    pub(in crate::gpu::game::graphics) fn retain(
+        owner: &ImageBindings,
+        pipeline: &Pipeline,
+        resolved: ResolvedDescriptors,
+        uses: Uses,
+    ) -> Arc<Self> {
+        let prepared = Arc::new(Self {
+            pipeline: pipeline.identity,
+            resolved,
+            uses,
+            disjoint_targets: Mutex::default(),
+            heap: Mutex::default(),
         });
-        Selected { resolved, recipe }
+        owner.retain(prepared.clone());
+        prepared
     }
 }
