@@ -127,6 +127,10 @@ pub(super) fn record_op(
             images.insert(s.0.handle, Transfer::Write);
             c.encode(cmd);
         }
+        Op::ClearTexture(c) => {
+            c.encode(cmd);
+            images.insert(c.surface.0.handle, Transfer::Write);
+        }
         Op::Launch(l) => {
             l.spans(|s, w| seen.record(s, w));
             l.images(|s, w| {

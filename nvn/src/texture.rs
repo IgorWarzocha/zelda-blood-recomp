@@ -262,11 +262,21 @@ impl Image {
         dst: vk::PipelineStageFlags2,
         access: vk::AccessFlags2,
     ) {
-        use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(aspects(self.format))
             .level_count(self.info.levels)
             .layer_count(self.info.layers);
+        self.barrier_range(cmd, initial, dst, access, range);
+    }
+    pub(crate) fn barrier_range(
+        &self,
+        cmd: vk::CommandBuffer,
+        initial: bool,
+        dst: vk::PipelineStageFlags2,
+        access: vk::AccessFlags2,
+        range: vk::ImageSubresourceRange,
+    ) {
+        use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
         let barrier = [vk::ImageMemoryBarrier2::default()
             .image(self.handle)
             .subresource_range(range)

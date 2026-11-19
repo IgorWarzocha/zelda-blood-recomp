@@ -19,6 +19,7 @@ pub(crate) enum Op {
     CopyImage(crate::texture_copy::ImageCopy),
     Regions(crate::region::TransferRegions),
     Clear(Arc<crate::clear::Clear>),
+    ClearTexture(crate::clear::TextureClear),
     Launch(Arc<crate::execute::Launch>),
     Copy { src: Span, dst: Span },
     Fill { dst: Span, word: u32 },

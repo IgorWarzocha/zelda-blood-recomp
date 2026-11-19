@@ -205,6 +205,10 @@ impl Compiled {
                         let s = c.view.surface();
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
                     }
+                    Op::ClearTexture(c) => {
+                        let s = &c.surface;
+                        writes.entry(s.0.handle).or_insert_with(|| s.clone());
+                    }
                     Op::Launch(l) => {
                         l.spans(|s, _| add(s));
                         l.images(|s, w| {

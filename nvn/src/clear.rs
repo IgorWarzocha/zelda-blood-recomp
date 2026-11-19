@@ -1,6 +1,70 @@
-use crate::{Error, Recorder, TextureView, commands::Op};
+use crate::{Error, Recorder, Surface, TextureRegion, TextureView, commands::Op, texture::aspects};
 use ash::vk;
 use std::sync::Arc;
+
+pub(crate) struct TextureClear {
+    pub surface: Surface,
+    region: TextureRegion,
+    value: vk::ClearValue,
+}
+impl TextureClear {
+    pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
+        use vk::ImageAspectFlags as A;
+        for aspect in [A::COLOR, A::DEPTH, A::STENCIL] {
+            if self.region.aspects.contains(aspect) {
+                f.add(
+                    &self.surface,
+                    TextureRegion {
+                        aspects: aspect,
+                        ..self.region
+                    },
+                    false,
+                    true,
+                    true,
+                );
+            }
+        }
+    }
+    pub(crate) fn encode(&self, cmd: vk::CommandBuffer) {
+        let image = &self.surface.0;
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(self.region.aspects)
+            .base_mip_level(self.region.level)
+            .level_count(1)
+            .base_array_layer(self.region.layer)
+            .layer_count(1);
+        // Combined depth/stencil layouts may require both aspects in the
+        // barrier. The clear and the overwrite proof still cover only the requested plane.
+        image.barrier_range(
+            cmd,
+            false,
+            vk::PipelineStageFlags2::CLEAR,
+            vk::AccessFlags2::TRANSFER_WRITE,
+            range.aspect_mask(aspects(image.format)),
+        );
+        let layout = vk::ImageLayout::GENERAL;
+        unsafe {
+            if self.region.aspects == vk::ImageAspectFlags::COLOR {
+                image.ctx.vk.cmd_clear_color_image(
+                    cmd,
+                    image.handle,
+                    layout,
+                    &self.value.color,
+                    &[range],
+                );
+            } else {
+                image.ctx.vk.cmd_clear_depth_stencil_image(
+                    cmd,
+                    image.handle,
+                    layout,
+                    &self.value.depth_stencil,
+                    &[range],
+                );
+            }
+        }
+    }
+}
+
 pub(crate) struct Clear {
     pub view: TextureView,
     area: vk::Rect2D,
@@ -9,6 +73,61 @@ pub(crate) struct Clear {
     value: vk::ClearValue,
 }
 impl Recorder<'_> {
+    /// Transfer clear on the image's native format; view reinterpretation and
+    /// rectangles must use the corresponding attachment instead.
+    pub fn clear_texture(
+        &mut self,
+        surface: &Surface,
+        region: TextureRegion,
+        value: vk::ClearValue,
+    ) -> Result<(), Error> {
+        let i = &surface.0;
+        let desc = i.info;
+        if !Arc::ptr_eq(self.ctx, &i.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        if region.level >= desc.levels
+            || region.layer >= desc.layers
+            || region.aspects.is_empty()
+            || !aspects(desc.format).contains(region.aspects)
+            || region.offset != [0; 3]
+            || region.extent != desc.extent.map(|n| (n >> region.level).max(1))
+        {
+            return Err(Error::Invalid("full texture clear subresource"));
+        }
+        if !desc.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
+            || i.astc.is_some()
+            || (region.aspects == vk::ImageAspectFlags::COLOR
+                && !(1..=123).contains(&desc.format.as_raw())
+                && desc.format != vk::Format::A4B4G4R4_UNORM_PACK16)
+        {
+            return Err(Error::Invalid("unsupported transfer clear format or usage"));
+        }
+        let value = if region.aspects.contains(vk::ImageAspectFlags::DEPTH) {
+            if !(0.0..=1.0).contains(&unsafe { value.depth_stencil.depth }) {
+                return Err(Error::Invalid(
+                    "depth clear outside enabled Vulkan depth range",
+                ));
+            }
+            value
+        } else if region.aspects == vk::ImageAspectFlags::STENCIL {
+            vk::ClearValue {
+                depth_stencil: vk::ClearDepthStencilValue {
+                    depth: 0.0,
+                    stencil: unsafe { value.depth_stencil.stencil },
+                },
+            }
+        } else {
+            value
+        };
+        self.ops.push(Op::ClearTexture(TextureClear {
+            surface: surface.clone(),
+            region,
+            value,
+        }));
+        Ok(())
+    }
+
     /// Clear a selected attachment rectangle, preserving pixels outside it.
     pub fn clear_attachment(
         &mut self,
