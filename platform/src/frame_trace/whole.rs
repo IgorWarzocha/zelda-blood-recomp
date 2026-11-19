@@ -1,5 +1,11 @@
 //! Duration-based overview: retain queue/frame edges, not per-SVC telemetry.
 use std::time::Duration;
+use std::sync::OnceLock;
+
+pub(super) fn texture_lineage() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("ZELDA_TEXTURE_LINEAGE").as_deref() == Ok("1"))
+}
 
 pub(super) fn duration() -> Result<Option<Duration>, String> {
     let Some(value) = std::env::var_os("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS") else {
@@ -35,6 +41,9 @@ pub(super) fn on_trigger(
 }
 
 pub(super) fn span(kind: &str) -> bool {
+    if texture_lineage() {
+        return matches!(kind, "replay_job" | "packet_capture" | "texture_source_visibility");
+    }
     matches!(
         kind,
         "replay_job"
@@ -57,6 +66,27 @@ pub(super) fn span(kind: &str) -> bool {
 }
 
 pub(super) fn event(kind: &str) -> bool {
+    if texture_lineage() {
+        return matches!(
+            kind,
+            "span_begin"
+                | "span_end"
+                | "capture_start"
+                | "guest_present_publication"
+                | "guest_present_complete"
+                | "present_enqueue"
+                | "present_publication"
+                | "replay_result"
+                | "canonical_byte_dependency"
+                | "texture_initialize"
+                | "texture_produce"
+                | "texture_use"
+                | "texture_capture"
+                | "texture_feed"
+                | "texture_retire"
+                | "texture_table_reuse"
+        );
+    }
     matches!(
         kind,
         "span_begin"

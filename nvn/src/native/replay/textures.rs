@@ -88,6 +88,7 @@ impl Executor {
         write: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let guest_serial = attached.serial.value();
+        let started = observations::texture_use_start();
         let probe = self.probe_attachment_alias(runtime, attached, attachment && !overwrite);
         let admission = if !overwrite
             && (!attachment || self.operation_textures.owner(guest_serial) != guest_serial)
@@ -119,6 +120,7 @@ impl Executor {
         );
         self.preparing_image_consumer = previous;
         self.observe_attachment_alias(probe, &result);
+        self.trace_texture_use(started, guest_serial, attached.serial.value(), !write, &result);
         self.observe_view_admitted(
             runtime,
             (guest_serial, attached.serial.value()),

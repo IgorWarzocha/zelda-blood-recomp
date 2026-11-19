@@ -92,7 +92,11 @@ pub fn active() -> bool {
 pub fn event_enabled(kind: &'static str) -> bool {
     trace().is_some_and(|trace| {
         trace.state.load(Ordering::Acquire) == ACTIVE
-            && (trace.whole.is_none() || whole::event(kind))
+            && if kind.starts_with("texture_") {
+                trace.whole.is_some() && whole::texture_lineage() && whole::event(kind)
+            } else {
+                trace.whole.is_none() || whole::event(kind)
+            }
     })
 }
 
@@ -185,6 +189,9 @@ impl Drop for Span {
 
 pub fn gpu_pending() -> bool {
     let Some(trace) = trace() else { return false };
+    if trace.whole.is_some() && whole::texture_lineage() {
+        return false;
+    }
     let Ok(_control) = trace.control.lock() else {
         return false;
     };
@@ -360,9 +367,10 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
             trace.whole_on_trigger,
+            trace.whole.is_some() && whole::texture_lineage(),
             cap.as_nanos()
         )?;
         loop {

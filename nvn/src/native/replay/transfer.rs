@@ -37,6 +37,7 @@ impl Executor {
                     copy.source.value(),
                     true,
                 )? {
+                    self.trace_buffer_texture_producer(copy.texture.value(), true);
                     return Ok(true);
                 }
                 self.transfer_texture_cpu_write_boundary(runtime, copy.texture.value())?;
@@ -58,6 +59,7 @@ impl Executor {
                     self.copy_strides[1],
                     true,
                 )?;
+                self.trace_buffer_texture_producer(copy.texture.value(), false);
             }
             Body::CopyT2B(copy) => {
                 transfer_flags(copy.flags)?;
@@ -158,6 +160,18 @@ impl Executor {
         // a partial texel operation. Include aliases of those actual bytes,
         // but never unrelated images or neighbours sharing a mapping page.
         self.materialize_texture_address(runtime, texture.storage, size)
+    }
+
+    fn trace_buffer_texture_producer(&self, serial: u64, resident: bool) {
+        if platform::frame_trace::event_enabled("texture_produce") {
+            platform::frame_trace::event(
+                "texture_produce",
+                format_args!(
+                    "command={:?} serial={serial} route=buffer-to-texture resident={resident}",
+                    self.command_cursor
+                ),
+            );
+        }
     }
 
     fn transfer_texture_cpu_write_boundary(

@@ -6,6 +6,17 @@ mod snapshot;
 pub(super) mod workspace;
 pub(in crate::native::replay) use gpu::GpuSourceData;
 
+fn trace_feed(serial: u64, image: u64, mode: &str, input: u64, staged: u64, cpu: u64) {
+    if platform::frame_trace::event_enabled("texture_feed") {
+        platform::frame_trace::event(
+            "texture_feed",
+            format_args!(
+                "serial={serial} image={image} route={mode} source_bytes={input} fed_bytes={staged} cpu_bytes={cpu} recording_only=true"
+            ),
+        );
+    }
+}
+
 fn observed(astc: bool, linear: bool, converted: bool, size: u64) {
     static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
     let n = COUNTS[0].fetch_add(1, Ordering::Relaxed) + 1;
@@ -47,6 +58,7 @@ impl Executor {
                 && canonical.same_capture(&bytes)
             {
                 self.texture_cache.captures.upload(true);
+                trace_feed(serial, id, "same-capture", geometry.size, 0, 0);
                 return Ok(());
             }
         }
@@ -60,7 +72,9 @@ impl Executor {
             .unwrap()
             .next_image_generation()?;
         if desc.samples > 1 {
-            return self.upload_multisample_storage(serial, id, desc, geometry, info, bytes);
+            self.upload_multisample_storage(serial, id, desc, geometry, info, bytes)?;
+            trace_feed(serial, id, "multisample", geometry.size, 0, 0);
+            return Ok(());
         }
         // A proven all-zero whole source needs neither staging nor detiling:
         // issue an ordinary ordered native image clear.
@@ -73,6 +87,7 @@ impl Executor {
                 .lock()
                 .map_err(|_| Error::Argument)?
                 .replace(bytes, image_generation);
+            trace_feed(serial, id, "zero-clear", geometry.size, 0, 0);
             return Ok(());
         }
         let result = (|| {
@@ -88,6 +103,8 @@ impl Executor {
                 image_generation,
             )?;
             drop(canonical);
+            let mut fed = 0;
+            let mut cpu = 0;
             if !selected.parts.is_empty() {
                 // Stage only the immutable source envelopes consumed below.
                 // Re-reading live backing would lose this capture's queued
@@ -113,6 +130,8 @@ impl Executor {
                     }
                     self.remember_texture_upload_source(&bytes, range.clone());
                     if let Some(recorded) = self.gpu.recorded() {
+                        fed += range.len() as u64;
+                        cpu += if chunked { 0 } else { range.len() as u64 };
                         crate::native::replay::image_receipt::recorded_feed(
                             serial,
                             range.len() as u64,
@@ -154,6 +173,7 @@ impl Executor {
                 }
             }
             snapshot::report(bytes.len(), &selected);
+            trace_feed(serial, id, "snapshot", geometry.size, fed, cpu);
             let native = self.textures.get_mut(&serial).unwrap();
             self.texture_cache.canonical_bytes -= native.canonical_bytes;
             native.canonical_bytes = bytes.len() as u64;

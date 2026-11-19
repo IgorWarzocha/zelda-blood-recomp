@@ -140,6 +140,12 @@ impl Runtime {
                 name.contains("Write"),
             )?;
         }
+        if name.contains("Write") && platform::frame_trace::event_enabled("texture_produce") {
+            platform::frame_trace::event(
+                "texture_produce",
+                format_args!("serial={serial} route=cpu-write-texels backing_bytes={size}"),
+            );
+        }
         Ok(Some(super::Outcome::Done))
     }
 }

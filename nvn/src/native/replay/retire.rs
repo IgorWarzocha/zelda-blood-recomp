@@ -31,6 +31,15 @@ impl Executor {
                 .map_err(Error::Renderer)?;
         }
         self.gpu.destroy_texture(id).map_err(Error::Renderer)?;
+        if platform::frame_trace::event_enabled("texture_retire") {
+            platform::frame_trace::event(
+                "texture_retire",
+                format_args!(
+                    "serial={serial} image={id} generation={} bytes={gpu_bytes}",
+                    texture.generation()
+                ),
+            );
+        }
         self.texture_cache.inactive.remove(serial);
         self.textures.remove(&serial);
         self.texture_cache.gpu_bytes -= gpu_bytes;

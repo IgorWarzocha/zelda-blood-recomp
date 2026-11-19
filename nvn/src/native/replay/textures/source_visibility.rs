@@ -25,6 +25,9 @@ impl Executor {
             single_consumer(true);
             return Ok(());
         };
+        let _trace = platform::frame_trace::Span::begin(
+            "texture_source_visibility", format_args!("command={:?}", self.command_cursor),
+        );
         let candidates = std::iter::once(first)
             .chain(std::iter::once(second))
             .chain(candidates);

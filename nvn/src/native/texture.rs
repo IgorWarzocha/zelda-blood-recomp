@@ -198,6 +198,20 @@ impl Runtime {
                     },
                 );
                 self.trace_texture_creation(cpu, serial);
+                if platform::frame_trace::event_enabled("texture_initialize") {
+                    let spans = self.gpu_spans(storage, layout.size).ok();
+                    let backing = match spans.as_deref() {
+                        Some([s]) => Some((s.serial, s.offset, s.size)),
+                        _ => None,
+                    };
+                    platform::frame_trace::event(
+                        "texture_initialize",
+                        format_args!(
+                            "serial={serial} bytes={} packaged={} backing={backing:?} format={}",
+                            layout.size, packaged != 0, desc.format
+                        ),
+                    );
+                }
                 result = Some(1);
             }
             "nvnTextureFinalize" => {

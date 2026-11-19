@@ -67,6 +67,7 @@ impl Executor {
         for part in parts {
             self.upload_texture_part(serial, id, desc, info, astc, source, scratch, &part)?;
         }
+        super::trace_feed(serial, id, "device-buffer", source.size, source.size, 0);
         Ok(())
     }
 

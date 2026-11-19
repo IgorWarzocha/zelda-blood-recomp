@@ -196,6 +196,8 @@ impl Executor {
         baseline: Comparison,
         kind: CopyKind,
     ) -> Result<Snapshot, Error> {
+        let started = platform::frame_trace::event_enabled("texture_capture")
+            .then(platform::frame_trace::now_ns);
         self.sync_source_observation(runtime);
         let length = usize::try_from(size).map_err(|_| Error::Argument)?;
         let (spans, mapping) = {
@@ -212,10 +214,12 @@ impl Executor {
                     Error::Argument.context("texture padding capture lost contiguous mapping")
                 );
             }
-            return Ok(Snapshot {
+            let snapshot = Snapshot {
                 proof: None,
                 bytes: Arc::new(runtime.gpu_read(address, length)?),
-            });
+            };
+            self.trace_capture(started, None, size, "split");
+            return Ok(snapshot);
         };
         if let CopyKind::PaddingIndependent(boundary) = &kind {
             boundary.validate(*backing, mapping)?;
@@ -256,6 +260,7 @@ impl Executor {
                         &bytes,
                     );
                     self.texture_cache.captures.record(true, size, false);
+                    self.trace_capture(started, Some(*backing), size, "reuse");
                     return Ok(Snapshot {
                         proof: Some(previous.proof.clone()),
                         bytes,
@@ -358,6 +363,20 @@ impl Executor {
                 .remember(key, proof.clone(), canonical_version, &bytes);
         }
         self.texture_cache.captures.record(false, size, equal);
+        self.trace_capture(started, Some(*backing), size, if equal { "equal" } else { "read" });
         Ok(Snapshot { proof, bytes })
+    }
+
+    fn trace_capture(&self, started: Option<u64>, span: Option<Span>, bytes: u64, route: &str) {
+        let Some(started) = started else { return };
+        let ns = platform::frame_trace::now_ns().saturating_sub(started);
+        let backing = span.map(|s| (s.serial, s.offset, s.size, s.cpu_address.is_some()));
+        platform::frame_trace::event(
+            "texture_capture",
+            format_args!(
+                "command={:?} backing={backing:?} bytes={bytes} service_ns={ns} route={route}",
+                self.command_cursor
+            ),
+        );
     }
 }

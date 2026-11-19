@@ -4,6 +4,47 @@ use crate::native::virtual_pool::Span;
 
 const MAX_COPY_PARTS: usize = 32;
 
+pub(super) fn texture_use_start() -> Option<u64> {
+    platform::frame_trace::event_enabled("texture_use").then(platform::frame_trace::now_ns)
+}
+
+impl Executor {
+    pub(super) fn trace_texture_use(
+        &self,
+        started: Option<u64>,
+        requested: u64,
+        owner: u64,
+        read_only: bool,
+        result: &Result<(u64, v::Format, v::Extent3D), Error>,
+    ) {
+        let Some(started) = started else { return };
+        let ns = platform::frame_trace::now_ns().saturating_sub(started);
+        let native = self.textures.get(&owner);
+        let image = native.map(|t| (t.id, t.image_generation));
+        let (route, backing, version) = match native {
+            Some(t) if t.resident.is_some() => ("resident", t.resident.as_ref().map(|r| r.backing), None),
+            Some(t) if t.gpu_source.is_some() => {
+                let (s, v, _, _, _) = t.gpu_source.as_ref().unwrap().retained_source();
+                ("buffer", Some(s), Some(v))
+            }
+            Some(t) if t.source.is_some() => {
+                let s = t.source.as_ref().unwrap();
+                ("capture", Some(s.backing()), Some(s.retained_version()))
+            }
+            _ => ("unknown", None, None),
+        };
+        let backing = backing.map(|s| (s.serial, s.offset, s.size, s.cpu_address.is_some()));
+        let dependency = result.as_ref().err().and_then(|e| e.replay_dependency());
+        platform::frame_trace::event(
+            "texture_use",
+            format_args!(
+                "command={:?} requested={requested} owner={owner} read_only={read_only} ok={} service_ns={ns} route={route} image={image:?} backing={backing:?} retained_version={version:?} dependency={dependency:?}",
+                self.command_cursor, result.is_ok()
+            ),
+        );
+    }
+}
+
 pub(in crate::native::replay::textures) struct Handoff {
     serial: u64,
     image: u64,

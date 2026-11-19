@@ -57,6 +57,12 @@ impl Executor {
             .retained_preflight
             .remove(&plan.retained_key());
         report(true, retained.as_ref().unwrap().mapped());
+        if platform::frame_trace::event_enabled("texture_table_reuse") {
+            platform::frame_trace::event(
+                "texture_table_reuse",
+                format_args!("command={:?} serials={:?}", self.command_cursor, plan.schedule.images()),
+            );
+        }
         Ok(Some(
             plan.bindings
                 .lock()
