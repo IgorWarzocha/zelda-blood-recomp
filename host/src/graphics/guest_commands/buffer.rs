@@ -244,6 +244,13 @@ pub(super) fn invoke(
             Some(buffer.control_size.saturating_sub(buffer.control_used))
         }
         "nvnCommandBufferIsRecording" => Some(u64::from(buffer.open.is_some())),
+        "nvnCommandBufferSetComputeOverlapMode" | "nvnCommandBufferSetComputeWorkloadPriority" => {
+            // NVN selects a hardware compute lane or its QMD scheduling group.
+            // We issue both engines on one Vulkan queue with a fixed priority;
+            // the driver may overlap independent work on that queue.
+            buffer.charge(8)?;
+            None
+        }
         "nvnCommandBufferSetShaderScratchMemory" => {
             buffer.list()?;
             if x[1] != 0 {
