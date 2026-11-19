@@ -111,7 +111,7 @@ impl Cache<CheckedView> {
         let descriptors =
             Descriptors::select(input.source, &analysis, &banks, input.launch, directory)?;
         let mut specialization =
-            super::startup::capability_spec(info.stage, Default::default(), caps);
+            super::startup::capability_spec(input.source, Default::default(), caps)?;
         if let Some(graphics) = input.graphics {
             graphics.specialize(info.stage, &mut specialization);
         }

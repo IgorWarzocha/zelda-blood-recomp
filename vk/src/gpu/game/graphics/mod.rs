@@ -12,6 +12,7 @@ pub(super) mod descriptors;
 mod detile;
 pub use detile::{TILED_ALIAS_SPIRV, TextureDetile, TextureRetileWords};
 mod device_pipeline;
+pub use crate::gpu::cooperative::compatible_device as supports_cooperative_f16;
 pub use crate::gpu::pipeline_cache::DeviceArtifacts;
 pub use device_pipeline::{
     DeviceGraphicsOptions, DeviceShaderStage, create_device_compute,

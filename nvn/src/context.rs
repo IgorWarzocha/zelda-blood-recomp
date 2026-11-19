@@ -61,7 +61,7 @@ impl Context {
             let window = config
                 .map(|c| WindowSurface::new(&entry, &instance, c.create_surface))
                 .transpose()?;
-            Ok((Adapter::open(&instance, window.as_ref())?, window))
+            Ok((Adapter::open(&entry, &instance, window.as_ref())?, window))
         };
         let (adapter, window) = match choose() {
             Ok(result) => result,

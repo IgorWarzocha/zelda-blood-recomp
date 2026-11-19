@@ -144,6 +144,7 @@ impl StagePacket {
             spirv: &self.artifact.spirv,
             specialization: &[],
             subgroup32: self.subgroup32,
+            full_subgroups: self.artifact.interface.required_features.cooperative_matrix,
         }
     }
 }

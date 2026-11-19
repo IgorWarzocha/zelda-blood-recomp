@@ -49,6 +49,20 @@ pub fn cold_source_bytes(source: &Source) -> usize {
         .saturating_add(source.task().map_or(0, |task| task.code().len()))
 }
 
+impl Source {
+    /// Match only declared instructions, never the constant tail.
+    pub fn has_compute_hmma(&self) -> Result<bool, Error> {
+        if self.info()?.stage != Stage::Compute {
+            return Ok(false);
+        }
+        // The checked compute source has no graphics instruction header.
+        let end = u32::from_le_bytes(self.control()[0x38..0x3c].try_into().unwrap()) as usize;
+        Ok(self.code()[..end].chunks_exact(16).any(|instruction| {
+            u16::from_le_bytes([instruction[0], instruction[1]]) & 0x0fff == 0x23c
+        }))
+    }
+}
+
 pub fn publish_preparation_record(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     crate::ampere::provenance::atomic(path, bytes)
 }

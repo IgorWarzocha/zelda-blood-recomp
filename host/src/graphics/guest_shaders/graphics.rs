@@ -123,6 +123,17 @@ pub(super) fn qualify(shader: &n::Artifact, device: &nvn::GpuCaps) -> Result<(),
             device.subgroup_stages.contains(stage_flags(shader.stage)),
             "subgroup execution for the shader stage",
         ),
+        (
+            needs.cooperative_matrix,
+            device.cooperative_matrix
+                && shader.stage == n::Stage::Compute
+                && interface.required_subgroup == Some(32)
+                && device
+                    .subgroup32_stages
+                    .contains(vk::ShaderStageFlags::COMPUTE)
+                && shader.local_size[0].is_multiple_of(32),
+            "F16 cooperative matrix with full 32-lane compute subgroups",
+        ),
     ];
     if let Some((_, _, unavailable)) = hardware
         .into_iter()

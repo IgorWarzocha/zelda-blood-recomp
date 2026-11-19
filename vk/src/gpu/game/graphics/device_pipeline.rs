@@ -10,6 +10,7 @@ pub struct DeviceShaderStage<'a> {
     pub spirv: &'a [u32],
     pub specialization: &'a [(u32, u32)],
     pub subgroup32: bool,
+    pub full_subgroups: bool,
 }
 
 pub struct DeviceGraphicsOptions {
@@ -180,12 +181,15 @@ pub unsafe fn create_device_compute_artifact(
     let shard = artifact.map(|(a, k)| a.job(device, k)).transpose()?;
     let mut s = Stage::new(device, shader)?;
     let spec = s.constants.info();
-    let stage = Stage::info(
+    let mut stage = Stage::info(
         &mut s.module,
         &spec,
         s.stage,
         s.subgroup32.then_some(&mut s.subgroup),
     );
+    if shader.full_subgroups {
+        stage.flags |= vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS;
+    }
     let info = vk::ComputePipelineCreateInfo::default()
         .flags(if cache_only {
             vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED

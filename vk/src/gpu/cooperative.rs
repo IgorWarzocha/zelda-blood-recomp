@@ -8,6 +8,29 @@ pub(super) fn compatible(
     f12: &vk::PhysicalDeviceVulkan12Features<'_>,
     f13: &vk::PhysicalDeviceVulkan13Features<'_>,
 ) -> bool {
+    unsafe {
+        compatible_device(
+            loaded.entry(),
+            loaded.instance(),
+            adapter.physical,
+            f12,
+            f13,
+        )
+    }
+}
+
+/// Checks the hardware tile, arithmetic and subgroup contract shared by both devices.
+///
+/// # Safety
+/// The instance belongs to `entry`, `physical` is one of its devices, and its
+/// KHR cooperative matrix extension and feature have already been queried.
+pub unsafe fn compatible_device(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    f12: &vk::PhysicalDeviceVulkan12Features<'_>,
+    f13: &vk::PhysicalDeviceVulkan13Features<'_>,
+) -> bool {
     if f12.shader_float16 == 0
         || f12.vulkan_memory_model == 0
         || f12.vulkan_memory_model_device_scope == 0
@@ -23,11 +46,7 @@ pub(super) fn compatible(
         .push_next(&mut p12)
         .push_next(&mut p13)
         .push_next(&mut matrix);
-    unsafe {
-        loaded
-            .instance()
-            .get_physical_device_properties2(adapter.physical, &mut properties)
-    };
+    unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
     if p12.shader_denorm_preserve_float16 == 0
         || p12.shader_rounding_mode_rte_float16 == 0
         || p13.min_subgroup_size > 32
@@ -41,9 +60,9 @@ pub(super) fn compatible(
     {
         return false;
     }
-    let extension = ash::khr::cooperative_matrix::Instance::new(loaded.entry(), loaded.instance());
+    let extension = ash::khr::cooperative_matrix::Instance::new(entry, instance);
     let Ok(tiles) =
-        (unsafe { extension.get_physical_device_cooperative_matrix_properties(adapter.physical) })
+        (unsafe { extension.get_physical_device_cooperative_matrix_properties(physical) })
     else {
         return false;
     };

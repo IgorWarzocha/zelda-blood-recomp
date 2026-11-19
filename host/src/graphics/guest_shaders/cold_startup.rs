@@ -75,6 +75,7 @@ pub(super) fn product(
                 u8::from(caps.preserved_float16).to_string(),
                 u8::from(caps.denorm_flush_32).to_string(),
                 u8::from(caps.dynamic_texture_offsets).to_string(),
+                u8::from(caps.cooperative_matrix).to_string(),
                 mode.to_string(),
             ])
             .env("ZELDA_NATIVE_COMPILER_BUDGET", budget.to_string())
@@ -151,6 +152,7 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
                 preserved_float16: word()? != 0,
                 denorm_flush_32: word()? != 0,
                 dynamic_texture_offsets: word()? != 0,
+                cooperative_matrix: word()? != 0,
             };
             let mode = word()?;
             if mode > 2 {
@@ -176,8 +178,7 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
                 }
                 _ => return Err("invalid startup compiler kind".into()),
             };
-            let stage = source.info().map_err(|e| e.to_string())?.stage;
-            let spec = caps.specialize(stage, spec);
+            let spec = caps.specialize(&source, spec).map_err(|e| e.to_string())?;
             Ok((root, source, spec, mode))
         };
         let (root, source, spec, mode) = request().map_err(|error| (1, error))?;

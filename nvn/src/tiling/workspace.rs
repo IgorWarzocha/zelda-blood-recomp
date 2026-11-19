@@ -68,6 +68,7 @@ impl Workspace {
                     spirv: &words,
                     specialization: &[],
                     subgroup32: false,
+                    full_subgroups: false,
                 },
             )
         }?;

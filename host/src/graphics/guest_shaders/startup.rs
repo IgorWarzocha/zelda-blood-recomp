@@ -61,6 +61,7 @@ pub(in crate::graphics) fn device_stage<'a>(
         spirv: &artifact.spirv,
         specialization: &[],
         subgroup32: caps.subgroup32_stages.contains(stage),
+        full_subgroups: artifact.interface.required_features.cooperative_matrix,
     }
 }
 
@@ -146,7 +147,7 @@ impl State {
                 if source.info().map_err(fault)?.stage != n::Stage::Compute {
                     return Err(fault("non-compute source in retained compute request"));
                 }
-                let spec = capability_spec(n::Stage::Compute, request.spec, device.caps());
+                let spec = capability_spec(&source, request.spec, device.caps())?;
                 let key = n::compilation_identity(&source, &spec).map_err(fault)?;
                 Ok((source, spec, key))
             };
@@ -391,11 +392,11 @@ fn installed(source: [u8; 32], key: [u8; 32], artifact: &n::Artifact, hit: bool,
 }
 
 pub(super) fn capability_spec(
-    stage: n::Stage,
+    source: &n::Source,
     spec: n::Specialization,
     caps: &nvn::GpuCaps,
-) -> n::Specialization {
-    ShaderCaps::from(caps).specialize(stage, spec)
+) -> Result<n::Specialization, BootFault> {
+    ShaderCaps::from(caps).specialize(source, spec)
 }
 
 #[derive(Clone, Copy)]
@@ -405,6 +406,7 @@ pub(super) struct ShaderCaps {
     pub preserved_float16: bool,
     pub denorm_flush_32: bool,
     pub dynamic_texture_offsets: bool,
+    pub cooperative_matrix: bool,
 }
 
 impl From<&nvn::GpuCaps> for ShaderCaps {
@@ -415,6 +417,7 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
             preserved_float16: caps.preserved_float16,
             denorm_flush_32: caps.denorm_flush_32,
             dynamic_texture_offsets: caps.dynamic_texture_offsets,
+            cooperative_matrix: caps.cooperative_matrix,
         }
     }
 }
@@ -422,13 +425,14 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
 impl ShaderCaps {
     pub(super) fn specialize(
         self,
-        stage: n::Stage,
+        source: &n::Source,
         mut spec: n::Specialization,
-    ) -> n::Specialization {
+    ) -> Result<n::Specialization, BootFault> {
+        let info = source.info().map_err(fault)?;
+        let stage = info.stage;
         spec.preserved_float16 = self.preserved_float16;
         spec.denorm_flush_32 = self.denorm_flush_32;
         spec.dynamic_texture_offsets = self.dynamic_texture_offsets;
-        spec.cooperative_matrix = false;
         spec.runtime_sampled_images = false;
         spec.fault_capture = false;
         spec.subgroup_size = if self
@@ -439,6 +443,13 @@ impl ShaderCaps {
         } else {
             self.subgroup_size
         };
-        spec
+        spec.cooperative_matrix = self.cooperative_matrix
+            && stage == n::Stage::Compute
+            && self
+                .subgroup32_stages
+                .contains(vk::ShaderStageFlags::COMPUTE)
+            && info.local_size[0].is_multiple_of(32)
+            && source.has_compute_hmma().map_err(fault)?;
+        Ok(spec)
     }
 }

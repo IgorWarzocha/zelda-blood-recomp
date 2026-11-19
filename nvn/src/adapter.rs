@@ -25,6 +25,7 @@ pub struct GpuCaps {
     pub mirror_clamp: bool,
     pub dynamic_texture_offsets: bool,
     pub pipeline_cache_control: bool,
+    pub cooperative_matrix: bool,
     pub depth_clip_control: bool,
     pub provoking_last: bool,
     pub mesh_shader: bool,
@@ -48,7 +49,11 @@ pub(crate) struct Adapter {
     pub name: String,
 }
 impl Adapter {
-    pub fn open(instance: &ash::Instance, window: Option<&WindowSurface>) -> Result<Self, Error> {
+    pub fn open(
+        entry: &ash::Entry,
+        instance: &ash::Instance,
+        window: Option<&WindowSurface>,
+    ) -> Result<Self, Error> {
         let required = [
             khr::swapchain::NAME,
             khr::present_id::NAME,
@@ -95,6 +100,7 @@ impl Adapter {
             let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
             let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default();
             let mut offsets = native_vk::maintenance8::Features::default();
+            let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
             let mut scene = crate::scene::features::Query::new(available);
             let mut features = vk::PhysicalDeviceFeatures2::default()
                 .push_next(&mut a)
@@ -102,6 +108,9 @@ impl Adapter {
                 .push_next(&mut c);
             if available(ext::depth_clip_control::NAME) {
                 features = features.push_next(&mut clip);
+            }
+            if available(khr::cooperative_matrix::NAME) {
+                features = features.push_next(&mut matrix);
             }
             if available(ext::provoking_vertex::NAME) {
                 features = features.push_next(&mut provoking);
@@ -194,6 +203,12 @@ impl Adapter {
                 mirror_clamp: b.sampler_mirror_clamp_to_edge != 0,
                 dynamic_texture_offsets: offsets.enabled != 0,
                 pipeline_cache_control: c.pipeline_creation_cache_control != 0,
+                cooperative_matrix: matrix.cooperative_matrix != 0
+                    && unsafe {
+                        native_vk::graphics::supports_cooperative_f16(
+                            entry, instance, physical, &b, &c,
+                        )
+                    },
                 depth_clip_control: clip.depth_clip_control != 0,
                 provoking_last: provoking.provoking_vertex_last != 0,
                 mesh_shader: mesh.mesh_shader != 0,
@@ -248,6 +263,7 @@ impl Adapter {
                 .dynamic_rendering(true)
                 .synchronization2(true)
                 .pipeline_creation_cache_control(caps.pipeline_cache_control)
+                .compute_full_subgroups(caps.cooperative_matrix)
                 .subgroup_size_control(c.subgroup_size_control != 0)
                 .maintenance4(c.maintenance4 != 0);
             let queue_infos = queues.create_infos();
@@ -282,6 +298,20 @@ impl Adapter {
                 vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default().index_type_uint8(true);
             let mut offsets = native_vk::maintenance8::Features::default();
             offsets.enabled = vk::TRUE;
+            let mut matrix =
+                vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
+            if caps.cooperative_matrix {
+                names.push(khr::cooperative_matrix::NAME.as_ptr());
+                info = info.push_next(&mut matrix);
+            }
+            eprintln!(
+                "nvn: compute HMMA lowering = {}",
+                if caps.cooperative_matrix {
+                    "native F16 cooperative matrix (16x16x16, full subgroup 32)"
+                } else {
+                    "software (required tile, float controls or subgroup unsupported)"
+                }
+            );
             if caps.depth_clip_control {
                 names.push(ext::depth_clip_control::NAME.as_ptr());
                 info = info.push_next(&mut clip);

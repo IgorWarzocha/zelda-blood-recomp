@@ -51,7 +51,7 @@ impl GraphicsStartupWorker {
         if stage == n::Stage::Compute {
             return Err(fault("compute source in retained graphics request"));
         }
-        let spec = self.caps.specialize(stage, request.specialization);
+        let spec = self.caps.specialize(&source, request.specialization)?;
         if spec
             .images
             .iter()

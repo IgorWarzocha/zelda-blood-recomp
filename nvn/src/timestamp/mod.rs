@@ -127,6 +127,7 @@ impl Engine {
             spirv: &words,
             specialization: &[],
             subgroup32: false,
+            full_subgroups: false,
         };
         result.pipeline =
             unsafe { native_vk::graphics::create_device_compute(&ctx.vk, layout, &shader) }?;
