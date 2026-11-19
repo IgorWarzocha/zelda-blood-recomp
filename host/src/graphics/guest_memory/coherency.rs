@@ -2,7 +2,7 @@
 //! ownership of exact buffer bytes, protecting their enclosing native pages.
 mod plan;
 mod publication;
-use super::super::native_backend::{SharedDevice, lock_device, publish_native_cpu_range};
+use super::super::native_backend::{SharedDevice, lock_device};
 use super::{pool::Pool, residency::ImagePage, *};
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
@@ -252,11 +252,25 @@ impl Resources {
     }
 
     pub(in crate::graphics) fn finish_cpu_publication(
-        mut publication: PagePublication,
+        publication: PagePublication,
         owner: &SharedDevice,
         space: &SharedSpace,
         address: u64,
         size: u64,
+    ) -> Result<(), BootFault> {
+        Self::finish_scopes(
+            publication,
+            owner,
+            space,
+            publication::scopes([(address, size)])?,
+        )
+    }
+
+    fn finish_scopes(
+        mut publication: PagePublication,
+        owner: &SharedDevice,
+        space: &SharedSpace,
+        scopes: Vec<Range<u64>>,
     ) -> Result<(), BootFault> {
         loop {
             let ready = publication.finish()?;
@@ -267,7 +281,7 @@ impl Resources {
             let GuestDevice {
                 resources, device, ..
             } = &mut *guest;
-            let Some(next) = resources.begin_cpu_range(device, space, address, size)? else {
+            let Some(next) = resources.coherence.begin_scopes(device, scopes.clone())? else {
                 return Ok(());
             };
             publication = next;
@@ -289,27 +303,28 @@ impl Resources {
         ranges: impl IntoIterator<Item = (u64, u64)>,
         retry: bool,
     ) -> Result<bool, BootFault> {
-        let mut needed = Vec::new();
-        for (address, size) in ranges {
-            if size != 0
-                && self
-                    .coherence
-                    .pending
-                    .range((address & !(PAGE_SIZE - 1))..add(address, size)?)
-                    .next()
-                    .is_some()
-            {
-                needed.push((address, size));
-            }
-        }
-        if needed.is_empty() {
+        let wanted = publication::scopes(ranges)?;
+        if wanted
+            .iter()
+            .all(|scope| self.coherence.pending.range(scope.clone()).next().is_none())
+        {
             return Ok(false);
         }
+        let (space, native) =
+            active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
+        let owner = native.ok_or_else(|| fault("no native NVN device for CPU publication"))?;
         let publish = move || {
-            for (address, size) in needed {
-                publish_native_cpu_range(address, size)?;
+            let work = {
+                let mut guest = lock_device(&owner)?;
+                let GuestDevice {
+                    resources, device, ..
+                } = &mut *guest;
+                resources.coherence.begin_scopes(device, wanted.clone())?
+            };
+            match work {
+                Some(publication) => Self::finish_scopes(publication, &owner, &space, wanted),
+                None => Ok(()),
             }
-            Ok(())
         };
         if retry {
             call.defer_host_retry(publish)?;

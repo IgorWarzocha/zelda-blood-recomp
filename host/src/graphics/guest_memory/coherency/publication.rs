@@ -15,7 +15,7 @@ struct PendingPage {
 pub(in crate::graphics) struct PagePublication {
     pages: Vec<PendingPage>,
     readback: nvn::Readback,
-    scope: Range<u64>,
+    scope: Vec<Range<u64>>,
     codecs: Vec<(Range<usize>, Packing)>,
 }
 
@@ -27,7 +27,7 @@ struct PageBytes {
 
 pub(in crate::graphics) struct ReadyPage {
     pages: Vec<PageBytes>,
-    scope: Range<u64>,
+    scope: Vec<Range<u64>>,
 }
 
 impl PagePublication {
@@ -73,15 +73,22 @@ impl Coherence {
         address: u64,
         size: u64,
     ) -> Result<Option<PagePublication>, BootFault> {
-        if size == 0 {
-            return Ok(None);
-        }
-        let first = address & !(PAGE_SIZE - 1);
-        let end = add(address, size)?;
+        let scopes = scopes([(address, size)])?;
+        self.begin_scopes(device, scopes)
+    }
+
+    pub(super) fn begin_scopes(
+        &mut self,
+        device: &mut nvn::Device,
+        scopes: Vec<Range<u64>>,
+    ) -> Result<Option<PagePublication>, BootFault> {
         let mut pages = Vec::new();
         let mut buffers: Vec<CpuSpan> = Vec::new();
         let mut offset = 0usize;
-        for (&address, pending) in self.pending.range(first..end) {
+        for (&address, pending) in scopes
+            .iter()
+            .flat_map(|scope| self.pending.range(scope.clone()))
+        {
             let mut patches = Vec::new();
             for r in &pending.ranges {
                 let bytes = length(r.size())?;
@@ -150,7 +157,7 @@ impl Coherence {
         Ok(Some(PagePublication {
             pages,
             readback,
-            scope: first..end,
+            scope: scopes,
             codecs,
         }))
     }
@@ -185,8 +192,35 @@ impl Coherence {
             }
             self.pending.remove(&address);
         }
-        Ok(complete && self.pending.range(ready.scope).next().is_none())
+        Ok(complete
+            && ready
+                .scope
+                .into_iter()
+                .all(|span| self.pending.range(span).next().is_none()))
     }
+}
+
+pub(super) fn scopes(
+    ranges: impl IntoIterator<Item = (u64, u64)>,
+) -> Result<Vec<Range<u64>>, BootFault> {
+    let mut spans = Vec::new();
+    for (start, bytes) in ranges {
+        if bytes != 0 {
+            spans.push((start & !(PAGE_SIZE - 1))..add(start, bytes)?);
+        }
+    }
+    spans.sort_unstable_by_key(|r| r.start);
+    let mut n = 0;
+    for i in 0..spans.len() {
+        if n != 0 && spans[i].start <= spans[n - 1].end {
+            spans[n - 1].end = spans[n - 1].end.max(spans[i].end);
+        } else {
+            spans.swap(n, i);
+            n += 1;
+        }
+    }
+    spans.truncate(n);
+    Ok(spans)
 }
 
 fn advance(start: usize, bytes: usize) -> Result<usize, BootFault> {
