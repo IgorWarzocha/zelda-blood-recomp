@@ -23,6 +23,12 @@ pub struct GpuCaps {
     pub preserved_float16: bool,
     pub denorm_flush_32: bool,
     pub mirror_clamp: bool,
+    pub dynamic_texture_offsets: bool,
+    pub depth_clip_control: bool,
+    pub provoking_last: bool,
+    pub mesh_shader: bool,
+    pub task_shader: bool,
+    pub index8: bool,
 }
 pub(crate) struct Adapter {
     pub physical: vk::PhysicalDevice,
@@ -76,10 +82,30 @@ impl Adapter {
             let mut id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
             let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
             let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
+            let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default();
+            let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
+            let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
+            let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default();
+            let mut offsets = native_vk::maintenance8::Features::default();
             let mut features = vk::PhysicalDeviceFeatures2::default()
                 .push_next(&mut a)
                 .push_next(&mut b)
                 .push_next(&mut c);
+            if available(ext::depth_clip_control::NAME) {
+                features = features.push_next(&mut clip);
+            }
+            if available(ext::provoking_vertex::NAME) {
+                features = features.push_next(&mut provoking);
+            }
+            if available(ext::mesh_shader::NAME) {
+                features = features.push_next(&mut mesh);
+            }
+            if available(ext::index_type_uint8::NAME) {
+                features = features.push_next(&mut index8);
+            }
+            if available(native_vk::maintenance8::NAME) {
+                features = features.push_next(&mut offsets);
+            }
             if window.is_some() {
                 features = features
                     .push_next(&mut id)
@@ -141,6 +167,12 @@ impl Adapter {
                             | vk::ShaderFloatControlsIndependence::ALL
                     ),
                 mirror_clamp: b.sampler_mirror_clamp_to_edge != 0,
+                dynamic_texture_offsets: offsets.enabled != 0,
+                depth_clip_control: clip.depth_clip_control != 0,
+                provoking_last: provoking.provoking_vertex_last != 0,
+                mesh_shader: mesh.mesh_shader != 0,
+                task_shader: mesh.task_shader != 0,
+                index8: index8.index_type_uint8 != 0,
             };
             // The query pNext pointers above must not survive into a new chain.
             let mut a = vk::PhysicalDeviceVulkan11Features::default()
@@ -164,6 +196,12 @@ impl Adapter {
                 .descriptor_indexing(b.descriptor_indexing != 0)
                 .shader_sampled_image_array_non_uniform_indexing(caps.sampled_nonuniform)
                 .shader_storage_image_array_non_uniform_indexing(caps.storage_nonuniform)
+                .shader_uniform_texel_buffer_array_non_uniform_indexing(
+                    b.shader_uniform_texel_buffer_array_non_uniform_indexing != 0,
+                )
+                .shader_storage_texel_buffer_array_non_uniform_indexing(
+                    b.shader_storage_texel_buffer_array_non_uniform_indexing != 0,
+                )
                 .shader_buffer_int64_atomics(caps.int64_buffer_atomics)
                 .shader_shared_int64_atomics(caps.int64_shared_atomics)
                 .shader_subgroup_extended_types(b.shader_subgroup_extended_types != 0)
@@ -176,13 +214,48 @@ impl Adapter {
                 .subgroup_size_control(c.subgroup_size_control != 0)
                 .maintenance4(c.maintenance4 != 0);
             let queue_infos = queues.create_infos();
-            let names = required.map(CStr::as_ptr);
-            let info = vk::DeviceCreateInfo::default()
+            let mut names = Vec::new();
+            if window.is_some() {
+                names.extend(required.map(CStr::as_ptr));
+            }
+            let mut info = vk::DeviceCreateInfo::default()
                 .enabled_features(&core)
                 .queue_create_infos(&queue_infos)
                 .push_next(&mut a)
                 .push_next(&mut b)
                 .push_next(&mut c);
+            let mut clip =
+                vk::PhysicalDeviceDepthClipControlFeaturesEXT::default().depth_clip_control(true);
+            let mut provoking =
+                vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
+            let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
+                .mesh_shader(true)
+                .task_shader(caps.task_shader);
+            let mut index8 =
+                vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default().index_type_uint8(true);
+            let mut offsets = native_vk::maintenance8::Features::default();
+            offsets.enabled = vk::TRUE;
+            if caps.depth_clip_control {
+                names.push(ext::depth_clip_control::NAME.as_ptr());
+                info = info.push_next(&mut clip);
+            }
+            if caps.provoking_last {
+                names.push(ext::provoking_vertex::NAME.as_ptr());
+                info = info.push_next(&mut provoking);
+            }
+            if caps.mesh_shader {
+                names.push(ext::mesh_shader::NAME.as_ptr());
+                info = info.push_next(&mut mesh);
+            }
+            if caps.index8 {
+                names.push(ext::index_type_uint8::NAME.as_ptr());
+                info = info.push_next(&mut index8);
+            }
+            if caps.dynamic_texture_offsets {
+                names.push(native_vk::maintenance8::NAME.as_ptr());
+                info = info.push_next(&mut offsets);
+            }
+            let info = info.enabled_extension_names(&names);
             if window.is_some() {
                 let mut id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
                 let mut wait =
@@ -190,7 +263,6 @@ impl Adapter {
                 let mut maint = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
                     .swapchain_maintenance1(true);
                 let info = info
-                    .enabled_extension_names(&names)
                     .push_next(&mut id)
                     .push_next(&mut wait)
                     .push_next(&mut maint);

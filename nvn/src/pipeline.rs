@@ -133,7 +133,9 @@ impl Device {
         sample_shading: bool,
         patch_control_points: u32,
     ) -> Result<Pipeline, Error> {
-        if recipe.negative_one_to_one || recipe.raster.provoking_vertex_last {
+        if recipe.negative_one_to_one && !self.caps().depth_clip_control
+            || recipe.raster.provoking_vertex_last && !self.caps().provoking_last
+        {
             return Err(Error::Invalid("requested raster extension not enabled"));
         }
         let flags = stages
