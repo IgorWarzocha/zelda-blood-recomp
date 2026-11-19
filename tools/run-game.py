@@ -100,9 +100,12 @@ def main():
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
     parser.add_argument("--no-replay-phase-profile", action="store_true",
-                        help="disable replay CPU phase spans and summaries; GPU operation samples and CPU statistics remain enabled")
-    parser.add_argument("--gpu-operation-causal-profile", action="store_true",
-                        help="capture up to 4096 draw/dispatch intervals while the bounded causal trace is active; diagnostic, not timing acceptance")
+                        help="disable replay CPU phase spans and summaries without changing other profiling")
+    operation_profile = parser.add_mutually_exclusive_group()
+    operation_profile.add_argument("--no-gpu-operation-profile", action="store_true",
+                                   help="disable per-operation GPU profiling so native generated draws can run; frame causal tracing is unchanged")
+    operation_profile.add_argument("--gpu-operation-causal-profile", action="store_true",
+                                   help="capture up to 4096 draw/dispatch intervals while the bounded causal trace is active; diagnostic, not timing acceptance")
     parser.add_argument("--gpu-dpm-compare", action="store_true",
                         help="explicitly activate one auto/profile_peak stock DPM comparison; requires AMD telemetry, restores original auto on exit")
     parser.add_argument("--native-code", type=Path,
@@ -207,6 +210,7 @@ def main():
                           native_fault_source=args.native_fault_source,
                           gpu_memory_audit=args.gpu_memory_audit,
                           replay_phase_profile=not args.no_replay_phase_profile,
+                          gpu_operation_profile=not args.no_gpu_operation_profile,
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
         metadata_audit = run_capture.audit_environment(args, env, out)
     except ValueError as error:
