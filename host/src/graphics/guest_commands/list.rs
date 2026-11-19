@@ -78,6 +78,7 @@ pub(super) struct Native {
     pub programs: Vec<nvn::Program>,
     pub points: Vec<(usize, Point)>,
     requirements: Requirements,
+    engine: Option<u8>,
 }
 
 pub(super) struct Realize<'a> {
@@ -137,14 +138,21 @@ impl Draft {
 impl Native {
     fn append(&mut self, child: &Self) -> Result<(), BootFault> {
         let offset = self.programs.len();
-        self.points.extend(
-            child
-                .points
-                .iter()
-                .map(|(at, point)| (at + offset, point.clone())),
-        );
+        for (at, point) in &child.points {
+            self.point(at + offset, point);
+        }
         self.programs.extend_from_slice(&child.programs);
         self.requirements.include(&child.requirements)
+    }
+
+    fn point(&mut self, at: usize, point: &Point) {
+        if let Point::Engine(engine) = point {
+            if self.engine == Some(*engine) {
+                return;
+            }
+            self.engine = Some(*engine);
+        }
+        self.points.push((at, point.clone()));
     }
 
     fn flush(
@@ -190,7 +198,7 @@ impl List {
                 }
                 Part::Point(point) => {
                     native.flush(owner.device, &mut pending)?;
-                    native.points.push((native.programs.len(), point.clone()));
+                    native.point(native.programs.len(), point);
                 }
                 Part::Call { list, prefix } => {
                     native.flush(owner.device, &mut pending)?;

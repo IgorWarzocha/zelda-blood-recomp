@@ -57,15 +57,6 @@ impl Requirements {
         Ok(())
     }
 
-    pub fn validate(&self, resources: &Resources) -> Result<(), BootFault> {
-        if !self.current(resources) {
-            return Err(fault(
-                "NVN descriptor registration changed after native list sealing",
-            ));
-        }
-        Ok(())
-    }
-
     pub fn current(&self, resources: &Resources) -> bool {
         self.pools.values().all(|proof| proof.current(resources))
     }
