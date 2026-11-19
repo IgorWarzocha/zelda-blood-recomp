@@ -1,4 +1,4 @@
-use super::{PresentSample, frame::Frame, window::WindowSurface};
+use super::{PresentSample, blit::RANGE, frame::Frame, overlay::Overlay, window::WindowSurface};
 use crate::{Error, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc};
@@ -6,7 +6,7 @@ use std::{collections::VecDeque, sync::Arc};
 const FRAME_SLOTS: usize = 3;
 
 pub(super) struct Swapchain {
-    _ctx: Arc<Context>,
+    ctx: Arc<Context>,
     pub api: ash::khr::swapchain::Device,
     pub handle: vk::SwapchainKHR,
     pub extent: vk::Extent2D,
@@ -14,6 +14,8 @@ pub(super) struct Swapchain {
     pub srgb: bool,
     pub invalid: bool,
     pub images: Vec<vk::Image>,
+    pub views: Vec<vk::ImageView>,
+    pub overlay: Option<Overlay>,
     pub slots: Vec<Frame>,
     pub observations: VecDeque<PresentSample>,
     next_slot: usize,
@@ -67,14 +69,19 @@ impl Swapchain {
                 formats.iter().any(|f| {
                     (f.format == *format || f.format == vk::Format::UNDEFINED)
                         && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
-                }) && format_features(ctx, *format).contains(vk::FormatFeatureFlags::BLIT_DST)
+                }) && format_features(ctx, *format).contains(
+                    vk::FormatFeatureFlags::BLIT_DST
+                        | vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND,
+                )
             })
             .ok_or(Error::NoDevice(
                 "surface needs an SDR blit target with matching encoding",
             ))?;
-        let usage = vk::ImageUsageFlags::TRANSFER_DST;
+        let usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT;
         if !capabilities.supported_usage_flags.contains(usage) {
-            return Err(Error::NoDevice("Vulkan surface does not accept transfers"));
+            return Err(Error::NoDevice(
+                "Vulkan surface needs transfer and color attachment usage",
+            ));
         }
         let count = capabilities.min_image_count.saturating_add(1);
         let count = if capabilities.max_image_count == 0 {
@@ -107,7 +114,7 @@ impl Swapchain {
         let api = ash::khr::swapchain::Device::new(&ctx.instance, &ctx.vk);
         let handle = unsafe { api.create_swapchain(&info, None) }?;
         let mut result = Self {
-            _ctx: ctx.clone(),
+            ctx: ctx.clone(),
             api,
             handle,
             extent,
@@ -115,43 +122,62 @@ impl Swapchain {
             srgb,
             invalid: false,
             images: Vec::new(),
+            views: Vec::new(),
+            overlay: None,
             slots: Vec::new(),
             observations: VecDeque::with_capacity(FRAME_SLOTS),
             next_slot: 0,
         };
         result.images = unsafe { result.api.get_swapchain_images(handle) }?;
+        for &image in &result.images {
+            result.views.push(unsafe {
+                ctx.vk.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .subresource_range(RANGE)
+                        .format(format),
+                    None,
+                )
+            }?);
+        }
         for _ in 0..FRAME_SLOTS.min(result.images.len()) {
             result.slots.push(Frame::new(ctx)?);
         }
         if result.slots.is_empty() {
             return Err(Error::Invalid("empty Vulkan swapchain"));
         }
+        result.overlay = Some(Overlay::new(ctx, format, srgb, result.slots.len() as u32)?);
         Ok(Some(result))
     }
 
-    pub fn frame_index(&mut self) -> Result<usize, Error> {
-        let mut index = self.next_slot;
+    pub fn frame_index(&mut self, timeout: u64) -> Result<Option<usize>, Error> {
         for offset in 0..self.slots.len() {
             let candidate = (self.next_slot + offset) % self.slots.len();
-            if self.slots[candidate].ready()? {
-                index = candidate;
-                break;
+            if self.slots[candidate].reset(0)? {
+                self.next_slot = (candidate + 1) % self.slots.len();
+                return Ok(Some(candidate));
             }
         }
-        self.slots[index].reset()?;
+        let index = self.next_slot;
+        if !self.slots[index].reset(timeout)? {
+            return Ok(None);
+        }
         self.next_slot = (index + 1) % self.slots.len();
-        Ok(index)
-    }
-
-    pub fn drain_frames(&mut self) {
-        self.slots.clear();
+        Ok(Some(index))
     }
 }
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
-        self.drain_frames();
-        unsafe { self.api.destroy_swapchain(self.handle, None) };
+        self.slots.clear();
+        self.overlay = None;
+        unsafe {
+            for view in self.views.drain(..) {
+                self.ctx.vk.destroy_image_view(view, None);
+            }
+            self.api.destroy_swapchain(self.handle, None);
+        }
     }
 }
 

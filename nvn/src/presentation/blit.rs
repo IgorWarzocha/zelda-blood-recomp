@@ -1,3 +1,4 @@
+use super::overlay::{Overlay, Paint};
 use crate::{Error, Surface, context::Context};
 use ash::vk;
 
@@ -18,6 +19,7 @@ pub(super) const RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
 pub(super) struct Blit {
     region: vk::ImageBlit,
     letterbox: bool,
+    extent: vk::Extent2D,
 }
 
 impl Blit {
@@ -55,6 +57,7 @@ impl Blit {
                 .src_offsets([point(x, y, 0), point(x + w, y + h, 1)])
                 .dst_offsets([point(left, top, 0), point(left + fit_w, top + fit_h, 1)]),
             letterbox: dest.width != fit_w || dest.height != fit_h,
+            extent: dest,
         })
     }
 
@@ -65,6 +68,7 @@ impl Blit {
         source: &Surface,
         target: vk::Image,
         filter: vk::Filter,
+        overlay: Option<(&Overlay, Paint, vk::ImageView)>,
     ) -> Result<(), Error> {
         use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
         let image = source.0.handle;
@@ -81,7 +85,7 @@ impl Blit {
                 .dst_stage_mask(if self.letterbox { P::CLEAR } else { P::BLIT })
                 .dst_access_mask(A::TRANSFER_WRITE),
         ];
-        let end = [
+        let mut after_blit = [
             // Continued guest recording expects GENERAL. The later writer
             // also depends on this read finishing, not on compositor scanout.
             barrier(image, L::TRANSFER_SRC_OPTIMAL, L::GENERAL)
@@ -93,6 +97,13 @@ impl Blit {
                 .src_stage_mask(P::ALL_TRANSFER)
                 .src_access_mask(A::TRANSFER_WRITE),
         ];
+        if overlay.is_some() {
+            after_blit[1] = barrier(target, L::TRANSFER_DST_OPTIMAL, L::COLOR_ATTACHMENT_OPTIMAL)
+                .src_stage_mask(P::ALL_TRANSFER)
+                .src_access_mask(A::TRANSFER_WRITE)
+                .dst_stage_mask(P::COLOR_ATTACHMENT_OUTPUT)
+                .dst_access_mask(A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE);
+        }
         let vk = &ctx.vk;
         unsafe {
             vk.begin_command_buffer(
@@ -137,8 +148,20 @@ impl Blit {
             );
             vk.cmd_pipeline_barrier2(
                 cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&end),
+                &vk::DependencyInfo::default().image_memory_barriers(&after_blit),
             );
+            if let Some((renderer, paint, view)) = overlay {
+                renderer.record(cmd, paint, view, self.extent);
+                let release = [
+                    barrier(target, L::COLOR_ATTACHMENT_OPTIMAL, L::PRESENT_SRC_KHR)
+                        .src_stage_mask(P::COLOR_ATTACHMENT_OUTPUT)
+                        .src_access_mask(A::COLOR_ATTACHMENT_WRITE),
+                ];
+                vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&release),
+                );
+            }
             vk.end_command_buffer(cmd)?;
         }
         Ok(())

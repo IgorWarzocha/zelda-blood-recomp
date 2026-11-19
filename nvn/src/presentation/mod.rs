@@ -2,12 +2,14 @@
 
 mod blit;
 mod frame;
+mod overlay;
 mod swapchain;
 mod window;
 
 use crate::{Device, Error, Submission, Surface, context::Context};
 use ash::vk;
 use blit::Blit;
+pub use overlay::PresentOverlay;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -15,6 +17,7 @@ use std::{
 use swapchain::{Swapchain, format_features};
 pub use window::WindowConfig;
 pub(crate) use window::WindowSurface;
+const WSI_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// The receipt is for the GPU read of the guest texture, never for display.
 pub enum PresentOutcome {
@@ -112,6 +115,7 @@ impl Presenter {
         size: [u32; 2],
         crop: Option<[u32; 4]>,
         interval: u32,
+        overlay: Option<PresentOverlay<'_>>,
         publish: impl FnMut(PresentSample),
     ) -> Result<PresentOutcome, Error> {
         if !Arc::ptr_eq(&self.ctx, device.context()) || !Arc::ptr_eq(&self.ctx, &source.0.ctx) {
@@ -217,12 +221,26 @@ impl Presenter {
             .checked_add(1)
             .ok_or(Error::Invalid("presentation id exhausted"))?;
         let acquired_at = Instant::now();
-        let slot = chain.frame_index()?;
+        let Some(slot) = chain.frame_index(WSI_TIMEOUT.as_nanos() as u64)? else {
+            return Ok(PresentOutcome::Skipped(
+                PresentUnavailable::AcquireTimeout,
+                None,
+            ));
+        };
+        let paint = overlay
+            .map(|frame| {
+                chain
+                    .overlay
+                    .as_mut()
+                    .expect("swapchain owns overlay")
+                    .prepare(frame, slot)
+            })
+            .transpose()?;
         let frame = &mut chain.slots[slot];
         let index = match unsafe {
             chain.api.acquire_next_image(
                 chain.handle,
-                50_000_000,
+                WSI_TIMEOUT.saturating_sub(acquired_at.elapsed()).as_nanos() as u64,
                 frame.acquired,
                 frame.acquire_fence,
             )
@@ -258,6 +276,13 @@ impl Presenter {
             source,
             chain.images[index as usize],
             self.filter.unwrap().1,
+            paint.map(|paint| {
+                (
+                    chain.overlay.as_ref().expect("swapchain owns overlay"),
+                    paint,
+                    chain.views[index as usize],
+                )
+            }),
         )?;
         let receipt =
             device.submit_present(frame.cmd, frame.acquired, frame.ready, frame.copy_fence)?;

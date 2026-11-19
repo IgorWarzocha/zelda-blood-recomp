@@ -64,23 +64,9 @@ impl Frame {
         Ok(slot)
     }
 
-    pub fn ready(&self) -> Result<bool, Error> {
-        debug_assert!(!self.acquired_image || self.source.is_some());
-        if self.present_pending && !unsafe { self.device.get_fence_status(self.present_fence) }? {
-            return Ok(false);
-        }
-        if self.source.is_some() && !unsafe { self.device.get_fence_status(self.copy_fence) }? {
-            return Ok(false);
-        }
+    fn wait(&self, timeout: u64) -> Result<bool, Error> {
         // Acquire's two signals are independent. The copy fence proves the
         // semaphore wait was consumed, not that the acquire fence can be reset.
-        if self.acquired_image && !unsafe { self.device.get_fence_status(self.acquire_fence) }? {
-            return Ok(false);
-        }
-        Ok(true)
-    }
-
-    fn wait(&self) -> Result<(), Error> {
         let mut fences = [vk::Fence::null(); 3];
         let mut n = 0;
         for (pending, fence) in [
@@ -93,17 +79,23 @@ impl Frame {
                 n += 1;
             }
         }
-        if n != 0 {
-            unsafe { self.device.wait_for_fences(&fences[..n], true, u64::MAX) }?;
+        if n == 0 {
+            return Ok(true);
         }
-        Ok(())
+        match unsafe { self.device.wait_for_fences(&fences[..n], true, timeout) } {
+            Ok(()) => Ok(true),
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
-    pub fn reset(&mut self) -> Result<(), Error> {
+    pub fn reset(&mut self, timeout: u64) -> Result<bool, Error> {
         if !self.acquired_image {
-            return Ok(());
+            return Ok(true);
         }
-        self.wait()?;
+        if !self.wait(timeout)? {
+            return Ok(false);
+        }
         unsafe {
             self.device
                 .reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())?;
@@ -113,13 +105,13 @@ impl Frame {
         self.source = None;
         self.acquired_image = false;
         self.present_pending = false;
-        Ok(())
+        Ok(true)
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        if let Err(error) = self.wait() {
+        if let Err(error) = self.wait(u64::MAX) {
             eprintln!("nvn: presentation fence retirement: {error}");
         }
         unsafe {
