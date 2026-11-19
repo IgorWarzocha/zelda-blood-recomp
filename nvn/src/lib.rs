@@ -1,19 +1,33 @@
 //! Native lists for Zelda. Compilation owns address resolution and Vulkan encoding.
 #![deny(unsafe_op_in_unsafe_fn)]
+mod adapter;
 mod allocation;
+pub use adapter::GpuCaps;
 mod commands;
 mod context;
 mod device;
+mod footprint;
+pub mod guest_layout;
 mod hazards;
 mod map;
+mod presentation;
 mod program;
+pub use presentation::{
+    PresentOutcome, PresentSample, PresentUnavailable, Presenter, WindowConfig,
+};
+mod readback;
+pub use footprint::BufferAccess;
+pub use readback::Readback;
 mod surface;
+mod timeline;
+pub use ash::vk as abi;
 pub use surface::{ColourFormat, Surface};
 
 pub use allocation::Pool;
-pub use commands::Recorder;
-pub use device::{Device, Submission};
+pub use commands::{Recorder, Recording};
+pub use device::Device;
 pub use program::Program;
+pub use timeline::Submission;
 
 use ash::vk;
 #[derive(Debug)]

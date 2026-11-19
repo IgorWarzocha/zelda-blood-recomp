@@ -76,7 +76,7 @@ pub use replay::{
 pub use vk::SceneSettings;
 pub use vk::install_host_overlay_hooks;
 pub mod astc;
-pub mod texture_layout;
+pub use nvn::guest_layout as texture_layout;
 
 use crate::Recordings;
 use std::collections::HashMap;

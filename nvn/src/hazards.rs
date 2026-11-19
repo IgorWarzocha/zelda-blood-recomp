@@ -5,6 +5,23 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Default)]
 pub(crate) struct Ranges(BTreeMap<u64, u64>);
 impl Ranges {
+    pub(crate) fn gaps(&self, mut a: u64, b: u64, mut missing: impl FnMut(u64, u64)) {
+        if let Some((_, &end)) = self.0.range(..=a).next_back() {
+            a = a.max(end)
+        }
+        if a >= b {
+            return;
+        }
+        for (&l, &r) in self.0.range(a..b) {
+            if a < l {
+                missing(a, l)
+            }
+            a = r;
+        }
+        if a < b {
+            missing(a, b)
+        }
+    }
     fn overlaps(&self, a: u64, b: u64) -> bool {
         self.0
             .range(..b)

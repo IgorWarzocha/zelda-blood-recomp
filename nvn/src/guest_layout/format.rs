@@ -1,7 +1,7 @@
 // Format mapping follows runtime/vk_formats.c (LAS Recomp da35b83a, MIT,
 // Copyright (c) 2026 Peiikai). Rust port keeps required conversions explicit.
 use super::Error;
-use vk::graphics::api::{ComponentSwizzle as Swizzle, Format};
+use ash::vk::{ComponentSwizzle as Swizzle, Format};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Block {

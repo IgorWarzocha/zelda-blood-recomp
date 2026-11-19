@@ -1,5 +1,8 @@
-//! One graphics/compute queue. Resources outlive their handles through Arc ownership.
-use super::Error;
+use crate::{
+    Error,
+    adapter::{Adapter, GpuCaps},
+    presentation::{WindowConfig, WindowSurface},
+};
 use ash::{Entry, vk};
 use std::{ffi::CStr, sync::Arc};
 
@@ -9,112 +12,79 @@ pub(crate) struct Context {
     pub family: u32,
     pub heaps: vk::PhysicalDeviceMemoryProperties,
     pub name: String,
+    pub caps: GpuCaps,
     pub physical: vk::PhysicalDevice,
     pub instance: ash::Instance,
+    pub window: Option<WindowSurface>,
     _entry: Entry,
 }
-
 impl Context {
-    pub fn open() -> Result<Arc<Self>, Error> {
+    pub fn open(config: Option<WindowConfig<'_>>) -> Result<Arc<Self>, Error> {
         let entry = unsafe { Entry::load() }.map_err(|e| Error::Loader(e.to_string()))?;
         let app = vk::ApplicationInfo::default()
             .application_name(c"Zelda NVN")
             .api_version(vk::API_VERSION_1_3);
+        let mut extensions = Vec::new();
+        if let Some(cfg) = &config {
+            extensions.extend_from_slice(cfg.instance_extensions);
+            extensions.extend([
+                ash::khr::get_surface_capabilities2::NAME,
+                ash::ext::surface_maintenance1::NAME,
+            ]);
+            extensions.sort_unstable();
+            extensions.dedup();
+        }
+        let names: Vec<_> = extensions.into_iter().map(CStr::as_ptr).collect();
         let instance = unsafe {
             entry.create_instance(
-                &vk::InstanceCreateInfo::default().application_info(&app),
+                &vk::InstanceCreateInfo::default()
+                    .application_info(&app)
+                    .enabled_extension_names(&names),
                 None,
             )
         }?;
-        let result = Self::select(&instance);
-        let (device, queue, family, heaps, name, physical) = match result {
-            Ok(v) => v,
+        let choose = || {
+            let window = config
+                .map(|c| WindowSurface::new(&entry, &instance, c.create_surface))
+                .transpose()?;
+            Ok((Adapter::open(&instance, window.as_ref())?, window))
+        };
+        let (adapter, window) = match choose() {
+            Ok(result) => result,
             Err(e) => {
                 unsafe { instance.destroy_instance(None) };
                 return Err(e);
             }
         };
+        let Adapter {
+            device,
+            physical,
+            family,
+            caps,
+            heaps,
+            name,
+        } = adapter;
+        let queue = unsafe { device.get_device_queue(family, 0) };
         Ok(Arc::new(Self {
             vk: device,
             queue,
             family,
             heaps,
             name,
+            caps,
             physical,
             instance,
+            window,
             _entry: entry,
         }))
-    }
-    fn select(
-        instance: &ash::Instance,
-    ) -> Result<
-        (
-            ash::Device,
-            vk::Queue,
-            u32,
-            vk::PhysicalDeviceMemoryProperties,
-            String,
-            vk::PhysicalDevice,
-        ),
-        Error,
-    > {
-        for physical in unsafe { instance.enumerate_physical_devices() }? {
-            let p = unsafe { instance.get_physical_device_properties(physical) };
-            if p.device_type != vk::PhysicalDeviceType::DISCRETE_GPU
-                || p.vendor_id != 0x1002
-                || p.api_version < vk::API_VERSION_1_3
-            {
-                continue;
-            }
-            let families =
-                unsafe { instance.get_physical_device_queue_family_properties(physical) };
-            let Some(index) = families.iter().position(|f| {
-                f.queue_count > 0
-                    && f.queue_flags
-                        .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
-            }) else {
-                continue;
-            };
-            let family = index as u32;
-            let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
-            let mut sync = vk::PhysicalDeviceSynchronization2Features::default();
-            let mut features = vk::PhysicalDeviceFeatures2::default()
-                .push_next(&mut timeline)
-                .push_next(&mut sync);
-            unsafe { instance.get_physical_device_features2(physical, &mut features) };
-            if timeline.timeline_semaphore == 0 || sync.synchronization2 == 0 {
-                continue;
-            }
-            let priorities = [1.0];
-            let queues = [vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(family)
-                .queue_priorities(&priorities)];
-            let mut timeline =
-                vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
-            let mut sync =
-                vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
-            let info = vk::DeviceCreateInfo::default()
-                .queue_create_infos(&queues)
-                .push_next(&mut timeline)
-                .push_next(&mut sync);
-            let device = unsafe { instance.create_device(physical, &info, None) }?;
-            let queue = unsafe { device.get_device_queue(family, 0) };
-            let heaps = unsafe { instance.get_physical_device_memory_properties(physical) };
-            let name = unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
-                .to_string_lossy()
-                .into_owned();
-            return Ok((device, queue, family, heaps, name, physical));
-        }
-        Err(Error::NoDevice(
-            "requires discrete AMD Vulkan 1.3 graphics+compute with synchronization2 and timeline semaphores",
-        ))
     }
 }
 impl Drop for Context {
     fn drop(&mut self) {
         unsafe {
             self.vk.destroy_device(None);
-            self.instance.destroy_instance(None);
+            drop(self.window.take());
+            self.instance.destroy_instance(None)
         }
     }
 }

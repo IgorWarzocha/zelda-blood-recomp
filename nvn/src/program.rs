@@ -2,7 +2,7 @@ use crate::surface::{Surface, Transfer};
 use crate::{
     Error,
     allocation::{Buffer, Span},
-    commands::{Op, Recorder},
+    commands::{Op, Recording},
     context::Context,
     hazards::{Hazards, Ranges},
     map::{Mapping, Maps},
@@ -19,6 +19,9 @@ use std::{
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
+    pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
+        &self.0.accesses
+    }
     pub fn native_commands(&self) -> usize {
         self.0.commands
     }
@@ -32,6 +35,7 @@ pub(crate) struct Compiled {
     mappings: Vec<Arc<Mapping>>,
     checked: AtomicU64,
     commands: usize,
+    accesses: Vec<crate::BufferAccess>,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
@@ -53,8 +57,8 @@ impl Compiled {
         }
         Ok(())
     }
-    pub fn finish(r: Recorder<'_>) -> Result<Program, Error> {
-        let ctx = r.ctx;
+    pub fn finish(r: Recording) -> Result<Program, Error> {
+        let ctx = &r.ctx;
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -149,8 +153,9 @@ impl Compiled {
             _buffers: keep,
             _surfaces: surfaces,
             mappings: r.used.into_values().collect(),
-            checked: AtomicU64::new(r.maps.revision),
+            checked: AtomicU64::new(r.revision),
             commands: r.ops.len(),
+            accesses: r.footprint.seal(),
         })))
     }
 }

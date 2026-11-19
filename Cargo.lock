@@ -517,6 +517,7 @@ dependencies = [
  "guest-fn",
  "host-cb",
  "memory",
+ "nvn",
  "nvn-old-command",
  "platform",
  "player",

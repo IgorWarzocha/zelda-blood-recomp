@@ -1,8 +1,15 @@
 //! Guest VA is not a buffer identity. A compiled list holds exactly the mappings it consumed.
 use crate::{Error, Pool, allocation::Span};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 pub(crate) struct Mapping {
+    live: AtomicBool,
     pub start: u64,
     end: u64,
     buffer: Span,
@@ -26,10 +33,11 @@ impl Maps {
         {
             return Err(Error::Invalid("overlapping or out-of-range pool mapping"));
         }
-        self.bump()?;
+        // Installing into a proven hole cannot revoke an existing mapping receipt.
         self.rows.insert(
             start,
             Arc::new(Mapping {
+                live: AtomicBool::new(true),
                 start,
                 end,
                 buffer: Span {
@@ -46,7 +54,11 @@ impl Maps {
             return Err(Error::Address(base));
         }
         self.bump()?;
-        self.rows.remove(&base);
+        self.rows
+            .remove(&base)
+            .unwrap()
+            .live
+            .store(false, Ordering::Release);
         Ok(())
     }
     fn bump(&mut self) -> Result<(), Error> {
@@ -57,9 +69,7 @@ impl Maps {
         Ok(())
     }
     pub fn current(&self, receipt: &Arc<Mapping>) -> bool {
-        self.rows
-            .get(&receipt.start)
-            .is_some_and(|current| Arc::ptr_eq(receipt, current))
+        receipt.live.load(Ordering::Acquire)
     }
     pub fn resolve(
         &self,

@@ -26,7 +26,8 @@ pub(crate) struct Image {
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
     memory: vk::DeviceMemory,
-    extent: vk::Extent3D,
+    pub extent: vk::Extent3D,
+    pub format: vk::Format,
     pub bytes: u64,
 }
 
@@ -77,13 +78,14 @@ impl Image {
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let handle = unsafe { ctx.vk.create_image(&info, None) }?;
         let r = unsafe { ctx.vk.get_image_memory_requirements(handle) };
-        let memory = match allocation::allocate(ctx, r, vk::MemoryPropertyFlags::DEVICE_LOCAL) {
-            Ok(memory) => memory,
-            Err(e) => {
-                unsafe { ctx.vk.destroy_image(handle, None) };
-                return Err(e);
-            }
-        };
+        let memory =
+            match allocation::allocate(ctx, r, vk::MemoryPropertyFlags::DEVICE_LOCAL, false) {
+                Ok(memory) => memory,
+                Err(e) => {
+                    unsafe { ctx.vk.destroy_image(handle, None) };
+                    return Err(e);
+                }
+            };
         if let Err(e) = unsafe { ctx.vk.bind_image_memory(handle, memory, 0) } {
             unsafe {
                 ctx.vk.destroy_image(handle, None);
@@ -96,6 +98,7 @@ impl Image {
             handle,
             memory,
             extent,
+            format: format.native(),
             bytes,
         })))
     }

@@ -14,6 +14,7 @@ pub(crate) fn allocate(
     ctx: &Context,
     r: vk::MemoryRequirements,
     required: vk::MemoryPropertyFlags,
+    bda: bool,
 ) -> Result<vk::DeviceMemory, Error> {
     let index = (0..ctx.heaps.memory_type_count)
         .find(|&i| {
@@ -23,14 +24,15 @@ pub(crate) fn allocate(
                     .contains(required)
         })
         .ok_or(Error::NoDevice("no suitable Vulkan memory type"))?;
-    Ok(unsafe {
-        ctx.vk.allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(r.size)
-                .memory_type_index(index),
-            None,
-        )
-    }?)
+    let mut flags =
+        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let mut alloc = vk::MemoryAllocateInfo::default()
+        .allocation_size(r.size)
+        .memory_type_index(index);
+    if bda {
+        alloc = alloc.push_next(&mut flags)
+    }
+    Ok(unsafe { ctx.vk.allocate_memory(&alloc, None) }?)
 }
 
 pub(crate) struct Buffer {
@@ -38,6 +40,7 @@ pub(crate) struct Buffer {
     pub handle: vk::Buffer,
     memory: vk::DeviceMemory,
     pub size: u64,
+    pub address: u64,
     host: bool,
 }
 impl Buffer {
@@ -46,6 +49,10 @@ impl Buffer {
             return Err(Error::Invalid("empty allocation"));
         }
         let usage = vk::BufferUsageFlags::TRANSFER_SRC
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+            | vk::BufferUsageFlags::UNIFORM_BUFFER
+            | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
+            | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER
             | vk::BufferUsageFlags::TRANSFER_DST
             | vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::INDIRECT_BUFFER
@@ -63,7 +70,7 @@ impl Buffer {
             } else {
                 vk::MemoryPropertyFlags::DEVICE_LOCAL
             };
-            let mem = allocate(ctx, r, required)?;
+            let mem = allocate(ctx, r, required, true)?;
             if let Err(e) = unsafe { ctx.vk.bind_buffer_memory(handle, mem, 0) } {
                 unsafe { ctx.vk.free_memory(mem, None) };
                 return Err(e.into());
@@ -76,6 +83,11 @@ impl Buffer {
                 handle,
                 memory,
                 size,
+                address: unsafe {
+                    ctx.vk.get_buffer_device_address(
+                        &vk::BufferDeviceAddressInfo::default().buffer(handle),
+                    )
+                },
                 host,
             })),
             Err(e) => {

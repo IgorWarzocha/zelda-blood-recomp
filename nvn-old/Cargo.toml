@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 description = "Guest NVN entry points and recorded commands."
 
 [dependencies]
+nvn = { path = "../nvn" }
 nvn-command = { package = "nvn-old-command", path = "command" }
 cpu = { path = "../cpu" }
 draw-stream = { path = "../draw-stream" }

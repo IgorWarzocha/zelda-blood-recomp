@@ -1,25 +1,13 @@
 use crate::{
-    Error, Pool, Program, Recorder, allocation::Buffer, context::Context, map::Maps,
-    program::Compiled,
+    Error, Pool, Program, Recorder, Recording, Submission, allocation::Buffer, context::Context,
+    map::Maps, program::Compiled, timeline::Timeline,
 };
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc};
 
-/// A physical queue receipt. It does not publish bytes into guest RAM.
-#[derive(Clone)]
-pub struct Submission {
-    ctx: Arc<Context>,
-    value: u64,
-}
-impl Submission {
-    pub fn value(&self) -> u64 {
-        self.value
-    }
-}
-
 pub struct Device {
     ctx: Arc<Context>,
-    timeline: vk::Semaphore,
+    timeline: Arc<Timeline>,
     maps: Maps,
     submitted: u64,
     pending: VecDeque<(u64, Program)>,
@@ -27,15 +15,19 @@ pub struct Device {
 
 impl Device {
     pub fn open() -> Result<Self, Error> {
-        let ctx = Context::open()?;
-        let mut kind =
-            vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
-        let timeline = unsafe {
-            ctx.vk.create_semaphore(
-                &vk::SemaphoreCreateInfo::default().push_next(&mut kind),
-                None,
-            )
-        }?;
+        Self::from_context(Context::open(None)?)
+    }
+    pub fn open_window(config: crate::WindowConfig<'_>) -> Result<Self, Error> {
+        Self::from_context(Context::open(Some(config))?)
+    }
+    pub fn presenter(&self) -> Result<crate::Presenter, Error> {
+        crate::Presenter::new(&self.ctx)
+    }
+    pub fn caps(&self) -> &crate::GpuCaps {
+        &self.ctx.caps
+    }
+    fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
+        let timeline = Timeline::new(&ctx)?;
         Ok(Self {
             ctx,
             timeline,
@@ -80,14 +72,40 @@ impl Device {
         &self,
         record: impl FnOnce(&mut Recorder<'_>) -> Result<(), Error>,
     ) -> Result<Program, Error> {
-        let mut r = Recorder {
-            ctx: &self.ctx,
-            maps: &self.maps,
+        let mut owned = self.begin_recording();
+        self.record(&mut owned, record)?;
+        self.finish(owned)
+    }
+    pub fn begin_recording(&self) -> Recording {
+        Recording {
+            ctx: self.ctx.clone(),
+            revision: self.maps.revision,
             used: Default::default(),
             ops: Vec::new(),
-        };
-        record(&mut r)?;
-        Compiled::finish(r)
+            poisoned: false,
+            footprint: Default::default(),
+        }
+    }
+    pub fn record<T>(
+        &self,
+        owned: &mut Recording,
+        record: impl FnOnce(&mut Recorder<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        owned.validate(&self.ctx, &self.maps)?;
+        owned.poisoned = true;
+        let result = record(&mut Recorder {
+            ctx: &self.ctx,
+            maps: &self.maps,
+            used: &mut owned.used,
+            ops: &mut owned.ops,
+            footprint: &mut owned.footprint,
+        })?;
+        owned.poisoned = false;
+        Ok(result)
+    }
+    pub fn finish(&self, mut owned: Recording) -> Result<Program, Error> {
+        owned.validate(&self.ctx, &self.maps)?;
+        Compiled::finish(owned)
     }
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
     pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
@@ -100,6 +118,55 @@ impl Device {
             }
             p.0.validate(&self.maps)?;
         }
+        let buffers: Vec<_> = lists
+            .iter()
+            .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd))
+            .collect();
+        let receipt = self.enqueue(&buffers, None, None, vk::Fence::null())?;
+        self.pending
+            .extend(lists.iter().map(|p| (receipt.value, p.clone())));
+        Ok(receipt)
+    }
+    /// Order future accesses after this producer without parking the submitting CPU.
+    pub fn queue_wait(&mut self, s: &Submission) -> Result<Submission, Error> {
+        if !Arc::ptr_eq(&self.timeline, &s.timeline) {
+            return Err(Error::WrongDevice);
+        }
+        self.enqueue(
+            &[],
+            Some(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(self.timeline.semaphore)
+                    .value(s.value)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            ),
+            None,
+            vk::Fence::null(),
+        )
+    }
+    pub(crate) fn submit_present(
+        &mut self,
+        command: vk::CommandBuffer,
+        acquired: vk::Semaphore,
+        rendered: vk::Semaphore,
+        retire: vk::Fence,
+    ) -> Result<Submission, Error> {
+        let buffer = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
+        let wait = vk::SemaphoreSubmitInfo::default()
+            .semaphore(acquired)
+            .stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER);
+        self.enqueue(&buffer, Some(wait), Some(rendered), retire)
+    }
+    pub(crate) fn context(&self) -> &Arc<Context> {
+        &self.ctx
+    }
+    fn enqueue(
+        &mut self,
+        buffers: &[vk::CommandBufferSubmitInfo],
+        wait: Option<vk::SemaphoreSubmitInfo>,
+        signal: Option<vk::Semaphore>,
+        fence: vk::Fence,
+    ) -> Result<Submission, Error> {
         let value = self
             .submitted
             .checked_add(1)
@@ -107,32 +174,29 @@ impl Device {
         if self.pending.len() >= 64 && value % 16 == 0 {
             self.retire()?;
         }
-        let buffers: Vec<_> = lists
-            .iter()
-            .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd))
-            .collect();
-        let signal = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.timeline)
-            .value(value)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
+        let signals = [
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.timeline.semaphore)
+                .value(value)
+                .stage_mask(stages),
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(signal.unwrap_or_default())
+                .stage_mask(stages),
+        ];
         let submit = [vk::SubmitInfo2::default()
-            .command_buffer_infos(&buffers)
-            .signal_semaphore_infos(&signal)];
-        unsafe {
-            self.ctx
-                .vk
-                .queue_submit2(self.ctx.queue, &submit, vk::Fence::null())
-        }?;
+            .command_buffer_infos(buffers)
+            .wait_semaphore_infos(wait.as_slice())
+            .signal_semaphore_infos(&signals[..1 + usize::from(signal.is_some())])];
+        unsafe { self.ctx.vk.queue_submit2(self.ctx.queue, &submit, fence) }?;
         self.submitted = value;
-        self.pending
-            .extend(lists.iter().map(|p| (value, p.clone())));
         Ok(Submission {
-            ctx: self.ctx.clone(),
+            timeline: self.timeline.clone(),
             value,
         })
     }
     pub fn retire(&mut self) -> Result<u64, Error> {
-        let completed = unsafe { self.ctx.vk.get_semaphore_counter_value(self.timeline) }?;
+        let completed = self.timeline.completed()?;
         self.release(completed);
         Ok(completed)
     }
@@ -142,19 +206,12 @@ impl Device {
         }
     }
     pub fn wait(&mut self, s: &Submission) -> Result<(), Error> {
-        if !Arc::ptr_eq(&self.ctx, &s.ctx) {
+        if !Arc::ptr_eq(&self.timeline, &s.timeline) {
             return Err(Error::WrongDevice);
         }
-        let sem = [self.timeline];
-        let values = [s.value];
-        unsafe {
-            self.ctx.vk.wait_semaphores(
-                &vk::SemaphoreWaitInfo::default()
-                    .semaphores(&sem)
-                    .values(&values),
-                u64::MAX,
-            )
-        }?;
+        if !s.wait_timeout(u64::MAX)? {
+            return Err(vk::Result::TIMEOUT.into());
+        }
         self.release(s.value);
         Ok(())
     }
@@ -164,11 +221,41 @@ impl Device {
         if size == 0 {
             return Ok(Vec::new());
         }
-        let out = Buffer::new(&self.ctx, size, true)?;
-        let list = self.compile(|r| r.download(guest, out.clone()))?;
+        self.begin_read(guest, size)?.finish()
+    }
+    pub fn write(&mut self, guest: u64, bytes: &[u8]) -> Result<Submission, Error> {
+        let list = self.compile(|r| r.upload(guest, bytes))?;
+        self.submit(&[list])
+    }
+    pub fn begin_read(&mut self, guest: u64, size: u64) -> Result<crate::Readback, Error> {
+        self.begin_read_ranges(&[(guest, size)])
+    }
+    /// Pack only the observed bytes into one staging allocation under one producer receipt.
+    pub fn begin_read_ranges(&mut self, ranges: &[(u64, u64)]) -> Result<crate::Readback, Error> {
+        use crate::{allocation::Span, commands::Op};
+        let bytes = ranges.iter().try_fold(0u64, |n, (_, size)| {
+            n.checked_add(*size)
+                .ok_or(Error::Invalid("readback overflow"))
+        })?;
+        let stage = Buffer::new(&self.ctx, bytes, true)?;
+        let list = self.compile(|r| {
+            let all = Span {
+                buffer: stage.clone(),
+                offset: 0,
+                len: bytes,
+            };
+            let mut offset = 0;
+            for &(source, n) in ranges {
+                if n != 0 {
+                    r.download(source, all.slice(offset, n))?;
+                    offset += n;
+                }
+            }
+            r.ops.push(Op::HostRead(all));
+            Ok(())
+        })?;
         let ticket = self.submit(&[list])?;
-        self.wait(&ticket)?;
-        out.published_bytes()
+        Ok(crate::Readback { stage, ticket })
     }
 }
 impl Drop for Device {
@@ -179,7 +266,6 @@ impl Drop for Device {
             if let Err(e) = self.ctx.vk.queue_wait_idle(self.ctx.queue) {
                 eprintln!("nvn: queue shutdown: {e:?}")
             }
-            self.ctx.vk.destroy_semaphore(self.timeline, None);
         }
     }
 }

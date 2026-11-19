@@ -19,16 +19,51 @@ pub(crate) enum Op {
     HostRead(Span),
 }
 
-/// Build one immutable list; erring out discards the whole unsubmitted recording.
+/// Owned across guest SDK calls. Only the short append borrows the live address map.
+pub struct Recording {
+    pub(crate) ctx: Arc<Context>,
+    pub(crate) revision: u64,
+    pub(crate) used: BTreeMap<u64, Arc<Mapping>>,
+    pub(crate) ops: Vec<Op>,
+    pub(crate) poisoned: bool,
+    pub(crate) footprint: crate::footprint::Footprint,
+}
+impl Recording {
+    pub(crate) fn validate(&mut self, ctx: &Arc<Context>, maps: &Maps) -> Result<(), Error> {
+        if !Arc::ptr_eq(ctx, &self.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        if self.poisoned {
+            return Err(Error::Invalid("recording previously failed"));
+        }
+        if self.revision != maps.revision {
+            if self.used.values().any(|m| !maps.current(m)) {
+                return Err(Error::StaleMapping);
+            }
+            self.revision = maps.revision;
+        }
+        Ok(())
+    }
+}
 pub struct Recorder<'a> {
     pub(crate) ctx: &'a Arc<Context>,
     pub(crate) maps: &'a Maps,
-    pub(crate) used: BTreeMap<u64, Arc<Mapping>>,
-    pub(crate) ops: Vec<Op>,
+    pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
+    pub(crate) ops: &'a mut Vec<Op>,
+    pub(crate) footprint: &'a mut crate::footprint::Footprint,
 }
 impl Recorder<'_> {
-    fn resolve(&mut self, va: u64, n: u64) -> Result<Vec<Span>, Error> {
-        self.maps.resolve(va, n, &mut self.used)
+    fn resolve_access(
+        &mut self,
+        va: u64,
+        n: u64,
+        read: bool,
+        write: bool,
+        overwrite: bool,
+    ) -> Result<Vec<Span>, Error> {
+        let spans = self.maps.resolve(va, n, self.used)?;
+        self.footprint.use_bytes(va, va + n, read, write, overwrite);
+        Ok(spans)
     }
 
     /// Capture literal bytes once. Reuse still executes the requested device copy.
@@ -37,7 +72,7 @@ impl Recorder<'_> {
             return Ok(());
         }
         let n = bytes.len() as u64;
-        let dst = self.resolve(destination, n)?;
+        let dst = self.resolve_access(destination, n, false, true, true)?;
         let stage = Span {
             buffer: Buffer::upload(self.ctx, bytes)?,
             offset: 0,
@@ -50,7 +85,7 @@ impl Recorder<'_> {
         if destination % 4 != 0 || size % 4 != 0 {
             return Err(Error::Invalid("unaligned clear"));
         }
-        let spans = self.resolve(destination, size)?;
+        let spans = self.resolve_access(destination, size, false, true, true)?;
         if spans.iter().any(|s| s.offset % 4 != 0 || s.len % 4 != 0) {
             return Err(Error::Invalid("unaligned physical clear"));
         }
@@ -62,8 +97,8 @@ impl Recorder<'_> {
         if size == 0 {
             return Ok(());
         }
-        let src = self.resolve(source, size)?;
-        let dst = self.resolve(destination, size)?;
+        let src = self.resolve_access(source, size, true, false, false)?;
+        let dst = self.resolve_access(destination, size, false, true, true)?;
         if src.iter().any(|s| dst.iter().any(|d| s.overlaps(d))) {
             // A later mapped piece can alias an earlier one. Snapshot all source
             // bytes before the first write, on the device rather than through RAM.
@@ -98,7 +133,8 @@ impl Recorder<'_> {
             return Err(Error::WrongDevice);
         }
         let size = image.0.bytes;
-        let spans = self.resolve(base, size)?;
+        let overwrite = transfer == Transfer::Read;
+        let spans = self.resolve_access(base, size, !overwrite, overwrite, overwrite)?;
         let direct = spans.len() == 1 && spans[0].offset % 4 == 0;
         let linear = if direct {
             spans[0].clone()
@@ -122,15 +158,9 @@ impl Recorder<'_> {
         }
         Ok(())
     }
-    pub(crate) fn download(&mut self, source: u64, out: Arc<Buffer>) -> Result<(), Error> {
-        let src = self.resolve(source, out.size)?;
-        let target = Span {
-            len: out.size,
-            buffer: out,
-            offset: 0,
-        };
+    pub(crate) fn download(&mut self, source: u64, target: Span) -> Result<(), Error> {
+        let src = self.resolve_access(source, target.len, true, false, false)?;
         self.copy_spans(&src, std::slice::from_ref(&target));
-        self.ops.push(Op::HostRead(target));
         Ok(())
     }
     fn copy_spans(&mut self, src: &[Span], dst: &[Span]) {

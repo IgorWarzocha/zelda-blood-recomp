@@ -162,7 +162,7 @@ pub fn retile_ranges(
 
 impl Layout {
     /// Copy using the allocation retained with its original immutable description.
-    pub(in crate::native) fn detile(
+    pub fn detile(
         &self,
         d: &TexDesc,
         level: u32,
@@ -185,7 +185,7 @@ impl Layout {
     }
 
     /// Reverse of detile; padding bytes in the allocation are preserved.
-    pub(in crate::native) fn retile(
+    pub fn retile(
         &self,
         d: &TexDesc,
         level: u32,
@@ -210,7 +210,7 @@ impl Layout {
     /// Exact allocation byte ranges written by retile for selected mip/layer slices.
     /// Full GOBs are contiguous; visit their boundaries rather than expanding and
     /// sorting every 16-byte copy operation. Padding and unselected slices stay out.
-    pub(in crate::native) fn retile_ranges(
+    pub fn retile_ranges(
         &self,
         d: &TexDesc,
         level: u32,

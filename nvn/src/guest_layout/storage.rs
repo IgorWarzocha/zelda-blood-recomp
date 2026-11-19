@@ -221,7 +221,7 @@ pub(super) fn image_layout(d: &TexDesc) -> Result<Layout, Error> {
 impl Layout {
     /// Use the allocation retained with its original immutable description.
     /// Selection bounds remain live; this carries no mapping or content proof.
-    pub(in crate::native) fn level_geometry(
+    pub fn level_geometry(
         &self,
         d: &TexDesc,
         l: u32,

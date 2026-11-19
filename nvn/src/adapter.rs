@@ -1,0 +1,242 @@
+use crate::{Error, presentation::WindowSurface};
+use ash::{ext, khr, vk};
+use std::ffi::CStr;
+
+/// Device facts used when choosing an executable shader variant. These are the
+/// enabled features, not a promise based on a vendor or a Vulkan version.
+pub struct GpuCaps {
+    pub core: vk::PhysicalDeviceFeatures,
+    pub limits: vk::PhysicalDeviceLimits,
+    pub subgroup_size: u32,
+    pub subgroup32_stages: vk::ShaderStageFlags,
+    pub subgroup_stages: vk::ShaderStageFlags,
+    pub subgroup_operations: vk::SubgroupFeatureFlags,
+    pub float16: bool,
+    pub int8: bool,
+    pub storage8: bool,
+    pub storage16: bool,
+    pub runtime_arrays: bool,
+    pub sampled_nonuniform: bool,
+    pub storage_nonuniform: bool,
+    pub int64_buffer_atomics: bool,
+    pub int64_shared_atomics: bool,
+    pub preserved_float16: bool,
+    pub denorm_flush_32: bool,
+    pub mirror_clamp: bool,
+}
+pub(crate) struct Adapter {
+    pub physical: vk::PhysicalDevice,
+    pub device: ash::Device,
+    pub family: u32,
+    pub caps: GpuCaps,
+    pub heaps: vk::PhysicalDeviceMemoryProperties,
+    pub name: String,
+}
+impl Adapter {
+    pub fn open(instance: &ash::Instance, window: Option<&WindowSurface>) -> Result<Self, Error> {
+        let required = [
+            khr::swapchain::NAME,
+            khr::present_id::NAME,
+            khr::present_wait::NAME,
+            ext::swapchain_maintenance1::NAME,
+        ];
+        for physical in unsafe { instance.enumerate_physical_devices() }? {
+            let mut p11 = vk::PhysicalDeviceVulkan11Properties::default();
+            let mut p12 = vk::PhysicalDeviceVulkan12Properties::default();
+            let mut p13 = vk::PhysicalDeviceVulkan13Properties::default();
+            let mut props = vk::PhysicalDeviceProperties2::default()
+                .push_next(&mut p11)
+                .push_next(&mut p12)
+                .push_next(&mut p13);
+            unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+            let p = props.properties;
+            if p.device_type != vk::PhysicalDeviceType::DISCRETE_GPU
+                || p.vendor_id != 0x1002
+                || p.api_version < vk::API_VERSION_1_3
+            {
+                continue;
+            }
+            let exts = unsafe { instance.enumerate_device_extension_properties(physical) }?;
+            let available = |name: &CStr| {
+                exts.iter()
+                    .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name)
+            };
+            if window.is_some() && required.iter().any(|n| !available(n)) {
+                continue;
+            }
+            let mut queue = None;
+            for (i, f) in unsafe { instance.get_physical_device_queue_family_properties(physical) }
+                .into_iter()
+                .enumerate()
+            {
+                if f.queue_count == 0
+                    || !f
+                        .queue_flags
+                        .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+                {
+                    continue;
+                }
+                if let Some(window) = window
+                    && !window.supports(physical, i as u32)?
+                {
+                    continue;
+                }
+                queue = Some(i as u32);
+                break;
+            }
+            let Some(family) = queue else { continue };
+            let mut a = vk::PhysicalDeviceVulkan11Features::default();
+            let mut b = vk::PhysicalDeviceVulkan12Features::default();
+            let mut c = vk::PhysicalDeviceVulkan13Features::default();
+            let mut id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+            let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+            let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
+            let mut features = vk::PhysicalDeviceFeatures2::default()
+                .push_next(&mut a)
+                .push_next(&mut b)
+                .push_next(&mut c);
+            if window.is_some() {
+                features = features
+                    .push_next(&mut id)
+                    .push_next(&mut wait)
+                    .push_next(&mut maintenance)
+            }
+            unsafe { instance.get_physical_device_features2(physical, &mut features) };
+            let core = features.features;
+            if c.synchronization2 == 0
+                || c.dynamic_rendering == 0
+                || b.timeline_semaphore == 0
+                || b.buffer_device_address == 0
+                || core.shader_int64 == 0
+                || core.fragment_stores_and_atomics == 0
+                || core.vertex_pipeline_stores_and_atomics == 0
+            {
+                continue;
+            }
+            if window.is_some()
+                && (id.present_id == 0
+                    || wait.present_wait == 0
+                    || maintenance.swapchain_maintenance1 == 0)
+            {
+                continue;
+            }
+            let caps = GpuCaps {
+                core,
+                limits: p.limits,
+                subgroup_size: p11.subgroup_size,
+                subgroup_stages: p11.subgroup_supported_stages,
+                subgroup_operations: p11.subgroup_supported_operations,
+                subgroup32_stages: if c.subgroup_size_control != 0
+                    && p13.min_subgroup_size <= 32
+                    && p13.max_subgroup_size >= 32
+                {
+                    p13.required_subgroup_size_stages
+                } else {
+                    vk::ShaderStageFlags::empty()
+                },
+                float16: b.shader_float16 != 0,
+                int8: b.shader_int8 != 0,
+                storage8: b.storage_buffer8_bit_access != 0,
+                storage16: a.storage_buffer16_bit_access != 0,
+                runtime_arrays: b.runtime_descriptor_array != 0,
+                sampled_nonuniform: b.shader_sampled_image_array_non_uniform_indexing != 0,
+                storage_nonuniform: b.shader_storage_image_array_non_uniform_indexing != 0,
+                int64_buffer_atomics: b.shader_buffer_int64_atomics != 0,
+                int64_shared_atomics: b.shader_shared_int64_atomics != 0,
+                preserved_float16: b.shader_float16 != 0
+                    && p12.shader_denorm_preserve_float16 != 0
+                    && p12.shader_rounding_mode_rte_float16 != 0
+                    && p12.denorm_behavior_independence
+                        != vk::ShaderFloatControlsIndependence::NONE
+                    && p12.rounding_mode_independence != vk::ShaderFloatControlsIndependence::NONE,
+                denorm_flush_32: p12.shader_denorm_flush_to_zero_float32 != 0
+                    && matches!(
+                        p12.denorm_behavior_independence,
+                        vk::ShaderFloatControlsIndependence::TYPE_32_ONLY
+                            | vk::ShaderFloatControlsIndependence::ALL
+                    ),
+                mirror_clamp: b.sampler_mirror_clamp_to_edge != 0,
+            };
+            // The query pNext pointers above must not survive into a new chain.
+            let mut a = vk::PhysicalDeviceVulkan11Features::default()
+                .shader_draw_parameters(a.shader_draw_parameters != 0)
+                .storage_buffer16_bit_access(caps.storage16)
+                .uniform_and_storage_buffer16_bit_access(
+                    a.uniform_and_storage_buffer16_bit_access != 0,
+                );
+            let mut b = vk::PhysicalDeviceVulkan12Features::default()
+                .buffer_device_address(true)
+                .timeline_semaphore(true)
+                .vulkan_memory_model(b.vulkan_memory_model != 0)
+                .vulkan_memory_model_device_scope(b.vulkan_memory_model_device_scope != 0)
+                .shader_int8(caps.int8)
+                .shader_float16(caps.float16)
+                .storage_buffer8_bit_access(caps.storage8)
+                .uniform_and_storage_buffer8_bit_access(
+                    b.uniform_and_storage_buffer8_bit_access != 0,
+                )
+                .runtime_descriptor_array(caps.runtime_arrays)
+                .descriptor_indexing(b.descriptor_indexing != 0)
+                .shader_sampled_image_array_non_uniform_indexing(caps.sampled_nonuniform)
+                .shader_storage_image_array_non_uniform_indexing(caps.storage_nonuniform)
+                .shader_buffer_int64_atomics(caps.int64_buffer_atomics)
+                .shader_shared_int64_atomics(caps.int64_shared_atomics)
+                .shader_subgroup_extended_types(b.shader_subgroup_extended_types != 0)
+                .sampler_mirror_clamp_to_edge(caps.mirror_clamp)
+                .scalar_block_layout(b.scalar_block_layout != 0)
+                .separate_depth_stencil_layouts(b.separate_depth_stencil_layouts != 0);
+            let mut c = vk::PhysicalDeviceVulkan13Features::default()
+                .dynamic_rendering(true)
+                .synchronization2(true)
+                .subgroup_size_control(c.subgroup_size_control != 0)
+                .maintenance4(c.maintenance4 != 0);
+            let queues = [vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&[1.0])];
+            let names = required.map(CStr::as_ptr);
+            let info = vk::DeviceCreateInfo::default()
+                .enabled_features(&core)
+                .queue_create_infos(&queues)
+                .push_next(&mut a)
+                .push_next(&mut b)
+                .push_next(&mut c);
+            if window.is_some() {
+                let mut id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+                let mut wait =
+                    vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+                let mut maint = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
+                    .swapchain_maintenance1(true);
+                let info = info
+                    .enabled_extension_names(&names)
+                    .push_next(&mut id)
+                    .push_next(&mut wait)
+                    .push_next(&mut maint);
+                return Self::create(instance, physical, family, p, caps, &info);
+            }
+            return Self::create(instance, physical, family, p, caps, &info);
+        }
+        Err(Error::NoDevice(
+            "requires discrete Radeon with Vulkan 1.3 native shader and queue features and matching presentation support",
+        ))
+    }
+    fn create(
+        instance: &ash::Instance,
+        physical: vk::PhysicalDevice,
+        family: u32,
+        p: vk::PhysicalDeviceProperties,
+        caps: GpuCaps,
+        info: &vk::DeviceCreateInfo,
+    ) -> Result<Self, Error> {
+        let device = unsafe { instance.create_device(physical, info, None) }?;
+        Ok(Self {
+            device,
+            physical,
+            family,
+            caps,
+            heaps: unsafe { instance.get_physical_device_memory_properties(physical) },
+            name: unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
+                .to_string_lossy()
+                .into_owned(),
+        })
+    }
+}
