@@ -51,8 +51,11 @@ correctness and benchmark wins are not game acceptance.
   - `.pi/skills/overlap-runtime-work/SKILL.md`
   - `.pi/skills/shape-recompiled-code/SKILL.md`
 - For runtime performance work or PR integration, also load
-  `.pi/skills/zelda-runtime-performance/SKILL.md`. Keep reusable methods there
-  and implementation invariants in the owning subtree's `AGENTS.md`.
+  `.pi/skills/zelda-runtime-performance/SKILL.md`. As you work, update the
+  relevant skill when evidence or Igor's feedback changes how the next task
+  should be done. Replace stale advice rather than appending a work log.
+  Keep implementation invariants in the owning subtree's `AGENTS.md` and
+  run-specific results with the capture.
 - No tests, synthetic inputs or test scaffolding unless Igor asks. Use captured real
   workloads and scoped builds. Validate bug fixes in the game; benchmark performance
   changes only when measurement informs a decision. Keep module benchmarks runnable
