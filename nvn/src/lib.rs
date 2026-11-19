@@ -29,7 +29,7 @@ pub use descriptor::{Descriptor, DescriptorValue, Sampler, ShaderPacket};
 mod pipeline;
 mod upload_arena;
 pub use physical::{PhysicalSlice, PhysicalUse};
-pub use pipeline::{BindingLayout, Pipeline};
+pub use pipeline::{BindingLayout, Pipeline, PipelineCompiler};
 pub mod graphics {
     pub use native_vk::graphics::{
         ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState,

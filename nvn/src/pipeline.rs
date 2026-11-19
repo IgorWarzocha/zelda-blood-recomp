@@ -17,6 +17,11 @@ pub struct BindingLayout {
 
 #[derive(Clone)]
 pub struct Pipeline(pub(crate) Arc<Installed>);
+
+/// Creates executables on the game device without borrowing its queue, guest
+/// mappings or window. A worker owns its creation call and the returned PSO.
+#[derive(Clone)]
+pub struct PipelineCompiler(Arc<Context>);
 pub(crate) struct Installed {
     pub output: Option<crate::output::Output>,
     pub cache: std::sync::Mutex<crate::descriptor::BindingCache>,
@@ -38,6 +43,39 @@ impl Drop for Installed {
     }
 }
 impl Device {
+    pub fn pipeline_compiler(&self) -> PipelineCompiler {
+        PipelineCompiler(self.context().clone())
+    }
+
+    pub fn compute_artifact(
+        &self,
+        shader: &DeviceShaderStage<'_>,
+        bindings: &[BindingLayout],
+        fingerprint: &[u8; 32],
+    ) -> Result<Pipeline, Error> {
+        self.pipeline_compiler()
+            .compute_artifact(shader, bindings, fingerprint)
+    }
+
+    pub fn graphics(
+        &self,
+        recipe: &GraphicsRecipe<'_>,
+        stages: &[DeviceShaderStage<'_>],
+        bindings: &[BindingLayout],
+        samples: vk::SampleCountFlags,
+        sample_shading: bool,
+        patch_control_points: u32,
+    ) -> Result<Pipeline, Error> {
+        self.pipeline_compiler().graphics(
+            recipe,
+            stages,
+            bindings,
+            samples,
+            sample_shading,
+            patch_control_points,
+        )
+    }
+
     pub fn set_pipeline_cache_directory(&mut self, path: &std::path::Path) -> Result<(), Error> {
         let ctx = self.context();
         let artifacts =
@@ -45,6 +83,12 @@ impl Device {
         ctx.artifacts
             .set(artifacts)
             .map_err(|_| Error::Invalid("pipeline cache directory already installed"))
+    }
+}
+
+impl PipelineCompiler {
+    pub fn caps(&self) -> &crate::GpuCaps {
+        &self.0.caps
     }
 
     fn install(
@@ -55,7 +99,7 @@ impl Device {
         output: Option<crate::output::Output>,
         create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
     ) -> Result<Pipeline, Error> {
-        let ctx = self.context();
+        let ctx = &self.0;
         let mut slots = BTreeMap::new();
         for &b in bindings {
             if b.count == 0
@@ -136,7 +180,7 @@ impl Device {
             shader.stage,
             None,
             |layout| unsafe {
-                let ctx = self.context();
+                let ctx = &self.0;
                 create_device_compute_artifact(
                     &ctx.vk,
                     layout,
@@ -182,7 +226,7 @@ impl Device {
             Some(crate::output::Output::new(recipe, samples)),
             |layout| unsafe {
                 create_device_graphics(
-                    &self.context().vk,
+                    &self.0.vk,
                     recipe,
                     stages,
                     &DeviceGraphicsOptions {
@@ -191,7 +235,7 @@ impl Device {
                         sample_shading,
                         patch_control_points,
                     },
-                    self.context().artifacts.get(),
+                    self.0.artifacts.get(),
                 )
             },
         )
