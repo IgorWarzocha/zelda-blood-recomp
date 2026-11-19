@@ -1,0 +1,33 @@
+{
+  "before": {
+    "run": "20261119T174007.258360Z-performance",
+    "runtime_revision": "dc35abe8d1f6803ac02cf7f1ae9f289eac1bc711",
+    "host_sha256": "dfb3e780745ab03dc764863cb25fa622e06e3500fac2eb1206ba656c2e26db03",
+    "guest_intervals": 15,
+    "displayed": 15,
+    "seconds": 15.328083973,
+    "displayed_fps": 0.9785958914644576,
+    "median_replay_ms": 823.480325,
+    "replay_cpu_samples": 2256
+  },
+  "after": {
+    "run": "20261119T181916.392792Z-performance",
+    "runtime_revision": "93e588023d3599bf1e70ca7d5236b8baeab55ee0",
+    "host_sha256": "8183896078489c1573bc759b2bdab9d3f476440eea9eb181ac0f7b59b24f79a9",
+    "guest_intervals": 17,
+    "displayed": 17,
+    "seconds": 15.33765771,
+    "displayed_fps": 1.1083830609230618,
+    "median_replay_ms": 710.960376,
+    "replay_cpu_samples": 2251
+  },
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "compiler_id_verified": true,
+  "guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "release_build_seconds": 44.24,
+  "runner_exit": 0,
+  "scope": "One integrated release run. Same warm profile, compiler, guest code, instrumentation, input pulses and FSR configuration as the baseline; both full 16-second causal windows had uninterrupted display coverage.",
+  "scene": "Inspected the owned window at 173 seconds: Kokiri Forest label, Link, NPC and Talk prompt. No manual control or audio acceptance claimed.",
+  "outcome": "Median replay fell from 823.5 to 711.0 ms and displayed cadence rose from 0.979 to 1.108 FPS against the preceding linked executor. The earlier 163619 baseline was 1.099 FPS. This does not establish a gain over that earlier version or reach playable speed.",
+  "cpu_boundary": "Matched replay-thread perf samples cover the displayed intervals. The former ordered-texture writer-tree walk was 70 of 2256 baseline leaf samples; the new device read uses maintained byte authority instead of that traversal. No single change is credited with the whole timing difference."
+}
