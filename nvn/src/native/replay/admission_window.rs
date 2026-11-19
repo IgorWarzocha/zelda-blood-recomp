@@ -173,6 +173,7 @@ impl Executor {
         if ranges.is_empty() {
             return;
         }
+        let declarations = runtime.queued_buffer_declarations();
         let Ok(catalog) = runtime.pool_catalog() else {
             return;
         };
@@ -180,11 +181,17 @@ impl Executor {
         window.mapping = catalog.mapping_generation();
         let mut spans = Vec::with_capacity(ranges.len());
         for (address, size) in ranges.into_keys() {
-            if let Some(span) = catalog
-                .probe_range(address, size)
-                .ok()
-                .flatten()
-                .and_then(|range| range.single_span())
+            let range = Range { address, size };
+            if let Some(span) = declarations
+                .as_ref()
+                .and_then(|rows| rows.span(window.mapping, range))
+                .or_else(|| {
+                    catalog
+                        .probe_range(address, size)
+                        .ok()
+                        .flatten()?
+                        .single_span()
+                })
                 .filter(|&span| valid(span))
             {
                 spans.push(span);

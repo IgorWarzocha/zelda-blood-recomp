@@ -4,6 +4,8 @@ mod checkpoint;
 pub(in crate::native) use checkpoint::PacketGpuInputs;
 mod closure;
 mod content;
+mod declarations;
+pub(in crate::native) use declarations::Declarations;
 mod event_metadata;
 mod events;
 mod index;
@@ -59,6 +61,7 @@ pub(super) struct Packet {
     native_input_lifetime: std::sync::Arc<()>,
     ranges: Vec<Snapshot>,
     index: index::Index,
+    declarations: Option<Arc<Declarations>>,
     missing_storage: StorageFailures,
     native_roots: roots::Roots,
     target_checkpoint: Option<std::sync::Arc<checkpoint::Checkpoint>>,

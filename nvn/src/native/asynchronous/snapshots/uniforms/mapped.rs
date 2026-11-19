@@ -148,8 +148,12 @@ impl Runtime {
         if !self.input_geometry_current(geometry)? {
             return Ok(None);
         }
-        self.captured_input_parts_in_spans(geometry.spans(), Some(owners))
-            .map(|value| Some(value.0))
+        self.captured_input_parts_in_spans(
+            geometry.spans(),
+            Some(owners),
+            Some(geometry.generation),
+        )
+        .map(|value| Some(value.0))
     }
 }
 

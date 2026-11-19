@@ -25,7 +25,7 @@ enum ResultKind {
 
 #[derive(Default)]
 pub(super) struct Selections {
-    entries: FastMap<(u64, u64), Selection>,
+    entries: FastMap<Span, Selection>,
     counts: [u64; 6],
     requests: u64,
     reused_bytes: u64,
@@ -40,7 +40,7 @@ impl Selections {
         &mut self,
         executor: &mut Executor,
         runtime: &Runtime,
-        key: (u64, u64),
+        key: Span,
         readonly: &ReadOnlyInputs,
         kind: InputKind,
         transients: &mut Vec<u64>,
@@ -85,7 +85,6 @@ impl Selections {
     pub(super) fn retain(
         &mut self,
         runtime: &Runtime,
-        key: (u64, u64),
         span: Span,
         mapping: u64,
         revision: Option<Revision>,
@@ -110,7 +109,7 @@ impl Selections {
             self.entries.clear();
         }
         self.entries.insert(
-            key,
+            span,
             Selection {
                 span,
                 mapping,

@@ -1,11 +1,12 @@
 //! Complete queued input admissions retain exact copy and comparison proofs.
 use super::super::pools::{InputCopy, InputCopyReuse};
 use super::*;
-use crate::native::asynchronous::{CapturedInputPart, NativeInputCut};
+use crate::native::asynchronous::{CapturedInputPart, Declarations, NativeInputCut};
 use crate::native::fast_map::FastMap;
 use crate::native::virtual_pool::Span;
 mod direct;
 mod fixed;
+mod geometry;
 mod inputs;
 mod reuse;
 
@@ -17,13 +18,16 @@ const LIMIT: usize = 4096;
 // Storage preparation only: each consumer still proves its own access and
 // registers physical uses, writes and a fresh stage fault ticket.
 pub(in crate::native::replay) struct Admission {
-    ranges: FastMap<(u64, u64), Admitted>,
+    ranges: FastMap<Span, Admitted>,
     direct: direct::Selections,
     cut: Option<NativeInputCut>,
+    declarations: Option<Arc<Declarations>>,
+    live_geometry: geometry::Geometry,
     body: Option<vk::Recorded>,
     command: Option<Command>,
-    operation_ranges: Vec<(u64, u64)>,
+    operation_ranges: Vec<Span>,
     reused: u64,
+    reused_aliases: u64,
     reused_commands: u64,
     reused_bodies: u64,
     reused_layouts: u64,
@@ -48,6 +52,7 @@ struct Outcome {
 struct Admitted {
     binding: (u64, u64, u64),
     span: Span,
+    logical: u64,
     mapping: u64,
     revision: Revision,
     copied_version: u64,
@@ -80,7 +85,7 @@ impl Admission {
         if self.command != executor.command_cursor
             || !body.zip(self.body).is_some_and(|(a, b)| a.same_body(b))
         {
-            let cut = runtime.queued_native_input_cut()?;
+            let (cut, declarations) = runtime.queued_buffer_cut()?;
             let same_cut = cut
                 .as_ref()
                 .zip(self.cut.as_ref())
@@ -88,6 +93,7 @@ impl Admission {
             if !same_cut {
                 self.ranges.clear();
                 self.direct.clear();
+                self.declarations = declarations;
             }
             self.cut = cut;
             self.body = body;
@@ -97,11 +103,12 @@ impl Admission {
         Ok(())
     }
 
-    fn reused(&mut self, key: (u64, u64), across_commands: bool, result: &Reused) {
+    fn reused(&mut self, key: Span, alias: bool, across_commands: bool, result: &Reused) {
         if !self.operation_ranges.contains(&key) {
             self.operation_ranges.push(key);
         }
         self.reused += 1;
+        self.reused_aliases += u64::from(alias);
         self.reused_commands += u64::from(across_commands);
         self.reused_bodies += u64::from(result.across_body);
         self.reused_layouts += u64::from(result.changed_layout);
@@ -125,8 +132,9 @@ impl Admission {
         }
         if self.reused.is_power_of_two() {
             eprintln!(
-                "nvn: complete queued input admission reused={} across_commands={} retained={} across_bodies={} changed_layout={} layout_only={} baseline_hole_fallbacks={} baseline_reclaim_fallbacks={}; exact queued source, copy and original G lineage, current consumer protection, dependencies and fault guards retained",
+                "nvn: complete queued input admission reused={} across_aliases={} across_commands={} retained={} across_bodies={} changed_layout={} layout_only={} baseline_hole_fallbacks={} baseline_reclaim_fallbacks={}; exact queued source, copy and original G lineage, current consumer protection, dependencies and fault guards retained",
                 self.reused,
+                self.reused_aliases,
                 self.reused_commands,
                 self.ranges.len(),
                 self.reused_bodies,
@@ -142,7 +150,8 @@ impl Admission {
         &mut self,
         executor: &mut Executor,
         runtime: &Runtime,
-        key: (u64, u64),
+        key: Span,
+        logical: u64,
         delta: u64,
         size: u64,
     ) -> Result<Option<Outcome>, Error> {
@@ -153,7 +162,8 @@ impl Admission {
             Reuse::Ready(result) => {
                 let across_commands = Some(previous.command) != executor.command_cursor;
                 let coverage = previous.inputs.coverage();
-                self.reused(key, across_commands, &result);
+                let alias = previous.logical.checked_add(delta) != Some(logical);
+                self.reused(key, alias, across_commands, &result);
                 self.body = executor.gpu.recorded();
                 Ok(Some(Outcome {
                     binding: result.binding,
@@ -242,44 +252,6 @@ impl Admission {
                 });
         }
         self.begin(executor, runtime)?;
-        let key = (range.address, range.size);
-        if let Some(readonly) = readonly
-            && let Some(binding) = self
-                .direct
-                .reuse(executor, runtime, key, readonly, kind, transients)?
-        {
-            timing.resource(binding.0, binding.2);
-            return Ok(Outcome {
-                binding,
-                coverage: inputs::Coverage::Cpu,
-                reused: true,
-            });
-        }
-        if let Some(outcome) = self.try_reuse(executor, runtime, key, 0, range.size)? {
-            timing.resource(outcome.binding.0, outcome.binding.2);
-            return Ok(outcome);
-        }
-        self.ranges.remove(&key);
-        // A completely seeded owner also admits its subwindows. Revalidate the
-        // WHOLE original copy lineage: its version cannot be compared with a
-        // projected subrange's version. Keep consumer uses and guards separate.
-        // Containment scans only this operation's small set, never every
-        // distinct uniform window accumulated across a long command buffer.
-        for index in 0..self.operation_ranges.len() {
-            let (address, size) = self.operation_ranges[index];
-            let Some(delta) = range.address.checked_sub(address) else {
-                continue;
-            };
-            if delta <= size
-                && range.size <= size - delta
-                && let Some(outcome) =
-                    self.try_reuse(executor, runtime, (address, size), delta, range.size)?
-            {
-                timing.resource(outcome.binding.0, outcome.binding.2);
-                return Ok(outcome);
-            }
-        }
-        timing.advance("fresh-range");
         let catalog = runtime.pool_catalog()?;
         let mapping = catalog.mapping_generation();
         if let Some(original) = original_tail
@@ -299,9 +271,12 @@ impl Admission {
         let prepared = mapped.filter(|(generation, _)| *generation == mapping);
         let span = match prepared {
             Some((_, span)) => span,
-            None => match executor.declared_buffer_span(mapping, range) {
+            None => match executor
+                .declared_buffer_span(mapping, range)
+                .or_else(|| self.declarations.as_ref()?.span(mapping, range))
+            {
                 Some(span) => span,
-                None => Executor::resolve_source_span(&catalog, range)?,
+                None => self.live_geometry.resolve(&catalog, range)?,
             },
         };
         drop(catalog);
@@ -309,6 +284,46 @@ impl Admission {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias and selected physical-consumer checks retained"));
         }
+        if let Some(readonly) = readonly
+            && let Some(binding) = self
+                .direct
+                .reuse(executor, runtime, span, readonly, kind, transients)?
+        {
+            timing.resource(binding.0, binding.2);
+            return Ok(Outcome {
+                binding,
+                coverage: inputs::Coverage::Cpu,
+                reused: true,
+            });
+        }
+        if let Some(outcome) =
+            self.try_reuse(executor, runtime, span, range.address, 0, range.size)?
+        {
+            timing.resource(outcome.binding.0, outcome.binding.2);
+            return Ok(outcome);
+        }
+        self.ranges.remove(&span);
+        // Exact physical aliases share the same receipt. For a subwindow,
+        // retain and revalidate the whole original witness and affine offset.
+        // Only scan the small set of receipts touched by this operation.
+        for index in 0..self.operation_ranges.len() {
+            let original = self.operation_ranges[index];
+            let Some(delta) = geometry::subwindow(original, span) else {
+                continue;
+            };
+            if let Some(outcome) = self.try_reuse(
+                executor,
+                runtime,
+                original,
+                range.address,
+                delta,
+                range.size,
+            )? {
+                timing.resource(outcome.binding.0, outcome.binding.2);
+                return Ok(outcome);
+            }
+        }
+        timing.advance("fresh-range");
         let source = executor.range_source_span(runtime, span)?;
         // Preserve ordinary pool admission order when no immutable consumer is
         // possible. Readonly selection may defer only its unused physical tail.
@@ -338,7 +353,7 @@ impl Admission {
                 .is_some_and(|cut| cut.alive() && revision.is_some_and(|r| cut.key() == (r.0, r.1)))
             {
                 self.direct
-                    .retain(runtime, key, span, mapping, revision, &plan)?;
+                    .retain(runtime, span, mapping, revision, &plan)?;
             }
             if let Some(source) = source {
                 source.replaced_by_immutable();
@@ -402,10 +417,11 @@ impl Admission {
         }
         self.mixed_retained += u64::from(inputs.mixed());
         self.ranges.insert(
-            key,
+            span,
             Admitted {
                 binding,
                 span,
+                logical: range.address,
                 mapping,
                 revision: current_revision,
                 copied_version,
@@ -416,8 +432,8 @@ impl Admission {
             },
         );
         self.body = Some(recorded);
-        if !self.operation_ranges.contains(&key) {
-            self.operation_ranges.push(key);
+        if !self.operation_ranges.contains(&span) {
+            self.operation_ranges.push(span);
         }
         Ok(outcome)
     }

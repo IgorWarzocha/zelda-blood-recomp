@@ -46,7 +46,7 @@ pub(in crate::native) struct PoolInfo {
     pub cpu_base: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::native) struct Span {
     /// Physical/imported backing lifetime, shared by every virtual alias.
     pub serial: u64,

@@ -33,7 +33,7 @@ impl PreparationWork {
                 .runtime
                 .prepare_inputs(self.preparation.queue, &self.preparation.commands)?;
             timing.mark(0);
-            let (mut packet, input_reads) = self.runtime.capture_uniforms(
+            let (mut packet, input_reads, declarations) = self.runtime.capture_uniforms(
                 inputs.uniforms,
                 inputs.storage,
                 inputs.fixed,
@@ -44,6 +44,7 @@ impl PreparationWork {
                 .runtime
                 .complete_native_root_capture(&mut packet, &mut inputs.roots)?;
             packet.set_native_roots(&self.runtime, inputs.roots);
+            packet.set_buffer_declarations(declarations);
             timing.mark(2);
             self.runtime.checkpoint_native_targets(&mut packet)?;
             timing.mark(3);

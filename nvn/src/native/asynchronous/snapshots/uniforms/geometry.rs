@@ -1,5 +1,5 @@
 //! Queue-capture geometry from one catalogue loan, without content authority.
-use super::{Error, Packet, Runtime, storage};
+use super::{Declarations, Error, Packet, Runtime, storage};
 use crate::native::{
     replay::Range,
     virtual_pool::{RangeCursor, Span},
@@ -22,7 +22,7 @@ pub(super) fn prepare(
     storage_ranges: Vec<Range>,
     fixed_ranges: Vec<Range>,
     root_ranges: Vec<Range>,
-) -> Result<Vec<Capture>, Error> {
+) -> Result<(Vec<Capture>, Declarations), Error> {
     let mut storage: Vec<_> = storage_ranges
         .into_iter()
         .map(|range| (range, STORAGE))
@@ -48,10 +48,11 @@ pub(super) fn prepare(
         .peekable();
     // Empty capture previously made no catalogue request, including poison.
     if inputs.peek().is_none() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Declarations::default()));
     }
     let catalog = runtime.pool_catalog()?;
     let mut cursor = RangeCursor::new(&catalog);
+    let mut declarations = Declarations::new(catalog.mapping_generation());
     let mut intervals = Vec::new();
     for (mut range, kind) in inputs {
         let uniform = kind == UNIFORM;
@@ -71,6 +72,15 @@ pub(super) fn prepare(
             }
             Err(error) => return Err(error),
         };
+        // Structural only, including device ranges that do not get CPU
+        // snapshots. Unsupported/speculative misses report nothing here.
+        let declared = declarations.record(original, || {
+            catalog
+                .probe_range(original.address, original.size)
+                .ok()
+                .flatten()?
+                .single_span()
+        });
         if pool.flags & 0x309 != 0 || pool.cpu_base.is_none() {
             continue;
         }
@@ -90,7 +100,7 @@ pub(super) fn prepare(
                 Err(error) => return Err(error),
             }
         }
-        if !uniform {
+        if !uniform && declared.is_none() {
             if let Err(error) = spans(&mut cursor, range.address, range.size) {
                 if storage::missing_memory(&error)
                     || (fixed && storage::unavailable_fixed_input(&error))
@@ -136,7 +146,7 @@ pub(super) fn prepare(
     // Keep mapping errors at their original capture position. A later mapping
     // failure cannot overtake an earlier source/canonical failure. All range
     // loans end here; only owned descriptors escape for fresh content checks.
-    Ok(merged
+    let captures = merged
         .into_iter()
         .map(|(serial, generation, start, end, kinds)| Capture {
             spans: spans(&mut cursor, start, end - start).map_err(|error| {
@@ -147,7 +157,8 @@ pub(super) fn prepare(
             }),
             kinds,
         })
-        .collect())
+        .collect();
+    Ok((captures, declarations))
 }
 
 fn spans(cursor: &mut RangeCursor<'_>, address: u64, size: u64) -> Result<Vec<Span>, Error> {

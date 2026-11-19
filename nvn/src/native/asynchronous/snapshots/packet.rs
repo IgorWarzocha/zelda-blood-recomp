@@ -2,6 +2,16 @@
 use super::*;
 
 impl Packet {
+    pub(in crate::native::asynchronous) fn set_buffer_declarations(
+        &mut self,
+        mut declarations: Declarations,
+    ) {
+        declarations.finish(self);
+        if declarations.retained_len() != 0 {
+            self.declarations = Some(Arc::new(declarations));
+        }
+    }
+
     pub(super) fn apply_mutation(&mut self, event: &crate::native::provenance::Mutation) {
         for i in self
             .index
@@ -45,6 +55,10 @@ impl Packet {
         sources: &mut std::collections::HashSet<usize>,
     ) -> usize {
         self.index.retained_len()
+            + self
+                .declarations
+                .as_ref()
+                .map_or(0, |rows| rows.retained_len())
             + self.native_roots.retained_len()
             + self.target_checkpoint.as_ref().map_or(0, |checkpoint| {
                 if sources.insert(std::sync::Arc::as_ptr(checkpoint) as usize) {
