@@ -113,6 +113,7 @@ impl Runtime {
         if epoch <= p.cpu_epoch {
             return Ok(());
         }
+        v.image_table_cut = None;
         let mut p = v.active.take().ok_or(Error::Argument)?;
         drop(v);
         // Never hold visibility across AddressSpace/backing reads. A GPU write
@@ -150,19 +151,20 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
+        v.image_table_cut = None;
         p.reconcile(&v);
         v.active = Some(p);
         Ok(())
     }
 
     pub(in crate::native::asynchronous) fn release_packet(&self) -> Result<Packet, Error> {
-        self.asynchronous
+        let mut visibility = self
+            .asynchronous
             .visibility
             .lock()
-            .map_err(|_| Error::Argument)?
-            .active
-            .take()
-            .ok_or(Error::Argument)
+            .map_err(|_| Error::Argument)?;
+        visibility.image_table_cut = None;
+        visibility.active.take().ok_or(Error::Argument)
     }
 
     pub(in crate::native::asynchronous) fn prune_writes(&self) -> Result<(), Error> {

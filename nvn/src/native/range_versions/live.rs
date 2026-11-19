@@ -13,6 +13,7 @@ struct Entry {
 #[derive(Default)]
 pub(in crate::native) struct LiveVersions {
     versions: Versions,
+    subscribers: crate::native::source_receipt::Subscribers,
     valid: u64,
     entries: Option<Box<[Entry; SLOTS]>>,
 }
@@ -30,6 +31,7 @@ impl LiveVersions {
     ) -> Result<(), Error> {
         let end = start.checked_add(size).ok_or(Error::Argument)?;
         if start < end {
+            self.subscribers.invalidate(start, size);
             self.invalidate(|entry| entry.start < end && start < entry.end);
         }
         self.versions.write(start, size, version)
@@ -39,6 +41,10 @@ impl LiveVersions {
         &mut self,
         updates: &[(u64, u64, u64)],
     ) -> Result<(), Error> {
+        for &(start, end, _) in updates {
+            self.subscribers
+                .invalidate(start, end.saturating_sub(start));
+        }
         match updates {
             [] => return Ok(()),
             [(start, end, _)] => {
@@ -72,6 +78,20 @@ impl LiveVersions {
                 }
             }
         }
+    }
+
+    pub(in crate::native) fn subscribe(
+        &mut self,
+        start: u64,
+        size: u64,
+        version: u64,
+        receipt: &crate::native::source_receipt::Receipt,
+    ) -> Result<bool, Error> {
+        if self.version(start, size)? != version {
+            return Ok(false);
+        }
+        self.subscribers.subscribe(start, size, receipt);
+        Ok(true)
     }
 
     pub(in crate::native) fn version(&mut self, start: u64, size: u64) -> Result<u64, Error> {

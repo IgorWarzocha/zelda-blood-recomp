@@ -113,6 +113,23 @@ impl Copies {
 }
 
 impl Shadow {
+    pub(in crate::native::replay) fn subscribe_input_copy(
+        &self,
+        offset: u64,
+        size: u64,
+        version: u64,
+        receipt: &crate::native::source_receipt::Receipt,
+    ) -> Result<bool, Error> {
+        self.range(offset, size)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        state
+            .copies
+            .versions
+            .subscribe(offset, size, version, receipt)
+    }
     pub(in crate::native::replay) fn input_copy_snapshot(
         &self,
     ) -> Result<crate::native::range_versions::Versions, Error> {

@@ -21,6 +21,9 @@ pub(super) struct Proof {
 }
 
 impl Proof {
+    pub(super) fn retained_version(&self) -> u64 {
+        self.gpu_version
+    }
     pub(super) fn backing(&self) -> Span {
         self.backing
     }

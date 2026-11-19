@@ -22,6 +22,7 @@ pub(super) use inputs::Read as HandleRead;
 mod maps;
 mod plan;
 mod resources;
+mod retained;
 mod schedule;
 pub(in crate::native::replay) use resources::declarations;
 mod samplers;

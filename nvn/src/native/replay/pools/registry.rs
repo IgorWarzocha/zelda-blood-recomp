@@ -6,6 +6,7 @@ use crate::native::virtual_pool::Span;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Registry {
+    readers: crate::native::source_receipt::Backings,
     pools: FastMap<u64, Pool>,
     ids: FastMap<u64, u64>,
     cpu_backings: Ranges,
@@ -16,6 +17,13 @@ pub(in crate::native::replay) struct Registry {
 }
 
 impl Registry {
+    pub(in crate::native::replay) fn subscribe_source(
+        &mut self,
+        span: Span,
+        receipt: &crate::native::source_receipt::Receipt,
+    ) {
+        self.readers.subscribe(span, receipt);
+    }
     pub(in crate::native::replay) fn additions(&self) -> u64 {
         self.additions
     }
@@ -44,6 +52,7 @@ impl Registry {
         Ok(())
     }
     pub(super) fn insert(&mut self, serial: u64, pool: Pool) {
+        self.readers.invalidate(pool.shadow.span);
         assert_eq!(serial, pool.shadow.span.serial);
         assert!(!self.pools.contains_key(&serial));
         assert!(!self.ids.contains_key(&pool.id));
@@ -58,6 +67,7 @@ impl Registry {
     }
     pub(super) fn remove(&mut self, serial: &u64) {
         if let Some(pool) = self.pools.remove(serial) {
+            self.readers.invalidate(pool.shadow.span);
             self.ids.remove(&pool.id);
             if let Some(address) = pool.shadow.span.cpu_address {
                 self.cpu_backings.remove(*serial, address);

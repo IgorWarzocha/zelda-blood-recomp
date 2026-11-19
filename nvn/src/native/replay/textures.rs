@@ -9,7 +9,11 @@ mod multisample;
 mod observations;
 use description::{components, shape, texture_error};
 mod readback;
+mod registry;
+pub(super) use registry::Registry;
+mod retained;
 pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
+pub(super) use retained::SourceReceipt;
 pub(super) mod resident;
 pub(super) use resident::{ClearPreparation, observe_command_clear};
 mod source;
@@ -24,38 +28,8 @@ use crate::record::{AttachedTexture, TextureView};
 use std::collections::HashMap;
 use vk::graphics::{self as g, api as v};
 
-pub(super) struct Texture {
-    definition: std::sync::Arc<crate::native::texture::Texture>,
-    pub(super) id: u64,
-    pub(super) native_format: v::Format,
-    pub(super) allocation_bytes: u64,
-    pub(super) canonical_bytes: u64,
-    shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
-    progress: std::sync::Arc<readback::CanonicalProgress>,
-    coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
-    full_coverage: Option<std::sync::Arc<[std::ops::Range<usize>]>>,
-    pub(super) views: HashMap<view::Key, view::View>,
-    pub(super) recorded_writer: Option<std::sync::Arc<crate::native::provenance::ImageProducer>>,
-    resident: Option<resident::Resident>,
-    source: Option<source::Proof>,
-    gpu_source: Option<source::gpu::Proof>,
-    image_generation: u64,
-}
-
-impl Texture {
-    pub(super) fn generation(&self) -> u64 {
-        self.image_generation
-    }
-
-    fn next_image_generation(&mut self) -> Result<u64, Error> {
-        self.gpu_source = None;
-        self.image_generation = self
-            .image_generation
-            .checked_add(1)
-            .ok_or(Error::Argument)?;
-        Ok(self.image_generation)
-    }
-}
+mod native;
+pub(super) use native::Texture;
 
 impl Executor {
     pub(super) fn texture_view(

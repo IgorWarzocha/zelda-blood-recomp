@@ -20,6 +20,7 @@ pub(in crate::native) use roots::{
     cpu_owned_root_bank,
 };
 pub(in crate::native) mod root_receipt;
+mod sampled_receipt;
 mod source;
 pub(super) mod storage;
 pub(in crate::native) use storage::StorageFailures;
@@ -46,6 +47,7 @@ pub(super) struct Visibility {
     // Recording GPU ownership must not erase CPU delta comparison history.
     canonical_sources: HashMap<u64, crate::native::range_versions::Versions>,
     pub(super) active: Option<Packet>,
+    image_table_cut: Option<crate::native::source_receipt::Owner>,
     cpu_epoch: u64,
     events: HashMap<u64, u64>,
     gpu_events: HashMap<u64, ReplayEpoch>,

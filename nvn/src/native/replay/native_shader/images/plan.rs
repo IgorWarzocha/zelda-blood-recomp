@@ -21,6 +21,8 @@ static HOLE: Entry = Entry {
 #[derive(Default)]
 pub(in crate::native::replay::native_shader) struct Plan {
     pub(super) bindings: std::sync::Mutex<g::ImageBindings>,
+    pub(super) retained: std::sync::Mutex<Option<crate::native::replay::textures::SourceReceipt>>,
+    pub(super) retain_sampled: bool,
     pub(super) abi: &'static str,
     pub(in crate::native::replay::native_shader) specializations: Vec<n::ImageBinding>,
     pub(in crate::native::replay::native_shader) samplers: Vec<n::SamplerBinding>,
@@ -155,6 +157,12 @@ impl Plan {
             .sort_unstable_by_key(|entry| (entry.binding, entry.guest_handle));
         self.finish_directory_groups()?;
         self.schedule = schedule::Schedule::new(self);
+        self.retain_sampled = !self.schedule.images().is_empty()
+            && self.specializations.iter().all(|spec| {
+                spec.kind == n::ImageKind::Sampled
+                    && spec.shape != n::ImageShape::Buffer
+                    && spec.access & n::ACCESS_WRITE == 0
+            });
         // Construction indexes are not retained. Immutable readers keep the
         // ordered handles and their own access unions alongside the typed ABI.
         self.handles = Vec::new();

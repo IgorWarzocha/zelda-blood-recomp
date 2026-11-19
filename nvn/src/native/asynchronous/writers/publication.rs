@@ -42,6 +42,9 @@ impl Runtime {
             writers.timestamp_words.record(address, &spans, generation);
         }
         writers.counter_index.insert_spans(epoch.0, &spans);
+        for &span in &spans {
+            writers.image_readers.invalidate(span);
+        }
         writers.counter_producers.push((epoch, spans));
         Ok(())
     }

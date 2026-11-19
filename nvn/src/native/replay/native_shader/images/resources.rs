@@ -111,6 +111,10 @@ impl Executor {
             "native-image-resources",
             "source-visibility",
         );
+        if let Some(images) = self.reuse_retained_image_bindings(runtime, plan)? {
+            return Ok((images, Vec::new()));
+        }
+        self.prepare_expired_image_preflight(runtime, plan)?;
         // Do not hold the plan lock across resource admission or materialization.
         let mut images = plan
             .bindings
@@ -210,6 +214,7 @@ impl Executor {
         }
         let images = images.finish();
         *plan.bindings.lock().unwrap_or_else(|p| p.into_inner()) = images.clone();
+        self.retain_image_bindings(runtime, plan)?;
         Ok((images, written))
     }
 

@@ -93,6 +93,7 @@ impl Pools {
     }
 
     pub(super) fn install(&mut self, object: u64, pool: Pool) -> Result<(), Error> {
+        self.invalidate_mapping_readers();
         self.remove_at(object, pool.info.generation)?;
         self.mapping_changes
             .write(pool.info.base, pool.info.size, pool.info.generation)?;
@@ -105,6 +106,7 @@ impl Pools {
     }
 
     pub(super) fn remove_at(&mut self, object: u64, generation: u64) -> Result<(), Error> {
+        self.invalidate_mapping_readers();
         let Some(old) = self.entries.remove(&object) else {
             return Ok(());
         };

@@ -132,6 +132,7 @@ impl Executor {
             self.recorded_publications.image(task)?;
         }
         for owner in &owners {
+            self.textures.invalidate(owner.serial);
             self.image_consumers
                 .owners
                 .insert(owner.serial, owner.epoch);

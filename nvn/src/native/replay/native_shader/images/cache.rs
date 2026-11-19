@@ -207,9 +207,12 @@ impl Executor {
             });
         }
         timing.advance("image-source-visibility");
-        let candidates = plans
-            .iter()
-            .flat_map(|plan| plan.image_plan.schedule.images().iter().copied());
+        let mut candidates = Vec::new();
+        for plan in &plans {
+            if !self.retained_image_preflight(runtime, &plan.image_plan)? {
+                candidates.extend_from_slice(plan.image_plan.schedule.images());
+            }
+        }
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.prepare_texture_source_visibility(runtime, candidates);
         self.preparing_image_consumer = previous;

@@ -52,6 +52,7 @@ pub use asynchronous::{
     VisibilityCompletion, VisibilityWork,
 };
 mod sampler;
+mod source_receipt;
 mod state;
 mod texture;
 mod texture_region;

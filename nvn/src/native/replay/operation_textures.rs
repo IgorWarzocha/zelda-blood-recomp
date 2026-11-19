@@ -11,6 +11,7 @@ pub(super) struct OperationTextures {
     prepared_views: FastMap<u64, ()>,
     aliases: FastMap<u64, u64>,
     pub(super) source_geometry: FastMap<u64, PreflightGeometry>,
+    pub(super) retained_preflight: FastMap<usize, ()>,
     continuations: continuation::Continuations,
 }
 
@@ -112,6 +113,7 @@ impl Executor {
         self.operation_textures.prepared_views.clear();
         self.operation_textures.aliases.clear();
         self.operation_textures.source_geometry.clear();
+        self.operation_textures.retained_preflight.clear();
         self.operation_textures.order.clear();
         self.texture_cache.inactive.rebalance(|_| false);
     }
