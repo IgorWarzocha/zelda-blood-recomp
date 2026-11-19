@@ -7,6 +7,9 @@ use crate::Error;
 use ash::vk;
 pub use words::TextureRetileWords;
 
+/// Device-only packed alias shader; pipeline and resources belong to the caller.
+pub const TILED_ALIAS_SPIRV: &[u8] = include_bytes!("alias.comp.spv");
+
 #[derive(Default)]
 pub(super) struct Detiler {
     pipeline: vk::Pipeline,

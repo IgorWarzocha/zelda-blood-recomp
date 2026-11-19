@@ -1,5 +1,6 @@
 #version 450
-// Switch 2 native GOB ordering, matching nvn::texture_layout::block_linear_offset.
+#extension GL_GOOGLE_include_directive : require
+#include "gob.glsl"
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) readonly buffer Source { uint src[]; };
 layout(set=0,binding=1,std430) buffer Target { uint dst[]; };
@@ -8,19 +9,7 @@ layout(push_constant) uniform Params {
     uint mode, component, alpha, pixel_bytes, output_row, output_size, first_word;
 } p;
 uint address(uint x, uint y, uint z) {
-    uint at;
-    if (p.stride != 0) {
-        at = p.base+y*p.stride+x;
-    } else {
-        uint bh=1u<<p.tile_h, bd=1u<<p.tile_d;
-        uint gx=(p.row_bytes+63)/64, by=(p.rows+8*bh-1)/(8*bh);
-        uint block=512*bh*bd;
-        at=p.base+(z/bd)*gx*by*block+(y/(8*bh))*gx*block+(x/64)*block
-            +((z%bd)*bh+(y%(8*bh))/8)*512
-            +(x%64/32)*256+(y%8/4)*128+(x%32/16)*64
-            +(y%4/2)*32+(y%2)*16+x%16;
-    }
-    return at;
+    return packed_address(x, y, z, p.base, p.row_bytes, p.rows, p.tile_h, p.tile_d, p.stride);
 }
 uint read_byte(uint x, uint y, uint z) {
     uint at=address(x,y,z);

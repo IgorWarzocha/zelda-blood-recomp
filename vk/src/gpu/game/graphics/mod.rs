@@ -10,7 +10,7 @@ mod clear;
 pub(super) mod command;
 pub(super) mod descriptors;
 mod detile;
-pub use detile::{TextureDetile, TextureRetileWords};
+pub use detile::{TILED_ALIAS_SPIRV, TextureDetile, TextureRetileWords};
 mod device_pipeline;
 pub use device_pipeline::{
     DeviceGraphicsOptions, DeviceShaderStage, create_device_compute, create_device_graphics,

@@ -1,0 +1,68 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "gob.glsl"
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer Packed { uint packed_words[]; };
+layout(set = 0, binding = 1, std430) buffer Tight { uint tight_words[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Owned { uvec2 owned[]; };
+layout(push_constant) uniform Params {
+    uint base, full_row, full_rows, tile_h, tile_d, stride;
+    uint x, y, z, row_bytes, rows, size, first_word, reverse, masks, aligned;
+} p;
+
+uint raw_address(uint byte_index) {
+    uint row = byte_index / p.row_bytes;
+    return packed_address(p.x + byte_index % p.row_bytes,
+                          p.y + row % p.rows, p.z + row / p.rows, p.base,
+                          p.full_row, p.full_rows, p.tile_h, p.tile_d, p.stride);
+}
+
+bool owns_span(uint at, uint n) {
+    if (p.masks == 0) return true;
+    uint lo = 0, hi = p.masks;
+    while (lo < hi) {
+        uint mid = lo + (hi - lo) / 2;
+        if (at >= owned[mid].y) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < p.masks && at >= owned[lo].x && n <= owned[lo].y - at;
+}
+
+void main() {
+    uint word = p.first_word + gl_GlobalInvocationID.x;
+    if (word >= (p.size + 3) / 4) return;
+    uint first = word * 4;
+    if (p.aligned != 0) {
+        uint at = raw_address(first);
+        if (owns_span(at, 4)) {
+            if (p.reverse == 0) tight_words[word] = packed_words[at / 4];
+            else packed_words[at / 4] = tight_words[word];
+            return;
+        }
+    }
+    if (p.reverse != 0) {
+        uint value = tight_words[word];
+        for (uint b = 0; b < 4 && first + b < p.size; ++b) {
+            uint at = raw_address(first + b);
+            if (!owns_span(at, 1)) continue;
+            uint shift = (at % 4) * 8;
+            // Unique texel bytes are written once. Different lanes in the
+            // same uint must commute, and may contain unrelated live data.
+            uint lane = (value >> (b * 8)) & 255u;
+            atomicAnd(packed_words[at / 4], ~(255u << shift));
+            if (lane != 0) atomicOr(packed_words[at / 4], lane << shift);
+        }
+        return;
+    }
+    // A masked detile is seeded by the existing image. Retain non-authoritative
+    // bytes there, including when raw ownership splits a physical texel word.
+    uint result = p.masks != 0 ? tight_words[word] : 0u;
+    for (uint b = 0; b < 4 && first + b < p.size; ++b) {
+        uint at = raw_address(first + b);
+        if (!owns_span(at, 1)) continue;
+        uint lane = (packed_words[at / 4] >> ((at % 4) * 8)) & 255u;
+        result = (result & ~(255u << (b * 8))) | (lane << (b * 8));
+    }
+    tight_words[word] = result;
+}
