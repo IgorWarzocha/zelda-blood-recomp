@@ -15,6 +15,8 @@ pub(crate) enum Op {
     Copy { src: Span, dst: Span },
     Fill { dst: Span, word: u32 },
     Image(ImageCopy),
+    InitializeImage(Surface),
+    UploadImage(crate::texture::Upload),
     Barrier,
     HostRead(Span),
 }
@@ -133,6 +135,11 @@ impl Recorder<'_> {
             return Err(Error::WrongDevice);
         }
         let size = image.0.bytes;
+        if size == 0 {
+            return Err(Error::Invalid(
+                "packed copy requires one supported packed colour subresource",
+            ));
+        }
         let overwrite = transfer == Transfer::Read;
         let spans = self.resolve_access(base, size, !overwrite, overwrite, overwrite)?;
         let direct = spans.len() == 1 && spans[0].offset % 4 == 0;

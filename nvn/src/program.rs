@@ -19,6 +19,13 @@ use std::{
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
+    /// Retaining the weak owner prevents identity reuse without retaining the GPU resources.
+    pub fn lifetime_key(&self) -> (u64, std::sync::Weak<dyn Send + Sync>) {
+        (
+            Arc::as_ptr(&self.0) as usize as u64,
+            Arc::downgrade(&self.0) as std::sync::Weak<dyn Send + Sync>,
+        )
+    }
     pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
         &self.0.accesses
     }
@@ -32,6 +39,7 @@ pub(crate) struct Compiled {
     pub cmd: vk::CommandBuffer,
     _buffers: Vec<Arc<Buffer>>,
     _surfaces: Vec<Surface>,
+    writes: Vec<Surface>,
     mappings: Vec<Arc<Mapping>>,
     checked: AtomicU64,
     commands: usize,
@@ -48,6 +56,11 @@ fn rw() -> vk::AccessFlags2 {
 }
 
 impl Compiled {
+    pub fn accepted(&self, value: u64) {
+        for target in &self.writes {
+            target.0.writer.store(value, Ordering::Release)
+        }
+    }
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
         if self.checked.load(Ordering::Relaxed) != maps.revision {
             if self.mappings.iter().any(|m| !maps.current(m)) {
@@ -76,6 +89,7 @@ impl Compiled {
             }?[0];
             let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
             let mut surfaces = HashMap::new();
+            let mut writes = HashMap::new();
             for op in &r.ops {
                 let mut add = |s: &Span| {
                     buffers
@@ -90,11 +104,26 @@ impl Compiled {
                         add(dst)
                     }
                     Op::Fill { dst, .. } | Op::HostRead(dst) => add(dst),
+                    Op::InitializeImage(surface) => {
+                        surfaces
+                            .entry(surface.0.handle)
+                            .or_insert_with(|| surface.clone());
+                    }
+                    Op::UploadImage(up) => {
+                        add(&up.source);
+                        writes
+                            .entry(up.target.0.handle)
+                            .or_insert_with(|| up.target.clone());
+                    }
                     Op::Image(copy) => {
                         add(&copy.buffer);
-                        surfaces
-                            .entry(copy.surface.0.handle)
-                            .or_insert_with(|| copy.surface.clone());
+                        (if copy.transfer == Transfer::Read {
+                            &mut surfaces
+                        } else {
+                            &mut writes
+                        })
+                        .entry(copy.surface.0.handle)
+                        .or_insert_with(|| copy.surface.clone());
                     }
                     Op::Barrier => {}
                 }
@@ -137,9 +166,14 @@ impl Compiled {
                 record_op(ctx, cmd, op, &mut seen, &mut images);
             }
             unsafe { ctx.vk.end_command_buffer(cmd) }?;
-            Ok((cmd, keep, surfaces.into_values().collect()))
+            Ok((
+                cmd,
+                keep,
+                surfaces.into_values().collect(),
+                writes.into_values().collect(),
+            ))
         };
-        let (cmd, keep, surfaces) = match record() {
+        let (cmd, keep, surfaces, writes) = match record() {
             Ok(v) => v,
             Err(e) => {
                 unsafe { ctx.vk.destroy_command_pool(pool, None) };
@@ -152,6 +186,7 @@ impl Compiled {
             cmd,
             _buffers: keep,
             _surfaces: surfaces,
+            writes,
             mappings: r.used.into_values().collect(),
             checked: AtomicU64::new(r.revision),
             commands: r.ops.len(),
@@ -192,6 +227,7 @@ fn record_op(
         Op::Copy { src, dst } => seen.conflicts(src, false) || seen.conflicts(dst, true),
         Op::Fill { dst, .. } => seen.conflicts(dst, true),
         Op::Image(copy) => seen.conflicts(&copy.buffer, copy.transfer == Transfer::Read),
+        Op::UploadImage(up) => seen.conflicts(&up.source, false),
         _ => false,
     };
     if conflict {
@@ -199,6 +235,17 @@ fn record_op(
         seen.clear()
     }
     match op {
+        Op::InitializeImage(surface) => surface.0.barrier(
+            cmd,
+            true,
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+        ),
+        Op::UploadImage(up) => {
+            seen.record(&up.source, false);
+            up.record(cmd);
+            images.insert(up.target.0.handle, Transfer::Write);
+        }
         Op::Image(copy) => {
             seen.record(&copy.buffer, copy.transfer == Transfer::Read);
             copy.record(cmd, images.insert(copy.surface.0.handle, copy.transfer));

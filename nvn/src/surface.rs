@@ -22,6 +22,13 @@ impl ColourFormat {
 
 #[derive(Clone)]
 pub struct Surface(pub(crate) Arc<Image>);
+impl Surface {
+    /// Content writer accepted on this device's queue, not physical completion or full coverage.
+    pub fn last_write_value(&self) -> Option<u64> {
+        std::num::NonZeroU64::new(self.0.writer.load(std::sync::atomic::Ordering::Acquire))
+            .map(|v| v.get())
+    }
+}
 pub(crate) struct Image {
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
@@ -29,6 +36,8 @@ pub(crate) struct Image {
     pub extent: vk::Extent3D,
     pub format: vk::Format,
     pub bytes: u64,
+    pub info: crate::TextureInfo,
+    pub writer: std::sync::atomic::AtomicU64,
 }
 
 impl Image {
@@ -38,43 +47,69 @@ impl Image {
         height: u32,
         format: ColourFormat,
     ) -> Result<Surface, Error> {
-        let bytes = u64::from(width)
-            .checked_mul(height.into())
-            .and_then(|n| n.checked_mul(4))
-            .filter(|n| *n > 0)
-            .ok_or(Error::Invalid("empty or oversized surface"))?;
         let usage = vk::ImageUsageFlags::TRANSFER_SRC
             | vk::ImageUsageFlags::TRANSFER_DST
             | vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        Self::allocate(
+            ctx,
+            crate::TextureInfo {
+                format: format.native(),
+                kind: vk::ImageType::TYPE_2D,
+                extent: [width, height, 1],
+                levels: 1,
+                layers: 1,
+                samples: 1,
+                usage,
+                flags: vk::ImageCreateFlags::empty(),
+            },
+        )
+    }
+    pub(crate) fn allocate(ctx: &Arc<Context>, desc: crate::TextureInfo) -> Result<Surface, Error> {
+        let [width, height, depth] = desc.extent;
         let tiling = vk::ImageTiling::OPTIMAL;
-        let kind = vk::ImageType::TYPE_2D;
+        let samples = vk::SampleCountFlags::from_raw(desc.samples);
+        if desc.samples.count_ones() != 1
+            || desc.extent.contains(&0)
+            || desc.layers == 0
+            || desc.levels == 0
+            || desc.levels > 32 - desc.extent.into_iter().max().unwrap().leading_zeros()
+        {
+            return Err(Error::Invalid("texture geometry"));
+        }
         let limits = unsafe {
             ctx.instance.get_physical_device_image_format_properties(
                 ctx.physical,
-                format.native(),
-                kind,
+                desc.format,
+                desc.kind,
                 tiling,
-                usage,
-                vk::ImageCreateFlags::empty(),
+                desc.usage,
+                desc.flags,
             )
         }?;
-        if width > limits.max_extent.width || height > limits.max_extent.height {
+        if width > limits.max_extent.width
+            || height > limits.max_extent.height
+            || depth > limits.max_extent.depth
+            || desc.levels > limits.max_mip_levels
+            || desc.layers > limits.max_array_layers
+            || !limits.sample_counts.contains(samples)
+        {
             return Err(Error::Invalid("unsupported surface extent"));
         }
         let extent = vk::Extent3D {
             width,
             height,
-            depth: 1,
+            depth,
         };
         let info = vk::ImageCreateInfo::default()
-            .image_type(kind)
-            .format(format.native())
+            .image_type(desc.kind)
+            .format(desc.format)
+            .flags(desc.flags)
             .tiling(tiling)
             .extent(extent)
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .usage(usage)
+            .mip_levels(desc.levels)
+            .array_layers(desc.layers)
+            .samples(samples)
+            .usage(desc.usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let handle = unsafe { ctx.vk.create_image(&info, None) }?;
         let r = unsafe { ctx.vk.get_image_memory_requirements(handle) };
@@ -98,8 +133,20 @@ impl Image {
             handle,
             memory,
             extent,
-            format: format.native(),
-            bytes,
+            format: desc.format,
+            info: desc,
+            writer: 0.into(),
+            bytes: if desc.samples == 1
+                && desc.layers == 1
+                && desc.levels == 1
+                && matches!(
+                    desc.format,
+                    vk::Format::R8G8B8A8_UNORM | vk::Format::B10G11R11_UFLOAT_PACK32
+                ) {
+                u64::from(width) * u64::from(height) * u64::from(depth) * 4
+            } else {
+                0
+            },
         })))
     }
 }

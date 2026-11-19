@@ -98,12 +98,26 @@ impl Buffer {
     }
     // Called only on private, coherent staging before first submission.
     pub(super) fn upload(ctx: &Arc<Context>, bytes: &[u8]) -> Result<Arc<Self>, Error> {
-        let buffer = Self::new(ctx, bytes.len() as u64, true)?;
+        Self::upload_chunks(ctx, bytes.len() as u64, &[(0, bytes)])
+    }
+    pub(super) fn upload_chunks(
+        ctx: &Arc<Context>,
+        size: u64,
+        chunks: &[(u64, &[u8])],
+    ) -> Result<Arc<Self>, Error> {
+        let buffer = Self::new(ctx, size, true)?;
         unsafe {
             let dest =
                 ctx.vk
                     .map_memory(buffer.memory, 0, buffer.size, vk::MemoryMapFlags::empty())?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.cast(), bytes.len());
+            for &(offset, bytes) in chunks {
+                assert!(offset <= size && bytes.len() as u64 <= size - offset);
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    dest.cast::<u8>().add(offset as usize),
+                    bytes.len(),
+                );
+            }
             ctx.vk.unmap_memory(buffer.memory);
         }
         Ok(buffer)

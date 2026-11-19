@@ -11,6 +11,7 @@ pub struct Device {
     maps: Maps,
     submitted: u64,
     pending: VecDeque<(u64, Program)>,
+    pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
 }
 
 impl Device {
@@ -34,6 +35,7 @@ impl Device {
             maps: Default::default(),
             submitted: 0,
             pending: Default::default(),
+            new_images: Vec::new(),
         })
     }
     pub fn name(&self) -> &str {
@@ -118,13 +120,33 @@ impl Device {
             }
             p.0.validate(&self.maps)?;
         }
-        let buffers: Vec<_> = lists
+        let init = if self.new_images.is_empty() {
+            None
+        } else {
+            Some(self.compile(|r| {
+                r.ops.extend(
+                    self.new_images
+                        .iter()
+                        .filter_map(std::sync::Weak::upgrade)
+                        .map(|img| crate::commands::Op::InitializeImage(crate::Surface(img))),
+                );
+                Ok(())
+            })?)
+        };
+        let buffers: Vec<_> = init
             .iter()
+            .chain(lists)
             .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd))
             .collect();
         let receipt = self.enqueue(&buffers, None, None, vk::Fence::null())?;
-        self.pending
-            .extend(lists.iter().map(|p| (receipt.value, p.clone())));
+        self.new_images.clear();
+        if let Some(init) = init {
+            self.pending.push_back((receipt.value, init));
+        }
+        self.pending.extend(lists.iter().map(|p| {
+            p.0.accepted(receipt.value);
+            (receipt.value, p.clone())
+        }));
         Ok(receipt)
     }
     /// Order future accesses after this producer without parking the submitting CPU.

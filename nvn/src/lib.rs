@@ -13,15 +13,17 @@ mod map;
 mod presentation;
 mod program;
 pub use presentation::{
-    PresentOutcome, PresentSample, PresentUnavailable, Presenter, WindowConfig,
+    PresentOutcome, PresentOverlay, PresentSample, PresentUnavailable, Presenter, WindowConfig,
 };
 mod readback;
 pub use footprint::BufferAccess;
 pub use readback::Readback;
 mod surface;
+mod texture;
 mod timeline;
 pub use ash::vk as abi;
 pub use surface::{ColourFormat, Surface};
+pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};
 
 pub use allocation::Pool;
 pub use commands::{Recorder, Recording};
