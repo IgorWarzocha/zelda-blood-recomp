@@ -93,28 +93,40 @@ impl GraphicsCompiler {
                 .zip(&specializations)
                 .zip(heap_infos.iter_mut())
                 .zip(subgroup_infos.iter_mut())
-                .filter(|((((s, _), _), _), _)| {
+                .enumerate()
+                .filter(|(_, ((((s, _), _), _), _))| {
                     if s.stage == vk::ShaderStageFlags::FRAGMENT {
                         fragment.is_none()
                     } else {
                         pre_raster.is_none()
                     }
                 })
-                .map(|((((s, module), specialization), mapping), subgroup)| {
-                    let mut stage = module
-                        .as_mut()
-                        .expect("unlinked shader stage")
-                        .stage(s.stage)
-                        .specialization_info(specialization);
-                    if native.is_some_and(|n| n.subgroup32.intersects(s.stage)) {
-                        stage = stage.push_next(subgroup);
-                    }
-                    if heap_stages.is_some() {
-                        stage.push_next(mapping)
-                    } else {
-                        stage
-                    }
-                })
+                .map(
+                    |(index, ((((s, module), specialization), mapping), subgroup))| {
+                        let mut stage = module
+                            .as_mut()
+                            .expect("unlinked shader stage")
+                            .stage(s.stage)
+                            .specialization_info(specialization);
+                        let code = heap_stages
+                            .as_ref()
+                            .map_or(s.spirv, |stages| stages[index].words.as_ref());
+                        if native.is_some_and(|n| n.subgroup32.intersects(s.stage))
+                            && crate::gpu::game::subgroup_pin::accepts_required_size(
+                                s.stage,
+                                code,
+                                self.logical.max_compute_subgroups,
+                            )
+                        {
+                            stage = stage.push_next(subgroup);
+                        }
+                        if heap_stages.is_some() {
+                            stage.push_next(mapping)
+                        } else {
+                            stage
+                        }
+                    },
+                )
                 .collect();
             let dynamic_output = dynamic_native
                 && self

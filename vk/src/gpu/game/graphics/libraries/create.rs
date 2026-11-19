@@ -90,7 +90,13 @@ impl GraphicsCompiler {
                         .stage(s.stage)
                         .specialization_info(specialization)
                         .push_next(mapping);
-                    if key.state.subgroup32.intersects(s.stage) {
+                    if key.state.subgroup32.intersects(s.stage)
+                        && crate::gpu::game::subgroup_pin::accepts_required_size(
+                            s.stage,
+                            &s.words,
+                            self.logical.max_compute_subgroups,
+                        )
+                    {
                         stage.push_next(subgroup)
                     } else {
                         stage

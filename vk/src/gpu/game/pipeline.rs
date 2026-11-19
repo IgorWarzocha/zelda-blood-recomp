@@ -167,7 +167,13 @@ impl Program {
         let mut stage = module
             .stage(vk::ShaderStageFlags::COMPUTE)
             .specialization_info(&specialization_info);
-        if pin_subgroup32 {
+        if pin_subgroup32
+            && super::subgroup_pin::accepts_required_size(
+                vk::ShaderStageFlags::COMPUTE,
+                words,
+                logical.max_compute_subgroups,
+            )
+        {
             stage = stage.push_next(&mut subgroup);
         }
         if cooperative_matrix {

@@ -44,6 +44,7 @@ pub use operation_profile::anchor_gpu_operation_profile;
 mod pipeline;
 mod pipeline_preparation;
 mod present;
+mod subgroup_pin;
 mod upload_arena;
 pub use present::{
     MAX_PRESENTS_IN_FLIGHT, PresentOutcome, PresentUnavailable, install_host_overlay_hooks,

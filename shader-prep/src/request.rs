@@ -67,6 +67,10 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         )
         .ok_or("invalid FMA widths")?,
         denorm_flush_32: boolean(value("denorm_flush_32")?)?,
+        device_subgroup_size: value("compute_subgroup_size")?
+            .parse()
+            .map_err(|_| "invalid compute subgroup")?,
+        max_compute_workgroup_subgroups: u32::MAX,
     };
     if graphics.0[5] != target.compute_subgroup_size
         || !target.compute_subgroup_size.is_power_of_two()

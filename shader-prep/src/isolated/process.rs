@@ -118,6 +118,8 @@ pub(super) fn run(
         u8::from(target.denorm_flush_32).to_string(),
         target.shader_fma.bits().to_string(),
         "-".into(),
+        target.device_subgroup_size.to_string(),
+        target.max_compute_workgroup_subgroups.to_string(),
     ];
     if kind == "original" {
         args.push(u8::from(target.vulkan_memory_model).to_string());
