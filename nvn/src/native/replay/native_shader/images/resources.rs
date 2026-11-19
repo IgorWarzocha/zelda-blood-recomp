@@ -82,6 +82,9 @@ impl Executor {
             receipt.as_ref(),
         );
         self.preparing_image_consumer = previous;
+        if result.is_ok() && !plan.schedule.images().is_empty() {
+            self.operation_textures.deferred_images.prepared_stage();
+        }
         if let Some(receipt) = receipt {
             receipt.report(
                 self.command_cursor,
@@ -214,9 +217,6 @@ impl Executor {
         }
         let images = images.finish();
         *plan.bindings.lock().unwrap_or_else(|p| p.into_inner()) = images.clone();
-        if !plan.schedule.images().is_empty() {
-            self.operation_textures.deferred_images.prepared_stage();
-        }
         Ok((images, written))
     }
 
