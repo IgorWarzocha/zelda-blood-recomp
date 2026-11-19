@@ -3,7 +3,7 @@
 mod device;
 mod float_controls;
 mod formats;
-mod maintenance8;
+use super::maintenance8;
 mod policy;
 mod properties;
 mod queues;
@@ -71,8 +71,9 @@ impl Logical {
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
         let has_maintenance5 = has(ash::khr::maintenance5::NAME);
         let mut maintenance5_query = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
-        let mut maintenance8 =
-            maintenance8::query(loaded, adapter.physical, has(maintenance8::NAME));
+        let mut maintenance8 = unsafe {
+            maintenance8::query(loaded.instance(), adapter.physical, has(maintenance8::NAME))
+        };
         let dynamic_texture_offsets = maintenance8.enabled != 0;
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let has_matrix = has(ash::khr::cooperative_matrix::NAME);

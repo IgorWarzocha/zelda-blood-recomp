@@ -14,6 +14,7 @@ mod fence;
 mod game;
 mod instance;
 mod logical;
+pub mod maintenance8;
 mod memory;
 mod native_graphics;
 mod pipeline_cache;

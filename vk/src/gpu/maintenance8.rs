@@ -2,10 +2,10 @@
 use ash::vk;
 use std::ffi::c_void;
 
-pub(super) const NAME: &std::ffi::CStr = c"VK_KHR_maintenance8";
+pub const NAME: &std::ffi::CStr = c"VK_KHR_maintenance8";
 
 #[repr(C)]
-pub(super) struct Features {
+pub struct Features {
     s_type: vk::StructureType,
     p_next: *mut c_void,
     pub enabled: vk::Bool32,
@@ -26,15 +26,19 @@ unsafe impl vk::TaggedStructure for Features {
 unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for Features {}
 unsafe impl vk::ExtendsDeviceCreateInfo for Features {}
 
-pub(super) fn query(
-    loaded: &super::Loaded,
+/// Query one physical device enumerated by this Vulkan instance.
+///
+/// # Safety
+/// `physical` must be a live physical device belonging to `instance`.
+pub unsafe fn query(
+    instance: &ash::Instance,
     physical: vk::PhysicalDevice,
     available: bool,
 ) -> Features {
     let mut features = Features::default();
     if available {
         unsafe {
-            loaded.instance().get_physical_device_features2(
+            instance.get_physical_device_features2(
                 physical,
                 &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut features),
             );
