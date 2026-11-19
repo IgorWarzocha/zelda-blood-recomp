@@ -118,10 +118,11 @@ impl Resources {
                     let bytes = call.read(packaged, length(geom.size)?)?;
                     if let Some(source) = pool.source {
                         call.write(add(source, offset)?, &bytes)?;
+                        None
                     } else {
                         device.write(storage, &bytes).map_err(fault)?;
+                        Some(bytes)
                     }
-                    Some(bytes)
                 };
                 let mut object = [0; 128];
                 object[..4].copy_from_slice(b"TEX\0");
