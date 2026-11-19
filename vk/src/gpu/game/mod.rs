@@ -13,6 +13,7 @@ mod rendering_scope;
 mod scene;
 mod snapshot;
 mod sparse;
+pub use scene::shared as scene_runtime;
 pub use scene::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
 mod submission;
 pub use buffer_publication::{BufferPublication, BufferUpload};

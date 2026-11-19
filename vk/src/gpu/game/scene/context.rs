@@ -1,5 +1,8 @@
 //! One extent-specific history owner; recordings retain it through completion.
-use super::{SceneSettings, camera::Camera, failure, motion::Motion};
+use super::{
+    SceneSettings, failure,
+    shared::{SLOTS, SceneDevice, SceneGpu},
+};
 use crate::{
     Error,
     gpu::game::{GameRenderer, SealedBatch},
@@ -9,10 +12,8 @@ use std::sync::{Arc, Mutex};
 pub(super) struct Context {
     pub width: u32,
     pub height: u32,
-    pub camera: Camera,
-    pub motion: Motion,
-    pub fsr: fsr::Upscaler,
-    pub slots: [Option<SealedBatch>; 8],
+    pub kernels: SceneGpu,
+    pub slots: [Option<SealedBatch>; SLOTS],
     pub next: usize,
     pub previous: Option<(usize, u64)>,
 }
@@ -34,71 +35,26 @@ impl Context {
                 "scene motion requires shaderStorageImageExtendedFormats",
             ));
         }
-        for format in [
-            ash::vk::Format::R16G16_SFLOAT,
-            ash::vk::Format::R16G16B16A16_SFLOAT,
-        ] {
-            let properties = logical.formats.format(format);
-            if !properties.optimal_tiling_features.contains(
-                ash::vk::FormatFeatureFlags::STORAGE_IMAGE
-                    | ash::vk::FormatFeatureFlags::SAMPLED_IMAGE
-                    | ash::vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
-            ) {
-                return Err(failure(
-                    "scene optical flow requires sampled/linear/storage float images",
-                ));
-            }
-        }
-        let depth = logical.formats.format(ash::vk::Format::D32_SFLOAT);
-        if !depth.optimal_tiling_features.contains(
-            ash::vk::FormatFeatureFlags::SAMPLED_IMAGE
-                | ash::vk::FormatFeatureFlags::TRANSFER_DST
-                | ash::vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
-        ) {
-            return Err(failure(
-                "scene motion requires linear-sampled, copyable D32 depth",
-            ));
-        }
-        let owner: Arc<dyn Send + Sync> = renderer.lifetime.clone();
-        // The shared renderer lifetime owns the exact loader/device used here.
-        // Each recorded consumer additionally retains this Context until completion.
-        let mut fsr = unsafe {
-            fsr::Upscaler::from_device(
-                renderer.loaded.instance().clone(),
-                logical.device.clone(),
-                renderer.adapter.physical,
-                logical.family,
-                enabled,
-                owner,
+        let kernels = unsafe {
+            SceneGpu::new(
+                SceneDevice {
+                    instance: renderer.loaded.instance(),
+                    device: &logical.device,
+                    physical: renderer.adapter.physical,
+                    family: logical.family,
+                    memory: &renderer.adapter.memory,
+                    limits: &logical.limits,
+                    enabled,
+                    owner: renderer.lifetime.clone(),
+                },
+                settings,
+                [width, height],
             )
-        }
-        .map_err(failure)?;
-        fsr.build(&fsr::Request {
-            assets: settings.assets.clone(),
-            ultra_performance: false,
-            output_width: settings.output_width,
-            output_height: settings.output_height,
-        })
-        .map_err(failure)?;
-        let alignment = logical
-            .limits
-            .min_uniform_buffer_offset_alignment
-            .max(logical.limits.min_storage_buffer_offset_alignment)
-            .max(16);
-        let camera = Camera::new(logical.device.clone(), &renderer.adapter.memory, alignment)?;
-        let motion = Motion::new(
-            logical.device.clone(),
-            renderer.adapter.memory,
-            width,
-            height,
-            alignment,
-        )?;
+        }?;
         Ok(Arc::new(Mutex::new(Self {
             width,
             height,
-            camera,
-            motion,
-            fsr,
+            kernels,
             slots: std::array::from_fn(|_| None),
             next: 0,
             previous: None,

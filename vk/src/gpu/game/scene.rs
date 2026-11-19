@@ -5,6 +5,7 @@ mod context;
 mod motion;
 mod output;
 mod resolve;
+pub mod shared;
 
 use super::{GameRenderer, RecordedBufferReadback, SealedBatch};
 use crate::Error;
@@ -80,22 +81,11 @@ impl GameRenderer {
             return Err(Error::Phase);
         }
         if let Some(settings) = settings {
-            if self.logical.fsr.is_none()
-                || settings.output_width == 0
-                || settings.output_height == 0
-                || settings.output_width > 3840
-                || settings.output_height > 2160
-                || !settings.sharpness.is_finite()
-                || !(0.0..=1.0).contains(&settings.sharpness)
-            {
-                return Err(failure("unsupported device, output extent or sharpness"));
+            if self.logical.fsr.is_none() {
+                return Err(failure("FSR prerequisites were not enabled"));
             }
             // Asset validation is a startup boundary even if no scene is drawn.
-            fsr::load(
-                &settings.assets,
-                &fsr::asset_set(settings.output_width, settings.output_height, false),
-            )
-            .map_err(failure)?;
+            shared::SceneGpu::check_assets(&settings)?;
             eprintln!(
                 "vk FSR scene: armed {}x{} output; waiting for exact HDR/depth/camera and a qualified full-canvas consumer; movies/UI remain unfiltered",
                 settings.output_width, settings.output_height

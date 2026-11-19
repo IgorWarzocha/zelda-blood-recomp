@@ -27,6 +27,7 @@ mod session;
 
 pub use game::graphics;
 pub use game::install_host_overlay_hooks;
+pub use game::scene_runtime as scene;
 pub use game::{
     BufferBinding, BufferPublication, BufferReadback, BufferReadbackCookie,
     BufferReadbackCookieFacts, BufferReadbackEvidence, BufferReadbackSourceFacts,

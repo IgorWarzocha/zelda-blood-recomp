@@ -50,47 +50,25 @@ impl GameRenderer {
                     ),
                 ],
             );
-            let camera_buffer = state.camera.buffer(pending.slot);
-            let camera = motion::MotionCamera {
-                buffer: camera_buffer,
-                offset: state.camera.constants,
-                stride: state.camera.stride,
-            };
-            state
-                .motion
-                .record(command, pending.slot, source_color, &camera, pending.reset)?;
-            let frame = fsr::Frame {
-                command,
-                color: state.motion.color(),
-                depth: state.motion.depth(pending.slot),
-                motion: state.motion.motion(),
-                output: output_view,
-                render_width: state.width,
-                render_height: state.height,
-                // The GPU temporal producer supplies authoritative jitter/cut values.
-                temporal: Some(fsr::GpuTemporal {
-                    buffer: camera_buffer,
-                    offset: state.camera.temporal,
-                }),
-                jitter: [0.0; 2],
-                motion_scale: [1.0; 2],
-                pre_exposure: 1.0,
-                sharpness: scene.settings.sharpness,
-                sharpen: scene.settings.sharpen,
-                reset: pending.reset,
-                auto_exposure: true,
-                ultra_performance: false,
-            };
-            state.fsr.record(&frame).map_err(failure)?;
+            unsafe {
+                state.kernels.resolve(
+                    command,
+                    pending.slot,
+                    source_color,
+                    (output_view.image, output_view.view),
+                    pending.reset,
+                )?;
+            }
             barrier(&self.logical.device, command);
             self.scene_texture_written(output.image)?;
             self.record_operation()?;
-            let status = self.record_scene_status(camera_buffer, state.camera.status)?;
+            let camera = state.kernels.status(pending.slot);
+            let status = self.record_scene_status(camera.buffer, camera.offset)?;
             // The exact body receipt protects temporal UBO and camera slots.
             let sealed = self.seal_recorded()?.ok_or(Error::Phase)?;
             state.slots[pending.slot] = Some(sealed.clone());
             state.previous = Some((pending.slot, pending.frame));
-            state.next = (pending.slot + 1) % 8;
+            state.next = (pending.slot + 1) % shared::SLOTS;
             scene.resolved = scene.resolved.saturating_add(1);
             if scene.resolved.is_power_of_two() {
                 eprintln!(

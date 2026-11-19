@@ -45,7 +45,7 @@ impl Camera {
                     | vk::BufferUsageFlags::UNIFORM_BUFFER,
             )?);
         }
-        let bindings: Vec<_> = (0..3)
+        let bindings: Vec<_> = (0..4)
             .map(|binding| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(binding)
@@ -65,7 +65,7 @@ impl Camera {
         .map_err(|_| Error::Pipeline)?;
         let ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .size(32)];
+            .size(36)];
         result.layout = unsafe {
             result.device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -130,6 +130,7 @@ impl Camera {
         height: u32,
         reset: bool,
         push: &ash::khr::push_descriptor::Device,
+        fault_bank: Option<vk::Buffer>,
     ) {
         let current = self.buffer(slot);
         unsafe {
@@ -153,6 +154,9 @@ impl Camera {
             [vk::DescriptorBufferInfo::default()
                 .buffer(current)
                 .range(self.status + 4)],
+            [vk::DescriptorBufferInfo::default()
+                .buffer(fault_bank.unwrap_or(current))
+                .range(32)],
         ];
         let writes: Vec<_> = infos
             .iter()
@@ -173,6 +177,7 @@ impl Camera {
             (self.status / 4) as u32,
             u32::from(reset),
             u32::from(previous.is_some()),
+            u32::from(fault_bank.is_some()),
         ];
         let bytes: Vec<u8> = constants.into_iter().flat_map(u32::to_ne_bytes).collect();
         unsafe {

@@ -90,22 +90,20 @@ impl GameRenderer {
                 .previous
                 .is_none_or(|(_, previous)| previous.checked_add(1) != Some(frame));
             let previous = state.previous.map(|(slot, _)| slot);
-            let push = ash::khr::push_descriptor::Device::new(
-                self.loaded.instance(),
-                &self.logical.device,
-            );
-            state.camera.record(
-                command,
-                slot,
-                previous,
-                source_camera,
-                camera.offset,
-                width,
-                height,
-                reset,
-                &push,
-            );
-            state.motion.capture_depth(command, slot, source_depth)?;
+            unsafe {
+                state.kernels.capture(
+                    command,
+                    slot,
+                    previous,
+                    shared::DepthCamera {
+                        depth: source_depth,
+                        camera: source_camera,
+                        camera_offset: camera.offset,
+                    },
+                    reset,
+                    None,
+                )?;
+            }
             drop(state);
             self.record_operation()?;
             scene.pending = Some(Pending {
