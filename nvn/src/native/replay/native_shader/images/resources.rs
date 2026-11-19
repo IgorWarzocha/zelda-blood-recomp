@@ -125,7 +125,11 @@ impl Executor {
             )?;
         }
         timing.advance("canonical-consumers");
-        self.materialize_texture_candidates(runtime, plan.schedule.images())?;
+        if !plan.schedule.images().is_empty()
+            && (stage == n::Stage::Compute || !self.operation_textures.deferred_images.covers(plan))
+        {
+            self.materialize_texture_candidates(runtime, plan.schedule.images())?;
+        }
         timing.advance("view-groups");
         for (group, spec) in plan.specializations().iter().enumerate() {
             let entries = plan.image_entries(group);
@@ -210,6 +214,9 @@ impl Executor {
         }
         let images = images.finish();
         *plan.bindings.lock().unwrap_or_else(|p| p.into_inner()) = images.clone();
+        if !plan.schedule.images().is_empty() {
+            self.operation_textures.deferred_images.prepared_stage();
+        }
         Ok((images, written))
     }
 

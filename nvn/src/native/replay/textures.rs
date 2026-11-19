@@ -118,7 +118,15 @@ impl Executor {
         let admission = if !overwrite
             && (!attachment || self.operation_textures.owner(guest_serial) != guest_serial)
         {
-            let admission = self.texture_owner_admission(runtime, guest_serial)?;
+            let mut admission = self.texture_owner_admission(runtime, guest_serial)?;
+            // Replacing a destination can retire a later candidate's alias.
+            // Protect the batch first, then obtain a fresh owner admission.
+            if admission.owner.is_some()
+                && self.textures.contains_key(&guest_serial)
+                && self.materialize_deferred_image_sources(runtime)?
+            {
+                admission = self.texture_owner_admission(runtime, guest_serial)?;
+            }
             if let Some(owner) = admission.owner {
                 self.activate_shared_texture_owner(runtime, guest_serial, owner)?;
                 self.protect_texture_view(guest_serial);
@@ -258,6 +266,9 @@ impl Executor {
             self.reuse_sampled_source(runtime, serial, texture.storage, geometry.size)?
         };
         if !reuse {
+            if !attachment || !self.textures.contains_key(&serial) {
+                self.materialize_deferred_image_sources(runtime)?;
+            }
             let baseline_needed = !overwrite
                 && write
                 && self

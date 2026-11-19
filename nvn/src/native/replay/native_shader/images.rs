@@ -27,6 +27,7 @@ pub(in crate::native::replay) use resources::declarations;
 mod samplers;
 mod trace;
 mod types;
+pub(in crate::native::replay) use cache::DeferredSources;
 pub(in crate::native::replay) use cache::Plans;
 pub(in crate::native::replay) use cache::StagePackets;
 pub(super) use cache::Validation;

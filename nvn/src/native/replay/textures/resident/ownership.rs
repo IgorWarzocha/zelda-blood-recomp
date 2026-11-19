@@ -58,6 +58,11 @@ impl Executor {
             .filter(|&owner| owner != serial);
         timing.advance("alias-overlap");
         for owner in owners {
+            if self.materialize_deferred_image_sources(runtime)? {
+                // Batching may protect or publish this owner. Remap and select
+                // again before any alias adoption, native handoff or readback.
+                return self.prepare_texture_residency(runtime, serial, size, allow_read_replica);
+            }
             let r = self.textures[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
                 timing.advance("alias-adoption");
@@ -94,6 +99,9 @@ impl Executor {
             .and_then(|t| t.resident.as_ref())
             .is_some_and(|r| !r.overwritten.is_empty())
         {
+            if self.materialize_deferred_image_sources(runtime)? {
+                return self.prepare_texture_residency(runtime, serial, size, allow_read_replica);
+            }
             // A cut image is stale only in superseded texels. Scatter its
             // surviving owned bytes into the same native pool as newer aliases,
             // then let ordinary view admission import that merged GPU version.

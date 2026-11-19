@@ -2,6 +2,8 @@
 use super::*;
 use crate::native::replay::phase_profile::Span;
 mod build;
+mod deferred;
+pub(in crate::native::replay) use deferred::DeferredSources;
 mod entries;
 mod generation;
 mod journal;
@@ -207,6 +209,9 @@ impl Executor {
             });
         }
         timing.advance("image-source-visibility");
+        if self.defer_native_image_sources(runtime, &plans) {
+            return Ok(plans);
+        }
         let candidates = plans
             .iter()
             .flat_map(|plan| plan.image_plan.schedule.images().iter().copied());
