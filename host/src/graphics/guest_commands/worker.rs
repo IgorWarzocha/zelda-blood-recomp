@@ -1,0 +1,129 @@
+//! Drive only queues with a retained suffix. It never owns a virtual core
+//! and never waits on the physical device while holding native SDK state.
+use super::{
+    BootFault, fault,
+    schedule::{Block, pump_one},
+};
+use crate::{
+    graphics::{
+        Progress,
+        guest_memory::Resources,
+        native_backend::{SharedDevice, lock_device},
+    },
+    map::SharedSpace,
+    native_threads::Wake,
+};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+
+pub(crate) struct Worker {
+    stop: Arc<AtomicBool>,
+    wake: Arc<Wake>,
+    join: Option<JoinHandle<()>>,
+    failure: Arc<Mutex<Option<BootFault>>>,
+}
+
+impl Worker {
+    pub(crate) fn start(
+        device: SharedDevice,
+        space: SharedSpace,
+        failure: Arc<Mutex<Option<BootFault>>>,
+        progress: Arc<Progress>,
+    ) -> Result<Self, BootFault> {
+        let wake = lock_device(&device)?.commands.wake.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_wake = wake.clone();
+        let thread_stop = stop.clone();
+        let thread_failure = failure.clone();
+        let join = std::thread::Builder::new()
+            .name("nvn-queue-progress".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    drive(&device, &space, &progress, &thread_wake, &thread_stop)
+                }))
+                .unwrap_or_else(|_| Err(fault("native NVN queue worker panicked")));
+                if let Err(error) = result {
+                    retain_failure(&thread_failure, error);
+                    progress.stop_guests();
+                }
+            })
+            .map_err(fault)?;
+        Ok(Self {
+            stop,
+            wake,
+            join: Some(join),
+            failure,
+        })
+    }
+
+    pub(crate) fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.wake.notify();
+        if self.join.take().is_some_and(|join| join.join().is_err()) {
+            retain_failure(&self.failure, fault("native NVN queue worker join failed"));
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+fn drive(
+    owner: &SharedDevice,
+    space: &SharedSpace,
+    progress: &Progress,
+    wake: &Wake,
+    stop: &AtomicBool,
+) -> Result<(), BootFault> {
+    let mut addresses = Vec::new();
+    while !stop.load(Ordering::Acquire) {
+        let observed = wake.snapshot();
+        let (pending, publication) = {
+            let mut guest = lock_device(owner)?;
+            addresses.clear();
+            addresses.extend(guest.commands.pending.iter().copied());
+            let mut publish = None;
+            for &address in &addresses {
+                if let Some(Block::Publish(word)) = pump_one(&mut guest, space, progress, address)?
+                {
+                    publish.get_or_insert(word);
+                }
+            }
+            let work = if let Some(address) = publish {
+                let crate::graphics::native_backend::GuestDevice {
+                    resources, device, ..
+                } = &mut *guest;
+                resources
+                    .begin_cpu_range(device, space, address, 4)?
+                    .map(|work| (address, work))
+            } else {
+                None
+            };
+            (!guest.commands.pending.is_empty(), work)
+        };
+        if let Some((address, publication)) = publication {
+            Resources::finish_cpu_publication(publication, owner, space, address, 4)?;
+            continue;
+        }
+        // Native guest stores bypass SDK notifications. Test the retained
+        // exact predicate at a bounded interval only while a queue is parked.
+        wake.wait(observed, pending.then(|| Duration::from_millis(1)));
+    }
+    Ok(())
+}
+
+fn retain_failure(failure: &Mutex<Option<BootFault>>, error: BootFault) {
+    let mut first = failure.lock().unwrap_or_else(|poison| poison.into_inner());
+    if first.is_none() {
+        *first = Some(error);
+    }
+}

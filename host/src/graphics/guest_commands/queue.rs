@@ -1,50 +1,22 @@
-use super::list::{Context, Realize};
-use super::{BootFault, Call, DeviceRef, GuestDevice, List, Point, State, add, fault, handles};
-use crate::graphics::guest_memory::Resources;
-use std::borrow::Cow;
-use std::sync::{Arc, Mutex};
+use super::{
+    BootFault, Call, DeviceRef, GuestDevice, List, State, add, fault, handles,
+    list::{Context, Realize},
+    schedule::{self, Batch, Work},
+    sync::{self, Issue, SyncPoint},
+};
+use crate::active;
+use std::{collections::VecDeque, sync::Arc};
 
 pub(super) struct Queue {
-    tail: Option<nvn::Submission>,
+    pub(super) tail: Option<nvn::Submission>,
     identity: u32,
     device: DeviceRef,
     command_bytes: u64,
     control_bytes: u64,
     context: Context,
-    engine: u8,
-    engine_barrier: Option<nvn::Program>,
-}
-
-#[derive(Clone, Default)]
-enum Sync {
-    #[default]
-    Unfenced,
-    Fenced(Option<nvn::Submission>),
-    Retired,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct SyncPoint(Arc<Mutex<Sync>>);
-
-impl SyncPoint {
-    fn status(&self) -> Result<Sync, BootFault> {
-        match &*self.0.lock().map_err(|_| fault("poisoned NVN sync"))? {
-            Sync::Retired => Err(fault("NVN command refers to a finalized sync")),
-            sync => Ok(sync.clone()),
-        }
-    }
-    fn fence(&self, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
-        let mut sync = self.0.lock().map_err(|_| fault("poisoned NVN sync"))?;
-        if matches!(*sync, Sync::Retired) {
-            return Err(fault("NVN command fences a finalized sync"));
-        }
-        *sync = Sync::Fenced(receipt);
-        Ok(())
-    }
-    fn retire(&self) -> Result<(), BootFault> {
-        *self.0.lock().map_err(|_| fault("poisoned NVN sync"))? = Sync::Retired;
-        Ok(())
-    }
+    pub(super) engine: u8,
+    pub(super) engine_barrier: Option<nvn::Program>,
+    pub(super) work: VecDeque<Work>,
 }
 
 impl State {
@@ -59,23 +31,43 @@ impl State {
             .ok_or_else(|| fault(("invalid NVN sync", sync)))
     }
     pub(crate) fn queue_tail(&self, queue: u64) -> Result<Option<nvn::Submission>, BootFault> {
-        Ok(self.queue(queue)?.tail.clone())
+        let queue = self.queue(queue)?;
+        if !queue.work.is_empty() {
+            return Err(fault("NVN queue has an unissued logical suffix"));
+        }
+        Ok(queue.tail.clone())
     }
     pub(crate) fn queue_tail_mut(
         &mut self,
         queue: u64,
     ) -> Result<&mut Option<nvn::Submission>, BootFault> {
-        self.queues
+        let queue = self
+            .queues
             .get_mut(&queue)
-            .map(|queue| &mut queue.tail)
-            .ok_or_else(|| fault(("invalid NVN queue", queue)))
+            .ok_or_else(|| fault(("invalid NVN queue", queue)))?;
+        if !queue.work.is_empty() {
+            return Err(fault("NVN queue has an unissued logical suffix"));
+        }
+        Ok(&mut queue.tail)
     }
     pub(crate) fn sync_fence(
         &mut self,
         sync: u64,
         submitted: Option<nvn::Submission>,
     ) -> Result<(), BootFault> {
-        self.sync(sync)?.fence(submitted)
+        self.sync(sync)?.fence(Issue::issued(submitted))
+    }
+
+    pub(crate) fn defer_queue_issue(
+        &self,
+        call: &mut Call<'_>,
+        address: u64,
+    ) -> Result<bool, BootFault> {
+        if let Some(work) = self.queue(address)?.work.back() {
+            work.end().defer_issue(call)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 
@@ -140,14 +132,23 @@ pub(super) fn invoke(
                     context: Context::default(),
                     engine: 0,
                     engine_barrier: None,
+                    work: VecDeque::new(),
                 },
             );
             call.cpu.x[0] = 1;
         }
         "nvnQueueFinalize" | "nvnQueueFinish" => {
+            if let Some(work) = state.queue(x[0])?.work.back() {
+                if name.ends_with("Finalize") {
+                    work.end().defer_issue(call)?;
+                } else {
+                    work.end().defer_completion(call)?;
+                }
+                return Ok(true);
+            }
             if let Some(tail) = state.queue_tail(x[0])? {
                 if !tail.completed().map_err(fault)? {
-                    defer_wait(call, tail, u64::MAX, false)?;
+                    sync::defer_wait(call, tail, u64::MAX, false)?;
                 }
             }
             if name.ends_with("Finalize") {
@@ -179,28 +180,36 @@ pub(super) fn invoke(
                     shaders: &mut guest.shaders,
                     render: &mut state.render,
                     modes,
+                    scene_enabled: guest.scene.is_some(),
                 },
                 &lists,
             )?;
+            wake_queue(guest, x[0])?;
         }
         "nvnQueueFenceSync" => {
             fence_parameters(x[2], x[3])?;
-            state.sync_fence(x[1], state.queue_tail(x[0])?)?;
+            let queue = state.queue(x[0])?;
+            let issue = queue
+                .work
+                .back()
+                .map(|work| work.end().clone())
+                .unwrap_or_else(|| Issue::issued(queue.tail.clone()));
+            state.sync(x[1])?.fence(issue)?;
         }
         "nvnQueueWaitSync" => {
-            let sync = state.sync(x[1])?.status()?;
-            let tail = state.queue_tail_mut(x[0])?;
-            call.cpu.x[0] = match sync {
-                Sync::Unfenced => 0,
-                Sync::Fenced(receipt) => {
-                    if let Some(receipt) = receipt {
-                        let submitted = device.queue_wait(&receipt).map_err(fault)?;
-                        *tail = Some(submitted);
-                    }
-                    1
-                }
-                Sync::Retired => unreachable!(),
-            };
+            let issue = state.sync(x[1])?.issue()?;
+            let queue = state
+                .queues
+                .get_mut(&x[0])
+                .ok_or_else(|| fault(("invalid NVN queue", x[0])))?;
+            call.cpu.x[0] = u64::from(issue.is_some());
+            if let Some(source) = issue {
+                queue.work.push_back(Work::Wait {
+                    source,
+                    end: Issue::pending(),
+                });
+                wake_queue(guest, x[0])?;
+            }
         }
         "nvnQueueGetTotalCommandMemoryUsed" => call.cpu.x[0] = state.queue(x[0])?.command_bytes,
         "nvnQueueGetTotalControlMemoryUsed" => call.cpu.x[0] = state.queue(x[0])?.control_bytes,
@@ -227,39 +236,11 @@ pub(super) fn invoke(
             state.syncs.remove(&x[0]);
         }
         "nvnSyncWait" => {
-            call.cpu.x[0] = match state.sync(x[0])?.status()? {
-                Sync::Unfenced => 2,
-                Sync::Fenced(None) => 0,
-                Sync::Fenced(Some(receipt)) if receipt.completed().map_err(fault)? => 0,
-                Sync::Fenced(Some(_)) if x[1] == 0 => 2,
-                Sync::Fenced(Some(receipt)) => {
-                    defer_wait(call, receipt, x[1], true)?;
-                    return Ok(true);
-                }
-                Sync::Retired => unreachable!(),
-            };
+            sync::sync_wait(call, state.sync(x[0])?.issue()?, x[1])?;
         }
         _ => return Ok(false),
     }
     Ok(true)
-}
-
-fn defer_wait(
-    call: &mut Call<'_>,
-    receipt: nvn::Submission,
-    timeout: u64,
-    returns_status: bool,
-) -> Result<(), BootFault> {
-    call.defer_host(move || {
-        let completed = receipt.wait_timeout(timeout).map_err(fault)?;
-        if returns_status {
-            Ok(Some(if completed { 1 } else { 2 }))
-        } else if completed {
-            Ok(None)
-        } else {
-            Err(fault("NVN queue finish did not complete"))
-        }
-    })
 }
 
 fn builder(state: &State, call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
@@ -361,73 +342,24 @@ fn submit(
         context = outgoing;
     }
     let control_bytes = add(queue.control_bytes, lists.len() as u64 * 64)?;
-    let mut native = Cow::Borrowed(&[][..]);
-    for list in &realized {
-        let mut start = 0;
-        for (end, point) in &list.points {
-            append(&mut native, &list.programs[start..*end]);
-            start = *end;
-            match point {
-                Point::Fence(sync) => {
-                    accept(queue, owner.resources, owner.device, &native)?;
-                    native = Cow::Borrowed(&[]);
-                    sync.fence(queue.tail.clone())?;
-                }
-                Point::Wait(sync) => {
-                    if let Sync::Fenced(Some(receipt)) = sync.status()? {
-                        accept(queue, owner.resources, owner.device, &native)?;
-                        native = Cow::Borrowed(&[]);
-                        queue.tail = Some(owner.device.queue_wait(&receipt).map_err(fault)?);
-                    }
-                }
-                Point::Engine(engine) if *engine != queue.engine => {
-                    let barrier = if let Some(barrier) = &queue.engine_barrier {
-                        barrier
-                    } else {
-                        queue.engine_barrier.insert(
-                            owner
-                                .device
-                                .compile(|r| {
-                                    r.barrier();
-                                    Ok(())
-                                })
-                                .map_err(fault)?,
-                        )
-                    };
-                    native.to_mut().push(barrier.clone());
-                    queue.engine = *engine;
-                }
-                Point::Engine(_) => {}
-            }
-        }
-        append(&mut native, &list.programs[start..]);
-    }
-    accept(queue, owner.resources, owner.device, &native)?;
+    queue.work.push_back(Work::Batch(Batch::new(realized)?));
     queue.context = context;
     queue.command_bytes = bytes;
     queue.control_bytes = control_bytes;
     Ok(())
 }
 
-fn append<'a>(batch: &mut Cow<'a, [nvn::Program]>, programs: &'a [nvn::Program]) {
-    if programs.is_empty() {
-        return;
-    }
-    if batch.is_empty() {
-        *batch = Cow::Borrowed(programs);
-    } else {
-        batch.to_mut().extend_from_slice(programs);
-    }
-}
-
-fn accept(
-    queue: &mut Queue,
-    resources: &mut Resources,
-    device: &mut nvn::Device,
-    programs: &[nvn::Program],
-) -> Result<(), BootFault> {
-    if !programs.is_empty() {
-        queue.tail = Some(resources.submit(device, programs)?);
+fn wake_queue(guest: &mut GuestDevice, address: u64) -> Result<(), BootFault> {
+    if guest.commands.pending.insert(address) {
+        let (space, progress) = active::with_rest(|rest| {
+            (rest.space.clone(), rest.workers.graphics_progress().clone())
+        });
+        // Ready work is issued directly; a blocked suffix stays owned by the
+        // queue worker. Never hold a guest CPU call behind an event predicate.
+        schedule::pump_one(guest, &space, &progress, address)?;
+        if guest.commands.pending.contains(&address) {
+            guest.commands.wake.notify();
+        }
     }
     Ok(())
 }

@@ -98,6 +98,7 @@ pub(super) struct Realize<'a> {
     pub shaders: &'a mut guest_shaders::State,
     pub render: &'a mut render::Cache,
     pub modes: DeviceModes,
+    pub scene_enabled: bool,
 }
 
 impl Draft {
@@ -243,7 +244,7 @@ impl List {
                         }
                         Launch::Draw(draw) => {
                             native.requirements.modes(owner.modes)?;
-                            owner.render.record(
+                            let scene = owner.render.record(
                                 *draw,
                                 &context.graphics,
                                 &context.registers,
@@ -253,17 +254,35 @@ impl List {
                                 owner.device,
                                 recording,
                                 &mut native.requirements,
+                                owner.scene_enabled,
                             )?;
+                            match scene {
+                                Some(render::SceneDraw::Before { marker, draw }) => {
+                                    native.flush(owner.device, &mut pending)?;
+                                    native.point(native.programs.len(), &Point::Scene(marker));
+                                    pending = Some(draw);
+                                }
+                                Some(render::SceneDraw::After(marker)) => {
+                                    native.flush(owner.device, &mut pending)?;
+                                    native.point(native.programs.len(), &Point::Scene(marker));
+                                }
+                                None => {}
+                            }
                         }
                         Launch::Dispatch(dispatch) => {
-                            dispatch.encode(
+                            let marker = dispatch.encode(
                                 &context.registers,
                                 owner.shaders,
                                 owner.resources,
                                 owner.device,
                                 recording,
                                 &mut native.requirements,
+                                owner.scene_enabled,
                             )?;
+                            if let Some(marker) = marker {
+                                native.flush(owner.device, &mut pending)?;
+                                native.point(native.programs.len(), &Point::Scene(marker));
+                            }
                         }
                         Launch::Texture(copy) => {
                             copy.encode(owner.device, recording, context.strides)?

@@ -1,0 +1,286 @@
+//! A queue's accepted logical work may outlive the submitting CPU call.
+//! Keep the cursor over sealed Vulkan programs and sparse ordering points.
+use super::{BootFault, GuestDevice, Point, State, fault, list::Native, queue::Queue, sync::Issue};
+use crate::graphics::{
+    guest_memory::Resources,
+    native_scene::{self, Materialize},
+};
+use crate::map::SharedSpace;
+use std::{borrow::Cow, collections::VecDeque, sync::Arc};
+
+pub(super) enum Block {
+    Poll,
+    Publish(u64),
+}
+
+pub(super) enum Work {
+    Batch(Batch),
+    Wait { source: Issue, end: Issue },
+}
+
+pub(super) struct Batch {
+    lists: Vec<Arc<Native>>,
+    syncs: VecDeque<SyncAction>,
+    list: usize,
+    point: usize,
+    program: usize,
+    pub end: Issue,
+}
+
+enum SyncAction {
+    Fence(Issue),
+    Wait(Option<Issue>),
+}
+
+impl Work {
+    pub fn end(&self) -> &Issue {
+        match self {
+            Self::Batch(batch) => &batch.end,
+            Self::Wait { end, .. } => end,
+        }
+    }
+}
+
+impl Batch {
+    pub fn new(lists: Vec<Arc<Native>>) -> Result<Self, BootFault> {
+        let mut syncs = VecDeque::new();
+        for (_, point) in lists.iter().flat_map(|list| &list.points) {
+            match point {
+                Point::Fence(sync) => {
+                    let issue = Issue::pending();
+                    sync.fence(issue.clone())?;
+                    syncs.push_back(SyncAction::Fence(issue));
+                }
+                Point::Wait(sync) => syncs.push_back(SyncAction::Wait(sync.issue()?)),
+                _ => {}
+            }
+        }
+        Ok(Self {
+            lists,
+            syncs,
+            list: 0,
+            point: 0,
+            program: 0,
+            end: Issue::pending(),
+        })
+    }
+
+    fn drive(&mut self, queue: &mut Queue, gpu: &mut Gpu<'_>) -> Result<Option<Block>, BootFault> {
+        let mut native = Cow::Borrowed(&[][..]);
+        while let Some(list) = self.lists.get(self.list) {
+            while let Some((end, point)) = list.points.get(self.point) {
+                append(&mut native, &list.programs[self.program..*end]);
+                self.program = *end;
+                let pending = match point {
+                    Point::Fence(_) => {
+                        flush(queue, gpu, &mut native)?;
+                        let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {
+                            unreachable!("linked NVN fence");
+                        };
+                        gpu.publish(&receipt, queue.tail.clone())?;
+                        None
+                    }
+                    Point::Wait(_) => {
+                        let Some(SyncAction::Wait(receipt)) = self.syncs.front() else {
+                            unreachable!("linked NVN wait");
+                        };
+                        let ready = if let Some(receipt) = receipt {
+                            flush(queue, gpu, &mut native)?;
+                            queue_wait(queue, gpu.device, receipt)?
+                        } else {
+                            true
+                        };
+                        if ready {
+                            self.syncs.pop_front();
+                        }
+                        (!ready).then_some(Block::Poll)
+                    }
+                    Point::Engine(engine) => {
+                        if *engine != queue.engine {
+                            let barrier = if let Some(barrier) = &queue.engine_barrier {
+                                barrier
+                            } else {
+                                queue.engine_barrier.insert(
+                                    gpu.device
+                                        .compile(|r| {
+                                            r.barrier();
+                                            Ok(())
+                                        })
+                                        .map_err(fault)?,
+                                )
+                            };
+                            native.to_mut().push(barrier.clone());
+                            queue.engine = *engine;
+                        }
+                        None
+                    }
+                    Point::Event(action) => {
+                        flush(queue, gpu, &mut native)?;
+                        if !prefix_completed(queue)? {
+                            Some(Block::Poll)
+                        } else {
+                            match action.observe(gpu.space)? {
+                                Some(true) => None,
+                                Some(false) => Some(Block::Poll),
+                                None => Some(Block::Publish(action.word().address())),
+                            }
+                        }
+                    }
+                    Point::Scene(marker) => {
+                        flush(queue, gpu, &mut native)?;
+                        let Some(scene) = gpu.scene.as_mut() else {
+                            return Err(fault("native FSR marker on a disabled scene"));
+                        };
+                        match marker.materialize(scene, gpu.device, gpu.resources)? {
+                            Materialize::Unrelated => None,
+                            Materialize::SlotBusy(_receipt) => Some(Block::Poll),
+                            Materialize::Native {
+                                program,
+                                publishes_canvas: false,
+                            } => {
+                                native.to_mut().push(program);
+                                None
+                            }
+                            Materialize::Native {
+                                program,
+                                publishes_canvas: true,
+                            } => {
+                                flush(queue, gpu, &mut native)?;
+                                let receipt =
+                                    gpu.resources.submit_on(gpu.device, gpu.space, &[program])?;
+                                queue.tail = Some(receipt.clone());
+                                gpu.scene.as_mut().unwrap().accepted(receipt)?;
+                                None
+                            }
+                        }
+                    }
+                };
+                if pending.is_some() {
+                    debug_assert!(native.is_empty());
+                    return Ok(pending);
+                }
+                self.point += 1;
+            }
+            append(&mut native, &list.programs[self.program..]);
+            self.list += 1;
+            self.point = 0;
+            self.program = 0;
+        }
+        flush(queue, gpu, &mut native)?;
+        gpu.publish(&self.end, queue.tail.clone())?;
+        Ok(None)
+    }
+}
+
+pub(super) struct Gpu<'a> {
+    pub device: &'a mut nvn::Device,
+    pub resources: &'a mut Resources,
+    pub scene: &'a mut Option<native_scene::State>,
+    pub space: &'a SharedSpace,
+    pub progress: &'a crate::graphics::Progress,
+    pub wake: &'a crate::native_threads::Wake,
+}
+
+impl Gpu<'_> {
+    fn publish(&self, issue: &Issue, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
+        issue.publish(receipt)?;
+        self.progress.guest.notify();
+        self.wake.notify();
+        Ok(())
+    }
+
+    pub fn advance(&mut self, queue: &mut Queue) -> Result<Option<Block>, BootFault> {
+        while let Some(mut work) = queue.work.pop_front() {
+            let blocked = match &mut work {
+                Work::Batch(batch) => batch.drive(queue, self)?,
+                Work::Wait { source, end } => {
+                    if queue_wait(queue, self.device, source)? {
+                        self.publish(end, queue.tail.clone())?;
+                        None
+                    } else {
+                        Some(Block::Poll)
+                    }
+                }
+            };
+            if blocked.is_some() {
+                queue.work.push_front(work);
+                return Ok(blocked);
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn pump_one(
+    guest: &mut GuestDevice,
+    space: &SharedSpace,
+    progress: &crate::graphics::Progress,
+    address: u64,
+) -> Result<Option<Block>, BootFault> {
+    let State {
+        queues,
+        pending,
+        wake,
+        ..
+    } = &mut guest.commands;
+    let queue = queues
+        .get_mut(&address)
+        .ok_or_else(|| fault(("invalid NVN queue", address)))?;
+    let blocked = Gpu {
+        device: &mut guest.device,
+        resources: &mut guest.resources,
+        scene: &mut guest.scene,
+        space,
+        progress,
+        wake,
+    }
+    .advance(queue)?;
+    if blocked.is_none() {
+        pending.remove(&address);
+    }
+    Ok(blocked)
+}
+
+fn prefix_completed(queue: &Queue) -> Result<bool, BootFault> {
+    queue
+        .tail
+        .as_ref()
+        .map_or(Ok(true), |receipt| receipt.completed().map_err(fault))
+}
+
+fn queue_wait(
+    queue: &mut Queue,
+    device: &mut nvn::Device,
+    issue: &Issue,
+) -> Result<bool, BootFault> {
+    let Some(issued) = issue.receipt()? else {
+        return Ok(false);
+    };
+    if let Some(receipt) = issued {
+        queue.tail = Some(device.queue_wait(&receipt).map_err(fault)?);
+    }
+    Ok(true)
+}
+
+fn append<'a>(batch: &mut Cow<'a, [nvn::Program]>, programs: &'a [nvn::Program]) {
+    if programs.is_empty() {
+        return;
+    }
+    if batch.is_empty() {
+        *batch = Cow::Borrowed(programs);
+    } else {
+        batch.to_mut().extend_from_slice(programs);
+    }
+}
+
+fn flush(
+    queue: &mut Queue,
+    gpu: &mut Gpu<'_>,
+    batch: &mut Cow<'_, [nvn::Program]>,
+) -> Result<(), BootFault> {
+    if !batch.is_empty() {
+        queue.tail = Some(gpu.resources.submit_on(gpu.device, gpu.space, batch)?);
+        *batch = Cow::Borrowed(&[]);
+    }
+    Ok(())
+}

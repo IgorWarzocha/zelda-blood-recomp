@@ -4,7 +4,7 @@ use super::{
     compute::Dispatch,
     counter::Counter,
     draw_args::Draw,
-    fault, handles,
+    events, fault, handles,
     list::{Draft, Launch, Part},
     texture_copy,
     transfer::Transfer,
@@ -127,10 +127,24 @@ pub(super) fn invoke(
         }
         _ => None,
     };
+    let event = if matches!(
+        name,
+        "nvnCommandBufferWaitEvent" | "nvnCommandBufferSignalEvent"
+    ) {
+        Some(events::Action::decode(state, call, name)?)
+    } else {
+        None
+    };
     let buffer = state
         .buffers
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN command buffer", address)))?;
+    if let Some(event) = event {
+        buffer.charge(24)?;
+        buffer.seal_chunk(device)?;
+        buffer.list()?.parts.push(Part::Point(Point::Event(event)));
+        return Ok(true);
+    }
     let result = match name {
         "nvnCommandBufferFinalize" => {
             if buffer.open.is_some() {

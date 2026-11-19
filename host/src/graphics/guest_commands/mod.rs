@@ -15,10 +15,13 @@ mod queue;
 mod raster;
 mod render;
 mod requirements;
+mod schedule;
 mod state_objects;
+mod sync;
 mod texture_copy;
 mod transfer;
 mod vertices;
+mod worker;
 
 use super::{
     BootFault, fault,
@@ -27,6 +30,7 @@ use super::{
 use list::List;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+pub(crate) use worker::Worker;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -37,17 +41,21 @@ pub(crate) struct State {
     queues: BTreeMap<u64, queue::Queue>,
     queue_identities: BTreeMap<u32, u64>,
     next_queue_identity: u32,
-    syncs: BTreeMap<u64, queue::SyncPoint>,
+    syncs: BTreeMap<u64, sync::SyncPoint>,
     events: BTreeMap<u64, events::Event>,
     render: render::Cache,
+    pending: BTreeSet<u64>,
+    wake: Arc<crate::native_threads::Wake>,
 }
 
 #[derive(Clone)]
 enum Point {
     // These commands apply at a specific queue position, not at record time.
-    Fence(queue::SyncPoint),
-    Wait(queue::SyncPoint),
+    Fence(sync::SyncPoint),
+    Wait(sync::SyncPoint),
     Engine(u8),
+    Event(events::Action),
+    Scene(Arc<super::native_scene::Marker>),
 }
 
 pub(crate) fn invoke(

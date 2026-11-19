@@ -1,10 +1,98 @@
 //! CPU event operations use the guest's actual atomic storage word.
-use super::{BootFault, Call, GuestDevice, add, fault};
+use super::{BootFault, Call, GuestDevice, State, add, fault};
+use crate::{
+    active,
+    graphics::{guest_memory::EventWord, native_backend::publish_native_cpu_range},
+};
 
 pub(super) struct Event {
     pool: u64,
     offset: u64,
-    address: u64,
+    word: EventWord,
+}
+
+#[derive(Clone)]
+pub(super) enum Action {
+    Wait {
+        word: EventWord,
+        wrap: bool,
+        value: u32,
+    },
+    Signal {
+        word: EventWord,
+        add: bool,
+        value: u32,
+    },
+}
+
+impl Action {
+    pub(super) fn decode(state: &State, call: &Call<'_>, name: &str) -> Result<Self, BootFault> {
+        let x = call.cpu.x;
+        let event = state
+            .events
+            .get(&x[1])
+            .ok_or_else(|| fault(("invalid NVN event", x[1])))?;
+        let word = event.word.clone();
+        if name == "nvnCommandBufferWaitEvent" {
+            Ok(Self::Wait {
+                word,
+                wrap: mode(x[2])?,
+                value: x[3] as u32,
+            })
+        } else {
+            if x[3] > 2 || x[4] & !1 != 0 {
+                return Err(fault((
+                    "unsupported NVN event signal location or flags",
+                    x[3],
+                    x[4],
+                )));
+            }
+            // Release the original atomic word after the preceding prefix is
+            // complete. This backend uses one physical graphics/compute queue;
+            // the earlier NVN release locations conservatively share its tail.
+            Ok(Self::Signal {
+                word,
+                add: mode(x[2])?,
+                value: x[5] as u32,
+            })
+        }
+    }
+
+    pub(super) fn word(&self) -> &EventWord {
+        match self {
+            Self::Wait { word, .. } | Self::Signal { word, .. } => word,
+        }
+    }
+
+    pub(super) fn observe(
+        &self,
+        space: &crate::map::SharedSpace,
+    ) -> Result<Option<bool>, BootFault> {
+        Ok(match self {
+            Self::Wait { word, wrap, value } => word.read(space)?.map(|current| {
+                if *wrap {
+                    current.wrapping_sub(*value) as i32 >= 0
+                } else {
+                    current == *value
+                }
+            }),
+            Self::Signal { word, add, value } => word.signal(space, *add, *value)?.map(|()| true),
+        })
+    }
+}
+
+fn mode(raw: u64) -> Result<bool, BootFault> {
+    match raw {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(fault(("invalid NVN event mode", raw))),
+    }
+}
+
+fn publish(call: &mut Call<'_>, word: &EventWord) -> Result<bool, BootFault> {
+    let address = word.address();
+    call.defer_host_retry(move || publish_native_cpu_range(address, 4))?;
+    Ok(true)
 }
 
 pub(super) fn invoke(
@@ -13,6 +101,7 @@ pub(super) fn invoke(
     name: &str,
 ) -> Result<bool, BootFault> {
     let x = call.cpu.x;
+    let space = active::with_rest(|rest| rest.space.clone());
     let events = &mut guest.commands.events;
     let open = || {
         events
@@ -43,29 +132,21 @@ pub(super) fn invoke(
                 return Err(fault(("NVN event already initialized", x[0])));
             }
             let [pool, offset] = storage(call, x[1])?;
-            let address = if pool != 0 && offset <= i64::MAX as u64 {
-                guest.resources.pool_cpu_range(pool, offset, 4)?
+            let word = if pool != 0 && offset <= i64::MAX as u64 {
+                guest.resources.event_word(pool, offset)?
             } else {
                 None
             };
-            let Some(address) = address.filter(|a| a % 4 == 0) else {
+            let Some(word) = word else {
                 call.cpu.x[0] = 0;
                 return Ok(true);
             };
-            call.atomic_load_u32(address)?;
             let mut bytes = [0; 16];
             bytes[..4].copy_from_slice(b"EVNT");
-            bytes[8..].copy_from_slice(&address.to_le_bytes());
+            bytes[8..].copy_from_slice(&word.address().to_le_bytes());
             call.write(x[0], &bytes)?;
             // Initialization attaches to the current value; it does not clear.
-            events.insert(
-                x[0],
-                Event {
-                    pool,
-                    offset,
-                    address,
-                },
-            );
+            events.insert(x[0], Event { pool, offset, word });
             call.cpu.x[0] = 1;
         }
         "nvnEventFinalize" => {
@@ -75,17 +156,20 @@ pub(super) fn invoke(
         }
         "nvnEventGetMemoryPool" => call.cpu.x[0] = open()?.pool,
         "nvnEventGetMemoryOffset" => call.cpu.x[0] = open()?.offset,
-        "nvnEventGetValue" => call.cpu.x[0] = u64::from(call.atomic_load_u32(open()?.address)?),
-        "nvnEventSignal" => {
-            let address = open()?.address;
-            let value = x[2] as u32;
-            match x[1] {
-                0 => call.atomic_store_u32(address, value)?,
-                1 => {
-                    call.atomic_add_u32(address, value)?;
-                }
-                mode => return Err(fault(("invalid NVN event signal mode", mode))),
+        "nvnEventGetValue" => {
+            let word = &open()?.word;
+            if let Some(value) = word.read(&space)? {
+                call.cpu.x[0] = u64::from(value);
+            } else {
+                return publish(call, word);
             }
+        }
+        "nvnEventSignal" => {
+            let word = &open()?.word;
+            if word.signal(&space, mode(x[1])?, x[2] as u32)?.is_none() {
+                return publish(call, word);
+            }
+            guest.commands.wake.notify();
         }
         _ => return Ok(false),
     }
