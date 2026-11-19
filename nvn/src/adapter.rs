@@ -28,6 +28,7 @@ pub(crate) struct Adapter {
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,
     pub family: u32,
+    pub present: Option<(u32, u32)>,
     pub caps: GpuCaps,
     pub heaps: vk::PhysicalDeviceMemoryProperties,
     pub name: String,
@@ -64,27 +65,11 @@ impl Adapter {
             if window.is_some() && required.iter().any(|n| !available(n)) {
                 continue;
             }
-            let mut queue = None;
-            for (i, f) in unsafe { instance.get_physical_device_queue_family_properties(physical) }
-                .into_iter()
-                .enumerate()
-            {
-                if f.queue_count == 0
-                    || !f
-                        .queue_flags
-                        .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
-                {
-                    continue;
-                }
-                if let Some(window) = window
-                    && !window.supports(physical, i as u32)?
-                {
-                    continue;
-                }
-                queue = Some(i as u32);
-                break;
-            }
-            let Some(family) = queue else { continue };
+            let families =
+                unsafe { instance.get_physical_device_queue_family_properties(physical) };
+            let Some(queues) = select_queues(physical, &families, window)? else {
+                continue;
+            };
             let mut a = vk::PhysicalDeviceVulkan11Features::default();
             let mut b = vk::PhysicalDeviceVulkan12Features::default();
             let mut c = vk::PhysicalDeviceVulkan13Features::default();
@@ -190,13 +175,11 @@ impl Adapter {
                 .synchronization2(true)
                 .subgroup_size_control(c.subgroup_size_control != 0)
                 .maintenance4(c.maintenance4 != 0);
-            let queues = [vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(family)
-                .queue_priorities(&[1.0])];
+            let queue_infos = queues.create_infos();
             let names = required.map(CStr::as_ptr);
             let info = vk::DeviceCreateInfo::default()
                 .enabled_features(&core)
-                .queue_create_infos(&queues)
+                .queue_create_infos(&queue_infos)
                 .push_next(&mut a)
                 .push_next(&mut b)
                 .push_next(&mut c);
@@ -211,9 +194,9 @@ impl Adapter {
                     .push_next(&mut id)
                     .push_next(&mut wait)
                     .push_next(&mut maint);
-                return Self::create(instance, physical, family, p, caps, &info);
+                return Self::create(instance, physical, queues, p, caps, &info);
             }
-            return Self::create(instance, physical, family, p, caps, &info);
+            return Self::create(instance, physical, queues, p, caps, &info);
         }
         Err(Error::NoDevice(
             "requires discrete Radeon with Vulkan 1.3 native shader and queue features and matching presentation support",
@@ -222,7 +205,7 @@ impl Adapter {
     fn create(
         instance: &ash::Instance,
         physical: vk::PhysicalDevice,
-        family: u32,
+        queues: Queues,
         p: vk::PhysicalDeviceProperties,
         caps: GpuCaps,
         info: &vk::DeviceCreateInfo,
@@ -231,7 +214,8 @@ impl Adapter {
         Ok(Self {
             device,
             physical,
-            family,
+            family: queues.graphics,
+            present: queues.present,
             caps,
             heaps: unsafe { instance.get_physical_device_memory_properties(physical) },
             name: unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
@@ -239,4 +223,72 @@ impl Adapter {
                 .into_owned(),
         })
     }
+}
+
+struct Queues {
+    graphics: u32,
+    /// (family, queue index); graphics always owns index zero of its family.
+    present: Option<(u32, u32)>,
+}
+
+impl Queues {
+    fn create_infos(&self) -> Vec<vk::DeviceQueueCreateInfo<'static>> {
+        let family = self.graphics;
+        let two_in_family = self.present == Some((family, 1));
+        let mut infos = vec![
+            vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(if two_in_family { &[1.0, 1.0] } else { &[1.0] }),
+        ];
+        if let Some((present_family, _)) = self.present
+            && present_family != family
+        {
+            infos.push(
+                vk::DeviceQueueCreateInfo::default()
+                    .queue_family_index(present_family)
+                    .queue_priorities(&[1.0]),
+            );
+        }
+        infos
+    }
+}
+
+fn select_queues(
+    physical: vk::PhysicalDevice,
+    families: &[vk::QueueFamilyProperties],
+    window: Option<&WindowSurface>,
+) -> Result<Option<Queues>, Error> {
+    let Some(gfx) = families.iter().position(|f| {
+        f.queue_count != 0
+            && f.queue_flags
+                .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+    }) else {
+        return Ok(None);
+    };
+    let graphics = gfx as u32;
+    let Some(window) = window else {
+        return Ok(Some(Queues {
+            graphics,
+            present: None,
+        }));
+    };
+    let gfx_can_present = window.supports(physical, graphics)?;
+    if gfx_can_present && families[gfx].queue_count >= 2 {
+        return Ok(Some(Queues {
+            graphics,
+            present: Some((graphics, 1)),
+        }));
+    }
+    for (i, family) in families.iter().enumerate() {
+        if i != gfx && family.queue_count != 0 && window.supports(physical, i as u32)? {
+            return Ok(Some(Queues {
+                graphics,
+                present: Some((i as u32, 0)),
+            }));
+        }
+    }
+    Ok(gfx_can_present.then_some(Queues {
+        graphics,
+        present: Some((graphics, 0)),
+    }))
 }

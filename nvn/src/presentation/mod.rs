@@ -1,7 +1,9 @@
 //! One native FIFO swapchain, fed directly by the guest graphics queue.
 
 mod blit;
+mod driver;
 mod frame;
+mod observation;
 mod overlay;
 mod swapchain;
 mod window;
@@ -9,6 +11,8 @@ mod window;
 use crate::{Device, Error, Submission, Surface, context::Context};
 use ash::vk;
 use blit::Blit;
+use driver::{Health, Job};
+use observation::Publish;
 pub use overlay::PresentOverlay;
 use std::{
     sync::Arc,
@@ -21,8 +25,8 @@ const WSI_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// The receipt is for the GPU read of the guest texture, never for display.
 pub enum PresentOutcome {
-    Queued { id: u64, copy: Submission },
-    Skipped(PresentUnavailable, Option<Submission>),
+    Scheduled(Submission),
+    Skipped(PresentUnavailable),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +44,7 @@ pub struct PresentSample {
     pub id: u64,
     pub acquire_ns: u64,
     pub present_ns: u64,
+    pub verdict_ns: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,14 +56,12 @@ struct Geometry {
 
 pub struct Presenter {
     ctx: Arc<Context>,
-    wait: ash::khr::present_wait::Device,
     chain: Option<Swapchain>,
     surface_lost: bool,
     renew_after: Option<Instant>,
     next_id: u64,
     filter: Option<(vk::Format, vk::Filter)>,
     blit: Option<(Geometry, Blit)>,
-    pacing: Option<Instant>,
 }
 
 impl Presenter {
@@ -69,43 +72,13 @@ impl Presenter {
             .claim()?;
         Ok(Self {
             ctx: ctx.clone(),
-            wait: ash::khr::present_wait::Device::new(&ctx.instance, &ctx.vk),
             chain: None,
             surface_lost: false,
             renew_after: None,
             next_id: 1,
             filter: None,
             blit: None,
-            pacing: None,
         })
-    }
-
-    /// Drain consecutive observed ids in FIFO order without waiting for a
-    /// render, refresh or scanout. A WSI retirement fence is not a display.
-    pub fn observe(&mut self, mut publish: impl FnMut(PresentSample)) -> Result<(), Error> {
-        let Some(chain) = self.chain.as_mut() else {
-            return Ok(());
-        };
-        while let Some(sample) = chain.observations.front().copied() {
-            match unsafe { self.wait.wait_for_present(chain.handle, sample.id, 0) } {
-                Ok(()) => publish(sample),
-                Err(vk::Result::TIMEOUT) => return Ok(()),
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                    eprintln!(
-                        "nvn: presentation id {} not observed before resize",
-                        sample.id
-                    );
-                }
-                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                    self.surface_lost = true;
-                    chain.observations.clear();
-                    return Ok(());
-                }
-                Err(e) => return Err(e.into()),
-            }
-            chain.observations.pop_front();
-        }
-        Ok(())
     }
 
     pub fn present(
@@ -116,15 +89,28 @@ impl Presenter {
         crop: Option<[u32; 4]>,
         interval: u32,
         overlay: Option<PresentOverlay<'_>>,
-        publish: impl FnMut(PresentSample),
+        publish: Publish,
     ) -> Result<PresentOutcome, Error> {
         if !Arc::ptr_eq(&self.ctx, device.context()) || !Arc::ptr_eq(&self.ctx, &source.0.ctx) {
             return Err(Error::WrongDevice);
         }
+        if let Some(chain) = &mut self.chain {
+            match chain
+                .driver
+                .as_ref()
+                .expect("swapchain owns WSI workers")
+                .health()
+            {
+                Health::Available => {}
+                Health::OutOfDate => chain.invalid = true,
+                Health::SurfaceLost => self.surface_lost = true,
+                Health::Failed(detail) => {
+                    return Err(Error::Loader(format!("native presentation: {detail}")));
+                }
+            }
+        }
         if size.contains(&0) {
-            self.pacing = None;
-            self.observe(publish)?;
-            return Ok(PresentOutcome::Skipped(PresentUnavailable::Hidden, None));
+            return Ok(PresentOutcome::Skipped(PresentUnavailable::Hidden));
         }
         let srgb = matches!(
             source.0.format,
@@ -132,22 +118,15 @@ impl Presenter {
                 | vk::Format::B8G8R8A8_SRGB
                 | vk::Format::A8B8G8R8_SRGB_PACK32
         );
-        self.observe(publish)?;
         if self.surface_lost {
             self.chain = None;
             if self.renew_after.is_some_and(|at| at > Instant::now()) {
-                return Ok(PresentOutcome::Skipped(
-                    PresentUnavailable::SurfaceLost,
-                    None,
-                ));
+                return Ok(PresentOutcome::Skipped(PresentUnavailable::SurfaceLost));
             }
             self.renew_after = Some(Instant::now() + Duration::from_millis(250));
             let window = self.ctx.window.as_ref().expect("presenter owns window");
-            if !window.renew(self.ctx.physical, self.ctx.family)? {
-                return Ok(PresentOutcome::Skipped(
-                    PresentUnavailable::SurfaceLost,
-                    None,
-                ));
+            if !window.renew(self.ctx.physical, self.ctx.present_family())? {
+                return Ok(PresentOutcome::Skipped(PresentUnavailable::SurfaceLost));
             }
             self.surface_lost = false;
         }
@@ -161,34 +140,18 @@ impl Presenter {
             self.chain = match Swapchain::new(&self.ctx, window, size, srgb) {
                 Ok(chain) => chain,
                 Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DATE_KHR)) => {
-                    return Ok(PresentOutcome::Skipped(PresentUnavailable::OutOfDate, None));
+                    return Ok(PresentOutcome::Skipped(PresentUnavailable::OutOfDate));
                 }
                 Err(Error::Vulkan(vk::Result::ERROR_SURFACE_LOST_KHR)) => {
                     self.surface_lost = true;
-                    return Ok(PresentOutcome::Skipped(
-                        PresentUnavailable::SurfaceLost,
-                        None,
-                    ));
+                    return Ok(PresentOutcome::Skipped(PresentUnavailable::SurfaceLost));
                 }
                 Err(e) => return Err(e),
             };
         }
         let Some(chain) = self.chain.as_mut() else {
-            return Ok(PresentOutcome::Skipped(PresentUnavailable::Hidden, None));
+            return Ok(PresentOutcome::Skipped(PresentUnavailable::Hidden));
         };
-        if interval > 1 {
-            // VI exposes fixed 60 Hz ticks. FIFO already enforces single
-            // refresh submission; only an explicit multi-tick interval paces.
-            let now = Instant::now();
-            let period = Duration::from_nanos(u64::from(interval) * 1_000_000_000 / 60);
-            let next = self.pacing.map_or(now, |last| (last + period).max(now));
-            if next > now {
-                std::thread::sleep(next - now);
-            }
-            self.pacing = Some(next);
-        } else {
-            self.pacing = None;
-        }
         if self
             .filter
             .is_none_or(|(format, _)| format != source.0.format)
@@ -222,11 +185,9 @@ impl Presenter {
             .ok_or(Error::Invalid("presentation id exhausted"))?;
         let acquired_at = Instant::now();
         let Some(slot) = chain.frame_index(WSI_TIMEOUT.as_nanos() as u64)? else {
-            return Ok(PresentOutcome::Skipped(
-                PresentUnavailable::AcquireTimeout,
-                None,
-            ));
+            return Ok(PresentOutcome::Skipped(PresentUnavailable::AcquireTimeout));
         };
+        let slot_wait = acquired_at.elapsed();
         let paint = overlay
             .map(|frame| {
                 chain
@@ -237,10 +198,11 @@ impl Presenter {
             })
             .transpose()?;
         let frame = &mut chain.slots[slot];
+        let acquired_at = Instant::now();
         let index = match unsafe {
             chain.api.acquire_next_image(
                 chain.handle,
-                WSI_TIMEOUT.saturating_sub(acquired_at.elapsed()).as_nanos() as u64,
+                WSI_TIMEOUT.saturating_sub(slot_wait).as_nanos() as u64,
                 frame.acquired,
                 frame.acquire_fence,
             )
@@ -248,24 +210,19 @@ impl Presenter {
             Ok((index, _)) => index,
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 chain.invalid = true;
-                return Ok(PresentOutcome::Skipped(PresentUnavailable::OutOfDate, None));
+                return Ok(PresentOutcome::Skipped(PresentUnavailable::OutOfDate));
             }
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
                 self.surface_lost = true;
-                return Ok(PresentOutcome::Skipped(
-                    PresentUnavailable::SurfaceLost,
-                    None,
-                ));
+                return Ok(PresentOutcome::Skipped(PresentUnavailable::SurfaceLost));
             }
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
-                return Ok(PresentOutcome::Skipped(
-                    PresentUnavailable::AcquireTimeout,
-                    None,
-                ));
+                return Ok(PresentOutcome::Skipped(PresentUnavailable::AcquireTimeout));
             }
             Err(e) => return Err(e.into()),
         };
-        let acquire_ns = nanos(acquired_at);
+        let acquire_ns =
+            u64::try_from((slot_wait + acquired_at.elapsed()).as_nanos()).unwrap_or(u64::MAX);
         frame.acquired_image = true;
         // If recording or submission fails, the still-acquired image and
         // semaphore have to leave with the chain, never return to the ring.
@@ -284,56 +241,27 @@ impl Presenter {
                 )
             }),
         )?;
+        let producer = device.present_fault_dependency();
         let receipt =
             device.submit_present(frame.cmd, frame.acquired, frame.ready, frame.copy_fence)?;
         frame.source = Some(source.clone());
-
-        let handles = [chain.handle];
-        let fences = [frame.present_fence];
-        let ids = [id];
-        let indices = [index];
-        let waits = [frame.ready];
-        let mut fence = vk::SwapchainPresentFenceInfoEXT::default().fences(&fences);
-        let mut id_info = vk::PresentIdKHR::default().present_ids(&ids);
-        let info = vk::PresentInfoKHR::default()
-            .swapchains(&handles)
-            .image_indices(&indices)
-            .wait_semaphores(&waits)
-            .push_next(&mut fence)
-            .push_next(&mut id_info);
-        let present_at = Instant::now();
-        let result = unsafe { chain.api.queue_present(self.ctx.queue, &info) };
-        match result {
-            Ok(_) => {
-                frame.present_pending = true;
-                chain.invalid = false;
-                chain.observations.push_back(PresentSample {
-                    id,
-                    acquire_ns,
-                    present_ns: nanos(present_at),
-                });
-                Ok(PresentOutcome::Queued { id, copy: receipt })
-            }
-            // These errors reject display but the present queue operations
-            // are still enqueued. Retain the fence and semaphore until WSI
-            // relinquishes them; the GPU read of the guest texture also real.
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                frame.present_pending = true;
-                Ok(PresentOutcome::Skipped(
-                    PresentUnavailable::OutOfDate,
-                    Some(receipt),
-                ))
-            }
-            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                frame.present_pending = true;
-                self.surface_lost = true;
-                Ok(PresentOutcome::Skipped(
-                    PresentUnavailable::SurfaceLost,
-                    Some(receipt),
-                ))
-            }
-            Err(e) => Err(e.into()),
-        }
+        chain
+            .driver
+            .as_ref()
+            .expect("swapchain owns WSI workers")
+            .request(Job {
+                flight: frame.flight.clone(),
+                ready: frame.ready,
+                fence: frame.present_fence,
+                index,
+                id,
+                acquire_ns,
+                interval,
+                producer,
+                observe: publish,
+            })?;
+        chain.invalid = false;
+        Ok(PresentOutcome::Scheduled(receipt))
     }
 }
 
@@ -344,8 +272,4 @@ impl Drop for Presenter {
             window.release();
         }
     }
-}
-
-fn nanos(start: Instant) -> u64 {
-    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }

@@ -1,7 +1,7 @@
-use super::{PresentSample, blit::RANGE, frame::Frame, overlay::Overlay, window::WindowSurface};
+use super::{blit::RANGE, driver::Driver, frame::Frame, overlay::Overlay, window::WindowSurface};
 use crate::{Error, context::Context};
 use ash::vk;
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
 const FRAME_SLOTS: usize = 3;
 
@@ -17,7 +17,7 @@ pub(super) struct Swapchain {
     pub views: Vec<vk::ImageView>,
     pub overlay: Option<Overlay>,
     pub slots: Vec<Frame>,
-    pub observations: VecDeque<PresentSample>,
+    pub driver: Option<Driver>,
     next_slot: usize,
 }
 
@@ -98,7 +98,7 @@ impl Swapchain {
         .into_iter()
         .find(|a| capabilities.supported_composite_alpha.contains(*a))
         .ok_or(Error::NoDevice("surface lacks a composite alpha mode"))?;
-        let info = vk::SwapchainCreateInfoKHR::default()
+        let mut info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
             .min_image_count(count)
             .image_format(format)
@@ -111,6 +111,12 @@ impl Swapchain {
             .composite_alpha(alpha)
             .present_mode(vk::PresentModeKHR::FIFO)
             .clipped(true);
+        let families = [ctx.family, ctx.present_family()];
+        if families[0] != families[1] {
+            info = info
+                .image_sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(&families);
+        }
         let api = ash::khr::swapchain::Device::new(&ctx.instance, &ctx.vk);
         let handle = unsafe { api.create_swapchain(&info, None) }?;
         let mut result = Self {
@@ -125,7 +131,7 @@ impl Swapchain {
             views: Vec::new(),
             overlay: None,
             slots: Vec::new(),
-            observations: VecDeque::with_capacity(FRAME_SLOTS),
+            driver: None,
             next_slot: 0,
         };
         result.images = unsafe { result.api.get_swapchain_images(handle) }?;
@@ -148,6 +154,12 @@ impl Swapchain {
             return Err(Error::Invalid("empty Vulkan swapchain"));
         }
         result.overlay = Some(Overlay::new(ctx, format, srgb, result.slots.len() as u32)?);
+        result.driver = Some(Driver::start(
+            ctx,
+            handle,
+            result.slots.len(),
+            result.api.clone(),
+        )?);
         Ok(Some(result))
     }
 
@@ -170,6 +182,9 @@ impl Swapchain {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
+        // Join WSI host users before retiring Vulkan fences, semaphores and
+        // images. The queued GPU references still need their own proof.
+        self.driver = None;
         self.slots.clear();
         self.overlay = None;
         unsafe {

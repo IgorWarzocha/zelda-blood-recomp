@@ -1,5 +1,7 @@
+use super::driver::Flight;
 use crate::{Error, Surface, context::Context};
 use ash::vk;
+use std::{sync::Arc, time::Instant};
 
 /// GPU completion and presentation-engine ownership are different fences.
 /// The latter gates reuse of the binary signal consumed by vkQueuePresentKHR.
@@ -14,7 +16,7 @@ pub(super) struct Frame {
     pub present_fence: vk::Fence,
     pub acquired_image: bool,
     pub source: Option<Surface>,
-    pub present_pending: bool,
+    pub flight: Arc<Flight>,
 }
 
 impl Frame {
@@ -30,7 +32,7 @@ impl Frame {
             present_fence: vk::Fence::null(),
             acquired_image: false,
             source: None,
-            present_pending: false,
+            flight: Arc::new(Flight::default()),
         };
         unsafe {
             slot.pool = slot.device.create_command_pool(
@@ -64,7 +66,7 @@ impl Frame {
         Ok(slot)
     }
 
-    fn wait(&self, timeout: u64) -> Result<bool, Error> {
+    fn wait_gpu(&self, fenced: bool, timeout: u64) -> Result<bool, Error> {
         // Acquire's two signals are independent. The copy fence proves the
         // semaphore wait was consumed, not that the acquire fence can be reset.
         let mut fences = [vk::Fence::null(); 3];
@@ -72,7 +74,7 @@ impl Frame {
         for (pending, fence) in [
             (self.acquired_image, self.acquire_fence),
             (self.source.is_some(), self.copy_fence),
-            (self.present_pending, self.present_fence),
+            (fenced, self.present_fence),
         ] {
             if pending {
                 fences[n] = fence;
@@ -93,7 +95,14 @@ impl Frame {
         if !self.acquired_image {
             return Ok(true);
         }
-        if !self.wait(timeout)? {
+        let start = Instant::now();
+        // An unqueued present leaves the binary ready semaphore signaled
+        // and the image acquired. Neither is a reusable frame-slot state.
+        if self.flight.fence(timeout) != Some(true) {
+            return Ok(false);
+        }
+        let remaining = timeout.saturating_sub(start.elapsed().as_nanos() as u64);
+        if !self.wait_gpu(true, remaining)? {
             return Ok(false);
         }
         unsafe {
@@ -104,14 +113,15 @@ impl Frame {
         }
         self.source = None;
         self.acquired_image = false;
-        self.present_pending = false;
+        self.flight.reset();
         Ok(true)
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        if let Err(error) = self.wait(u64::MAX) {
+        let fenced = self.flight.fence(u64::MAX) == Some(true);
+        if let Err(error) = self.wait_gpu(fenced, u64::MAX) {
             eprintln!("nvn: presentation fence retirement: {error}");
         }
         unsafe {

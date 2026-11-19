@@ -4,7 +4,10 @@ use crate::{
     presentation::{WindowConfig, WindowSurface},
 };
 use ash::{Entry, vk};
-use std::{ffi::CStr, sync::Arc};
+use std::{
+    ffi::CStr,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 pub(crate) struct Context {
     pub vk: ash::Device,
@@ -16,8 +19,16 @@ pub(crate) struct Context {
     pub physical: vk::PhysicalDevice,
     pub instance: ash::Instance,
     pub window: Option<WindowSurface>,
+    present: Option<PresentQueue>,
+    shared_queue: Option<Mutex<()>>,
     _entry: Entry,
 }
+
+struct PresentQueue {
+    handle: vk::Queue,
+    family: u32,
+}
+
 impl Context {
     pub fn open(config: Option<WindowConfig<'_>>) -> Result<Arc<Self>, Error> {
         let entry = unsafe { Entry::load() }.map_err(|e| Error::Loader(e.to_string()))?;
@@ -60,11 +71,29 @@ impl Context {
             device,
             physical,
             family,
+            present,
             caps,
             heaps,
             name,
         } = adapter;
         let queue = unsafe { device.get_device_queue(family, 0) };
+        let present = present.map(|(family, index)| PresentQueue {
+            handle: unsafe { device.get_device_queue(family, index) },
+            family,
+        });
+        let shared_queue = present.as_ref().is_some_and(|p| p.handle == queue);
+        if let Some(present) = &present {
+            if shared_queue {
+                eprintln!(
+                    "nvn: WSI shares graphics queue family {family}; serialize driver queue calls"
+                );
+            } else {
+                eprintln!(
+                    "nvn: independent WSI queue family {}; graphics family {family}",
+                    present.family
+                );
+            }
+        }
         Ok(Arc::new(Self {
             vk: device,
             queue,
@@ -75,8 +104,36 @@ impl Context {
             physical,
             instance,
             window,
+            present,
+            shared_queue: shared_queue.then(Mutex::default),
             _entry: entry,
         }))
+    }
+
+    pub(crate) fn present_family(&self) -> u32 {
+        self.present
+            .as_ref()
+            .expect("windowed context owns a present queue")
+            .family
+    }
+
+    pub(crate) fn graphics_queue_lock(&self) -> Option<MutexGuard<'_, ()>> {
+        self.shared_queue
+            .as_ref()
+            .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn enqueue_window_present(
+        &self,
+        api: &ash::khr::swapchain::Device,
+        info: &vk::PresentInfoKHR<'_>,
+    ) -> Result<bool, vk::Result> {
+        let present = self
+            .present
+            .as_ref()
+            .expect("windowed context owns a present queue");
+        let _queue = self.graphics_queue_lock();
+        unsafe { api.queue_present(present.handle, info) }
     }
 }
 impl Drop for Context {
