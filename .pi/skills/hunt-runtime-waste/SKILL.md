@@ -47,5 +47,10 @@ Before expanding prediction or a cache, join actual cold requests to the exact m
 
 Predict the work removed and name the invariant and invalidation event that preserve correctness. Verify that the changed route actually executes. A path can activate often without reducing its owning phase; compare completed work, not just hit counts.
 
-Separate removed work, measured subsystem cost and normal workload improvement. Match scene, cache state and loaded product identity. Keep diagnostics bounded and separate from acceptance. Check whether a capture changes ownership, sharing or execution paths; diagnose those effects separately from normal gameplay. A useful overhead cut can remain worthwhile when another bottleneck masks its FPS gain. Follow the remaining delay rather than repeatedly measuring the same win.
+Separate removed work, measured subsystem cost and player-visible improvement.
+Compare operations and bytes per equivalent completed frame or guest job.
+Also check the next owner for equivalent work displaced by the change. Match
+scene, cache state and loaded product identity. Keep diagnostics separate
+from acceptance, especially when instrumentation changes the execution path.
+If work disappears but frame time does not change, follow the remaining delay.
 

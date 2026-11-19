@@ -9,11 +9,13 @@ correctness and benchmark wins are not game acceptance.
   interfaces the fix needs. Spend memory and concurrency where they help. Name the guest
   semantics the experiment must preserve and keep a fallback for unsupported
   cases. A useful local cut is no substitute for fixing what still limits throughput.
-- Promote demonstrated significant real-game improvements to the normal path.
-  Remove experimental switches and labels, retaining visible capability fallbacks.
-  Keep worthwhile overhead cuts even when another bottleneck masks their FPS gain.
-  Fix defects first; change or revert experiments when the approach proves unsound
-  or further repair costs more than its demonstrated value.
+- Promote material reductions in required work on real workloads to the normal
+  path. Remove experimental switches and labels, retaining visible capability
+  fallbacks. Keep a verified work reduction when FPS is flat or inconclusive.
+  A lower work rate caused by making less progress is not a reduction. Revert
+  for broken semantics, an established material player-facing regression, or
+  when the work was merely moved at comparable cost. Report work removed and
+  player-visible results separately.
 - Encountered convenience workarounds and comments excusing unfinished work are
   in-scope maintenance, not TODOs. Briefly check necessity, fix the owning
   implementation and remove the workaround and rationale together. Retain one only

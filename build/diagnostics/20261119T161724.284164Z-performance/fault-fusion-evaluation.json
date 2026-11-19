@@ -1,0 +1,29 @@
+{
+  "candidate_revision": "106aad0dcbf5cc3aaefbd443176a7e9e458c28d1",
+  "candidate_host_sha256": "f7b5d1e83e67a815dfec8e2885c2beb3c6764c975d06246f962e78d979d3650d",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "release_build_seconds": 45.85,
+  "baseline_run": "20261119T155640.236770Z-performance",
+  "comparison_file": "display-comparison-155640.json",
+  "baseline": {
+    "displayed_intervals": 18,
+    "displayed_fps": 1.140492,
+    "median_replay_ms": 680.719,
+    "standalone_native_fault_visibility_stages": 2721,
+    "standalone_sdk_visibility_stages": 426,
+    "native_accepts": 9413
+  },
+  "candidate": {
+    "displayed_intervals": 16,
+    "displayed_fps": 1.059135,
+    "median_replay_ms": 748.159,
+    "native_fault_publications_recorded_on_replay_prefix": 1567,
+    "standalone_native_fault_visibility_stages": 926,
+    "standalone_sdk_visibility_stages": 356,
+    "native_accepts": 7366,
+    "dropped_causal_records": 0,
+    "missing_gpu_results": 0
+  },
+  "decision": "Keep producer-seal fusion. Standalone native-fault visibility stages fell 62% per displayed interval, and total native accepts fell 12% per displayed interval. The candidate showed Kokiri on the actual window and exited cleanly. The single pair showed lower displayed cadence and does not establish a regression attributable to fusion or a measured load-time gain. Igor independently reported noticeably faster loading and prioritised keeping the reduction in required work. The replay HUD measures elapsed command replay slices, not detached prefix work."
+}
