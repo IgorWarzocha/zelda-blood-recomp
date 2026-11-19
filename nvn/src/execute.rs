@@ -16,6 +16,18 @@ pub(crate) struct Launch {
     action: Action,
 }
 impl Launch {
+    pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
+        if let Some(set) = &self.set {
+            for a in &set.texture_accesses {
+                f.add(&a.surface, a.region, a.read, a.write, false)
+            }
+        }
+        if let Action::Draw(d) = &self.action {
+            for v in d.targets() {
+                f.view(v, Some(d.area), 1, v.info().aspects, true, false)
+            }
+        }
+    }
     pub fn spans(&self, mut visit: impl FnMut(&Span, bool)) {
         for u in self.packet.uses.iter() {
             visit(&u.range.span, u.write)

@@ -1,6 +1,6 @@
 use crate::{
     Device, Error, Readback, Recorder, Surface,
-    allocation::{Buffer, Span},
+    allocation::Span,
     commands::Op,
     texture::{aspects, block_geometry},
 };
@@ -18,13 +18,13 @@ pub struct TextureRegionUpload<'a> {
     pub region: TextureRegion,
     pub bytes: &'a [u8],
 }
-struct Region {
-    copy: vk::BufferImageCopy,
-    size: u64,
-    alignment: u64,
+pub(crate) struct Region {
+    pub copy: vk::BufferImageCopy,
+    pub size: u64,
+    pub alignment: u64,
 }
 impl TextureRegion {
-    fn prepare(self, s: &Surface) -> Result<Region, Error> {
+    pub(crate) fn prepare(self, s: &Surface) -> Result<Region, Error> {
         let info = s.0.info;
         if self.level >= info.levels
             || self.layer >= info.layers
@@ -157,71 +157,10 @@ impl Device {
         image: &Surface,
         regions: &[TextureRegion],
     ) -> Result<Readback, Error> {
-        if !Arc::ptr_eq(self.context(), &image.0.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        if image.0.info.samples != 1
-            || regions.is_empty()
-            || !image
-                .0
-                .info
-                .usage
-                .contains(vk::ImageUsageFlags::TRANSFER_SRC)
-        {
-            return Err(Error::Invalid("image not readable"));
-        }
-        let mut size = 0u64;
-        let mut packed = 0u64;
-        let mut copies = Vec::with_capacity(regions.len());
-        let mut pieces = Vec::new();
-        for &r in regions {
-            let r = r.prepare(image)?;
-            let aligned = size
-                .checked_next_multiple_of(r.alignment)
-                .ok_or(Error::Invalid("texture readback overflow"))?;
-            size = aligned
-                .checked_add(r.size)
-                .ok_or(Error::Invalid("texture readback overflow"))?;
-            copies.push(r.copy.buffer_offset(aligned));
-            pieces.push((aligned, packed, r.size));
-            packed += r.size;
-        }
-        let stage = Buffer::new(self.context(), packed, true)?;
-        let dst = Span {
-            buffer: stage.clone(),
-            len: packed,
-            offset: 0,
-        };
-        let src = if size == packed {
-            dst.clone()
-        } else {
-            Span {
-                buffer: Buffer::new(self.context(), size, false)?,
-                len: size,
-                offset: 0,
-            }
-        };
-        let list = self.compile(|r| {
-            r.ops.push(Op::Regions(TransferRegions {
-                image: image.clone(),
-                read: true,
-                buffer: src.clone(),
-                regions: copies,
-            }));
-            if size != packed {
-                for (from, to, n) in pieces {
-                    r.ops.push(Op::Copy {
-                        src: src.slice(from, n),
-                        dst: dst.slice(to, n),
-                    })
-                }
-            }
-            r.ops.push(Op::HostRead(dst));
-            Ok(())
-        })?;
-        Ok(Readback {
-            stage,
-            ticket: self.submit(&[list])?,
-        })
+        self.read_sources(
+            regions
+                .iter()
+                .map(|r| crate::resource_read::Source::Texture(image, *r)),
+        )
     }
 }

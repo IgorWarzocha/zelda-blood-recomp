@@ -19,6 +19,9 @@ use std::{
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
+    pub fn texture_accesses(&self) -> &[crate::TextureAccess] {
+        &self.0.texture_accesses
+    }
     /// Retaining the weak owner prevents identity reuse without retaining the GPU resources.
     pub fn lifetime_key(&self) -> (u64, std::sync::Weak<dyn Send + Sync>) {
         (
@@ -34,6 +37,7 @@ impl Program {
     }
 }
 pub(crate) struct Compiled {
+    texture_accesses: Vec<crate::TextureAccess>,
     pub has_shaders: bool,
     _launches: Vec<Arc<crate::execute::Launch>>,
     _clears: Vec<Arc<crate::clear::Clear>>,
@@ -93,9 +97,11 @@ impl Compiled {
             let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
             let mut surfaces = HashMap::new();
             let mut writes = HashMap::new();
+            let mut footprint = crate::image_footprint::ImageFootprint::default();
             let mut launches = Vec::new();
             let mut clears = Vec::new();
             for op in &r.ops {
+                footprint.op(op);
                 let mut add = |s: &Span| {
                     buffers
                         .entry(s.buffer.handle)
@@ -104,6 +110,14 @@ impl Compiled {
                         .insert(s.offset, s.offset + s.len)
                 };
                 match op {
+                    Op::CopyImage(c) => {
+                        surfaces
+                            .entry(c.src.0.handle)
+                            .or_insert_with(|| c.src.clone());
+                        writes
+                            .entry(c.dst.0.handle)
+                            .or_insert_with(|| c.dst.clone());
+                    }
                     Op::Regions(r) => {
                         add(&r.buffer);
                         (if r.read { &mut surfaces } else { &mut writes })
@@ -208,9 +222,10 @@ impl Compiled {
                 writes.into_values().collect(),
                 launches,
                 clears,
+                footprint.finish(),
             ))
         };
-        let (cmd, keep, surfaces, writes, launches, clears) = match record() {
+        let (cmd, keep, surfaces, writes, launches, clears, texture_accesses) = match record() {
             Ok(v) => v,
             Err(e) => {
                 unsafe { ctx.vk.destroy_command_pool(pool, None) };
@@ -218,6 +233,7 @@ impl Compiled {
             }
         };
         Ok(Program(Arc::new(Self {
+            texture_accesses,
             has_shaders: !launches.is_empty(),
             _launches: launches,
             _clears: clears,
@@ -283,6 +299,11 @@ fn record_op(
         seen.clear()
     }
     match op {
+        Op::CopyImage(c) => {
+            c.record(cmd);
+            images.insert(c.src.0.handle, Transfer::Read);
+            images.insert(c.dst.0.handle, Transfer::Write);
+        }
         Op::Regions(r) => {
             seen.record(&r.buffer, r.read);
             r.record(cmd);

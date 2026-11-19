@@ -51,6 +51,7 @@ pub struct ShaderPacket {
 }
 
 pub(crate) struct Bound {
+    pub texture_accesses: Vec<crate::TextureAccess>,
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
     pub set: vk::DescriptorSet,
@@ -113,6 +114,7 @@ impl Pipeline {
             )
         }?;
         let mut bound = Bound {
+            texture_accesses: Vec::new(),
             ctx: ctx.clone(),
             pool,
             set: vk::DescriptorSet::null(),
@@ -132,6 +134,7 @@ impl Pipeline {
         let mut buffers = Vec::with_capacity(entries.len());
         let mut used = HashSet::new();
         let mut image_access = HashMap::new();
+        let mut accesses = crate::image_footprint::ImageFootprint::default();
         for d in entries.iter() {
             let b = p
                 .bindings
@@ -162,6 +165,7 @@ impl Pipeline {
                         return Err(Error::WrongDevice);
                     }
                     img.image_view = v.0.handle;
+                    accesses.view(v, None, u32::MAX, v.info().aspects, d.write, false);
                     image_access
                         .entry(v.surface().0.handle)
                         .and_modify(|(_, write): &mut (_, bool)| *write |= d.write)
@@ -211,6 +215,7 @@ impl Pipeline {
             .collect::<Vec<_>>();
         unsafe { ctx.vk.update_descriptor_sets(&writes, &[]) };
         bound.images = image_access.into_values().collect();
+        bound.texture_accesses = accesses.finish();
         let bound = Arc::new(bound);
         if cache.live.len() >= 128 && cache.live.len() % 64 == 0 {
             cache.live.retain(|_, b| b.strong_count() != 0);

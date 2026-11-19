@@ -108,33 +108,7 @@ impl Device {
         &mut self,
         ranges: &[PhysicalSlice],
     ) -> Result<crate::Readback, Error> {
-        let bytes = ranges.iter().try_fold(0u64, |n, s| {
-            n.checked_add(s.size())
-                .ok_or(Error::Invalid("physical read size overflow"))
-        })?;
-        let buffer = crate::allocation::Buffer::new(self.context(), bytes, true)?;
-        let all = Span {
-            buffer: buffer.clone(),
-            offset: 0,
-            len: bytes,
-        };
-        let list = self.compile(|r| {
-            let mut offset = 0;
-            for s in ranges {
-                r.attach(s, true, false, false)?;
-                r.ops.push(crate::commands::Op::Copy {
-                    src: s.span.clone(),
-                    dst: all.slice(offset, s.size()),
-                });
-                offset += s.size();
-            }
-            r.ops.push(crate::commands::Op::HostRead(all));
-            Ok(())
-        })?;
-        Ok(crate::Readback {
-            stage: buffer,
-            ticket: self.submit(&[list])?,
-        })
+        self.read_sources(ranges.iter().map(crate::resource_read::Source::Buffer))
     }
 }
 #[derive(Clone)]

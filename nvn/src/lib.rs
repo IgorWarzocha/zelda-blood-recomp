@@ -15,10 +15,13 @@ mod draw;
 pub use draw::{Draw, DrawArgs};
 mod device;
 mod footprint;
+mod image_footprint;
+pub use image_footprint::TextureAccess;
 pub mod guest_layout;
 mod hazards;
 mod map;
 mod physical;
+mod texture_copy;
 pub use descriptor::{Descriptor, DescriptorValue, Sampler, ShaderPacket};
 mod pipeline;
 mod upload_arena;
@@ -35,8 +38,10 @@ pub use presentation::{
     PresentOutcome, PresentOverlay, PresentSample, PresentUnavailable, Presenter, WindowConfig,
 };
 mod readback;
+mod resource_read;
 pub use footprint::BufferAccess;
 pub use readback::Readback;
+pub use resource_read::ReadResource;
 mod surface;
 mod texture;
 mod timeline;

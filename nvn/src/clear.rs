@@ -63,6 +63,16 @@ impl Recorder<'_> {
     }
 }
 impl Clear {
+    pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
+        f.view(
+            &self.view,
+            Some(self.area),
+            self.layers,
+            self.aspects,
+            true,
+            true,
+        )
+    }
     pub fn encode(&self, cmd: vk::CommandBuffer) {
         let image = &self.view.surface().0;
         let attachment = vk::RenderingAttachmentInfo::default()
