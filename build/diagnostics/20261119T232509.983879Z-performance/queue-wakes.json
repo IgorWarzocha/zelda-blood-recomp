@@ -1,0 +1,14 @@
+{
+  "revision": "917965f0",
+  "host_sha256": "fc5dd3a6431ed092d87a3dbc7da03c0169ae9987a7007a025c39750592966617",
+  "native_code_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "shader_compiler_id_verified": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "configuration": "nvn, original GameRenderer, FSR Quality, 25 seconds from first guest present",
+  "interruptible_gpu_wait_calls": 2914,
+  "native_word_recheck_arms": 5296,
+  "counter_scope": "Whole run. Arming a deadline is not expiration; CPU or other queue notifications may win.",
+  "final_movie_pts_seconds": 11.717,
+  "late_movie_guest_presents_per_second": [34.8, 39.0],
+  "exit": 0,
+  "whole_game_accepted": false
+}
