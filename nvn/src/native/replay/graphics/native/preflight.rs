@@ -1,6 +1,7 @@
 //! Required driver compilation needs immutable products and fetch declarations.
 //! Live roots, texture input uploads and vertex/index buffers follow readiness.
 use super::*;
+use assembly::{Declaration, Fetch, Fixed, PreparedDraw};
 
 pub(super) struct Plan {
     pub recipe: Arc<recipe::Recipe>,
@@ -11,6 +12,26 @@ pub(super) struct Plan {
 }
 
 impl Executor {
+    pub(super) fn refreshed_draw_declaration(
+        &mut self,
+        state: &Snapshot,
+        prepared: &PreparedDraw,
+        stages: &[Prepared],
+    ) -> Result<Option<Declaration>, Error> {
+        let products = stages.iter().map(|stage| &stage.product);
+        if prepared.plan.recipe.matches(products.clone()) {
+            return Ok(None);
+        }
+        let recipe = self.native_draw_recipes.get(products);
+        if Arc::ptr_eq(&prepared.plan.recipe, &recipe) {
+            return Ok(None);
+        }
+        Ok(Some(Declaration {
+            layout: recipe.vertex_layout(state)?,
+            recipe,
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn preflight_native_graphics_pipeline(
         &mut self,
@@ -23,11 +44,26 @@ impl Executor {
         stencil: v::Format,
         mesh: bool,
         samples: u32,
-    ) -> Result<(Plan, vertex::Layout, shading_rate::Selected), Error> {
+    ) -> Result<(Arc<PreparedDraw>, shading_rate::Selected), Error> {
         let recipe = self
             .native_draw_recipes
             .get(products.iter().map(|stage| &stage.product));
-        let layout = vertex::Layout::new(state, &recipe.inputs.clone()?)?;
+        let fetch = Fetch::new(state, &recipe);
+        let declaration =
+            if let Some(declaration) = self.native_draw_recipes.assembly.fetch.get(&fetch) {
+                self.native_draw_recipes.assembly.elided_fetch += 1;
+                declaration
+            } else {
+                let declaration = Arc::new(Declaration {
+                    layout: recipe.vertex_layout(state)?,
+                    recipe: recipe.clone(),
+                });
+                self.native_draw_recipes
+                    .assembly
+                    .fetch
+                    .insert(fetch, declaration.clone());
+                declaration
+            };
         let primitive = if mesh {
             recipe.mesh_primitive.clone()?
         } else {
@@ -35,6 +71,30 @@ impl Executor {
         };
         let selected = state.shading_rate.select(recipe.selector)?;
         let shading = selected.native;
+        let witness = Fixed::new(
+            state,
+            &declaration,
+            primitive,
+            formats,
+            depth,
+            stencil,
+            samples,
+            mesh,
+            shading,
+            self.depth_minus_w,
+        );
+        let ready = self.native_draw_recipes.assembly.ready.get(&witness);
+        self.native_draw_recipes
+            .assembly
+            .preflight(ready.as_deref());
+        if let Some(ready) = ready {
+            // The receipt skips discovery, not progress or failure delivery
+            // for other jobs in the shared required/anticipated session.
+            self.native_pipelines
+                .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
+            return Ok((ready, selected));
+        }
+        let layout = &declaration.layout;
         let mut plan = self.native_graphics_plan(
             state,
             primitive,
@@ -76,7 +136,18 @@ impl Executor {
             None,
         )?;
         plan.ready = Some(id);
-        Ok((plan, layout, selected))
+        // Replay's generic IDs are renderer-lifetime installations. This is
+        // published only after the owner installed it, never for a pending job.
+        let ready = Arc::new(PreparedDraw {
+            declaration,
+            plan,
+            primitive,
+        });
+        self.native_draw_recipes
+            .assembly
+            .ready
+            .insert(witness, ready.clone());
+        Ok((ready, selected))
     }
 
     #[allow(clippy::too_many_arguments)]

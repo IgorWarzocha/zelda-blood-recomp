@@ -16,12 +16,12 @@ impl Executor {
         runtime: &Runtime,
         state: &Snapshot,
         draw: &Draw,
-        layout: Layout,
+        layout: &Layout,
         indirect: Option<g::IndirectBuffer>,
         mesh: bool,
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
-    ) -> Result<(Vertices, Option<g::IndexBuffer>), Error> {
+    ) -> Result<(Vec<g::VertexBuffer>, Option<g::IndexBuffer>), Error> {
         let mut admission = std::mem::take(&mut self.native_input_admission);
         let result = (|| {
             let indexed = if draw.index.is_some()
@@ -32,9 +32,7 @@ impl Executor {
                     .command_cursor
                     .is_some_and(|command| !self.native_pointer_reads.contains_command(command))
             {
-                self.prepare_cpu_indexed_inputs(
-                    runtime, state, draw, &layout, transients, readonly,
-                )?
+                self.prepare_cpu_indexed_inputs(runtime, state, draw, layout, transients, readonly)?
             } else {
                 None
             };

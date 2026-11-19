@@ -76,12 +76,12 @@ impl Executor {
             first_instance: self.graphics.base_instance,
             index: None,
         };
-        let products = self
-            .native_graphics_products_for(runtime, &state, &draw, &sources, &formats, true, None)?;
+        let products =
+            self.anticipate_native_graphics_products(runtime, &state, &draw, &sources, &formats)?;
         let recipe = self
             .native_draw_recipes
             .get(products.iter().map(|stage| &stage.product));
-        let layout = vertex::Layout::new(&state, &recipe.inputs.clone()?)?;
+        let layout = recipe.vertex_layout(&state)?;
         let primitive = if mesh {
             recipe.mesh_primitive.clone()?
         } else {

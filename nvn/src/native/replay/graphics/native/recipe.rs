@@ -39,6 +39,10 @@ pub(super) struct Recipe {
 }
 
 impl Recipe {
+    pub(super) fn vertex_layout(&self, state: &Snapshot) -> Result<vertex::Layout, Error> {
+        vertex::Layout::new(state, self.inputs.as_ref().map_err(Clone::clone)?)
+    }
+
     pub(super) fn matches<'a>(
         &self,
         products: impl ExactSizeIterator<Item = &'a Arc<metadata::Product>>,
@@ -54,6 +58,7 @@ impl Recipe {
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Recipes {
+    pub(super) assembly: assembly::Assembly,
     entries: HashMap<Vec<metadata::Identity>, Arc<Recipe>>,
     owners: HashMap<Owners, Weak<Recipe>>,
     order: VecDeque<Vec<metadata::Identity>>,

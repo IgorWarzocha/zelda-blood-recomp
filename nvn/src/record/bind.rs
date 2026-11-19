@@ -34,7 +34,7 @@ pub struct BindVertexAttrib {
     pub state: [u32; 16],
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct VertexStream {
     pub stride: u32,
     pub divisor: u32,

@@ -97,11 +97,6 @@ pub(super) fn scalar(format: v::Format) -> ScalarType {
         _ => ScalarType::Float,
     }
 }
-pub(super) struct Vertices {
-    pub bindings: Vec<v::VertexInputBindingDescription>,
-    pub attributes: Vec<v::VertexInputAttributeDescription>,
-    pub buffers: Vec<g::VertexBuffer>,
-}
 impl Executor {
     pub(super) fn fixed_buffer_input(
         &mut self,
@@ -142,23 +137,19 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         state: &Snapshot,
-        layout: Layout,
+        layout: &Layout,
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
         known_vertices: bool,
         indexed_ranges: Option<&[Option<u64>; 16]>,
         indirect: bool,
         admission: &mut Admission,
-    ) -> Result<Vertices, Error> {
-        let mut out = Vertices {
-            bindings: layout.bindings,
-            attributes: layout.attributes,
-            buffers: Vec::new(),
-        };
-        for binding in &out.bindings {
+    ) -> Result<Vec<g::VertexBuffer>, Error> {
+        let mut buffers = Vec::with_capacity(layout.bindings.len());
+        for binding in &layout.bindings {
             if binding.binding == 16 {
                 let (buffer, _, _) = self.transient(&[0; 16], transients)?;
-                out.buffers.push(g::VertexBuffer {
+                buffers.push(g::VertexBuffer {
                     binding: 16,
                     buffer,
                     offset: 0,
@@ -195,13 +186,13 @@ impl Executor {
                         range.size
                     ))
                 })?;
-            out.buffers.push(g::VertexBuffer {
+            buffers.push(g::VertexBuffer {
                 binding: stream as u32,
                 buffer,
                 offset,
                 size,
             });
         }
-        Ok(out)
+        Ok(buffers)
     }
 }

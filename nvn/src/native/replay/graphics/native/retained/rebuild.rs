@@ -84,7 +84,7 @@ impl Executor {
     ) -> Result<Option<Rebuilt>, Error> {
         let recipe = self.native_draw_recipes.get(products.iter());
         if record.interface_pending {
-            let layout = vertex::Layout::new(&record.state, &recipe.inputs.clone()?)?;
+            let layout = recipe.vertex_layout(&record.state)?;
             record.bindings = layout.bindings;
             record.attributes = layout.attributes;
             record.shading = record.state.shading_rate.native(recipe.selector)?.0;

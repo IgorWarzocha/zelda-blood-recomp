@@ -19,19 +19,68 @@ impl Executor {
         color_formats: &[v::Format],
         images: Vec<native_shader::StageImages>,
     ) -> Result<Vec<native_shader::StageProduct>, Error> {
-        self.native_graphics_products_for(
+        if images.len() != sources.len() {
+            return Err(Error::Argument);
+        }
+        let key = assembly::Geometry::new(state, draw, sources, color_formats);
+        let geometry = if let Some(geometry) = self.native_draw_recipes.assembly.geometry.get(&key)
+        {
+            self.native_draw_recipes.assembly.elided_geometry += sources.len() as u64;
+            geometry
+        } else {
+            let geometry: Arc<[_]> = specifications(state, draw, sources, color_formats)?
+                .into_iter()
+                .zip(sources)
+                .map(|((stage, spec), bound)| {
+                    self.qualify_native_geometry(&bound.source, stage, spec)
+                })
+                .collect();
+            self.native_draw_recipes
+                .assembly
+                .geometry
+                .insert(key, geometry.clone());
+            geometry
+        };
+        let mut stages = geometry.iter().zip(images);
+        self.collect_native_graphics_products(
             runtime,
             state,
             draw,
             sources,
             color_formats,
             false,
-            Some(images),
+            |executor, source, pending| {
+                let (spec, images) = stages.next().ok_or(Error::Argument)?;
+                executor.native_shader_product_with_images(runtime, source, spec, images, pending)
+            },
+        )
+    }
+
+    pub(super) fn anticipate_native_graphics_products(
+        &mut self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        draw: &Draw,
+        sources: &[BoundSource],
+        color_formats: &[v::Format],
+    ) -> Result<Vec<native_shader::StageProduct>, Error> {
+        let mut specs = specifications(state, draw, sources, color_formats)?.into_iter();
+        self.collect_native_graphics_products(
+            runtime,
+            state,
+            draw,
+            sources,
+            color_formats,
+            true,
+            |executor, source, _| {
+                let (_, spec) = specs.next().ok_or(Error::Argument)?;
+                executor.anticipate_native_shader_product(runtime, source, spec)
+            },
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn native_graphics_products_for(
+    fn collect_native_graphics_products(
         &mut self,
         runtime: &Runtime,
         state: &Snapshot,
@@ -39,95 +88,20 @@ impl Executor {
         sources: &[BoundSource],
         color_formats: &[v::Format],
         anticipated: bool,
-        images: Option<Vec<native_shader::StageImages>>,
+        mut request: impl FnMut(
+            &mut Self,
+            &n::Source,
+            &mut Option<[u8; 32]>,
+        ) -> Result<native_shader::StageProduct, Error>,
     ) -> Result<Vec<native_shader::StageProduct>, Error> {
-        if images
-            .as_ref()
-            .is_some_and(|images| images.len() != sources.len())
-        {
-            return Err(Error::Argument);
-        }
-        let mut images = images.map(Vec::into_iter);
-        let mut specifications = Vec::with_capacity(sources.len());
-        for bound in sources {
-            let source = &bound.source;
-            let info = source.info().map_err(|error| {
-                Error::Unsupported(format!("native graphics source: {error:?}"))
-            })?;
-            let mut spec = n::Specialization::default();
-            if info.stage == n::Stage::TessControl {
-                spec.patch_vertices = state.patch_size;
-            }
-            if info.stage == n::Stage::TessEval {
-                spec.patch_vertices = sources
-                    .iter()
-                    .filter_map(|bound| bound.source.info().ok())
-                    .find(|info| info.stage == n::Stage::TessControl)
-                    .map_or(state.patch_size, |info| info.max_output_vertices);
-                return Err(Error::Unsupported(
-                        "native tessellation evaluation requires SDK domain/spacing/output state; no inferred defaults".into(),
-                    ));
-            }
-            if info.stage == n::Stage::Geometry {
-                spec.geometry_input = Some(match draw.primitive {
-                    0 => n::GeometryInput::Points,
-                    1 | 3 => n::GeometryInput::Lines,
-                    4..=6 => n::GeometryInput::Triangles,
-                    10 | 11 => n::GeometryInput::LinesAdjacency,
-                    12 | 13 => n::GeometryInput::TrianglesAdjacency,
-                    primitive => {
-                        return Err(Error::Unsupported(format!(
-                            "native geometry input topology {primitive} requires actual preceding-stage output state"
-                        )));
-                    }
-                });
-            }
-            if info.stage == n::Stage::Vertex {
-                for (location, &attribute) in state.attributes.iter().enumerate() {
-                    let scalar = if attribute & 255 == 0 {
-                        n::Scalar::Float
-                    } else {
-                        native_scalar(vertex::format(attribute & 255)?.1)
-                    };
-                    for component in 0..4 {
-                        spec.inputs.push(n::Io {
-                            location: location as u32,
-                            component,
-                            scalar,
-                            flat: false,
-                            per_primitive: false,
-                        });
-                    }
-                }
-            }
-            spec.fragment_outputs = color_formats
-                .iter()
-                .map(|&format| native_scalar(vertex::scalar(format)))
-                .collect();
-            specifications.push(spec);
-        }
         // Admit every compiler product before any stage uploads live resources.
-        // Carry the actual result into preparation instead of repeating source
-        // persistence, capability specialization and the same product lookup.
         let mut products = Vec::with_capacity(sources.len());
         let mut pending_requests = Vec::new();
         let mut pending = None;
         let mut unavailable = None;
-        for (index, (bound, spec)) in sources.iter().zip(specifications).enumerate() {
+        for (index, bound) in sources.iter().enumerate() {
             let mut pending_request = None;
-            let product = if anticipated {
-                self.anticipate_native_shader_product(runtime, &bound.source, spec)
-            } else if let Some(images) = &mut images {
-                self.native_shader_product_with_images(
-                    runtime,
-                    &bound.source,
-                    spec,
-                    images.next().ok_or(Error::Argument)?,
-                    &mut pending_request,
-                )
-            } else {
-                self.native_shader_product(runtime, &bound.source, spec)
-            };
+            let product = request(self, &bound.source, &mut pending_request);
             match product {
                 Ok(product) => products.push(product),
                 Err(error @ Error::NativeCompilationPending(_)) => {
@@ -234,4 +208,60 @@ impl Executor {
         self.native_input_admission = admission;
         result.map(|stages| (stages, readonly))
     }
+}
+
+fn specifications(
+    state: &Snapshot,
+    draw: &Draw,
+    sources: &[BoundSource],
+    formats: &[v::Format],
+) -> Result<Vec<(n::Stage, n::Specialization)>, Error> {
+    sources.iter().map(|bound| {
+        let stage = bound.source.info().map_err(|error| {
+            Error::Unsupported(format!("native graphics source: {error:?}"))
+        })?.stage;
+        let mut spec = n::Specialization::default();
+        match stage {
+            n::Stage::TessControl => spec.patch_vertices = state.patch_size,
+            n::Stage::TessEval => return Err(Error::Unsupported(
+                "native tessellation evaluation requires SDK domain/spacing/output state; no inferred defaults".into(),
+            )),
+            n::Stage::Geometry => {
+                spec.geometry_input = Some(match draw.primitive {
+                    0 => n::GeometryInput::Points,
+                    1 | 3 => n::GeometryInput::Lines,
+                    4..=6 => n::GeometryInput::Triangles,
+                    10 | 11 => n::GeometryInput::LinesAdjacency,
+                    12 | 13 => n::GeometryInput::TrianglesAdjacency,
+                    primitive => return Err(Error::Unsupported(format!(
+                        "native geometry input topology {primitive} requires actual preceding-stage output state"
+                    ))),
+                })
+            }
+            n::Stage::Vertex => {
+                for (location, &attribute) in state.attributes.iter().enumerate() {
+                    let scalar = if attribute & 255 == 0 {
+                        n::Scalar::Float
+                    } else {
+                        native_scalar(vertex::format(attribute & 255)?.1)
+                    };
+                    for component in 0..4 {
+                        spec.inputs.push(n::Io {
+                            location: location as u32,
+                            component,
+                            scalar,
+                            flat: false,
+                            per_primitive: false,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        spec.fragment_outputs = formats
+            .iter()
+            .map(|&format| native_scalar(vertex::scalar(format)))
+            .collect();
+        Ok((stage, spec))
+    }).collect()
 }

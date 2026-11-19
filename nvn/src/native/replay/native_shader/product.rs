@@ -1,6 +1,15 @@
 //! Resolve exact compiler products before allocating per-operation resources.
 use super::*;
 use crate::native::replay::world_preparation;
+use std::borrow::Cow;
+
+/// Device-qualified geometry only. The live image shape never belongs here.
+pub(in crate::native::replay) struct QualifiedSpecialization(n::Specialization);
+
+enum Geometry<'a> {
+    Base(n::Specialization),
+    Qualified(&'a QualifiedSpecialization),
+}
 
 /// The early all-stage image owner lives only inside this graphics attempt.
 pub(in crate::native::replay) struct StageImages {
@@ -23,27 +32,49 @@ pub(in crate::native::replay) struct StageProduct {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn qualify_native_geometry(
+        &self,
+        source: &n::Source,
+        stage: n::Stage,
+        mut specialization: n::Specialization,
+    ) -> QualifiedSpecialization {
+        qualify(
+            &mut specialization,
+            self.gpu.native_capabilities(),
+            stage,
+            self.native_fault_source == Some(source.identity()),
+        );
+        QualifiedSpecialization(specialization)
+    }
+
     pub(in crate::native::replay) fn native_shader_product(
         &mut self,
         runtime: &Runtime,
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
-        self.native_shader_product_with_plan(runtime, source, specialization, None, false, None)
+        self.native_shader_product_with_plan(
+            runtime,
+            source,
+            Geometry::Base(specialization),
+            None,
+            false,
+            None,
+        )
     }
 
     pub(in crate::native::replay) fn native_shader_product_with_images(
         &mut self,
         runtime: &Runtime,
         source: &n::Source,
-        specialization: n::Specialization,
+        specialization: &QualifiedSpecialization,
         images: StageImages,
         pending_request: &mut Option<[u8; 32]>,
     ) -> Result<StageProduct, Error> {
         self.native_shader_product_with_plan(
             runtime,
             source,
-            specialization,
+            Geometry::Qualified(specialization),
             Some(ProductImages::Early(images)),
             false,
             Some(pending_request),
@@ -56,7 +87,14 @@ impl Executor {
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
-        self.native_shader_product_with_plan(runtime, source, specialization, None, true, None)
+        self.native_shader_product_with_plan(
+            runtime,
+            source,
+            Geometry::Base(specialization),
+            None,
+            true,
+            None,
+        )
     }
 
     pub(super) fn refresh_native_shader_product(
@@ -100,7 +138,7 @@ impl Executor {
             return self.native_shader_product_with_plan(
                 runtime,
                 source,
-                prepared.product.specialization.clone(),
+                Geometry::Base(prepared.product.specialization.clone()),
                 Some(ProductImages::Checked(plan, prepared.banks, validation)),
                 false,
                 None,
@@ -115,7 +153,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         source: &n::Source,
-        mut specialization: n::Specialization,
+        geometry: Geometry<'_>,
         prepared: Option<ProductImages>,
         anticipated: bool,
         pending_request: Option<&mut Option<[u8; 32]>>,
@@ -143,23 +181,27 @@ impl Executor {
             return Err(Error::Argument.context("native NVN2 buffer-table capacity"));
         }
         let caps = self.gpu.native_capabilities();
-        specialization.dynamic_texture_offsets = caps.dynamic_texture_offsets;
         if !caps.buffer_device_address || !caps.shader_stages.contains(flags(info.stage)) {
             return Err(Error::Unsupported(format!(
                 "native Ampere device capability missing for {:?}",
                 info.stage
             )));
         }
-        specialization.subgroup_size = if caps.subgroup32_stages.contains(flags(info.stage)) {
-            32
-        } else {
-            caps.subgroup_size
+        let fault_capture = self.native_fault_source == Some(identity);
+        let specialization = match geometry {
+            Geometry::Base(mut specialization) => {
+                qualify(&mut specialization, caps, info.stage, fault_capture);
+                specialization.images.clear();
+                specialization.samplers.clear();
+                specialization.runtime_sampled_images = false;
+                Cow::Owned(specialization)
+            }
+            Geometry::Qualified(geometry) => {
+                debug_assert_eq!(geometry.0.fault_capture, fault_capture);
+                Cow::Borrowed(&geometry.0)
+            }
         };
-        specialization.cooperative_matrix = caps.cooperative_matrix;
-        specialization.preserved_float16 = caps.preserved_float16;
-        specialization.denorm_flush_32 = caps.denorm_flush_32;
-        specialization.fault_capture = self.native_fault_source == Some(identity);
-        if specialization.fault_capture {
+        if fault_capture {
             if !matches!(info.stage, n::Stage::Compute | n::Stage::Fragment) {
                 return Err(Error::Unsupported(
                     "selected native scalar capture requires a compute or fragment source".into(),
@@ -216,9 +258,6 @@ impl Executor {
             }
         };
         timing.advance("ordinary-product-lookup");
-        specialization.images.clear();
-        specialization.samplers.clear();
-        specialization.runtime_sampled_images = image_plan.runtime_sampled_images;
         if let Some(product) =
             self.native_products
                 .get_live(identity, &specialization, &image_plan, anticipated)
@@ -230,7 +269,9 @@ impl Executor {
                 image_validation,
             });
         }
-        let lookup = specialization.clone();
+        let lookup = specialization.into_owned();
+        let mut specialization = lookup.clone();
+        specialization.runtime_sampled_images = image_plan.runtime_sampled_images;
         specialization.images = image_plan.specializations().to_vec();
         specialization.samplers = image_plan.samplers().to_vec();
         if !anticipated
@@ -339,4 +380,22 @@ impl Executor {
             image_validation,
         })
     }
+}
+
+fn qualify(
+    specialization: &mut n::Specialization,
+    caps: vk::NativeCapabilities,
+    stage: n::Stage,
+    fault_capture: bool,
+) {
+    specialization.dynamic_texture_offsets = caps.dynamic_texture_offsets;
+    specialization.subgroup_size = if caps.subgroup32_stages.contains(flags(stage)) {
+        32
+    } else {
+        caps.subgroup_size
+    };
+    specialization.cooperative_matrix = caps.cooperative_matrix;
+    specialization.preserved_float16 = caps.preserved_float16;
+    specialization.denorm_flush_32 = caps.denorm_flush_32;
+    specialization.fault_capture = fault_capture;
 }

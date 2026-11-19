@@ -6,6 +6,7 @@ use shader::native as n;
 use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
 
+mod assembly;
 mod indirect;
 pub(super) use indirect::{MeshCount, MeshLaunch};
 mod key;
@@ -88,7 +89,7 @@ impl Executor {
                 image_plans,
             )?;
             preparation.advance("pipeline-preflight");
-            let (mut plan, layout, palette) = self.preflight_native_graphics_pipeline(
+            let (prepared, palette) = self.preflight_native_graphics_pipeline(
                 runtime,
                 state,
                 draw,
@@ -112,20 +113,9 @@ impl Executor {
             )?;
             drop(preparation);
             timing.advance("vertex-index");
-            let recipe = if plan
-                .recipe
-                .matches(stages.iter().map(|stage| &stage.product))
-            {
-                plan.recipe.clone()
-            } else {
-                self.native_draw_recipes
-                    .get(stages.iter().map(|stage| &stage.product))
-            };
-            let layout = if Arc::ptr_eq(&recipe, &plan.recipe) {
-                layout
-            } else {
-                vertex::Layout::new(state, &recipe.inputs.clone()?)?
-            };
+            let refreshed = self.refreshed_draw_declaration(state, &prepared, &stages)?;
+            let assembly::Declaration { recipe, layout } =
+                refreshed.as_ref().unwrap_or(&prepared.declaration);
             let (vertices, index) = self.graphics_fixed_inputs(
                 runtime,
                 state,
@@ -154,26 +144,31 @@ impl Executor {
                 ));
             }
             timing.advance("pipeline-key-create");
-            let primitive = if mesh.is_some() {
+            let primitive = if refreshed.is_none() {
+                prepared.primitive
+            } else if mesh.is_some() {
                 recipe.mesh_primitive.clone()?
             } else {
                 draw.primitive
             };
-            if !Arc::ptr_eq(&recipe, &plan.recipe) {
-                plan = self.native_graphics_plan(
+            let alternate = if refreshed.is_some() {
+                Some(self.native_graphics_plan(
                     state,
                     primitive,
                     recipe.clone(),
                     &targets.color_formats,
                     targets.depth_format,
                     targets.stencil_format,
-                    &vertices.bindings,
-                    &vertices.attributes,
+                    &layout.bindings,
+                    &layout.attributes,
                     shading,
                     mesh.is_some(),
                     samples,
-                )?;
-            }
+                )?)
+            } else {
+                None
+            };
+            let plan = alternate.as_ref().unwrap_or(&prepared.plan);
             let mut invocations = if pipeline::glyph_capture_selected(recipe.products.iter()) {
                 self.prepare_vertex_invocations(
                     runtime,
@@ -191,7 +186,7 @@ impl Executor {
                 runtime,
                 state,
                 primitive,
-                &plan,
+                plan,
                 Some(
                     stages
                         .iter()
@@ -201,8 +196,8 @@ impl Executor {
                 &targets.color_formats,
                 targets.depth_format,
                 targets.stencil_format,
-                &vertices.bindings,
-                &vertices.attributes,
+                &layout.bindings,
+                &layout.attributes,
                 shading,
                 mesh.is_some(),
                 invocations.as_ref().map(|capture| capture.address),
@@ -277,7 +272,6 @@ impl Executor {
                     .map(|usage| (usage.buffer, usage.offset, usage.size))
                     .chain(
                         vertices
-                            .buffers
                             .iter()
                             .map(|buffer| (buffer.buffer, buffer.offset, buffer.size)),
                     )
@@ -298,7 +292,7 @@ impl Executor {
                 pipeline,
                 buffers: &[],
                 images: &images,
-                vertices: &vertices.buffers,
+                vertices: &vertices,
                 index,
                 colors: &targets.colors,
                 depth: targets.depth,
@@ -396,7 +390,7 @@ impl Executor {
                 || {
                     format!(
                         "actual_native_modes depth_minus_w={} window_origin_upper={}\nactual_native_fixed_state={fixed_state:#x?}\nguest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
-                        native_modes.0, native_modes.1, vertices.bindings, vertices.attributes
+                        native_modes.0, native_modes.1, layout.bindings, layout.attributes
                     )
                 },
             )?;

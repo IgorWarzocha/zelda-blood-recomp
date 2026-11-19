@@ -32,6 +32,8 @@ pub(super) struct SourcePlan {
 }
 
 struct LiveLookup {
+    // Image fields are deliberately absent. The exact immutable plan owner
+    // below supplies types, runtime-array policy and declarations together.
     specialization: n::Specialization,
     images: Weak<images::Plan>,
     product: Weak<Product>,
