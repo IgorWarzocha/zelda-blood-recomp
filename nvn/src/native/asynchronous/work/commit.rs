@@ -14,6 +14,15 @@ impl Runtime {
         // Expose the renderer to the normal *locked* admission checks. Only
         // the actual end of this handoff makes it available to the frontend.
         self.renderer = work.runtime.renderer.take();
+        for (queue, registers) in work.channels.drain(..) {
+            let channel = self
+                .asynchronous
+                .queues
+                .get_mut(&queue)
+                .ok_or(Error::Argument)?;
+            debug_assert!(channel.registers.is_none());
+            channel.registers = Some(registers);
+        }
         self.frame_dump = work.runtime.frame_dump.take();
         self.replay_ns = work.runtime.replay_ns;
         self.loan_epoch = None;
@@ -36,6 +45,7 @@ impl Runtime {
                 entry.admission.is_none()
                     || done
                         .parts
+                        .effects
                         .counters
                         .iter()
                         .any(|counter| counter.queries.scope() != entry.queue)
@@ -90,16 +100,8 @@ impl Runtime {
         let present = job
             .as_ref()
             .is_some_and(|job| matches!(job.kind, Kind::Present(_)));
-        let SubmittedReplayParts {
-            token,
-            waiter,
-            publications,
-            faults,
-            counters,
-            events,
-            canonical,
-            joined_visibility,
-        } = done.parts;
+        let token = done.parts.token;
+        let canonical = done.parts.effects.canonical;
         platform::frame_trace::event(
             "job_native_binding",
             format_args!(
@@ -107,35 +109,17 @@ impl Runtime {
                 epoch.0
             ),
         );
-        let retained_bytes = publications
-            .iter()
-            .map(|write| write.retained_bytes())
-            .chain(faults.iter().map(|fault| fault.retained_bytes()))
-            .fold(0, u64::saturating_add);
-        self.asynchronous.submitted_bytes = self
-            .asynchronous
-            .submitted_bytes
-            .saturating_add(retained_bytes);
-        self.asynchronous
-            .submitted
-            .push_back(super::super::completion::SubmittedReplay {
-                epoch,
-                source_ticket,
-                job,
-                present,
-                token,
-                waiter,
-                publications,
-                faults,
-                counters,
-                events,
+        use super::super::completion::Origin;
+        let origin = match job {
+            Some(job) => Origin::Finished {
+                job: Box::new(job),
                 presentation: done.presentation,
-                retained_bytes,
-                canonical,
-                cpu_publication: None,
-                followup_access: None,
-                joined_visibility,
-            });
+            },
+            None => Origin::Partial {
+                ticket: source_ticket,
+            },
+        };
+        self.asynchronous.enqueue_receipt(epoch, origin, done.parts);
     }
 
     pub(super) fn return_loan_jobs(&mut self, jobs: Vec<ReplayJob>) {
@@ -156,9 +140,9 @@ impl Runtime {
         };
         self.record_submitted_cpu_publications(
             epoch,
-            &done.parts.publications,
-            &done.parts.counters,
-            &done.parts.events,
+            &done.parts.effects.publications,
+            &done.parts.effects.counters,
+            &done.parts.effects.events,
             present_window,
         )?;
         if let ReplayProgress::Waiting(wait) = done.progress {
@@ -169,7 +153,7 @@ impl Runtime {
             &entry.job,
             epoch,
             done.parts.token,
-            &done.parts.events,
+            &done.parts.effects.events,
         );
         Ok(())
     }

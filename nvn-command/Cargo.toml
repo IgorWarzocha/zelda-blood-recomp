@@ -1,0 +1,11 @@
+[package]
+name = "nvn-command"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+description = "NVN command memory, recording compiler and device programs."
+
+[dependencies]
+draw-stream = { path = "../draw-stream" }

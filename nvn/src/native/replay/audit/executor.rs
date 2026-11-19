@@ -18,7 +18,7 @@ impl Executor {
             if !self.audit.enabled() || !self.audit.first(format!("image-view:{view_id}")) {
                 continue;
             }
-            for (&serial, gpu) in &self.textures {
+            for (&serial, gpu) in &self.memory.images {
                 if let Some(view) = gpu.views.values().find(|view| view.id == view_id) {
                     if let Some(texture) = runtime.shared.textures.get(&serial) {
                         let native_view =

@@ -44,9 +44,10 @@ impl Executor {
             .heap
             .is_some_and(|heap| heap.free_arena_bytes >= CANONICAL_HYSTERESIS)
             && self
-                .texture_cache
+                .memory
+                .cache
                 .last_heap_release
-                .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
+                .is_none_or(|at| at.elapsed() >= self.memory.cache.heap_release_interval)
         {
             self.release_texture_heap("before-required-cold-free-arenas");
             let Some(pressure) = platform::memory::memory_headroom() else {
@@ -59,10 +60,10 @@ impl Executor {
             pass += 1;
             // Logical payload bytes may share owners or already be nonresident.
             // They bound each eviction batch, never satisfy physical headroom.
-            let canonical_before = self.texture_cache.canonical_bytes;
+            let canonical_before = self.memory.cache.canonical_bytes;
             let target = canonical_before.saturating_sub(required - before.available_bytes);
             self.reclaim_canonical_shadows(runtime, target)?;
-            let reclaimed = canonical_before.saturating_sub(self.texture_cache.canonical_bytes);
+            let reclaimed = canonical_before.saturating_sub(self.memory.cache.canonical_bytes);
             if reclaimed != 0 {
                 self.release_texture_heap("before-required-cold-compiler");
             }
@@ -88,7 +89,7 @@ impl Executor {
                 "nvn: required cold host headroom required_bytes={required} available_before={} available_after={:?} canonical_released_bytes={reclaimed} buffer_baseline_released_bytes={buffer_reclaimed} canonical_retained_bytes={} reclaim_pass={pass} outcome={outcome}; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained",
                 before.available_bytes,
                 after.map(|pressure| pressure.available_bytes),
-                self.texture_cache.canonical_bytes
+                self.memory.cache.canonical_bytes
             );
             // Each continued pass removes eligible owners/pages; this path
             // creates no replacement duplicates. Exhaustion returns the still
@@ -106,21 +107,22 @@ impl Executor {
         runtime: &DeviceSession,
         target: u64,
     ) -> Result<(), Error> {
-        if self.texture_cache.canonical_bytes <= target {
+        if self.memory.cache.canonical_bytes <= target {
             return Ok(());
         }
         // Continuations pin the device allocation, not the published CPU copy.
         let candidates: Vec<_> = self
-            .texture_cache
+            .memory
+            .cache
             .inactive
             .canonical_oldest()
             .filter(|serial| !self.operation_textures.contains(serial))
             .collect();
         for serial in candidates {
-            if self.texture_cache.canonical_bytes <= target {
+            if self.memory.cache.canonical_bytes <= target {
                 break;
             }
-            let t = &self.textures[&serial];
+            let t = &self.memory.images[&serial];
             if t.canonical_bytes == 0
                 || t.progress.pending()
                 || t.resident.as_ref().is_some_and(|r| r.unsnapshotted)
@@ -134,32 +136,32 @@ impl Executor {
                     "canonical shadow candidate became unpublished".into(),
                 ));
             }
-            let texture = self.textures.get_mut(&serial).unwrap();
+            let texture = self.memory.images.get_mut(&serial).unwrap();
             let bytes = {
                 let mut canonical = texture.shadow.lock().map_err(|_| Error::Argument)?;
                 let bytes = canonical.bytes.clone();
                 canonical.replace(Default::default(), 0);
                 bytes
             };
-            self.texture_cache.canonical_bytes -= texture.canonical_bytes;
+            self.memory.cache.canonical_bytes -= texture.canonical_bytes;
             texture.canonical_bytes = 0;
             drop(bytes);
-            self.texture_cache.readonly_releases += 1;
-            let n = self.texture_cache.readonly_releases;
+            self.memory.cache.readonly_releases += 1;
+            let n = self.memory.cache.readonly_releases;
             if n.is_power_of_two() {
                 eprintln!(
                     "nvn: published canonical shadows released={n} canonical_bytes={} target_bytes={target} native_gpu_bytes={}; native images retained, later writers reacquire validated baselines",
-                    self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
+                    self.memory.cache.canonical_bytes, self.memory.cache.gpu_bytes
                 );
             }
         }
-        if self.texture_cache.canonical_bytes > target {
-            self.texture_cache.protected_pressure += 1;
-            let n = self.texture_cache.protected_pressure;
+        if self.memory.cache.canonical_bytes > target {
+            self.memory.cache.protected_pressure += 1;
+            let n = self.memory.cache.protected_pressure;
             if n.is_power_of_two() {
                 eprintln!(
                     "nvn: canonical shadow pressure protected={n} retained_bytes={} target_bytes={target} native_gpu_bytes={}; dirty/pending/current baselines retained, RAM pressure cannot evict GPU images",
-                    self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
+                    self.memory.cache.canonical_bytes, self.memory.cache.gpu_bytes
                 );
             }
         }

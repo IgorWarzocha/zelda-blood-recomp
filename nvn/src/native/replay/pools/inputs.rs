@@ -50,6 +50,7 @@ impl Executor {
         // The same pool buffer remains the writable owner. Never privately
         // split a readonly alias from this operation's actual shader stores.
         let shadow = self
+            .memory
             .pools
             .by_id(binding.0)
             .ok_or(Error::Object(binding.0))?

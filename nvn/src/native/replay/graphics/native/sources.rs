@@ -32,7 +32,7 @@ impl Executor {
         mesh: bool,
     ) -> Result<Arc<SourceSet>, Error> {
         let selection = (state.programs, mesh, mesh && state.geometry_mode == 1);
-        if let Some(sources) = self.native_draw_recipes.assembly.sources.get(&selection) {
+        if let Some(sources) = self.programs.graphics.assembly.sources.get(&selection) {
             return Ok(sources);
         }
         let slots: &[usize] = if mesh { &[6, 7, 1] } else { &[0, 3, 4, 2, 1] };
@@ -105,7 +105,7 @@ impl Executor {
                 "native draw has no {first:?} source"
             )));
         }
-        let assembly = &mut self.native_draw_recipes.assembly;
+        let assembly = &mut self.programs.graphics.assembly;
         assembly.next_source_set = assembly
             .next_source_set
             .checked_add(1)
@@ -130,7 +130,8 @@ impl Executor {
             }
         }
         let sources = Arc::new(installed);
-        self.native_draw_recipes
+        self.programs
+            .graphics
             .assembly
             .sources
             .insert(selection, sources.clone());

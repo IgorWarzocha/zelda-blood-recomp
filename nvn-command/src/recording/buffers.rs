@@ -2,14 +2,14 @@
 use crate::record::{BindBuffer, BufferRange};
 
 #[derive(Clone, Copy)]
-pub(crate) struct BufferBinding {
+pub struct BufferBinding {
     pub storage: bool,
     pub stage: usize,
     pub slot: usize,
     pub range: BufferRange,
 }
 
-pub(crate) fn buffer_binding(binding: &BindBuffer, storage: bool) -> Option<BufferBinding> {
+pub fn buffer_binding(binding: &BindBuffer, storage: bool) -> Option<BufferBinding> {
     let stage = usize::try_from(binding.stage).ok().filter(|&s| s < 8)?;
     let slot = usize::try_from(binding.index)
         .ok()

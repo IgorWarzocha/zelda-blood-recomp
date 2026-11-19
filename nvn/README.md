@@ -1,1 +1,1 @@
-Owns guest NVN entry points and recorded commands, including recording lifetimes, deferred operands, and submit preparation. Submit, present, and finish reach the renderer only for a discrete Radeon RX 9070 XT on amdgpu.
+Translates guest NVN calls into native rendering on a discrete Radeon RX 9070 XT on amdgpu. See [how a guest submission reaches the display](ARCHITECTURE.md) for recording, queue ownership and completion.

@@ -106,7 +106,7 @@ impl Executor {
         backing: Span,
     ) -> Result<Vec<(u64, u64, u64, u64)>, Error> {
         let mut result = Vec::new();
-        for pool in self.pools.overlapping(&[backing]) {
+        for pool in self.memory.pools.overlapping(&[backing]) {
             let owner = pool.shadow.span;
             let interval = if owner.serial == backing.serial {
                 Some((backing.offset, backing.size))
@@ -142,14 +142,14 @@ impl Executor {
         if self.audit.enabled() || runtime.frame_dump.is_some() {
             return Ok(false);
         }
-        let Some(texture) = self.textures.get(&serial) else {
+        let Some(texture) = self.memory.images.get(&serial) else {
             return Ok(false);
         };
         if texture.gpu_source.is_none() || texture.progress.pending() || texture.resident.is_some()
         {
             return Ok(false);
         }
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         let definition = runtime
             .shared
             .textures
@@ -178,7 +178,7 @@ impl Executor {
         if self.audit.enabled() || runtime.frame_dump.is_some() {
             return Ok(false);
         }
-        let Some(texture) = self.textures.get(&serial) else {
+        let Some(texture) = self.memory.images.get(&serial) else {
             return Ok(false);
         };
         let Some(proof) = &texture.gpu_source else {
@@ -202,10 +202,10 @@ impl Executor {
             boundary.clone()
         } else {
             let boundary = std::sync::Arc::new(Boundary {
-                buffer: self.pools.get(&backing.serial).map(|pool| pool.id),
+                buffer: self.memory.pools.get(&backing.serial).map(|pool| pool.id),
                 copies: self.gpu_source_copies(*backing)?,
-                dirty_images: self.texture_residents.any_overlap(spans, |owner| {
-                    self.textures[&owner]
+                dirty_images: self.memory.backings.any_overlap(spans, |owner| {
+                    self.memory.images[&owner]
                         .resident
                         .as_ref()
                         .is_some_and(|r| !r.dirty.is_empty())
@@ -241,7 +241,7 @@ impl Executor {
     }
 
     fn refresh_gpu_texture_sources_inner(&mut self, runtime: &DeviceSession) -> Result<(), Error> {
-        if self.texture_cache.source_revision == self.pools.source_revision() {
+        if self.memory.cache.source_revision == self.memory.pools.source_revision() {
             return Ok(());
         }
         let prepared: Vec<_> = self
@@ -251,14 +251,15 @@ impl Executor {
             .filter(|serial| {
                 self.operation_textures.view_prepared(*serial)
                     && self
-                        .textures
+                        .memory
+                        .images
                         .get(serial)
                         .is_some_and(|t| t.gpu_source.is_some())
             })
             .collect();
         if !prepared.is_empty() && !self.operation_textures.retained_sampled_sources.is_empty() {
             runtime.image_table_sources_healthy()?;
-            self.pools.ensure_healthy(runtime)?;
+            self.memory.pools.ensure_healthy(runtime)?;
         }
         let mut retained = 0u64;
         for serial in prepared {
@@ -277,7 +278,7 @@ impl Executor {
             // Later stage/vertex inputs may have copied new bytes into this
             // source after an earlier image was prepared. Refresh the SAME
             // native image before any consuming operation, not stale bindings.
-            let id = self.textures[&serial].id;
+            let id = self.memory.images[&serial].id;
             let _ = self.prepare_texture_residency(runtime, serial, geometry.size, false)?;
             self.refresh_mapped_owner(runtime, serial)?;
             let info = layout::format_info(desc.format).map_err(texture_error)?;
@@ -311,22 +312,22 @@ impl Executor {
                         source.proof.as_ref().and_then(|p| p.traffic_key()),
                     )?;
                 }
-                let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
+                let native = self.memory.images.get_mut(&serial).ok_or(Error::Argument)?;
                 native.source = source.proof;
                 native.gpu_source = None;
                 if let Some(backing) = native.source_backing() {
                     self.track_exact_texture_source(serial, backing);
                 } else {
-                    self.texture_cache.source_backings.remove(&serial);
+                    self.memory.cache.source_backings.remove(&serial);
                 }
             }
-            if self.textures[&serial].id != id {
+            if self.memory.images[&serial].id != id {
                 return Err(
                     Error::Argument.context("prepared image source changed native identity")
                 );
             }
         }
-        self.texture_cache.source_revision = self.pools.source_revision();
+        self.memory.cache.source_revision = self.memory.pools.source_revision();
         if retained != 0 {
             use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
             static SKIPPED: AtomicU64 = AtomicU64::new(0);
@@ -359,13 +360,17 @@ impl Executor {
             "buffer-owner",
         );
         timing.resource(serial, backing.size);
-        let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
+        let pool = self
+            .memory
+            .pools
+            .get(&backing.serial)
+            .ok_or(Error::Argument)?;
         let buffer = pool.id;
         timing.advance("source-proof");
         let native_version =
             runtime.native_content_version(backing.serial, backing.offset, backing.size)?;
         let input_copies = self.gpu_source_copies(backing)?;
-        let native = self.textures.get(&serial).ok_or(Error::Argument)?;
+        let native = self.memory.images.get(&serial).ok_or(Error::Argument)?;
         if !native.progress.pending()
             && native.resident.is_none()
             && let Some(proof) = &native.gpu_source
@@ -410,9 +415,9 @@ impl Executor {
             },
         )?;
         timing.advance("cached-owner-install");
-        let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
+        let native = self.memory.images.get_mut(&serial).ok_or(Error::Argument)?;
         native.next_image_generation()?;
-        self.texture_cache.canonical_bytes -= native.canonical_bytes;
+        self.memory.cache.canonical_bytes -= native.canonical_bytes;
         native.canonical_bytes = 0;
         native
             .shadow
@@ -422,7 +427,7 @@ impl Executor {
         native.source = None;
         native.resident = None;
         native.gpu_source = Some(proof);
-        self.texture_residents.remove(&serial);
+        self.memory.backings.remove(&serial);
         runtime.track_resident_texture(serial, None)?;
         self.track_exact_texture_source(serial, backing);
         super::super::traffic::resident_edge(

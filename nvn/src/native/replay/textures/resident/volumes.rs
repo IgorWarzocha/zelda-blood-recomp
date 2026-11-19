@@ -16,7 +16,8 @@ impl Executor {
         if texture.desc.target != 2
             || !runtime.phase.recording()
             || self
-                .textures
+                .memory
+                .images
                 .get(&serial)
                 .is_some_and(|t| t.resident.is_some())
         {
@@ -72,7 +73,7 @@ impl Executor {
                 );
                 return Ok(());
             };
-            let baseline = self.textures[&serial]
+            let baseline = self.memory.images[&serial]
                 .shadow
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -103,7 +104,8 @@ impl Executor {
             None
         };
         runtime.track_resident_texture(serial, Some(*backing))?;
-        self.textures
+        self.memory
+            .images
             .get_mut(&serial)
             .ok_or(Error::Object(serial))?
             .resident = Some(Resident {
@@ -125,8 +127,8 @@ impl Executor {
     }
 
     pub(in crate::native) fn forced_texture_release(&self) -> bool {
-        self.texture_residents.iter().any(|s| {
-            self.textures[s]
+        self.memory.backings.iter().any(|s| {
+            self.memory.images[s]
                 .resident
                 .as_ref()
                 .is_some_and(|r| r.force_snapshot)

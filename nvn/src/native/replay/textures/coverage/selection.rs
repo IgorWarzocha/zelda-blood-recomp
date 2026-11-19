@@ -104,8 +104,9 @@ impl Executor {
                 .map(super::Texels::ranges);
         }
         let key = layout_key(description);
-        if let Some(ranges) = self.texture_cache.selected_coverage.find(key, subresources) {
-            self.texture_cache
+        if let Some(ranges) = self.memory.cache.selected_coverage.find(key, subresources) {
+            self.memory
+                .cache
                 .selected_coverage
                 .report(true, self.command_cursor);
             return Ok(ranges);
@@ -128,7 +129,7 @@ impl Executor {
         }
         let input_ranges = all.len();
         let ranges = merge(all).into();
-        let plans = &mut self.texture_cache.selected_coverage;
+        let plans = &mut self.memory.cache.selected_coverage;
         plans.insert(key, subresources, &ranges, input_ranges, pieces);
         plans.report(false, self.command_cursor);
         Ok(ranges)

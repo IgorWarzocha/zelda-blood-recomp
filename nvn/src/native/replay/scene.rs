@@ -131,7 +131,7 @@ impl Executor {
             if !self.operation_textures.residency_pinned(captured.owner)
                 && !self.image_consumers.visibility_pinned(captured.owner)
             {
-                self.texture_cache.inactive.unpin(captured.owner);
+                self.memory.cache.inactive.unpin(captured.owner);
             }
         }
         self.scene.frame = self.scene.frame.checked_add(1).ok_or(Error::Argument)?;
@@ -140,7 +140,12 @@ impl Executor {
 
     fn scene_image(&self, attached: AttachedTexture) -> Result<(u64, u64), Error> {
         let owner = self.operation_textures.owner(attached.serial.value());
-        let image = self.textures.get(&owner).ok_or(Error::Object(owner))?.id;
+        let image = self
+            .memory
+            .images
+            .get(&owner)
+            .ok_or(Error::Object(owner))?
+            .id;
         Ok((owner, image))
     }
 

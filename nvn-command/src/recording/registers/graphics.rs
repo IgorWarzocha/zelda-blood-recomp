@@ -1,8 +1,9 @@
 //! Final fixed-state writes between observable commands, preserving inherited fields.
-use crate::{native::Error, record::*};
+use super::RegisterError as Error;
+use crate::record::*;
 
 #[derive(Default)]
-pub(crate) struct Graphics {
+pub struct Graphics {
     pub blend: [Option<u64>; 8],
     pub color: Option<u32>,
     pub channel_mask: Option<u32>,
@@ -70,7 +71,7 @@ impl Graphics {
 
     // Validation precedes every write, so a rejected command cannot alter a
     // previously accumulated run. Its original Body still owns the error.
-    pub(crate) fn push(&mut self, body: &Body) -> Result<bool, Error> {
+    pub fn push(&mut self, body: &Body) -> Result<bool, Error> {
         match body {
             Body::BindState(bind) => {
                 let word = u64::from_le_bytes(bind.bytes[..8].try_into().unwrap());
@@ -98,9 +99,7 @@ impl Graphics {
                             || bind.bytes[5..].iter().any(|&b| b != 0)
                             || (bind.bytes[2] != 0 && bind.bytes[3] != 0)
                         {
-                            return Err(Error::Unsupported(
-                                "NVN multisample/coverage state".into(),
-                            ));
+                            return Err(Error::Unsupported("NVN multisample/coverage state"));
                         }
                         self.alpha_to_coverage = Some(bind.bytes[2] != 0);
                     }
@@ -129,7 +128,7 @@ impl Graphics {
             }
             Body::Viewports(bind) => {
                 if bind.first != 0 || bind.count != 1 {
-                    return Err(Error::Unsupported("NVN multiple viewports".into()));
+                    return Err(Error::Unsupported("NVN multiple viewports"));
                 }
                 self.viewport = Some(bind.viewports[0]);
             }
@@ -166,7 +165,7 @@ impl Graphics {
             }
             Body::GeometryMode(mode) => {
                 if !(0..=2).contains(&mode.mode) {
-                    return Err(Error::Unsupported("NVN geometry mode".into()));
+                    return Err(Error::Unsupported("NVN geometry mode"));
                 }
                 self.geometry_mode = Some(mode.mode);
             }

@@ -2,11 +2,9 @@
 
 #![deny(unsafe_code)]
 
-pub mod command;
+use nvn_command::texture_lifetime;
+pub use nvn_command::{command, record, recording};
 pub mod native;
-pub mod record;
-pub mod recording;
-mod texture_lifetime;
 pub use native::{
     CompletionResult, CompletionWork, CpuAccess, CpuAccessReservations, ReplayCompletion,
     ReplayEpoch, ReplayWork, ShutdownCompletion, ShutdownWork, VisibilityCompletion,

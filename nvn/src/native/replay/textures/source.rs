@@ -220,7 +220,7 @@ impl Executor {
         definition: &crate::native::texture::Texture,
         size: u64,
     ) -> Result<bool, Error> {
-        let Some(native) = self.textures.get(&serial) else {
+        let Some(native) = self.memory.images.get(&serial) else {
             return Ok(false);
         };
         if (native.source.is_none() && native.gpu_source.is_none())
@@ -229,7 +229,7 @@ impl Executor {
         {
             return Ok(false);
         }
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         let spans = definition.spans(runtime, size)?;
         runtime.counter_span_dependency(&spans)?;
         self.reuse_sampled_source_spans(runtime, serial, &mut AliasSource::new(&spans))
@@ -245,7 +245,7 @@ impl Executor {
         if self.reuse_gpu_texture_source_search(runtime, serial, search)? {
             return Ok(true);
         }
-        let Some(native) = self.textures.get(&serial) else {
+        let Some(native) = self.memory.images.get(&serial) else {
             return Ok(false);
         };
         if native.source.is_none() || native.resident.is_some() || native.progress.pending() {
@@ -260,8 +260,8 @@ impl Executor {
             canonical
         } else {
             let canonical = runtime.previous_span_epoch(spans)?.is_none()
-                && self.pools.pending_epoch(spans, None)?.is_none()
-                && !self.texture_residents.has_overlap(spans);
+                && self.memory.pools.pending_epoch(spans, None)?.is_none()
+                && !self.memory.backings.has_overlap(spans);
             search.state().canonical = Some(canonical);
             canonical
         };
@@ -269,7 +269,7 @@ impl Executor {
             return Ok(false);
         }
         self.sync_source_observation(runtime);
-        let proof = self.textures[&serial].source.as_ref().unwrap();
+        let proof = self.memory.images[&serial].source.as_ref().unwrap();
         proof.unchanged(
             runtime,
             *backing,
@@ -320,7 +320,8 @@ impl Executor {
         let spans = texture.spans(runtime, size)?;
         runtime.counter_span_dependency(&spans)?;
         let previous = self
-            .textures
+            .memory
+            .images
             .get_mut(&serial)
             .and_then(|texture| texture.source.take());
         let [backing] = &spans[..] else {
@@ -353,10 +354,11 @@ impl Executor {
                 bytes: None,
             });
         }
-        self.texture_cache
+        self.memory
+            .cache
             .captures
             .proof_miss(previous.as_ref(), *backing, gpu_version);
-        let baseline = if let Some(texture) = self.textures.get(&serial) {
+        let baseline = if let Some(texture) = self.memory.images.get(&serial) {
             texture
                 .shadow
                 .lock()

@@ -57,7 +57,8 @@ impl Executor {
             .get(&serial)
             .ok_or(Error::Object(serial))?;
         let spans = if let Some(backing) = self
-            .textures
+            .memory
+            .images
             .get(&serial)
             .and_then(|t| t.resident.as_ref())
             .map(|r| r.backing)
@@ -83,12 +84,13 @@ impl Executor {
             (serial, writes)
         };
         self.promote_volume_owner(runtime, serial)?;
-        if let Some(texture) = self.textures.get_mut(&serial) {
+        if let Some(texture) = self.memory.images.get_mut(&serial) {
             texture.next_image_generation()?;
             texture.source = None;
         }
         if let Some(resident) = self
-            .textures
+            .memory
+            .images
             .get_mut(&serial)
             .and_then(|t| t.resident.as_mut())
         {
@@ -114,7 +116,7 @@ impl Executor {
             // after the command commits; do not wait on the recording CPU and
             // do not replay the operation.
             let task = self.queue_texture_writeback(runtime, serial, writes)?;
-            self.recorded_publications.image(task)?;
+            self.open.publications.image(task)?;
             self.canonical_pause = Some(runtime.active_replay_epoch()?);
             note_deferred_writeback();
             return Ok(());
@@ -147,7 +149,7 @@ impl Executor {
         if runtime.phase.deferred() {
             self.retain_visibility_texture(runtime, serial, task.generation())?;
         }
-        self.recorded_publications.image(task)?;
+        self.open.publications.image(task)?;
         if runtime.phase.deferred() {
             return Ok(());
         }
@@ -188,7 +190,11 @@ impl Executor {
         let written_ranges = self.owned_texture_coverage(serial, coverage);
         let subresources: std::collections::BTreeSet<_> = specs.keys().copied().collect();
         timing.advance("record-gpu-copy");
-        let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let gpu = self
+            .memory
+            .images
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let gpu_id = gpu.id;
         let image_generation = gpu.image_generation;
         let shadow = gpu.shadow.clone();

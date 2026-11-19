@@ -112,8 +112,8 @@ impl Executor {
                 },
             });
         match self.gpu.copy_texture_image(
-            self.textures[&copy.src.value()].id,
-            self.textures[&copy.dst.value()].id,
+            self.memory.images[&copy.src.value()].id,
+            self.memory.images[&copy.dst.value()].id,
             region,
         ) {
             Ok(()) => (),

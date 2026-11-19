@@ -3,24 +3,8 @@
 use super::*;
 use crate::native::DeviceSession;
 
-pub(super) struct SubmittedReplay {
-    pub epoch: ReplayEpoch,
-    pub source_ticket: u64,
-    pub job: Option<Job>,
-    pub present: bool,
-    pub token: Option<vk::Submitted>,
-    pub waiter: vk::CompletionWaiter,
-    pub publications: Vec<crate::native::replay::canonical::Publication>,
-    pub faults: Vec<crate::native::replay::storage_fault::Submitted>,
-    pub counters: Vec<crate::native::replay::counter::Submitted>,
-    pub events: Vec<crate::record::SignalEvent>,
-    pub presentation: Option<crate::native::present::Pending>,
-    pub retained_bytes: u64,
-    pub canonical: bool,
-    pub cpu_publication: Option<super::writers::CpuPublication>,
-    pub followup_access: Option<u64>,
-    pub joined_visibility: Option<JoinedVisibility>,
-}
+mod receipt;
+pub(super) use receipt::{Origin, SubmittedReplay};
 
 #[must_use]
 pub struct CompletionWork {
@@ -40,12 +24,14 @@ impl CompletionWork {
     pub fn execute(mut self) -> CompletionResult {
         // Counters are consumed by execute; discover CPU registry owners
         // before that. GPU-only prefixes still need physical and fault proof.
-        let cpu_publications = self.submitted.cpu_publication.is_some()
-            || !self.submitted.publications.is_empty()
-            || !self.submitted.events.is_empty()
-            || self.submitted.presentation.is_some()
+        let cpu_publications = self.submitted.origin.is_cpu()
+            || !self.submitted.prefix.effects.publications.is_empty()
+            || !self.submitted.prefix.effects.events.is_empty()
+            || self.submitted.origin.presentation().is_some()
             || self
                 .submitted
+                .prefix
+                .effects
                 .counters
                 .iter()
                 .any(|counter| !counter.reports.is_empty());
@@ -53,169 +39,172 @@ impl CompletionWork {
             "completion",
             format_args!(
                 "ticket={} epoch={} token={:?} wait={}",
-                self.submitted.source_ticket,
+                self.submitted.ticket(),
                 self.submitted.epoch.0,
-                self.submitted.token,
+                self.submitted.prefix.token,
                 self.wait
             ),
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut timing = crate::native::replay::phase_profile::Span::begin(
-                "completion-prefix",
-                "hardware-proof",
-            );
-            let hardware_wait_started = std::time::Instant::now();
-            let trace = platform::frame_trace::Span::begin(
-                "physical_proof",
-                format_args!(
-                    "ticket={} epoch={} token={:?} wait={}",
-                    self.submitted.source_ticket,
-                    self.submitted.epoch.0,
-                    self.submitted.token,
-                    self.wait
-                ),
-            );
-            let completed = if let Some(token) = self.submitted.token {
-                let completed =
-                    if self.wait {
-                        Some(self.submitted.waiter.wait(token).map_err(|error| {
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut timing = crate::native::replay::phase_profile::Span::begin(
+                    "completion-prefix",
+                    "hardware-proof",
+                );
+                let hardware_wait_started = std::time::Instant::now();
+                let trace = platform::frame_trace::Span::begin(
+                    "physical_proof",
+                    format_args!(
+                        "ticket={} epoch={} token={:?} wait={}",
+                        self.submitted.ticket(),
+                        self.submitted.epoch.0,
+                        self.submitted.prefix.token,
+                        self.wait
+                    ),
+                );
+                let completed = if let Some(token) = self.submitted.prefix.token {
+                    let completed = if self.wait {
+                        Some(self.submitted.prefix.waiter.wait(token).map_err(|error| {
                         crate::native::replay::storage_fault::Submitted::pending_native_contexts(
-                            &self.submitted.faults, Error::Renderer(error),
+                            &self.submitted.prefix.effects.faults, Error::Renderer(error),
                         )
                     })?)
                     } else {
-                        self.submitted.waiter.poll().map_err(|error| {
+                        self.submitted.prefix.waiter.poll().map_err(|error| {
                         crate::native::replay::storage_fault::Submitted::pending_native_contexts(
-                            &self.submitted.faults, Error::Renderer(error),
+                            &self.submitted.prefix.effects.faults, Error::Renderer(error),
                         )
                     })?
                     };
-                if !completed.is_some_and(|completed| completed.covers(token)) {
-                    return Ok(false);
-                }
-                completed
-            } else {
-                None
-            };
-            drop(trace);
-            platform::frame_trace::event(
-                "physical_observed",
-                format_args!(
-                    "ticket={} epoch={} completed={completed:?}",
-                    self.submitted.source_ticket, self.submitted.epoch.0
-                ),
-            );
-            // The player's fence field is actual completion-worker host wait,
-            // not queue residence, canonical retile time or hardware GPU busy.
-            let hardware_wait_ns = if self.submitted.token.is_some() {
-                hardware_wait_started
-                    .elapsed()
-                    .as_nanos()
-                    .min(u64::MAX as u128) as u64
-            } else {
-                0
-            };
-            self.runtime.ensure_replay_healthy()?;
-            timing.advance("canonical-validation");
-            let scoped_buffers = self.submitted.joined_visibility.is_some()
-                && self
-                    .submitted
-                    .publications
-                    .iter()
-                    .all(|write| write.is_buffer());
-            if !self.submitted.canonical
-                && ((!scoped_buffers && !self.submitted.publications.is_empty())
-                    || !self.submitted.events.is_empty()
-                    || self.submitted.job.is_some()
-                    || self.submitted.presentation.is_some())
-            {
-                return Err(Error::Argument);
-            }
-            if completed.is_none()
-                && (!self.submitted.publications.is_empty() || !self.submitted.faults.is_empty())
-            {
-                return Err(Error::Argument);
-            }
-            if let Some(completed) = completed {
-                timing.advance("GPU-fault-verdicts");
-                let trace = platform::frame_trace::Span::begin(
-                    "completion_faults",
+                    if !completed.is_some_and(|completed| completed.covers(token)) {
+                        return Ok(false);
+                    }
+                    completed
+                } else {
+                    None
+                };
+                drop(trace);
+                platform::frame_trace::event(
+                    "physical_observed",
                     format_args!(
-                        "ticket={} epoch={} tickets={}",
-                        self.submitted.source_ticket,
-                        self.submitted.epoch.0,
-                        self.submitted.faults.len()
+                        "ticket={} epoch={} completed={completed:?}",
+                        self.submitted.ticket(),
+                        self.submitted.epoch.0
                     ),
                 );
-                let count = crate::native::replay::storage_fault::Submitted::validate_prefix(
-                    &self.submitted.faults,
-                    &completed,
-                )?;
-                // Physical verdicts may complete on an internal prefix. This
-                // does not publish canonical bytes or advance any guest epoch.
-                self.runtime
-                    .complete_fault_checks(self.submitted.epoch, count)?;
-                if self.submitted.joined_visibility.is_some()
-                    && !self
-                        .runtime
-                        .fault_checks_done_through(Some(self.submitted.epoch))?
+                // The player's fence field is actual completion-worker host wait,
+                // not queue residence, canonical retile time or hardware GPU busy.
+                let hardware_wait_ns = if self.submitted.prefix.token.is_some() {
+                    hardware_wait_started
+                        .elapsed()
+                        .as_nanos()
+                        .min(u64::MAX as u128) as u64
+                } else {
+                    0
+                };
+                self.runtime.ensure_replay_healthy()?;
+                timing.advance("canonical-validation");
+                let scoped_buffers = self.submitted.prefix.joined_visibility.is_some()
+                    && self
+                        .submitted
+                        .prefix
+                        .effects
+                        .publications
+                        .iter()
+                        .all(|write| write.is_buffer());
+                if !self.submitted.prefix.effects.canonical
+                    && ((!scoped_buffers && !self.submitted.prefix.effects.publications.is_empty())
+                        || !self.submitted.prefix.effects.events.is_empty()
+                        || self.submitted.origin.finishes_job()
+                        || self.submitted.origin.presentation().is_some())
                 {
-                    return Err(
-                        Error::Argument.context("joined CPU visibility has unresolved GPU faults")
-                    );
+                    return Err(Error::Argument);
                 }
-                drop(trace);
-                timing.advance("ordered-canonical-publication");
+                if completed.is_none()
+                    && (!self.submitted.prefix.effects.publications.is_empty()
+                        || !self.submitted.prefix.effects.faults.is_empty())
+                {
+                    return Err(Error::Argument);
+                }
+                if let Some(completed) = completed {
+                    timing.advance("GPU-fault-verdicts");
+                    let trace = platform::frame_trace::Span::begin(
+                        "completion_faults",
+                        format_args!(
+                            "ticket={} epoch={} tickets={}",
+                            self.submitted.ticket(),
+                            self.submitted.epoch.0,
+                            self.submitted.prefix.effects.faults.len()
+                        ),
+                    );
+                    let count = crate::native::replay::storage_fault::Submitted::validate_prefix(
+                        &self.submitted.prefix.effects.faults,
+                        &completed,
+                    )?;
+                    // Physical verdicts may complete on an internal prefix. This
+                    // does not publish canonical bytes or advance any guest epoch.
+                    self.runtime
+                        .complete_fault_checks(self.submitted.epoch, count)?;
+                    if self.submitted.prefix.joined_visibility.is_some()
+                        && !self
+                            .runtime
+                            .fault_checks_done_through(Some(self.submitted.epoch))?
+                    {
+                        return Err(Error::Argument
+                            .context("joined CPU visibility has unresolved GPU faults"));
+                    }
+                    drop(trace);
+                    timing.advance("ordered-canonical-publication");
+                    let trace = platform::frame_trace::Span::begin(
+                        "completion_canonical",
+                        format_args!(
+                            "ticket={} epoch={} publications={}",
+                            self.submitted.ticket(),
+                            self.submitted.epoch.0,
+                            self.submitted.prefix.effects.publications.len()
+                        ),
+                    );
+                    crate::native::replay::canonical::apply_prefix(
+                        &self.submitted.prefix.effects.publications,
+                        &self.runtime,
+                        &completed,
+                    )?;
+                    drop(trace);
+                    crate::native::replay::textures::traffic::completed(completed);
+                }
+                timing.advance("counter-events");
                 let trace = platform::frame_trace::Span::begin(
-                    "completion_canonical",
+                    "completion_cpu_results",
                     format_args!(
-                        "ticket={} epoch={} publications={}",
-                        self.submitted.source_ticket,
+                        "ticket={} epoch={} counters={} events={}",
+                        self.submitted.ticket(),
                         self.submitted.epoch.0,
-                        self.submitted.publications.len()
+                        self.submitted.prefix.effects.counters.len(),
+                        self.submitted.prefix.effects.events.len()
                     ),
                 );
-                crate::native::replay::canonical::apply_prefix(
-                    &self.submitted.publications,
-                    &self.runtime,
-                    &completed,
-                )?;
+                for counters in std::mem::take(&mut self.submitted.prefix.effects.counters) {
+                    counters.apply(&self.runtime, &completed.ok_or(Error::Argument)?)?;
+                }
+                // Release words follow all physical and canonical effects of this
+                // prefix. Failed proof never exposes a ready-looking semaphore.
+                for signal in &self.submitted.prefix.effects.events {
+                    self.runtime.event_release(signal, self.submitted.epoch)?;
+                }
                 drop(trace);
-                crate::native::replay::textures::traffic::completed(completed);
-            }
-            timing.advance("counter-events");
-            let trace = platform::frame_trace::Span::begin(
-                "completion_cpu_results",
-                format_args!(
-                    "ticket={} epoch={} counters={} events={}",
-                    self.submitted.source_ticket,
-                    self.submitted.epoch.0,
-                    self.submitted.counters.len(),
-                    self.submitted.events.len()
-                ),
-            );
-            for counters in std::mem::take(&mut self.submitted.counters) {
-                counters.apply(&self.runtime, &completed.ok_or(Error::Argument)?)?;
-            }
-            // Release words follow all physical and canonical effects of this
-            // prefix. Failed proof never exposes a ready-looking semaphore.
-            for signal in &self.submitted.events {
-                self.runtime.event_release(signal, self.submitted.epoch)?;
-            }
-            drop(trace);
-            timing.advance("presentation");
-            if let Some(presentation) = self.submitted.presentation {
-                presentation
-                    .with_completion_wait(hardware_wait_ns)
-                    .apply(&mut self.runtime)?;
-            }
-            Ok(true)
-        }))
-        .unwrap_or_else(|_| {
-            Err(Error::Unsupported(
-                "GPU completion panicked; canonical/frontier publication withheld".into(),
-            ))
-        });
+                timing.advance("presentation");
+                if let Some(presentation) = self.submitted.origin.presentation() {
+                    presentation
+                        .with_completion_wait(hardware_wait_ns)
+                        .apply(&mut self.runtime)?;
+                }
+                Ok(true)
+            }))
+            .unwrap_or_else(|_| {
+                Err(Error::Unsupported(
+                    "GPU completion panicked; canonical/frontier publication withheld".into(),
+                ))
+            });
         let result = result.map_err(|error| self.runtime.pending_source_error(error));
         if let Err(error) = &result {
             self.runtime.fault_pending_writes(error.clone());
@@ -224,7 +213,8 @@ impl CompletionWork {
             "completion_result",
             format_args!(
                 "ticket={} epoch={} result={result:?}",
-                self.submitted.source_ticket, self.submitted.epoch.0
+                self.submitted.ticket(),
+                self.submitted.epoch.0
             ),
         );
         CompletionResult {
@@ -262,9 +252,9 @@ impl Runtime {
             return Ok(None);
         };
         self.asynchronous.completion_in_flight = Some(submitted.epoch);
-        self.asynchronous.completion_present = submitted.present;
+        self.asynchronous.completion_present = submitted.is_present();
         timing.advance("device-session");
-        let runtime = self.worker(crate::native::Phase::Completion(submitted.source_ticket));
+        let runtime = self.worker(crate::native::Phase::Completion(submitted.ticket()));
         timing.advance("completion-owner");
         Ok(Some(CompletionWork {
             runtime,
@@ -301,14 +291,14 @@ impl Runtime {
         // A sticky failure from recording must never be laundered by a later
         // successful physical wait. It retains all writer/frontier ownership.
         // Guarded CPU visibility keeps holes in the contiguous frontier.
-        let followup_access = submitted.followup_access;
-        if let Some(publication) = submitted.cpu_publication.clone() {
-            if let Err(error) = self.complete_cpu_publication(submitted.epoch, publication) {
+        if let Origin::Cpu { publication, .. } = &submitted.origin {
+            if let Err(error) = self.complete_cpu_publication(submitted.epoch, publication.clone())
+            {
                 self.asynchronous.submitted.push_front(submitted);
                 self.fault_replay_with(&error);
                 return Err(error);
             }
-        } else if submitted.canonical {
+        } else if submitted.prefix.effects.canonical {
             if let Err(error) = self.complete_pending_writes_through(submitted.epoch) {
                 self.asynchronous.submitted.push_front(submitted);
                 self.fault_replay_with(&error);
@@ -316,54 +306,62 @@ impl Runtime {
             }
         }
         if cpu_publications {
-            self.retire_cpu_publications(submitted.epoch, submitted.joined_visibility.as_ref())?;
+            self.retire_cpu_publications(
+                submitted.epoch,
+                submitted.prefix.joined_visibility.as_ref(),
+            )?;
         } else if let Err(error) = self.ensure_replay_healthy() {
             // The empty-publication path still observes a fault latched
             // after execution and before this commit.
             self.asynchronous.submitted.push_front(submitted);
             return Err(error);
         }
-        if !submitted.publications.is_empty() {
+        if !submitted.prefix.effects.publications.is_empty() {
             self.reclamation_generation = self.reclamation_generation.wrapping_add(1);
         }
         self.asynchronous.submitted_bytes = self
             .asynchronous
             .submitted_bytes
             .saturating_sub(submitted.retained_bytes);
-        if let Some(job) = submitted.job {
-            self.asynchronous.outstanding_presents -=
-                usize::from(matches!(job.kind, Kind::Present(_)));
-            self.asynchronous.native_submitted.remove(&job.ticket);
-            self.asynchronous.queued_bytes = self
-                .asynchronous
-                .queued_bytes
-                .checked_sub(job.enqueue_bytes)
-                .ok_or(Error::Argument)?;
-            self.asynchronous.done.insert(job.ticket);
-            while self
-                .asynchronous
-                .done
-                .remove(&(self.asynchronous.frontier + 1))
-            {
-                self.asynchronous.frontier += 1;
+        match submitted.origin {
+            Origin::Finished { job, .. } => {
+                self.asynchronous.outstanding_presents -=
+                    usize::from(matches!(job.kind, Kind::Present(_)));
+                self.asynchronous.native_submitted.remove(&job.ticket);
+                self.asynchronous.queued_bytes = self
+                    .asynchronous
+                    .queued_bytes
+                    .checked_sub(job.enqueue_bytes)
+                    .ok_or(Error::Argument)?;
+                self.asynchronous.done.insert(job.ticket);
+                while self
+                    .asynchronous
+                    .done
+                    .remove(&(self.asynchronous.frontier + 1))
+                {
+                    self.asynchronous.frontier += 1;
+                }
+                self.asynchronous.complete_replay_through(submitted.epoch);
             }
-        }
-        if submitted.cpu_publication.is_some() {
-            self.asynchronous.complete_visibility_epoch(submitted.epoch);
-        } else if submitted.canonical {
-            self.asynchronous.complete_replay_through(submitted.epoch);
-        }
-        if let Some(access) = followup_access {
-            if let Some(followup) = self.asynchronous.cpu_visibility_followup.get_mut(&access) {
-                followup.published = true;
+            Origin::Cpu { access, .. } => {
+                self.asynchronous.complete_visibility_epoch(submitted.epoch);
+                self.asynchronous
+                    .cpu_visibility_followup
+                    .get_mut(&access)
+                    .ok_or(Error::Argument)?
+                    .published = true;
             }
+            Origin::Partial { .. } if submitted.prefix.effects.canonical => {
+                self.asynchronous.complete_replay_through(submitted.epoch);
+            }
+            Origin::Partial { .. } => {}
         }
         // Catalog reclamation needs the renderer. The replay worker performs
         // it at admission, never from this independent completion path.
         self.prune_writes()?;
         // The atomic word is stored by CompletionWork before this commit.
         // Attention follows the actual canonical frontier, never that store.
-        self.committed_event_attention(&submitted.events)?;
+        self.committed_event_attention(&submitted.prefix.effects.events)?;
         Ok(true)
     }
 }

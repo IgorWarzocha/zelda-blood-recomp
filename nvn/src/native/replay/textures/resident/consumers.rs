@@ -29,9 +29,10 @@ impl Executor {
             return Ok(());
         }
         if self
-            .texture_residents
+            .memory
+            .backings
             .iter()
-            .filter(|&&serial| batchable(&self.textures[&serial]))
+            .filter(|&&serial| batchable(&self.memory.images[&serial]))
             .take(1)
             .count()
             == 0
@@ -55,11 +56,11 @@ impl Executor {
             let spans = &spans[..];
             runtime.counter_span_dependency(spans)?;
             let mut shared = None;
-            for owner in self.texture_residents.overlapping(spans) {
+            for owner in self.memory.backings.overlapping(spans) {
                 if owner == serial || seen_owners.contains(&owner) {
                     continue;
                 }
-                let native = &self.textures[&owner];
+                let native = &self.memory.images[&owner];
                 let resident = native.resident.as_ref().ok_or(Error::Argument)?;
                 // Mapped images keep their CPU loan/prefix boundary. Pending
                 // generations keep their existing ordered publication consumer.
@@ -135,7 +136,7 @@ impl Executor {
         self.begin_source_observation(runtime);
         let mut retained = 0u64;
         for &serial in owners {
-            let writes = self.textures[&serial]
+            let writes = self.memory.images[&serial]
                 .resident
                 .as_ref()
                 .ok_or(Error::Argument)?
@@ -143,7 +144,7 @@ impl Executor {
                 .clone();
             let task = self.queue_texture_writeback(runtime, serial, &writes)?;
             retained = retained.saturating_add(task.retained_bytes());
-            self.recorded_publications.image(task)?;
+            self.open.publications.image(task)?;
         }
         timing.resource(owners.len() as u64, retained);
         timing.advance("ordered-canonical-consumer");

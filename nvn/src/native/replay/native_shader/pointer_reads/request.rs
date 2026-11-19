@@ -132,7 +132,8 @@ impl Request {
         // Image admission can record a conversion across a whole allocation.
         // Flush before it (or before any queued source seed), not after it.
         let bridge = executor
-            .texture_residents
+            .memory
+            .backings
             .overlapping(&[span])
             .next()
             .is_some();
@@ -153,6 +154,7 @@ impl Request {
             let count = executor.native_pointer_reads.unavailable;
             if self.selected || count <= 8 || count.is_power_of_two() {
                 let native_sources = executor
+                    .memory
                     .pools
                     .by_id(binding.0)
                     .ok_or(Error::Object(binding.0))?

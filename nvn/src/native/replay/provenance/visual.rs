@@ -231,7 +231,8 @@ impl Executor {
         capture.operation_recorded = self.gpu.recorded();
         for output in outputs {
             let image = self
-                .textures
+                .memory
+                .images
                 .get(&output.serial.value())
                 .ok_or(Error::Object(output.serial.value()))?
                 .id;

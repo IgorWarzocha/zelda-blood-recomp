@@ -213,8 +213,9 @@ impl Runtime {
     ) -> Result<Vec<Arc<shader::native::Source>>, Error> {
         let mut programs = self
             .asynchronous
-            .inputs
+            .queues
             .get(&preparation.queue)
+            .and_then(|q| q.inputs.as_ref())
             .map(|v| v.programs)
             .unwrap_or([None; 8]);
         let mut seen = std::collections::HashSet::new();

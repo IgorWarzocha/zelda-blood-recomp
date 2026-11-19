@@ -61,7 +61,7 @@ impl Registry {
         self.pools.insert(serial, pool);
         self.retirement_generation = None;
     }
-    pub(super) fn remove(&mut self, serial: &u64) {
+    pub(in crate::native::replay) fn remove(&mut self, serial: &u64) {
         if let Some(pool) = self.pools.remove(serial) {
             self.readers.invalidate(pool.shadow.span);
             self.ids.remove(&pool.id);

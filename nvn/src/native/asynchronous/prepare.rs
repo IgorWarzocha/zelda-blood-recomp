@@ -137,42 +137,9 @@ impl Runtime {
         &self,
         commands: &mut crate::recording::Commands,
     ) -> Result<(), Error> {
-        let deferred: Vec<_> = commands.deferred().collect();
-        for index in deferred {
-            let mut command = commands.get(index).ok_or(Error::Argument)?.clone();
-            match &mut command {
-                Body::PushConst(push) => {
-                    if let Operand::Deferred { source, .. } = &push.words {
-                        let count = usize::try_from(push.bytes).map_err(|_| Error::Argument)?;
-                        if count == 0 || count > 256 || count % 4 != 0 {
-                            return Err(Error::Argument);
-                        }
-                        let bytes = self.read(source.value(), count)?;
-                        let mut words = [0; 64];
-                        for (dst, bytes) in words.iter_mut().zip(bytes.chunks_exact(4)) {
-                            *dst = u32::from_le_bytes(bytes.try_into().unwrap());
-                        }
-                        push.words = Operand::Immediate(words);
-                    }
-                }
-                Body::BindTex(bind) | Body::BindImg(bind) | Body::BindSamp(bind) => {
-                    if let Operand::Deferred { source, .. } = &bind.handles {
-                        let count = usize::try_from(bind.count)
-                            .ok()
-                            .filter(|&n| n <= 32)
-                            .ok_or(Error::Argument)?;
-                        let bytes = self.read(source.value(), count * 8)?;
-                        let mut handles = [0; 32];
-                        for (dst, bytes) in handles.iter_mut().zip(bytes.chunks_exact(8)) {
-                            *dst = u64::from_le_bytes(bytes.try_into().unwrap());
-                        }
-                        bind.handles = Operand::Immediate(handles);
-                    }
-                }
-                _ => {}
-            }
-            commands.patch(index, command);
-        }
-        Ok(())
+        commands.bind_operands(
+            |address, bytes| self.read(address, bytes),
+            || Error::Argument,
+        )
     }
 }

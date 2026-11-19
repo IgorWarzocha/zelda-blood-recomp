@@ -14,13 +14,11 @@ use crate::recording::Recordings;
 pub struct CommandBuffer {
     pub(super) magic: u32,
     pub(super) texture_owners: crate::texture_lifetime::Owners,
-    pub(super) texture_leases: crate::texture_lifetime::Leases,
+    pub(super) encoder: crate::recording::encoder::Encoder,
     pub(super) device: GuestAddr,
     pub(super) recording: bool,
     pub(super) recording_mode: u32,
     pub(super) buffer_open: bool,
-    pub(super) records: Vec<Body>,
-    pub(super) buffer_bytes: u64,
     /// Command memory used in the current pool. Replaced pools restart this.
     pub(super) hw_used: u64,
     /// Guest hardware command memory for the open recording. Pool replacement
@@ -37,17 +35,15 @@ pub struct CommandBuffer {
 }
 
 impl CommandBuffer {
-    pub(crate) fn new(device: GuestAddr, texture_owners: crate::texture_lifetime::Owners) -> Self {
+    pub fn new(device: GuestAddr, texture_owners: crate::texture_lifetime::Owners) -> Self {
         Self {
             magic: COMMAND_BUFFER_MAGIC,
             texture_owners,
-            texture_leases: Default::default(),
+            encoder: Default::default(),
             device,
             recording: false,
             recording_mode: 0,
             buffer_open: false,
-            records: Vec::new(),
-            buffer_bytes: 0,
             hw_used: 0,
             hw_recorded: 0,
             command_size: 0,
@@ -64,9 +60,7 @@ impl CommandBuffer {
     /// Drops the host buffer. The recording flag and the finished handles
     /// stay: the C finalizer frees `seg` and leaves `recording` as it was.
     pub fn finalize(&mut self) {
-        self.records.clear();
-        self.texture_leases = Default::default();
-        self.buffer_bytes = 0;
+        self.encoder = Default::default();
         self.buffer_open = false;
         self.magic = 0;
         self.command_callback = true;
@@ -90,18 +84,16 @@ impl CommandBuffer {
     /// appends further records.
     pub fn begin_recording(&mut self, mut on_memory: impl FnMut(&mut Self, MemoryRequest)) {
         self.recording = true;
-        self.records.clear();
-        self.texture_leases = Default::default();
-        self.buffer_bytes = 0;
+        self.encoder = Default::default();
         self.hw_recorded = 0;
-        self.push_record(Body::Begin, Some(0));
+        self.buffer_open = true;
         self.capture_recording_mode();
         if self.command_size == 0 {
             self.memory_event(MemoryKind::Command, MIN_COMMAND_MEMORY, &mut on_memory);
         }
     }
 
-    /// Flattens `Begin` … `End` into a copy. The callback runs first when no
+    /// Publishes the linked pages as one recording. The callback runs first when no
     /// control memory is installed, so the memory it adds owns the copy.
     pub fn end_recording(
         &mut self,
@@ -114,14 +106,12 @@ impl CommandBuffer {
         if self.control_size == 0 {
             self.memory_event(MemoryKind::Control, MIN_CONTROL_MEMORY, &mut on_memory);
         }
-        self.push_record(Body::End, Some(0));
         self.recording = false;
         let (lo, hi) = self.control_span();
         let handle = recordings.publish_copy(
             lo,
             hi,
-            std::mem::take(&mut self.records),
-            std::mem::take(&mut self.texture_leases),
+            std::mem::take(&mut self.encoder).finish()?,
             self.hw_recorded,
         )?;
         self.control_used = self.control_used.wrapping_add(CONTROL_PER_RECORDING);
@@ -167,10 +157,7 @@ impl CommandBuffer {
 
     pub(super) fn push_record(&mut self, body: Body, hardware: Option<u64>) {
         let size = encoded_len(&body);
-        self.texture_leases
-            .extend_records(&self.texture_owners, std::slice::from_ref(&body));
-        self.records.push(body);
-        self.buffer_bytes += size;
+        self.encoder.emit(&self.texture_owners, body);
         self.charge_hardware(hardware.unwrap_or(size));
         self.buffer_open = true;
     }

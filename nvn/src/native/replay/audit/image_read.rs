@@ -21,7 +21,8 @@ impl Executor {
     /// and the actual bound view ID must identify the same existing GPU image.
     fn audit_input(&self, runtime: &DeviceSession, binding: &ImageBinding) -> Result<Input, Error> {
         let (serial, gpu, view) = self
-            .textures
+            .memory
+            .images
             .iter()
             .find_map(|(&serial, gpu)| {
                 gpu.views

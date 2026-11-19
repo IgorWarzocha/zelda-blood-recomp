@@ -17,7 +17,8 @@ impl Executor {
         if !runtime.phase.recording()
             || self.audit.enabled()
             || self
-                .textures
+                .memory
+                .images
                 .get(&serial)
                 .is_some_and(|t| t.progress.pending())
         {
@@ -40,7 +41,7 @@ impl Executor {
             return Ok(None);
         }
         timing.advance("buffer-owner");
-        let Some(pool) = self.pools.get(&backing.serial) else {
+        let Some(pool) = self.memory.pools.get(&backing.serial) else {
             return Ok(None);
         };
         let shadow = pool.shadow.clone();
@@ -81,7 +82,11 @@ impl Executor {
             .ok_or(Error::Object(serial))?;
         let desc = texture.desc;
         let spans = [backing];
-        let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
+        let pool = self
+            .memory
+            .pools
+            .get(&backing.serial)
+            .ok_or(Error::Argument)?;
         let shadow = pool.shadow.clone();
         let pool_id = pool.id;
         timing.advance("dependencies");
@@ -168,7 +173,7 @@ impl Executor {
                 }),
             })
             .collect::<Vec<_>>();
-        let id = self.textures[&serial].id;
+        let id = self.memory.images[&serial].id;
         timing.advance("gpu-conversion");
         self.upload_gpu_texture_storage(
             serial,
@@ -185,11 +190,11 @@ impl Executor {
             },
         )?;
         timing.advance("ownership-transfer");
-        let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
+        let native = self.memory.images.get_mut(&serial).ok_or(Error::Argument)?;
         let generation = native.next_image_generation()?;
-        self.texture_cache.canonical_bytes -= native.canonical_bytes;
+        self.memory.cache.canonical_bytes -= native.canonical_bytes;
         native.canonical_bytes = baseline.retained_pair(&gpu_baseline);
-        self.texture_cache.canonical_bytes += native.canonical_bytes;
+        self.memory.cache.canonical_bytes += native.canonical_bytes;
         native
             .shadow
             .lock()

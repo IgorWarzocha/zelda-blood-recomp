@@ -9,7 +9,11 @@ impl Executor {
         runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(Owner, Option<RecordedImageWriteback>), Error> {
-        let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .memory
+            .images
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let resident = texture.resident.as_ref().ok_or(Error::Argument)?;
         if resident.dirty.is_empty() {
             return Err(Error::Argument);
@@ -48,7 +52,8 @@ impl Executor {
         // same image generation. Dirty authority and its CPU proof remain
         // until the independent completion worker publishes this exact ticket.
         let resident = self
-            .textures
+            .memory
+            .images
             .get_mut(&serial)
             .unwrap()
             .resident
@@ -66,7 +71,7 @@ impl Executor {
         owner: Owner,
     ) -> Result<(), Error> {
         let texture = self
-            .textures
+            .memory.images
             .get(&owner.serial)
             .ok_or_else(|| {
                 Error::Object(owner.serial).context(format!(

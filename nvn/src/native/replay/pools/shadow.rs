@@ -259,7 +259,7 @@ impl Shadow {
         Ok(())
     }
 
-    pub(super) fn has_writers(&self) -> Result<bool, Error> {
+    pub(in crate::native::replay) fn has_writers(&self) -> Result<bool, Error> {
         Ok(!self
             .state
             .lock()

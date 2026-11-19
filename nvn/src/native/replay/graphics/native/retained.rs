@@ -69,7 +69,12 @@ impl Executor {
         shading: g::ShadingRateState,
         mesh: bool,
     ) -> Result<(), Error> {
-        if self.native_pipelines.retained_graphics.contains(&plan.key) {
+        if self
+            .programs
+            .pipelines
+            .retained_graphics
+            .contains(&plan.key)
+        {
             return Ok(());
         }
         // Diagnostic products have no normal retained graphics request.
@@ -102,7 +107,8 @@ impl Executor {
             shading,
         };
         self.persist_graphics_recipe(&record)?;
-        self.native_pipelines
+        self.programs
+            .pipelines
             .retained_graphics
             .insert(plan.key.clone());
         Ok(())
@@ -112,7 +118,8 @@ impl Executor {
         let payload = codec::encode(&record);
         let digest = n::preparation_digest(&payload);
         let directory = self
-            .native_compute_recipes
+            .programs
+            .compute
             .root()
             .join("native-graphics-pipelines");
         let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -180,7 +187,8 @@ impl Executor {
             driver
                 .poll(&mut owner.gpu, |_, id, _, _| {
                     owner
-                        .native_pipelines
+                        .programs
+                        .pipelines
                         .insert(pending.remove(&id).expect("retained graphics job"), id);
                     owner.native_pipeline_counts[1] += 1;
                     *installed += 1;
@@ -220,7 +228,8 @@ impl Executor {
                 if let Some(fetch) = fetch {
                     families.observe(path, source, interface_pending, requests, &key, fetch);
                 }
-                if owner.native_pipelines.contains_key(&key) || pending.values().any(|k| k == &key)
+                if owner.programs.pipelines.contains_key(&key)
+                    || pending.values().any(|k| k == &key)
                 {
                     return owner.preparation_progress("GRAPHICS RECIPES", index + 1, paths.len());
                 }
@@ -252,7 +261,8 @@ impl Executor {
                     &mut self.gpu,
                     std::time::Duration::from_millis(50),
                     |_, id, _, _| {
-                        self.native_pipelines
+                        self.programs
+                            .pipelines
                             .insert(pending.remove(&id).expect("retained graphics job"), id);
                         self.native_pipeline_counts[1] += 1;
                         installed += 1;

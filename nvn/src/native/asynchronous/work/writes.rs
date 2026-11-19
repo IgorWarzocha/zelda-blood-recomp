@@ -168,17 +168,13 @@ impl ReplayWrites {
 impl DeviceSession {
     pub(super) fn admit_replay_writes(
         &self,
-        queue: u64,
         job: &mut Job,
     ) -> Result<Option<WriteAdmission>, Error> {
         let present_interval;
         let (reservations, ranges, plan, ledger) = match &job.kind {
-            Kind::Commands { commands, .. } => {
-                let first = self
-                    .renderer
-                    .as_ref()
-                    .ok_or(Error::Argument)?
-                    .submission_cursor(queue, job.ticket)?;
+            Kind::Commands { invocation, .. } => {
+                let commands = &invocation.commands;
+                let first = invocation.cursor;
                 let (plan, reused) = match &mut job.replay_writes {
                     Some(plan) if plan.reusable(self, first)? => (plan, true),
                     cache => (

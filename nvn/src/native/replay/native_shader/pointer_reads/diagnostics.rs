@@ -12,7 +12,7 @@ pub(super) fn unavailable(
 ) {
     let checkpoint = runtime.queued_native_target_facts(range);
     let native_version = runtime.native_content_version(span.serial, span.offset, span.size);
-    let owner = executor.pools.by_id(binding.0);
+    let owner = executor.memory.pools.by_id(binding.0);
     let pending = owner.map(|pool| pool.shadow.pending_epoch(&[span]));
     let copies = owner.map(|pool| pool.shadow.input_copy_version(span.offset, span.size));
     let facts = match runtime.resource_provenance(span) {

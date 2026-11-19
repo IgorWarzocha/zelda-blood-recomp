@@ -37,10 +37,10 @@ impl Scheduler {
             self.present_prerequisites.pop_first();
         }
         let mut presents: Vec<_> = self
-            .queue_present_prerequisites
+            .queues
             .get(&queue)
             .into_iter()
-            .flatten()
+            .flat_map(|q| &q.presents)
             .copied()
             .filter(|&p| !self.raw_ticket_done(p))
             .collect();
@@ -64,12 +64,9 @@ impl Scheduler {
         presents.sort_unstable();
         presents.dedup();
         if !presents.is_empty() {
-            self.queue_present_prerequisites
-                .insert(queue, presents.clone());
-            self.present_prerequisites.insert(ticket, presents);
-        } else {
-            self.queue_present_prerequisites.remove(&queue);
+            self.present_prerequisites.insert(ticket, presents.clone());
         }
+        self.queues.entry(queue).or_default().presents = presents;
     }
 
     /// The live queue heads are indexed at mutation. A returned job is not a
@@ -98,7 +95,7 @@ impl Scheduler {
     }
 
     pub(super) fn enqueue(&mut self, queue: u64, job: Job) {
-        let jobs = self.queues.entry(queue).or_default();
+        let jobs = &mut self.queues.entry(queue).or_default().jobs;
         if jobs.is_empty() {
             self.heads.insert(job.ticket, queue);
         }
@@ -109,7 +106,7 @@ impl Scheduler {
         let job = if head.deferred {
             self.deferred_presents.front().map(|(_, job)| job)
         } else {
-            self.queues.get(&head.queue).and_then(|jobs| jobs.front())
+            self.queues.get(&head.queue).and_then(|q| q.jobs.front())
         };
         job.filter(|job| job.ticket == head.ticket)
             .ok_or(Error::Argument)
@@ -120,7 +117,11 @@ impl Scheduler {
         if head.deferred {
             self.deferred_presents.pop_front().map(|(_, job)| job)
         } else {
-            let jobs = self.queues.get_mut(&head.queue).ok_or(Error::Argument)?;
+            let jobs = &mut self
+                .queues
+                .get_mut(&head.queue)
+                .ok_or(Error::Argument)?
+                .jobs;
             self.heads.remove(&head.ticket);
             let job = jobs.pop_front();
             if let Some(next) = jobs.front() {
@@ -138,7 +139,7 @@ impl Scheduler {
                 .partition_point(|(_, pending)| pending.ticket < job.ticket);
             self.deferred_presents.insert(index, (queue, job));
         } else {
-            let jobs = self.queues.entry(queue).or_default();
+            let jobs = &mut self.queues.entry(queue).or_default().jobs;
             if let Some(old) = jobs.front() {
                 self.heads.remove(&old.ticket);
             }
@@ -165,7 +166,7 @@ impl Runtime {
                     .asynchronous
                     .submitted
                     .iter()
-                    .filter(|prefix| prefix.present)
+                    .filter(|prefix| prefix.is_present())
                     .count()
                 + usize::from(self.asynchronous.completion_present)
                 >= vk::MAX_PRESENTS_IN_FLIGHT
@@ -175,6 +176,18 @@ impl Runtime {
         self.renderer
             .as_ref()
             .ok_or_else(|| Error::Unsupported("GPU replay is not initialized".into()))?
-            .submission_ready(self, head.queue)
+            .submission_ready(
+                self,
+                head.queue,
+                match &job.kind {
+                    Kind::Commands { invocation, .. } => Some(invocation),
+                    Kind::Present(_) => None,
+                },
+                self.asynchronous
+                    .queues
+                    .get(&head.queue)
+                    .and_then(|q| q.registers.as_ref())
+                    .and_then(|r| r.release_epoch),
+            )
     }
 }

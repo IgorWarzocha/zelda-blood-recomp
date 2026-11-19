@@ -81,7 +81,8 @@ impl Executor {
     }
 
     pub(super) fn scene_view_image(&self, view: u64) -> Result<u64, Error> {
-        self.textures
+        self.memory
+            .images
             .values()
             .find_map(|texture| {
                 texture

@@ -132,7 +132,8 @@ impl Executor {
         format: v::Format,
     ) -> Result<Image, Error> {
         let (&serial, texture) = self
-            .textures
+            .memory
+            .images
             .iter()
             .find(|(_, t)| t.views.values().any(|v| v.id == view))
             .ok_or_else(|| {
@@ -236,14 +237,14 @@ impl Executor {
         let Some(pair) = self.audit.world.as_mut().and_then(|w| w.pair.as_mut()) else {
             return;
         };
-        if let Some((_, texture)) = self.textures.iter().find(|(serial, t)| {
+        if let Some((_, texture)) = self.memory.images.iter().find(|(serial, t)| {
             (**serial == pair.color.serial || t.id == pair.color.gpu)
                 && t.views.values().any(|v| Some(v.id) == color)
         }) {
             pair.color.gpu = texture.id;
             pair.last_writer = pipeline;
         }
-        if let Some((_, texture)) = self.textures.iter().find(|(serial, t)| {
+        if let Some((_, texture)) = self.memory.images.iter().find(|(serial, t)| {
             (**serial == pair.depth.serial || t.id == pair.depth.gpu)
                 && t.views.values().any(|v| Some(v.id) == depth)
         }) {
@@ -265,13 +266,14 @@ impl Executor {
             return Ok(());
         };
         let owns = |view| {
-            self.textures.iter().any(|(serial, t)| {
+            self.memory.images.iter().any(|(serial, t)| {
                 (*serial == pair.color.serial || t.id == pair.color.gpu)
                     && t.views.values().any(|v| v.id == view)
             })
         };
         let sampled_owner = sampled.filter_map(|b| b.view).find_map(|view| {
-            self.textures
+            self.memory
+                .images
                 .iter()
                 .find(|(serial, t)| {
                     (**serial == pair.color.serial || t.id == pair.color.gpu)
@@ -290,10 +292,11 @@ impl Executor {
         // owner, never an obsolete native ID from the first material draw.
         pair.color.gpu = sampled_gpu;
         pair.depth.gpu = self
-            .textures
+            .memory
+            .images
             .values()
             .find(|t| t.id == pair.depth.gpu)
-            .or_else(|| self.textures.get(&pair.depth.serial))
+            .or_else(|| self.memory.images.get(&pair.depth.serial))
             .ok_or_else(|| {
                 Error::Unsupported("world depth owner retired before HDR sampled consumer".into())
             })?

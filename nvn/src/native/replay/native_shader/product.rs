@@ -88,7 +88,7 @@ impl Executor {
             &mut specialization,
             self.gpu.native_capabilities(),
             stage,
-            self.native_fault_source == Some(source.identity()),
+            self.programs.fault_source == Some(source.identity()),
         );
         QualifiedSpecialization(specialization)
     }
@@ -209,7 +209,7 @@ impl Executor {
             "source-capabilities",
         );
         let identity = source.identity();
-        self.native_compiler.remember(source).map_err(|error| {
+        self.programs.compiler.remember(source).map_err(|error| {
             Error::Unsupported(format!("native original source persistence: {error}"))
                 .context(format!("original native source={identity:02x?}"))
         })?;
@@ -233,7 +233,7 @@ impl Executor {
                 info.stage
             )));
         }
-        let fault_capture = self.native_fault_source == Some(identity);
+        let fault_capture = self.programs.fault_source == Some(identity);
         let specialization = match geometry {
             Geometry::Base(mut specialization) => {
                 qualify(&mut specialization, caps, info.stage, fault_capture);
@@ -305,7 +305,8 @@ impl Executor {
         };
         timing.advance("ordinary-product-lookup");
         if let Some(product) =
-            self.native_products
+            self.programs
+                .products
                 .get_live(identity, &specialization, &image_plan, anticipated)
         {
             return Ok(StageProduct {
@@ -321,7 +322,7 @@ impl Executor {
         specialization.images = image_plan.specializations().to_vec();
         specialization.samplers = image_plan.samplers().to_vec();
         if !anticipated
-            && !self.native_products.contains_live_request(
+            && !self.programs.products.contains_live_request(
                 identity,
                 &specialization,
                 &image_plan.declarations,
@@ -331,10 +332,10 @@ impl Executor {
             // Every installed compute product passed this exact request boundary.
             // Warm hits need neither re-encoding nor hashing the retained recipe.
             if info.stage == n::Stage::Compute {
-                self.native_compute_recipes
-                    .record(identity, &specialization)?;
+                self.programs.compute.record(identity, &specialization)?;
             }
-            self.native_compiler
+            self.programs
+                .compiler
                 .remember_live_request(source, &specialization)
                 .map_err(|error| {
                     Error::Unsupported(format!("native request persistence: {error}"))
@@ -342,7 +343,8 @@ impl Executor {
                 })?;
             if world_preparation::live_compilation_is_local()
                 && self
-                    .native_compiler
+                    .programs
+                    .compiler
                     .load_prepared(source, &specialization)
                     .map_err(|error| {
                         Error::Unsupported(format!("native prepared artifact: {error}"))
@@ -358,67 +360,17 @@ impl Executor {
                 )?;
             }
         }
-        let compiler = &mut self.native_compiler;
-        let cold_compiler = &mut self.native_cold_compiler;
-        let product = self.native_products.get(
-            identity,
+        let product = self.programs.install(
+            source,
             &analysis,
             specialization,
-            image_plan.declarations.clone(),
+            lookup,
+            &image_plan,
             caps,
-            |specialization| {
-                let compile = if anticipated {
-                    world_preparation::compile_anticipated
-                } else {
-                    world_preparation::compile_live
-                };
-                compile(
-                    cold_compiler,
-                    compiler,
-                    source,
-                    specialization,
-                    runtime.compiler_cancellation(),
-                )
-                .map_err(|error| {
-                    Error::Unsupported(format!("native Ampere compilation: {error}"))
-                        .context(images::compile_failure_facts(specialization))
-                        .context(format!("original native source={identity:02x?}"))
-                })
-                .and_then(|product| match product {
-                    world_preparation::LiveProduct::Ready(artifact) => Ok(artifact),
-                    world_preparation::LiveProduct::Pending(ready) => {
-                        if let Some(request) = pending_request {
-                            // The complete live request was persisted above.
-                            // Hash only this cold dependency, never a warm draw.
-                            *request = Some(n::GraphicsRequest::key(identity, specialization));
-                        }
-                        Err(Error::NativeCompilationPending(ready))
-                    }
-                })
-            },
+            anticipated,
+            pending_request,
+            runtime.compiler_cancellation(),
         )?;
-        if !anticipated {
-            if !product
-                .request_recorded
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
-                // Startup or lookahead may have created this same executable
-                // with an earlier live occupancy. Its representative key must
-                // exist before a whole-draw recipe references the product.
-                compiler
-                    .remember_live_request(source, &product.specialization)
-                    .map_err(|error| {
-                        Error::Unsupported(format!(
-                            "native representative request persistence: {error}"
-                        ))
-                    })?;
-            }
-            product
-                .request_recorded
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.native_products
-            .remember_live(identity, lookup, &image_plan, &product);
         Ok(StageProduct {
             product,
             image_plan,

@@ -134,7 +134,7 @@ impl Executor {
             .ok_or(Error::Object(serial))?;
         let d = definition.desc;
         let geometry = definition.layout;
-        let texture = &self.textures[&owner];
+        let texture = &self.memory.images[&owner];
         let resident = texture.resident.as_ref().ok_or(Error::Argument)?;
         let backing = resident.backing;
         let dirty = if resident.unsnapshotted {
@@ -167,7 +167,7 @@ impl Executor {
         if self.audit.enabled()
             || self
                 .audit
-                .world_readback(serial, self.textures.get(&serial).map_or(0, |t| t.id))?
+                .world_readback(serial, self.memory.images.get(&serial).map_or(0, |t| t.id))?
                 .is_some()
         {
             // Explicit image auditing needs the old production readbacks too.
@@ -224,7 +224,8 @@ impl Executor {
         };
         let backing = *backing;
         if self
-            .textures
+            .memory
+            .images
             .get(&serial)
             .is_some_and(|t| t.progress.pending())
         {
@@ -235,7 +236,8 @@ impl Executor {
         let selected = self.texture_coverage(serial, d, 0, 0, 0..1)?;
         let mut discarded_dirty_texels = 0u64;
         if let Some(resident) = self
-            .textures
+            .memory
+            .images
             .get(&serial)
             .and_then(|t| t.resident.as_ref())
             .filter(|r| r.unsnapshotted)
@@ -249,20 +251,25 @@ impl Executor {
                 .sum::<u64>();
         }
         let candidates: Vec<_> = self
-            .texture_residents
+            .memory
+            .backings
             .iter()
             .copied()
             .filter(|&owner| {
                 owner != serial
                     && span_overlaps(
-                        &self.textures[&owner].resident.as_ref().unwrap().backing,
+                        &self.memory.images[&owner]
+                            .resident
+                            .as_ref()
+                            .unwrap()
+                            .backing,
                         &backing,
                     )
             })
             .collect();
         let mut owners = Vec::new();
         for owner in candidates {
-            if self.textures[&owner].progress.pending() {
+            if self.memory.images[&owner].progress.pending() {
                 let epoch = runtime.active_replay_epoch()?;
                 self.observe_clear_dependency("alias-image-publication", Some(owner), epoch, None);
                 return Err(Error::blocked_on_replay(epoch));
@@ -272,14 +279,14 @@ impl Executor {
                 // Its ordinary alias/consumer checks retain that boundary.
                 return Ok(ClearPreparation::Fallback(ClearFallback::PreparedAlias));
             }
-            let r = self.textures[&owner].resident.as_ref().unwrap();
+            let r = self.memory.images[&owner].resident.as_ref().unwrap();
             let cuts = project(&selected, backing, r.backing)?;
             if cuts.is_empty() {
                 continue;
             }
             if self
                 .audit
-                .world_readback(owner, self.textures[&owner].id)?
+                .world_readback(owner, self.memory.images[&owner].id)?
                 .is_some()
             {
                 // The diagnostic pair survives the generic audit record budget.
@@ -344,7 +351,7 @@ impl Executor {
         // A clear consumes canonical bytes only as conflict evidence, not as
         // native image input. Share that immutable evidence across repeated
         // clears and aliases until a real canonical mutation invalidates it.
-        let previous = match self.textures.get(&serial) {
+        let previous = match self.memory.images.get(&serial) {
             Some(texture) => texture
                 .shadow
                 .lock()

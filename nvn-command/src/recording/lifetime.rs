@@ -1,7 +1,7 @@
 //! Returning a control byte invalidates handle discovery, not retained submissions.
 use super::table::{COPY_PAGE_SHIFT, Recordings};
 impl Recordings {
-    pub(crate) fn release_control(&self, lo: u64, hi: u64) {
+    pub fn release_control(&self, lo: u64, hi: u64) {
         if hi <= lo {
             return;
         }

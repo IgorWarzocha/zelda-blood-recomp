@@ -185,7 +185,7 @@ impl Executor {
             observe(bytes, 0, 0, Some(Fallback::Ownership));
             return Ok(false);
         }
-        let image = self.textures[&serial].id;
+        let image = self.memory.images[&serial].id;
         let mut linear_bytes = 0u64;
         let mut partial_bytes = 0u64;
         let mut table_bytes = 0u64;

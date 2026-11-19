@@ -24,9 +24,9 @@ impl Executor {
 
     fn texture_upload_buffer(&mut self, source: bool, size: u64) -> Result<(u64, bool), Error> {
         let old = if source {
-            self.texture_cache.upload.source
+            self.memory.cache.upload.source
         } else {
-            self.texture_cache.upload.scratch
+            self.memory.cache.upload.scratch
         };
         if let Some(buffer) = old.filter(|buffer| buffer.capacity >= size) {
             return Ok((buffer.id, true));
@@ -40,13 +40,13 @@ impl Executor {
             .create_buffer(id, capacity)
             .map_err(Error::Renderer)?;
         let slot = if source {
-            &mut self.texture_cache.upload.source
+            &mut self.memory.cache.upload.source
         } else {
-            &mut self.texture_cache.upload.scratch
+            &mut self.memory.cache.upload.scratch
         };
         *slot = Some(Buffer { id, capacity });
         if source {
-            self.texture_cache.upload.initialized_source.invalidate();
+            self.memory.cache.upload.initialized_source.invalidate();
         }
         if let Some(old) = old {
             self.gpu.destroy_buffer(old.id).map_err(Error::Renderer)?;
@@ -61,7 +61,7 @@ impl Executor {
     ) -> Result<(u64, u64), Error> {
         let (source, reused_source) = self.texture_upload_buffer(true, source_bytes)?;
         let (scratch, reused_scratch) = self.texture_upload_buffer(false, scratch_bytes)?;
-        let workspace = &mut self.texture_cache.upload;
+        let workspace = &mut self.memory.cache.upload;
         workspace.uploads += 1;
         workspace.reused += u64::from(reused_source && reused_scratch);
         if workspace.uploads.is_power_of_two() {
@@ -81,7 +81,8 @@ impl Executor {
         bytes: &std::sync::Arc<Vec<u8>>,
         range: &std::ops::Range<usize>,
     ) -> bool {
-        self.texture_cache
+        self.memory
+            .cache
             .upload
             .initialized_source
             .unchanged(bytes, range)
@@ -92,7 +93,8 @@ impl Executor {
         bytes: &std::sync::Arc<Vec<u8>>,
         range: std::ops::Range<usize>,
     ) {
-        self.texture_cache
+        self.memory
+            .cache
             .upload
             .initialized_source
             .remember(bytes, range);

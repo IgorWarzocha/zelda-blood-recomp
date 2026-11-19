@@ -11,7 +11,7 @@ impl Executor {
         sampled_capacity: u32,
         generation: Generation,
     ) -> Result<(Plan, Vec<diagnostics::Admission>, bool), Error> {
-        let shape = match self.native_products.source_plan(&source.identity()) {
+        let shape = match self.programs.products.source_plan(&source.identity()) {
             Some(plan) => plan.sampled_shape.clone(),
             None => generic::Shape::new(analysis).map(Arc::new),
         };

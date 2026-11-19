@@ -182,7 +182,7 @@ impl Runtime {
             .asynchronous
             .queues
             .values()
-            .flat_map(|q| q.iter())
+            .flat_map(|q| q.jobs.iter())
             .map(|j| j.packet.epoch)
             .chain(self.asynchronous.recording_packet_epoch)
             .chain(self.asynchronous.capturing.map(|(_, epoch)| epoch))

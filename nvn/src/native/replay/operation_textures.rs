@@ -64,7 +64,7 @@ impl Executor {
         let released = self.operation_textures.continuations.finish(command);
         for serial in released {
             if !self.scene.protects(serial) && !self.image_consumers.visibility_pinned(serial) {
-                self.texture_cache.inactive.unpin(serial);
+                self.memory.cache.inactive.unpin(serial);
             }
         }
     }
@@ -73,7 +73,7 @@ impl Executor {
         let released = self.operation_textures.continuations.clear();
         for serial in released {
             if !self.scene.protects(serial) && !self.image_consumers.visibility_pinned(serial) {
-                self.texture_cache.inactive.unpin(serial);
+                self.memory.cache.inactive.unpin(serial);
             }
         }
     }
@@ -84,13 +84,13 @@ impl Executor {
             .continuations
             .transfer(owner, target);
         if !self.image_consumers.visibility_pinned(owner) {
-            self.texture_cache.inactive.unpin(owner);
+            self.memory.cache.inactive.unpin(owner);
         }
         if self.operation_textures.continuations.contains(target)
             || self.scene.protects(target)
             || self.image_consumers.visibility_pinned(target)
         {
-            self.texture_cache.inactive.pin(target);
+            self.memory.cache.inactive.pin(target);
         }
     }
 
@@ -105,7 +105,7 @@ impl Executor {
             if let Some(command) = self.command_cursor
                 && self.operation_textures.continuations.pin(command, serial)
             {
-                self.texture_cache.inactive.pin(serial);
+                self.memory.cache.inactive.pin(serial);
             }
         }
     }
@@ -118,6 +118,6 @@ impl Executor {
         self.operation_textures.retained_preflight.clear();
         self.operation_textures.retained_sampled_sources.clear();
         self.operation_textures.order.clear();
-        self.texture_cache.inactive.rebalance(|_| false);
+        self.memory.cache.inactive.rebalance(|_| false);
     }
 }

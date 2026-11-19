@@ -65,8 +65,9 @@ impl Executor {
         let end = commands.len().min(current.saturating_add(COMMANDS + 1));
         let before = window.cursor;
         let mut evidence = evidence::Evidence::default();
-        let driver_progress = self.native_pipelines.anticipated_progress_ready();
-        self.native_pipelines
+        let driver_progress = self.programs.pipelines.anticipated_progress_ready();
+        self.programs
+            .pipelines
             .poll_anticipated(&mut self.gpu, &mut self.native_pipeline_counts);
         window.waiting.retain(|entry| entry.cursor > current);
         let mut at = 0;
@@ -236,7 +237,8 @@ impl Executor {
             .as_ref()
             .ok_or(Error::Argument)?;
         let Some(permit) = self
-            .native_pipelines
+            .programs
+            .pipelines
             .reserve_anticipated(&mut self.gpu, key)?
         else {
             return Ok(());
@@ -245,7 +247,12 @@ impl Executor {
         let options = crate::native::replay::native_shader::pipeline::compute_options(
             self.gpu.native_capabilities(),
         );
-        self.native_pipelines
-            .anticipate_compute(permit, key.clone(), id, product.product, options)
+        self.programs.pipelines.anticipate_compute(
+            permit,
+            key.clone(),
+            id,
+            product.product,
+            options,
+        )
     }
 }

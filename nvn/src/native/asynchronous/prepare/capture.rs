@@ -96,8 +96,9 @@ impl Runtime {
         let runtime = self.worker(crate::native::Phase::Capture);
         let bindings = self
             .asynchronous
-            .inputs
+            .queues
             .get(&preparation.queue)
+            .and_then(|q| q.inputs.as_ref())
             .cloned()
             .unwrap_or_default();
         Ok(PreparationWork {
@@ -127,12 +128,16 @@ impl Runtime {
         let ticket = self.issue(
             p.queue,
             Kind::Commands {
-                commands: p.commands,
+                invocation: Box::new(p.commands.into()),
                 waits: p.waits,
             },
             packet,
         )?;
-        self.asynchronous.inputs.insert(p.queue, bindings);
+        self.asynchronous
+            .queues
+            .get_mut(&p.queue)
+            .ok_or(Error::Argument)?
+            .inputs = Some(bindings);
         platform::frame_trace::event(
             "preparation_enqueue",
             format_args!(

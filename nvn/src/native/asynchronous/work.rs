@@ -1,7 +1,7 @@
 //! Bounded renderer loans retain each job's packet, epoch and physical receipt.
 use super::*;
 use crate::native::DeviceSession;
-use crate::native::{ReplayProgress, replay::SubmittedReplayParts};
+use crate::native::{ReplayProgress, replay::SubmittedPrefix};
 mod admission;
 mod commit;
 mod execute;
@@ -32,13 +32,14 @@ struct WriteAdmission {
 pub struct ReplayWork {
     runtime: DeviceSession,
     first_epoch: ReplayEpoch,
+    channels: Vec<(u64, Box<crate::native::replay::QueueState>)>,
     jobs: Vec<ReplayJob>,
     selection_end: &'static str,
 }
 
 struct Finished {
     progress: ReplayProgress,
-    parts: SubmittedReplayParts,
+    parts: SubmittedPrefix,
     presentation: Option<crate::native::present::Pending>,
 }
 

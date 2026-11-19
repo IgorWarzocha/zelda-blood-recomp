@@ -28,14 +28,15 @@ impl Executor {
             && !self.audit.enabled()
             && runtime.frame_dump.is_none()
             && !self
-                .textures
+                .memory
+                .images
                 .get(&serial)
                 .is_some_and(|t| t.progress.pending())
             && desc.samples <= 1
             && backing.cpu_address.is_none()
             && backing.size == geometry.size
             && self.texture_detile_range_supported(backing.offset, backing.size)
-            && self.pools.get(&backing.serial).is_some())
+            && self.memory.pools.get(&backing.serial).is_some())
         .then_some(*backing)
     }
 
@@ -54,7 +55,7 @@ impl Executor {
         else {
             return Ok(false);
         };
-        let (live, frozen) = self.pools[&backing.serial]
+        let (live, frozen) = self.memory.pools[&backing.serial]
             .shadow
             .pending_cpu_read(&[backing])?;
         Ok(live || frozen.is_some())
@@ -91,12 +92,10 @@ impl Executor {
                 self.buffer_alias_dependency(runtime, &spans, Some(backing.serial))?;
                 let texels = self.full_texture_coverage(serial, desc, geometry)?;
                 let scope = self.queued_input_scope.get_or_insert_with(Default::default);
-                match self.pools[&backing.serial].shadow.ordered_texture_read(
-                    backing.offset,
-                    backing.size,
-                    &texels,
-                    scope,
-                )? {
+                match self.memory.pools[&backing.serial]
+                    .shadow
+                    .ordered_texture_read(backing.offset, backing.size, &texels, scope)?
+                {
                     OrderedTextureRead::Native { frozen_writer } => {
                         let recorded = self.admit_buffer_texture_replica(
                             runtime, serial, backing, geometry, extent, info, astc, None,

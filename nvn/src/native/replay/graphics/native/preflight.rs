@@ -23,7 +23,7 @@ impl Executor {
         if prepared.plan.recipe.matches(products.clone()) {
             return Ok(None);
         }
-        let recipe = self.native_draw_recipes.get(products);
+        let recipe = self.programs.graphics.get(products);
         if Arc::ptr_eq(&prepared.plan.recipe, &recipe) {
             return Ok(None);
         }
@@ -47,19 +47,21 @@ impl Executor {
         samples: u32,
     ) -> Result<(Arc<PreparedDraw>, shading_rate::Selected), Error> {
         let recipe = self
-            .native_draw_recipes
+            .programs
+            .graphics
             .get(products.iter().map(|stage| &stage.product));
         let fetch = Fetch::new(state, &recipe);
         let declaration =
-            if let Some(declaration) = self.native_draw_recipes.assembly.fetch.get(&fetch) {
-                self.native_draw_recipes.assembly.elided_fetch += 1;
+            if let Some(declaration) = self.programs.graphics.assembly.fetch.get(&fetch) {
+                self.programs.graphics.assembly.elided_fetch += 1;
                 declaration
             } else {
                 let declaration = Arc::new(Declaration {
                     layout: recipe.vertex_layout(state)?,
                     recipe: recipe.clone(),
                 });
-                self.native_draw_recipes
+                self.programs
+                    .graphics
                     .assembly
                     .fetch
                     .insert(fetch, declaration.clone());
@@ -84,14 +86,13 @@ impl Executor {
             shading,
             self.depth_minus_w,
         );
-        let ready = self.native_draw_recipes.assembly.ready.get(&witness);
-        self.native_draw_recipes
-            .assembly
-            .preflight(ready.as_deref());
+        let ready = self.programs.graphics.assembly.ready.get(&witness);
+        self.programs.graphics.assembly.preflight(ready.as_deref());
         if let Some(ready) = ready {
             // The receipt skips discovery, not progress or failure delivery
             // for other jobs in the shared required/anticipated session.
-            self.native_pipelines
+            self.programs
+                .pipelines
                 .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
             return Ok((ready, selected));
         }
@@ -144,7 +145,8 @@ impl Executor {
             plan,
             primitive,
         });
-        self.native_draw_recipes
+        self.programs
+            .graphics
             .assembly
             .ready
             .insert(witness, ready.clone());

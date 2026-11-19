@@ -14,11 +14,11 @@ impl Admitted {
         let mut timing =
             super::super::super::phase_profile::Span::begin("native-input-reuse", "dependencies");
         timing.resource(self.binding.0, size);
-        executor.pools.ensure_healthy(runtime)?;
+        executor.memory.pools.ensure_healthy(runtime)?;
         if self.mapping != runtime.pool_catalog()?.mapping_generation() {
             return Ok(Reuse::Miss);
         }
-        let Some(pool) = executor.pools.by_id(self.binding.0) else {
+        let Some(pool) = executor.memory.pools.by_id(self.binding.0) else {
             return Ok(Reuse::Miss);
         };
         let shadow = pool.shadow.clone();

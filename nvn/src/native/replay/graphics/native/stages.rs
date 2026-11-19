@@ -24,9 +24,8 @@ impl Executor {
             return Err(Error::Argument);
         }
         let key = assembly::Geometry::new(state, draw, sources, color_formats);
-        let geometry = if let Some(geometry) = self.native_draw_recipes.assembly.geometry.get(&key)
-        {
-            self.native_draw_recipes.assembly.elided_geometry += sources.len() as u64;
+        let geometry = if let Some(geometry) = self.programs.graphics.assembly.geometry.get(&key) {
+            self.programs.graphics.assembly.elided_geometry += sources.len() as u64;
             geometry
         } else {
             let geometry: Arc<[_]> = specifications(state, draw, sources, color_formats)?
@@ -36,7 +35,8 @@ impl Executor {
                     self.qualify_native_geometry(&bound.source, stage, spec)
                 })
                 .collect();
-            self.native_draw_recipes
+            self.programs
+                .graphics
                 .assembly
                 .geometry
                 .insert(key, geometry.clone());
@@ -53,11 +53,11 @@ impl Executor {
             |executor, source, pending| {
                 let (spec, images) = stages.next().ok_or(Error::Argument)?;
                 let key = (std::ptr::from_ref(spec) as usize, images.layout_id());
-                let existing = executor.native_draw_recipes.assembly.stage_links.get(&key);
+                let existing = executor.programs.graphics.assembly.stage_links.get(&key);
                 if let Some(link) = &existing
                     && images.linkable(link)
                 {
-                    executor.native_draw_recipes.assembly.linked_stages += 1;
+                    executor.programs.graphics.assembly.linked_stages += 1;
                     return Ok(images.bind(link));
                 }
                 let product = executor
@@ -66,7 +66,8 @@ impl Executor {
                     && let Some(link) = product.link(geometry.clone(), key.1)
                 {
                     executor
-                        .native_draw_recipes
+                        .programs
+                        .graphics
                         .assembly
                         .stage_links
                         .insert(key, link);
@@ -144,7 +145,7 @@ impl Executor {
                 .all(|(_, request)| request.is_some())
             && !sources
                 .iter()
-                .any(|bound| self.native_fault_source == Some(bound.source.identity()))
+                .any(|bound| self.programs.fault_source == Some(bound.source.identity()))
         {
             let mut ready = products.iter();
             let requests = (0..sources.len())

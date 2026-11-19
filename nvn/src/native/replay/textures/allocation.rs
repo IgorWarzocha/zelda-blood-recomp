@@ -18,7 +18,7 @@ impl Executor {
         info: layout::FormatInfo,
         used_at: u64,
     ) -> Result<(), Error> {
-        if !self.textures.contains_key(&serial) {
+        if !self.memory.images.contains_key(&serial) {
             // An earlier alias handoff may have retired an existing target.
             // Batch/protect the remaining sources before its replacement too.
             self.materialize_deferred_image_sources(runtime)?;
@@ -84,9 +84,9 @@ impl Executor {
                     ASTC_BYTES.load(Ordering::Relaxed)
                 );
             }
-            self.texture_cache.gpu_bytes += allocation_bytes;
-            self.textures.insert(
+            self.memory.install_image(
                 serial,
+                used_at,
                 Texture {
                     definition: definition.clone(),
                     id,
@@ -105,9 +105,6 @@ impl Executor {
                     image_generation: 0,
                 },
             );
-            self.texture_cache
-                .inactive
-                .track(serial, used_at, allocation_bytes);
             // A source prerequisite can suspend after the native allocation
             // but before its first completed view. Keep that owner pinned.
             self.protect_texture(serial);

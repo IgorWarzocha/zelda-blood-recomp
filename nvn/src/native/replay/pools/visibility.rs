@@ -31,27 +31,34 @@ impl Executor {
                 .is_some_and(|guard| guard.is_active());
         let mut pending = Vec::new();
         if guarded && one_owner {
-            self.pools.ensure_healthy(runtime)?;
-            let owner = first.and_then(|span| self.pools.get(&span.serial));
+            self.memory.pools.ensure_healthy(runtime)?;
+            let owner = first.and_then(|span| self.memory.pools.get(&span.serial));
             if let Some(pool) = owner {
                 select_requested_backing(pool, &self.cpu_buffer_reads, &mut pending)?;
             }
             if exact_prefix_diagnostics() {
                 let visited = usize::from(owner.is_some());
-                let reports = self.counter_reports.len()
+                let reports = self.open.reports.len()
                     + self
-                        .submitted_counters
+                        .open
+                        .accepted
+                        .counters
                         .iter()
                         .map(|segment| segment.reports.len())
                         .sum::<usize>();
-                report_exact_prefix(visited, self.pools.len() - visited, reports, pending.len());
+                report_exact_prefix(
+                    visited,
+                    self.memory.pools.len() - visited,
+                    reports,
+                    pending.len(),
+                );
             }
         } else {
             // Lifecycle-wide releases include device-only writers. Unguarded
             // native CPU access still needs eager mapped publication. Keep
             // the registry order for several explicitly selected backings:
             // distinct buffers can target overlapping canonical CPU aliases.
-            for pool in self.pools.values() {
+            for pool in self.memory.pools.values() {
                 if !include_device_only && (guarded || pool.shadow.span.cpu_address.is_none()) {
                     select_requested_backing(pool, &self.cpu_buffer_reads, &mut pending)?;
                 } else {
@@ -83,7 +90,7 @@ impl Executor {
         ranges: &[(u64, u64)],
         tail: vk::Recorded,
     ) -> Result<u64, Error> {
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         let Some((pending, bytes)) = self.select_buffer_cpu_ranges(ranges, Some(tail))? else {
             return Ok(0);
         };
@@ -104,7 +111,7 @@ impl Executor {
     ) -> Result<Option<(Vec<Pending>, u64)>, Error> {
         let mut pending = Vec::new();
         let mut selected = 0u64;
-        for pool in self.pools.overlapping_cpu(ranges) {
+        for pool in self.memory.pools.overlapping_cpu(ranges) {
             let Some(base) = pool.shadow.span.cpu_address else {
                 continue;
             };

@@ -68,7 +68,7 @@ impl Executor {
             }
             .map_err(Error::Renderer)?;
             runtime.record_fault_checks(checks.len() as u64)?;
-            self.recorded_storage_faults.push(Readback {
+            self.open.faults.push(Readback {
                 ticket,
                 checks,
                 evidence_required,
@@ -95,11 +95,11 @@ impl Executor {
     ) -> Result<(), Error> {
         runtime.validate_recorded_prefix_faults(completed)?;
         runtime.wait_previous_fault_checks()?;
-        let count = Submitted::validate_prefix(&self.storage_faults, completed)?;
+        let count = Submitted::validate_prefix(&self.open.accepted.faults, completed)?;
         if count != 0 {
             runtime.complete_fault_checks(runtime.active_replay_epoch()?, count)?;
         }
-        self.storage_faults.clear();
+        self.open.accepted.faults.clear();
         Ok(())
     }
 }

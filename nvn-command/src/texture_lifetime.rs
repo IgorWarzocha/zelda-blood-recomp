@@ -4,14 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Owners(Arc<Mutex<State>>);
+pub struct Owners(Arc<Mutex<State>>);
 #[derive(Debug, Default)]
 struct State {
     counts: HashMap<u64, usize>,
     candidates: HashSet<u64>,
 }
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Leases(Option<Arc<Lease>>);
+pub struct Leases(Option<Arc<Lease>>);
 #[derive(Debug)]
 struct Lease {
     owners: Owners,
@@ -19,7 +19,7 @@ struct Lease {
 }
 
 impl Owners {
-    pub(crate) fn lease(&self, ids: impl IntoIterator<Item = u64>) -> Leases {
+    pub fn lease(&self, ids: impl IntoIterator<Item = u64>) -> Leases {
         let mut ids: Vec<_> = ids.into_iter().collect();
         ids.sort_unstable();
         ids.dedup();
@@ -38,12 +38,12 @@ impl Owners {
             ids,
         })))
     }
-    pub(crate) fn records(&self, records: &[Body]) -> Leases {
+    pub fn records(&self, records: &[Body]) -> Leases {
         let mut ids = HashSet::new();
         crate::recording::texture_references(records, &mut ids);
         self.lease(ids)
     }
-    pub(crate) fn take_candidates(&self) -> Vec<u64> {
+    pub fn take_candidates(&self) -> Vec<u64> {
         let mut state = self.0.lock().expect("texture ownership poisoned");
         let candidates = std::mem::take(&mut state.candidates);
         candidates

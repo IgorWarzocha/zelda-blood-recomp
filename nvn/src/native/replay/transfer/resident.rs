@@ -201,7 +201,7 @@ impl Executor {
             view: Some(selected),
         };
         let _ = self.resolve_texture_view(runtime, prepared, false, true)?;
-        let image = self.textures[&serial.value()].id;
+        let image = self.memory.images[&serial.value()].id;
         let copy = v::BufferImageCopy::default()
             .image_subresource(
                 v::ImageSubresourceLayers::default()

@@ -153,7 +153,7 @@ impl Executor {
         for attached in outputs.iter().chain(stage_outputs).take(BINDINGS) {
             let serial = attached.serial.value();
             let owner = self.operation_textures.owner(serial);
-            let image = self.textures.get(&owner).map(|t| t.id);
+            let image = self.memory.images.get(&owner).map(|t| t.id);
             let generation = image.map(|id| self.gpu.texture_write_generation(id));
             output_serials.push(serial);
             facts.push(format!("output attached={attached:?} owner={owner} image={image:?} pre_write_generation={generation:?} description={:?}", runtime.shared.textures.get(&serial).map(|t| t.desc)));
@@ -218,7 +218,7 @@ impl Executor {
         receipt.header.push_str(&format!(" transfer={body:?}"));
         for attached in inputs {
             let owner = self.operation_textures.owner(attached.serial.value());
-            let image = self.textures.get(&owner).map(|t| t.id);
+            let image = self.memory.images.get(&owner).map(|t| t.id);
             receipt.facts.push(format!("transfer_input={attached:?} owner={owner} image={image:?} pre_write_generation={:?} storage_description={:?}", image.map(|id| self.gpu.texture_write_generation(id)), runtime.shared.textures.get(&attached.serial.value()).map(|t| (t.storage, t.desc))));
         }
         Some(receipt)
@@ -239,7 +239,7 @@ impl Executor {
         }
         for serial in receipt.output_serials {
             let owner = self.operation_textures.owner(serial);
-            let image = self.textures.get(&owner).map(|t| t.id);
+            let image = self.memory.images.get(&owner).map(|t| t.id);
             eprintln!(
                 "nvn.scene_graph output_recorded frame={frame} op={operation} serial={serial} owner={owner} image={image:?} post_write_generation={:?}",
                 image.map(|id| self.gpu.texture_write_generation(id))
@@ -253,7 +253,7 @@ impl Executor {
     }
 
     fn scene_view_fact(&self, view: u64, runtime: &DeviceSession) -> String {
-        let found = self.textures.iter().find_map(|(&owner, texture)| {
+        let found = self.memory.images.iter().find_map(|(&owner, texture)| {
             texture
                 .views
                 .values()

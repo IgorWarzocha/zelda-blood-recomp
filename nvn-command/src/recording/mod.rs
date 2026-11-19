@@ -2,14 +2,15 @@
 mod actions;
 pub(crate) mod blocks;
 mod buffers;
-pub(crate) use actions::{PreparationAction, RootTarget};
-pub(crate) use blocks::{Commands, Launch, Step};
-pub(crate) use buffers::{BufferBinding, buffer_binding};
+pub(crate) mod encoder;
+pub use actions::{PreparationAction, RootTarget};
+pub use blocks::{Commands, Launch, Step};
+pub use buffers::{BufferBinding, buffer_binding};
 mod lifetime;
 mod owned;
 mod registers;
 mod resources;
-pub(crate) use registers::{Graphics as GraphicsRegisters, Registers, handle_slots};
+pub use registers::{Graphics as GraphicsRegisters, RegisterError, Registers, handle_slots};
 pub use resources::texture_references;
 mod table;
 

@@ -90,16 +90,16 @@ impl Executor {
         let mut remote = if native_startup {
             let plan = world_preparation::Plan::inspect(
                 &source_root,
-                executor.native_compute_recipes.pending(),
+                executor.programs.compute.pending(),
                 executor.gpu.native_capabilities(),
-                executor.native_fault_source,
-                &mut executor.native_compiler,
+                executor.programs.fault_source,
+                &mut executor.programs.compiler,
                 |done, total| screen.show(&mut executor.gpu, "COMPUTE ARTIFACT CHECK", done, total),
             )?;
             world_preparation::remote::Session::request(
                 &source_root,
                 executor.gpu.native_capabilities(),
-                executor.native_fault_source,
+                executor.programs.fault_source,
                 &plan,
             )?
         } else {
@@ -116,18 +116,18 @@ impl Executor {
             .map_err(Error::Renderer)?;
         executor.prepare_mesh_argument_helper()?;
         executor.prepare_known_native_compute(&source_root, remote)?;
-        let count = executor.native_pipelines.len();
+        let count = executor.programs.pipelines.len();
         if capture_only {
             eprintln!(
                 "nvn: CAPTURE-ONLY migration active original_ampere={} elapsed_ms={}; recording live current inputs/recipes; NOT READY and not performance acceptance; original source admission and executed fault checks remain enabled",
-                executor.native_pipelines.len(),
+                executor.programs.pipelines.len(),
                 preparation_started.elapsed().as_millis()
             );
             executor.preparation_progress("CAPTURE ACTIVE", count, count)?;
         } else {
             eprintln!(
                 "nvn: pipeline preparation finished original_ampere={} elapsed_ms={}; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness",
-                executor.native_pipelines.len(),
+                executor.programs.pipelines.len(),
                 preparation_started.elapsed().as_millis()
             );
             executor.preparation_progress("READY", count, count)?;

@@ -113,7 +113,8 @@ impl Executor {
         // prepare_present_source has resolved this exact image in this loan.
         // No resumable canonical consumers may run after host side effects.
         let image = self
-            .textures
+            .memory
+            .images
             .get(&texture.serial.value())
             .ok_or(Error::Object(texture.serial.value()))?
             .id;

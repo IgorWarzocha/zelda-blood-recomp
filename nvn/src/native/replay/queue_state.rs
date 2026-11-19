@@ -1,7 +1,7 @@
 //! Bindings belong to queues, including queues suspended on GPU events.
 use super::{Executor, Range, binding_arrays, graphics, images};
 
-pub(super) struct QueueState {
+pub(in crate::native) struct QueueState {
     pub(super) program: Option<u64>,
     pub(super) ubos: Box<[[Range; 18]; 8]>,
     pub(super) ssbos: Box<[[Range; 16]; 8]>,
@@ -11,7 +11,7 @@ pub(super) struct QueueState {
     pub(super) images: images::Images,
     pub(super) copy_strides: [u64; 2],
     pub(super) recording_mode: u32,
-    pub(super) release_epoch: Option<crate::native::ReplayEpoch>,
+    pub(in crate::native) release_epoch: Option<crate::native::ReplayEpoch>,
 }
 
 impl Default for QueueState {
@@ -53,24 +53,10 @@ impl Executor {
     pub(in crate::native) fn healthy(&self) -> bool {
         !self.faulted
     }
-    pub(in super::super) fn queue_idle(&self, queue: u64) -> Result<(), super::Error> {
+    pub(in super::super) fn check_health(&self) -> Result<(), super::Error> {
         if self.faulted {
             return Err(super::Error::Renderer(vk::Error::Device));
         }
-        if self.pending.contains_key(&queue) {
-            return Err(super::Error::Unsupported(
-                "queue still awaits an event".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub(in super::super) fn reset_queue(&mut self, queue: u64) -> Result<(), super::Error> {
-        self.queue_idle(queue)?;
-        // Native pipelines are device-owned and shared across queues, including
-        // startup-prepared recipes. Reset only this queue's bindings, never the
-        // compiled objects another queue (or the next replay) can reuse.
-        self.queues.remove(&queue);
         Ok(())
     }
 }

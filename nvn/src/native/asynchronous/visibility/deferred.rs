@@ -102,7 +102,7 @@ impl Runtime {
     pub(super) fn enqueue_deferred_cpu_visibility(
         &mut self,
         work: &mut VisibilityWork,
-        parts: crate::native::replay::SubmittedReplayParts,
+        parts: crate::native::replay::SubmittedPrefix,
     ) -> Result<(), Error> {
         if work.access_id == 0
             || self
@@ -114,48 +114,19 @@ impl Runtime {
         }
         let publication = work.cpu_publication.as_ref().ok_or(Error::Argument)?;
         self.register_cpu_visibility_dependencies(work.epoch, publication)?;
-        let crate::native::replay::SubmittedReplayParts {
-            token,
-            waiter,
-            publications,
-            faults,
-            counters,
-            events,
-            canonical: _,
-            joined_visibility,
-        } = parts;
-        if joined_visibility.is_some() {
+        if parts.joined_visibility.is_some() {
             return Err(Error::Argument);
         }
-        let retained_bytes = publications
-            .iter()
-            .map(|write| write.retained_bytes())
-            .chain(faults.iter().map(|fault| fault.retained_bytes()))
-            .fold(0, u64::saturating_add);
-        self.asynchronous.submitted_bytes = self
-            .asynchronous
-            .submitted_bytes
-            .saturating_add(retained_bytes);
-        self.asynchronous
-            .submitted
-            .push_back(super::super::completion::SubmittedReplay {
-                epoch: work.epoch,
-                source_ticket: work.epoch.0,
-                job: None,
-                present: false,
-                token,
-                waiter,
-                publications,
-                faults,
-                counters,
-                events,
-                presentation: None,
-                retained_bytes,
-                canonical: true,
-                cpu_publication: work.cpu_publication.take(),
-                followup_access: Some(work.access_id),
-                joined_visibility: None,
-            });
+        let mut prefix = parts;
+        prefix.effects.canonical = true;
+        self.asynchronous.enqueue_receipt(
+            work.epoch,
+            super::super::completion::Origin::Cpu {
+                access: work.access_id,
+                publication: work.cpu_publication.take().ok_or(Error::Argument)?,
+            },
+            prefix,
+        );
         self.asynchronous.cpu_visibility_followup.insert(
             work.access_id,
             CpuVisibilityFollowup {

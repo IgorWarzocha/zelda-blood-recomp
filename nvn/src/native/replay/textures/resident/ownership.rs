@@ -54,7 +54,8 @@ impl Executor {
         runtime.counter_span_dependency(&spans)?;
         timing.advance("owner-selection");
         let owners = self
-            .texture_residents
+            .memory
+            .backings
             .overlapping(&spans)
             .filter(|&owner| owner != serial);
         timing.advance("alias-overlap");
@@ -64,7 +65,7 @@ impl Executor {
                 // again before any alias adoption, native handoff or readback.
                 return self.prepare_texture_residency(runtime, serial, size, allow_read_replica);
             }
-            let r = self.textures[&owner].resident.as_ref().unwrap();
+            let r = self.memory.images[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
                 timing.advance("alias-adoption");
                 if self.adopt_texture_alias(runtime, serial, owner, &spans)? {
@@ -89,13 +90,14 @@ impl Executor {
                 }
                 timing.advance("canonical-fallback");
                 self.materialize_texture(runtime, owner)?;
-                self.textures.get_mut(&owner).unwrap().resident = None;
-                self.texture_residents.remove(&owner);
+                self.memory.images.get_mut(&owner).unwrap().resident = None;
+                self.memory.backings.remove(&owner);
             }
         }
         timing.advance("cut-owner-handoff");
         if self
-            .textures
+            .memory
+            .images
             .get(&serial)
             .and_then(|t| t.resident.as_ref())
             .is_some_and(|r| !r.overwritten.is_empty())
@@ -112,16 +114,21 @@ impl Executor {
                 super::buffer_bridge::Bridge::Unsupported(reason) => {
                     observe_cut_route(Some(reason));
                     self.materialize_texture(runtime, serial)?;
-                    let texture = self.textures.get_mut(&serial).unwrap();
+                    let texture = self.memory.images.get_mut(&serial).unwrap();
                     texture.resident = None;
                     texture.source = None;
-                    self.texture_residents.remove(&serial);
+                    self.memory.backings.remove(&serial);
                     runtime.track_resident_texture(serial, None)?;
                 }
             }
         }
         timing.advance("backing-validation");
-        if let Some(r) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) {
+        if let Some(r) = self
+            .memory
+            .images
+            .get(&serial)
+            .and_then(|t| t.resident.as_ref())
+        {
             if spans.len() != 1
                 || spans[0].serial != r.backing.serial
                 || spans[0].offset != r.backing.offset
@@ -134,8 +141,8 @@ impl Executor {
                         "dirty texture backing changed before visibility".into(),
                     ));
                 }
-                self.textures.get_mut(&serial).unwrap().resident = None;
-                self.texture_residents.remove(&serial);
+                self.memory.images.get_mut(&serial).unwrap().resident = None;
+                self.memory.backings.remove(&serial);
             }
         }
         Ok(None)
@@ -151,7 +158,12 @@ impl Executor {
             "source-observation",
         );
         self.sync_source_observation(runtime);
-        let Some(resident) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) else {
+        let Some(resident) = self
+            .memory
+            .images
+            .get(&serial)
+            .and_then(|t| t.resident.as_ref())
+        else {
             return Ok(());
         };
         let Some(stamp) = resident.cpu_stamp.clone() else {
@@ -169,7 +181,8 @@ impl Executor {
         {
             return Ok(());
         }
-        self.textures
+        self.memory
+            .images
             .get_mut(&serial)
             .unwrap()
             .resident
@@ -195,7 +208,8 @@ impl Executor {
                 .map_err(|_| Error::Argument)?;
             if unchanged {
                 drop(memory);
-                self.textures
+                self.memory
+                    .images
                     .get_mut(&serial)
                     .unwrap()
                     .resident
@@ -219,7 +233,7 @@ impl Executor {
         timing.advance("pending-coverage");
         // Unchanged mapped owners need only their original source witness.
         // Conflict coverage and baseline owners belong to the changed path.
-        let native = &self.textures[&serial];
+        let native = &self.memory.images[&serial];
         let resident = native.resident.as_ref().ok_or(Error::Argument)?;
         let unsnapshotted = resident.unsnapshotted;
         let pending_writes = resident.pending_writes.clone();
@@ -253,7 +267,8 @@ impl Executor {
             // contents: retain the GPU owner and observe that CPU publication
             // without downloading/uploading unchanged native texels.
             drop(baseline);
-            self.textures
+            self.memory
+                .images
                 .get_mut(&serial)
                 .unwrap()
                 .resident
@@ -291,13 +306,14 @@ impl Executor {
                 );
                 self.materialize_texture(runtime, serial)?;
             }
-            let texture = self.textures.get_mut(&serial).unwrap();
+            let texture = self.memory.images.get_mut(&serial).unwrap();
             texture.resident = None;
             texture.source = None;
-            self.texture_residents.remove(&serial);
+            self.memory.backings.remove(&serial);
             runtime.track_resident_texture(serial, None)?;
         } else {
-            self.textures
+            self.memory
+                .images
                 .get_mut(&serial)
                 .unwrap()
                 .resident
@@ -316,7 +332,7 @@ impl Executor {
         runtime: &DeviceSession,
         serial: u64,
     ) -> Result<bool, Error> {
-        let texture = &self.textures[&serial];
+        let texture = &self.memory.images[&serial];
         if texture.progress.pending() || texture.resident.as_ref().is_some_and(|r| r.unsnapshotted)
         {
             return Ok(false);
@@ -342,10 +358,10 @@ impl Executor {
             };
             if !same_backing {
                 runtime.track_resident_texture(serial, None)?;
-                let texture = self.textures.get_mut(&serial).unwrap();
+                let texture = self.memory.images.get_mut(&serial).unwrap();
                 texture.resident = None;
                 texture.source = None;
-                self.texture_residents.remove(&serial);
+                self.memory.backings.remove(&serial);
                 static DETACHED: std::sync::atomic::AtomicU64 =
                     std::sync::atomic::AtomicU64::new(0);
                 let n = DETACHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -360,7 +376,7 @@ impl Executor {
         }
         self.begin_source_observation(runtime);
         self.refresh_mapped_owner(runtime, serial)?;
-        if let Some(resident) = self.textures[&serial].resident.as_ref() {
+        if let Some(resident) = self.memory.images[&serial].resident.as_ref() {
             let texture = runtime
                 .shared
                 .textures
@@ -377,7 +393,7 @@ impl Executor {
             let mut proof =
                 source::Proof::published(resident.backing, version, resident.cpu_stamp.clone());
             let size = resident.backing.size;
-            let shadow = self.textures[&serial].shadow.clone();
+            let shadow = self.memory.images[&serial].shadow.clone();
             let mut baseline = shadow.lock().map_err(|_| Error::Argument)?;
             let current = self
                 .capture_texture_source(runtime, texture.storage, size, baseline.bytes.clone())?
@@ -393,7 +409,7 @@ impl Executor {
                 None => true,
             };
             if !baseline.same_capture(&current)
-                || baseline.image_generation != self.textures[&serial].image_generation
+                || baseline.image_generation != self.memory.images[&serial].image_generation
                 || !unchanged
             {
                 // No pending GPU write needs this baseline. Keep the image
@@ -402,96 +418,20 @@ impl Executor {
             }
             drop(baseline);
             runtime.track_resident_texture(serial, None)?;
-            let texture = self.textures.get_mut(&serial).unwrap();
+            let texture = self.memory.images.get_mut(&serial).unwrap();
             texture.resident = None;
             texture.source = proof;
             if let Some(proof) = &texture.source {
-                self.texture_cache.source_backings.insert(
+                self.memory.cache.source_backings.insert(
                     serial,
                     proof.backing(),
                     &texture.definition,
                 );
             } else {
-                self.texture_cache.source_backings.remove(&serial);
+                self.memory.cache.source_backings.remove(&serial);
             }
-            self.texture_residents.remove(&serial);
+            self.memory.backings.remove(&serial);
         }
         Ok(true)
-    }
-
-    pub(in crate::native::replay::textures) fn stage_texture_residency(
-        &mut self,
-        runtime: &DeviceSession,
-        serial: u64,
-        size: u64,
-    ) -> Result<(), Error> {
-        if self.textures[&serial].resident.is_some() {
-            return Ok(());
-        }
-        let texture = self
-            .texture_definition(runtime, serial)
-            .ok_or(Error::Object(serial))?;
-        let spans = texture.spans(runtime, size)?;
-        let [span] = &spans[..] else {
-            eager(1, "noncontiguous backing");
-            return Ok(());
-        };
-        if self.audit.enabled() {
-            eager(32, "ordered audit readbacks enabled");
-            return Ok(());
-        }
-        let cpu_stamp = if span.cpu_address.is_some() {
-            let stamp = self.textures[&serial]
-                .source
-                .as_ref()
-                .and_then(|p| p.stamp.clone());
-            if stamp.is_none() {
-                eager(4, "native CPU source observation unavailable");
-                return Ok(());
-            }
-            stamp
-        } else {
-            None
-        };
-        // A previously prepared overlapping texture makes ownership ambiguous
-        // within a single draw/dispatch (before either writer is reported).
-        for other in self.operation_textures.snapshot() {
-            if other == serial
-                || self.operation_textures.owner(other) == serial
-                || !self.operation_textures.view_prepared(other)
-            {
-                continue;
-            }
-            let Some(other_texture) = runtime.shared.textures.get(&other) else {
-                continue;
-            };
-            let other_layout = other_texture.layout;
-            let Ok(other_spans) = other_texture.spans(runtime, other_layout.size) else {
-                continue;
-            };
-            if other_spans.iter().any(|s| span_overlaps(s, span)) {
-                if let [other_span] = &other_spans[..]
-                    && !self.texture_texels_overlap(runtime, serial, *span, other, *other_span)?
-                {
-                    continue;
-                }
-                eager(16, "overlapping image ownership");
-                return Ok(());
-            }
-        }
-        self.textures.get_mut(&serial).unwrap().resident = Some(Resident {
-            backing: *span,
-            dirty: Vec::new(),
-            pending_writes: Vec::new(),
-            _dirty_lease: Default::default(),
-            unsnapshotted: false,
-            force_snapshot: false,
-            prefix_snapshot: false,
-            cpu_stamp,
-            cpu_source_stamp: None,
-            overwritten: Vec::new(),
-        });
-        self.track_exact_texture_resident(serial, *span);
-        Ok(())
     }
 }

@@ -30,7 +30,7 @@ impl ViewOwner {
 
 impl Executor {
     fn resident_view_owner(&self, serial: u64) -> Option<ViewOwner> {
-        let native = self.textures.get(&serial)?;
+        let native = self.memory.images.get(&serial)?;
         let owner = native.resident.as_ref()?;
         if owner.backing.cpu_address.is_some() != owner.cpu_stamp.is_some()
             || owner.dirty.is_empty()
@@ -81,7 +81,8 @@ impl Executor {
         };
         if !owner.matches_backing(current)
             || self
-                .texture_residents
+                .memory
+                .backings
                 .any_overlap(&spans, |other| other != serial)
         {
             // The ordinary residency path can merge another layout, retire a
@@ -89,7 +90,7 @@ impl Executor {
             return Ok(false);
         }
         runtime.counter_span_dependency(&spans)?;
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         let mapped = owner.backing.cpu_address.is_some();
         if mapped {
             // Validate the producer's original CPU witness before consuming
@@ -100,13 +101,14 @@ impl Executor {
                 || self.image_consumers.pinned(serial)
                 || runtime.pool_catalog()?.mapping_generation() != mapping
                 || self
-                    .texture_residents
+                    .memory
+                    .backings
                     .any_overlap(&spans, |other| other != serial)
             {
                 report(&MAPPED_REFRESH_FALLBACKS);
                 return Ok(false);
             }
-            self.pools.ensure_healthy(runtime)?;
+            self.memory.pools.ensure_healthy(runtime)?;
         }
         // This is the actual dirty allocation, with no competing backing
         // owner and a checked CPU witness where mapped. Keep view resolution,

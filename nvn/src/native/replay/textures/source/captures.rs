@@ -229,7 +229,7 @@ impl Executor {
             runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
         let key = Key::from(*backing);
         let canonical_version = runtime.physical_canonical_witness(*backing)?;
-        let previous = self.texture_cache.captures.entries.get(&key).cloned();
+        let previous = self.memory.cache.captures.entries.get(&key).cloned();
         if let Some(previous) = &previous {
             // A pending private GPU write does not mutate canonical CPU bytes.
             // Only the conflict witness may ignore that version: its original
@@ -254,25 +254,25 @@ impl Executor {
                 )?
             {
                 if let Some(bytes) = previous.bytes.upgrade() {
-                    self.texture_cache.captures.remember(
+                    self.memory.cache.captures.remember(
                         key,
                         previous.proof.clone(),
                         canonical_version,
                         &bytes,
                     );
-                    self.texture_cache.captures.record(true, size, false);
+                    self.memory.cache.captures.record(true, size, false);
                     self.trace_capture(started, Some(*backing), size, "reuse");
                     return Ok(Snapshot {
                         proof: Some(previous.proof.clone()),
                         bytes,
                     });
                 }
-                self.texture_cache.captures.shared_expired += 1;
+                self.memory.cache.captures.shared_expired += 1;
             } else {
-                self.texture_cache.captures.shared_changed += 1;
+                self.memory.cache.captures.shared_changed += 1;
             }
         } else {
-            self.texture_cache.captures.shared_absent += 1;
+            self.memory.cache.captures.shared_absent += 1;
         }
         // Reuse may consult the period's first-touch observation. A NEW read
         // needs a fresh acquisition stamp and a second fresh closing scan.
@@ -325,7 +325,8 @@ impl Executor {
                     if !stable && identity_stable && attempt < MAX_CAPTURE_ATTEMPTS {
                         // These bytes never become a cache entry or an upload.
                         // The next iteration rereads under a new exact stamp.
-                        self.texture_cache
+                        self.memory
+                            .cache
                             .captures
                             .interval_retry(*backing, address, attempt);
                         continue;
@@ -341,7 +342,8 @@ impl Executor {
                 }
             }
             if attempt > 1 {
-                self.texture_cache
+                self.memory
+                    .cache
                     .captures
                     .interval_recovered(*backing, address, attempt);
             }
@@ -360,11 +362,12 @@ impl Executor {
             (Arc::new(bytes), false)
         };
         if let Some(proof) = &proof {
-            self.texture_cache
+            self.memory
+                .cache
                 .captures
                 .remember(key, proof.clone(), canonical_version, &bytes);
         }
-        self.texture_cache.captures.record(false, size, equal);
+        self.memory.cache.captures.record(false, size, equal);
         self.trace_capture(
             started,
             Some(*backing),

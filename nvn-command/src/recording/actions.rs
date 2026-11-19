@@ -3,14 +3,14 @@ use crate::record::*;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
-pub(crate) struct RootTarget {
+pub struct RootTarget {
     pub compute: bool,
     pub table: usize,
     pub first: usize,
     pub count: usize,
 }
 
-pub(crate) enum PreparationAction {
+pub enum PreparationAction {
     Program {
         serial: u64,
         stages: Option<u8>,

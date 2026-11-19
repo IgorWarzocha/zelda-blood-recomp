@@ -74,15 +74,16 @@ impl Executor {
         geometry: layout::Layout,
     ) -> Result<Texels, Error> {
         if let Some(ranges) = self
-            .textures
+            .memory
+            .images
             .get(&serial)
             .and_then(|t| t.full_coverage.clone())
         {
-            self.texture_cache.full_coverage.record(true);
+            self.memory.cache.full_coverage.record(true);
             return Ok(ranges);
         }
         let key = layout_key(d);
-        let existing = self.texture_cache.full_coverage.entries.get(&key).cloned();
+        let existing = self.memory.cache.full_coverage.entries.get(&key).cloned();
         let reused = existing.is_some();
         let ranges = if let Some(ranges) = existing {
             ranges
@@ -108,16 +109,17 @@ impl Executor {
                 }
                 Texels::checked(merge(ranges).into())?
             };
-            self.texture_cache
+            self.memory
+                .cache
                 .full_coverage
                 .entries
                 .insert(key, ranges.clone());
             ranges
         };
-        if let Some(texture) = self.textures.get_mut(&serial) {
+        if let Some(texture) = self.memory.images.get_mut(&serial) {
             texture.full_coverage = Some(ranges.clone());
         }
-        self.texture_cache.full_coverage.record(reused);
+        self.memory.cache.full_coverage.record(reused);
         Ok(ranges)
     }
 
@@ -131,7 +133,8 @@ impl Executor {
     ) -> Result<Texels, Error> {
         let local = (layer, level, slices.start, slices.end);
         if let Some(ranges) = self
-            .textures
+            .memory
+            .images
             .get(&serial)
             .and_then(|t| t.coverage.get(&local))
         {
@@ -160,7 +163,7 @@ impl Executor {
             }
             ranges
         };
-        if let Some(texture) = self.textures.get_mut(&serial) {
+        if let Some(texture) = self.memory.images.get_mut(&serial) {
             texture.coverage.insert(local, ranges.clone());
         }
         Ok(ranges)
@@ -171,7 +174,12 @@ impl Executor {
         serial: u64,
         ranges: std::sync::Arc<[std::ops::Range<usize>]>,
     ) -> std::sync::Arc<[std::ops::Range<usize>]> {
-        let Some(owner) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) else {
+        let Some(owner) = self
+            .memory
+            .images
+            .get(&serial)
+            .and_then(|t| t.resident.as_ref())
+        else {
             return ranges;
         };
         if owner.overwritten.is_empty() {

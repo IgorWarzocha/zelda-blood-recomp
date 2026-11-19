@@ -97,7 +97,7 @@ impl Executor {
         subresources: &std::collections::BTreeSet<(u32, u32)>,
         consume: impl FnOnce(&mut Self, u64) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let id = self.textures[&serial].id;
+        let id = self.memory.images[&serial].id;
         let levels = levels(description, allocation, subresources)?;
         let allocation = allocation.size;
         let capacity = linear_capacity(&levels)?;

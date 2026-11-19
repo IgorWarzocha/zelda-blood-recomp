@@ -77,7 +77,7 @@ impl Executor {
         runtime: &DeviceSession,
         requested: Span,
     ) -> Result<(), Error> {
-        let owners = self.texture_residents.overlapping(&[requested]);
+        let owners = self.memory.backings.overlapping(&[requested]);
         for owner in owners {
             if self.dirty_texture_intersects(runtime, owner, &[requested])?
                 && matches!(
@@ -96,7 +96,7 @@ impl Executor {
         runtime: &DeviceSession,
         serial: u64,
     ) -> Result<Bridge, Error> {
-        let original_cpu_proof = if let Some(source) = self.textures.get(&serial) {
+        let original_cpu_proof = if let Some(source) = self.memory.images.get(&serial) {
             let baseline = source.shadow.lock().map_err(|_| Error::Argument)?;
             baseline
                 .inherited
@@ -129,7 +129,11 @@ impl Executor {
             return Ok(Bridge::Unsupported("original-cpu-proof-changed"));
         }
         self.refresh_mapped_owner(runtime, serial)?;
-        let native = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let native = self
+            .memory
+            .images
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let Some(resident) = native.resident.as_ref() else {
             return Ok(Bridge::Unsupported("no-native-resident"));
         };
@@ -202,7 +206,7 @@ impl Executor {
         if coverage.is_empty() {
             return Ok(Bridge::Unsupported("no-surviving-dirty-texels"));
         }
-        let source = &self.textures[&serial];
+        let source = &self.memory.images[&serial];
         let source_baseline = source.shadow.lock().map_err(|_| Error::Argument)?;
         let producer_gpu_baseline = source_baseline.bytes.clone();
         let producer_baseline = match &source_baseline.inherited {
@@ -213,7 +217,7 @@ impl Executor {
         let producer_generation = source.image_generation;
         let subresources = selection.into_keys().collect();
         self.ensure_pool_storage(runtime, backing)?;
-        let pool = self.pools[&backing.serial].id;
+        let pool = self.memory.pools[&backing.serial].id;
         let observation = self.begin_image_buffer_observation(
             serial,
             backing,
@@ -273,7 +277,7 @@ impl Executor {
         // The body conversion precedes the consuming operation. Its native buffer
         // writer now owns canonical dirtiness, including through later prefixes.
         self.record_buffer_writes(runtime, &ranges)?;
-        let shadow = self.pools[&backing.serial].shadow.clone();
+        let shadow = self.memory.pools[&backing.serial].shadow.clone();
         shadow.inherit_image_producer(
             backing,
             producer_baseline,
@@ -289,7 +293,7 @@ impl Executor {
         // recycled render-target storage. The guest definition survives; a
         // later image consumer reconstructs from the actual buffer authority.
         // Vulkan retains this image and its views through the recorded copy.
-        let image_bytes = self.textures[&serial].allocation_bytes;
+        let image_bytes = self.memory.images[&serial].allocation_bytes;
         self.retire_texture(serial)?;
         super::super::traffic::resident_edge(self.gpu.recorded().ok_or(Error::Argument)?, copied);
         static COPIES: AtomicU64 = AtomicU64::new(0);
@@ -302,7 +306,7 @@ impl Executor {
                 backing.serial,
                 backing.offset,
                 backing.size,
-                self.texture_cache.gpu_bytes,
+                self.memory.cache.gpu_bytes,
                 self.gpu.allocated_texture_bytes()
             );
         }

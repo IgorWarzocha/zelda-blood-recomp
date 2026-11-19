@@ -15,7 +15,8 @@ impl Executor {
         let mut retired_bytes = 0;
         for owner in clear.owners {
             let texture = self
-                .textures
+                .memory
+                .images
                 .get_mut(&owner.serial)
                 .ok_or(Error::Object(owner.serial))?;
             texture.source = None;
@@ -28,7 +29,7 @@ impl Executor {
             } else {
                 runtime.track_resident_texture(owner.serial, None)?;
                 texture.resident = None;
-                self.texture_residents.remove(&owner.serial);
+                self.memory.backings.remove(&owner.serial);
                 if owner.retire_native {
                     // No old dirty texel survives and no suspended consumer
                     // retains this identity. Its definition survives in Runtime;
@@ -39,12 +40,13 @@ impl Executor {
             }
         }
         let texture = self
-            .textures
+            .memory
+            .images
             .get_mut(&clear.serial)
             .ok_or(Error::Object(clear.serial))?;
-        self.texture_cache.canonical_bytes -= texture.canonical_bytes;
+        self.memory.cache.canonical_bytes -= texture.canonical_bytes;
         texture.canonical_bytes = clear.baseline.len() as u64;
-        self.texture_cache.canonical_bytes += texture.canonical_bytes;
+        self.memory.cache.canonical_bytes += texture.canonical_bytes;
         {
             let mut shadow = texture.shadow.lock().map_err(|_| Error::Argument)?;
             if clear.buffer.is_some() {

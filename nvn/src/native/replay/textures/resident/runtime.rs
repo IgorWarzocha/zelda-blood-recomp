@@ -59,11 +59,12 @@ impl DeviceSession {
         address.checked_add(size).ok_or(Error::Argument)?;
         if let Some(mut renderer) = self.renderer.take() {
             let owners: Vec<_> = renderer
-                .texture_residents
+                .memory
+                .backings
                 .iter()
                 .copied()
                 .filter(|serial| {
-                    renderer.textures[serial]
+                    renderer.memory.images[serial]
                         .resident
                         .as_ref()
                         .is_some_and(|r| {

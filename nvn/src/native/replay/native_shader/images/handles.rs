@@ -145,7 +145,7 @@ impl Executor {
     ) -> Result<Vec<Word>, Error> {
         let recovered = memory::image_handle_values(self, runtime, source, analysis, banks)?;
         let cold;
-        let recipe = if let Some(plan) = self.native_products.source_plan(&source.identity()) {
+        let recipe = if let Some(plan) = self.programs.products.source_plan(&source.identity()) {
             &plan.image_handles
         } else {
             cold = Recipe::new(analysis);

@@ -39,8 +39,8 @@ impl Session {
             .checked_add(recipes.len())
             .ok_or(Error::Argument)?;
         let target = CpuPreparationTarget::from(executor.gpu.native_capabilities());
-        let template = executor.native_compiler.fork_worker();
-        let fault_source = executor.native_fault_source;
+        let template = executor.programs.compiler.fork_worker();
+        let fault_source = executor.programs.fault_source;
         eprintln!(
             "nvn: hybrid CPU work chunk_size={} global={total} ownership=immutable-claims driver=one-bounded-stream",
             sources::CHUNK_SIZE,
@@ -101,7 +101,7 @@ impl Session {
         dependency: std::sync::Arc<preparation::jobs::Jobs>,
     ) -> Result<usize, Error> {
         let target = CpuPreparationTarget::from(executor.gpu.native_capabilities());
-        let mut compiler = executor.native_compiler.fork_worker();
+        let mut compiler = executor.programs.compiler.fork_worker();
         let mut driver = install::Session::begin(executor, dependency)?;
         let (mut local_finished, mut remote_finished) = (false, false);
         self.flush_ack()?;
@@ -121,7 +121,8 @@ impl Session {
                         work.check_local(&sources)?;
                         for worker in sources.compilers {
                             executor
-                                .native_compiler
+                                .programs
+                                .compiler
                                 .merge_prepared(worker)
                                 .map_err(failure)?;
                         }
@@ -145,7 +146,7 @@ impl Session {
                         &mut compiler,
                         root,
                         target,
-                        executor.native_fault_source,
+                        executor.programs.fault_source,
                     )?;
                     arrivals::admit(event, Node::Server, work, &mut driver, executor)?;
                     self.admitted = work.remote.events;

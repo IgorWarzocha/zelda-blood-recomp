@@ -139,6 +139,7 @@ impl ReadOnlyInputs {
             return miss(kind, 1);
         };
         let pool = executor
+            .memory
             .pools
             .by_id(original.0)
             .ok_or(Error::Object(original.0))?;

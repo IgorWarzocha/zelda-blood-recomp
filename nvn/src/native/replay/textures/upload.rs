@@ -46,28 +46,29 @@ impl Executor {
         bytes: std::sync::Arc<Vec<u8>>,
         provenance: Option<super::traffic::Content>,
     ) -> Result<(), Error> {
-        let shadow = self.textures[&serial].shadow.clone();
-        if self.textures[&serial].progress.pending() {
+        let shadow = self.memory.images[&serial].shadow.clone();
+        if self.memory.images[&serial].progress.pending() {
             return Err(Error::Unsupported(
                 "source upload overtook image canonical completion".into(),
             ));
         }
         {
             let mut canonical = shadow.lock().map_err(|_| Error::Argument)?;
-            if canonical.image_generation == self.textures[&serial].image_generation
+            if canonical.image_generation == self.memory.images[&serial].image_generation
                 && canonical.same_capture(&bytes)
             {
-                self.texture_cache.captures.upload(true);
+                self.memory.cache.captures.upload(true);
                 trace_feed(serial, id, "same-capture", geometry.size, 0, 0);
                 return Ok(());
             }
         }
-        self.texture_cache.captures.upload(false);
+        self.memory.cache.captures.upload(false);
         if bytes.len() as u64 != geometry.size {
             return Err(Error::Argument);
         }
         let image_generation = self
-            .textures
+            .memory
+            .images
             .get_mut(&serial)
             .unwrap()
             .next_image_generation()?;
@@ -79,10 +80,10 @@ impl Executor {
         // A proven all-zero whole source needs neither staging nor detiling:
         // issue an ordinary ordered native image clear.
         if self.clear_zero_texture(serial, desc, geometry, info, astc, &bytes)? {
-            let native = self.textures.get_mut(&serial).unwrap();
-            self.texture_cache.canonical_bytes -= native.canonical_bytes;
+            let native = self.memory.images.get_mut(&serial).unwrap();
+            self.memory.cache.canonical_bytes -= native.canonical_bytes;
             native.canonical_bytes = bytes.len() as u64;
-            self.texture_cache.canonical_bytes += native.canonical_bytes;
+            self.memory.cache.canonical_bytes += native.canonical_bytes;
             shadow
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -174,10 +175,10 @@ impl Executor {
             }
             snapshot::report(bytes.len(), &selected);
             trace_feed(serial, id, "snapshot", geometry.size, fed, cpu);
-            let native = self.textures.get_mut(&serial).unwrap();
-            self.texture_cache.canonical_bytes -= native.canonical_bytes;
+            let native = self.memory.images.get_mut(&serial).unwrap();
+            self.memory.cache.canonical_bytes -= native.canonical_bytes;
             native.canonical_bytes = bytes.len() as u64;
-            self.texture_cache.canonical_bytes += native.canonical_bytes;
+            self.memory.cache.canonical_bytes += native.canonical_bytes;
             shadow
                 .lock()
                 .map_err(|_| Error::Argument)?

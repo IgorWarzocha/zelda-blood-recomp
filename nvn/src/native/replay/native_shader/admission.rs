@@ -396,6 +396,7 @@ impl Admission {
             return Ok(outcome);
         };
         let pool = executor
+            .memory
             .pools
             .by_id(binding.0)
             .ok_or(Error::Object(binding.0))?;

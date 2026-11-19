@@ -26,7 +26,7 @@ impl Runtime {
             }
             let mut job = self.asynchronous.take_replay_head(head)?;
             timing.advance("writer-admission");
-            let admission = match self.admit_replay_writes(head.queue, &mut job) {
+            let admission = match self.admit_replay_writes(&mut job) {
                 Ok(Some(admission)) => admission,
                 Ok(None) => {
                     self.asynchronous.return_replay_job(head.queue, job);
@@ -102,9 +102,25 @@ impl Runtime {
                 .as_mut()
                 .ok_or(Error::Argument)?
                 .begin_recording_loan(self.event_attention_generation());
+            // Registers belong to the guest queue. Lend each selected owner
+            // once, including when consecutive submissions share a channel.
+            let mut channels = Vec::with_capacity(jobs.len());
+            for entry in &jobs {
+                if matches!(entry.job.kind, Kind::Commands { .. })
+                    && !channels.iter().any(|(q, _)| *q == entry.queue)
+                {
+                    let channel = self
+                        .asynchronous
+                        .queues
+                        .get_mut(&entry.queue)
+                        .ok_or(Error::Argument)?;
+                    channels.push((entry.queue, channel.registers.take().unwrap_or_default()));
+                }
+            }
             let work = Box::new(ReplayWork {
                 runtime,
                 first_epoch: admission.epoch,
+                channels,
                 jobs,
                 selection_end,
             });

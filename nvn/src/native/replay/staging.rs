@@ -6,14 +6,27 @@ use std::sync::{Arc, Mutex};
 mod faults;
 pub(in crate::native) use faults::RecordedFaults;
 
-pub(in crate::native) struct SubmittedReplayParts {
-    pub token: Option<vk::Submitted>,
-    pub waiter: vk::CompletionWaiter,
+#[derive(Default)]
+pub(super) struct OpenPrefix {
+    pub(super) reports: std::collections::VecDeque<counter::Report>,
+    pub(super) publications: canonical::Recorded,
+    pub(super) faults: Vec<storage_fault::Recorded>,
+    pub(super) accepted: AcceptedEffects,
+}
+
+#[derive(Default)]
+pub(in crate::native) struct AcceptedEffects {
     pub publications: Vec<canonical::Publication>,
     pub faults: Vec<storage_fault::Submitted>,
     pub counters: Vec<counter::Submitted>,
     pub events: Vec<crate::record::SignalEvent>,
     pub canonical: bool,
+}
+
+pub(in crate::native) struct SubmittedPrefix {
+    pub token: Option<vk::Submitted>,
+    pub waiter: vk::CompletionWaiter,
+    pub effects: AcceptedEffects,
     pub joined_visibility: Option<JoinedVisibility>,
 }
 
@@ -25,13 +38,14 @@ pub(in crate::native) struct RecordedReplay {
     fault_bytes: u64,
     counters: Option<vk::RecordedCounters>,
     reports: std::collections::VecDeque<counter::Report>,
-    parts: SubmittedReplayParts,
+    parts: SubmittedPrefix,
     boundary: Option<&'static str>,
 }
 
 impl RecordedReplay {
     pub(in crate::native) fn retained_bytes(&self) -> u64 {
         self.parts
+            .effects
             .publications
             .iter()
             .map(|write| write.retained_bytes())
@@ -52,11 +66,12 @@ impl RecordedReplay {
 
     pub(in crate::native) fn has_cpu_results(&self) -> bool {
         !self.publications.is_empty()
-            || !self.parts.publications.is_empty()
-            || !self.parts.events.is_empty()
+            || !self.parts.effects.publications.is_empty()
+            || !self.parts.effects.events.is_empty()
             || !self.reports.is_empty()
             || self
                 .parts
+                .effects
                 .counters
                 .iter()
                 .any(|counters| !counters.reports.is_empty())
@@ -67,7 +82,7 @@ impl RecordedReplay {
     pub(in crate::native) fn bind(
         mut self,
         renderer: &mut Executor,
-    ) -> Result<SubmittedReplayParts, Error> {
+    ) -> Result<SubmittedPrefix, Error> {
         let batch = self
             .receipt
             .as_ref()
@@ -79,9 +94,12 @@ impl RecordedReplay {
             renderer.bridge_scratch.bind(batch)?;
             textures::traffic::submitted(batch);
             self.parts.token = Some(batch.submitted());
-            canonical::append(&mut self.parts.publications, self.publications.bind(batch)?)?;
+            canonical::append(
+                &mut self.parts.effects.publications,
+                self.publications.bind(batch)?,
+            )?;
             if let Some(recorded) = self.counters {
-                self.parts.counters.push(counter::Submitted {
+                self.parts.effects.counters.push(counter::Submitted {
                     queries: batch.bind_counters(recorded).map_err(Error::Renderer)?,
                     reports: self.reports,
                 });
@@ -103,7 +121,7 @@ impl RecordedReplay {
                     .submitted(),
             );
         }
-        self.parts.faults = self
+        self.parts.effects.faults = self
             .faults
             .lock()
             .map_err(|_| Error::Argument)?
@@ -117,9 +135,9 @@ impl Executor {
         &self,
         runtime: &DeviceSession,
     ) -> Result<(), Error> {
-        let mut spans = self.recorded_publications.spans()?;
-        let mut images = self.recorded_publications.image_spans()?;
-        for publication in &self.publications {
+        let mut spans = self.open.publications.spans()?;
+        let mut images = self.open.publications.image_spans()?;
+        for publication in &self.open.accepted.publications {
             spans.extend_from_slice(publication.spans());
             if !publication.is_buffer() {
                 images.extend_from_slice(publication.spans());
@@ -162,37 +180,35 @@ impl Executor {
         } else {
             None
         };
-        let mut parts = self.take_submitted_parts();
+        let OpenPrefix {
+            reports,
+            publications,
+            faults,
+            mut accepted,
+        } = std::mem::take(&mut self.open);
         let faults = RecordedFaults::new(
             receipt.clone(),
-            std::mem::take(&mut self.recorded_storage_faults),
-            std::mem::take(&mut parts.faults),
+            faults,
+            std::mem::take(&mut accepted.faults),
         );
+        let parts = SubmittedPrefix {
+            token: self.gpu.submitted(),
+            waiter: self.gpu.completion_waiter(),
+            effects: accepted,
+            joined_visibility: None,
+        };
         let fault_bytes = faults.retained_bytes();
         Ok(RecordedReplay {
             receipt,
             predecessor,
-            publications: std::mem::take(&mut self.recorded_publications),
+            publications,
             faults: Arc::new(Mutex::new(faults)),
             fault_bytes,
             counters: self.gpu.take_recorded_counters(),
-            reports: std::mem::take(&mut self.counter_reports),
+            reports,
             parts,
             boundary,
         })
-    }
-
-    fn take_submitted_parts(&mut self) -> SubmittedReplayParts {
-        SubmittedReplayParts {
-            token: self.gpu.submitted(),
-            waiter: self.gpu.completion_waiter(),
-            publications: std::mem::take(&mut self.publications),
-            faults: std::mem::take(&mut self.storage_faults),
-            counters: std::mem::take(&mut self.submitted_counters),
-            events: std::mem::take(&mut self.release_events),
-            canonical: std::mem::take(&mut self.canonical_release_pending),
-            joined_visibility: None,
-        }
     }
 }
 
@@ -204,11 +220,13 @@ impl DeviceSession {
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
         let result = (|| {
             let boundary = progress.suspension_reason().or_else(|| {
-                if !renderer.release_events.is_empty() {
+                if !renderer.open.accepted.events.is_empty() {
                     Some("event-release")
-                } else if !renderer.counter_reports.is_empty()
+                } else if !renderer.open.reports.is_empty()
                     || renderer
-                        .submitted_counters
+                        .open
+                        .accepted
+                        .counters
                         .iter()
                         .any(|c| !c.reports.is_empty())
                 {
@@ -255,10 +273,11 @@ impl DeviceSession {
             // this body before another job can require its non-restartable
             // canonical consumer; GPU-resident jobs still share submit groups.
             let boundary = boundary.or_else(|| {
-                (!renderer.recorded_publications.is_empty() || !renderer.publications.is_empty())
-                    .then_some("canonical-publication")
+                (!renderer.open.publications.is_empty()
+                    || !renderer.open.accepted.publications.is_empty())
+                .then_some("canonical-publication")
             });
-            renderer.canonical_release_pending = release;
+            renderer.open.accepted.canonical = release;
             renderer.register_recorded_publications(self)?;
             let mut staged = renderer.detach_recording(boundary)?;
             staged.parts.joined_visibility = joined_visibility;

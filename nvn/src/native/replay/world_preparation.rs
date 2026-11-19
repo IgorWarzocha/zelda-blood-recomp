@@ -1,5 +1,5 @@
 //! Prepare original archive sources and retained typed native requests.
-use super::{native_shader, preparation, Error, Executor};
+use super::{Error, Executor, native_shader, preparation};
 use shader::native as n;
 use std::{collections::HashSet, path::Path};
 
@@ -41,10 +41,10 @@ impl NativePreparationScope {
     }
 }
 
-pub use cpu::{prepare_native_cpu, stream_native_cpu, CpuPreparationReport};
+pub use cpu::{CpuPreparationReport, prepare_native_cpu, stream_native_cpu};
 pub use isolated::native_preparation_worker;
 pub(in crate::native::replay) use isolated::{
-    compile_anticipated, compile_live, live_compilation_is_local, LiveCompiler, LiveProduct,
+    LiveCompiler, LiveProduct, compile_anticipated, compile_live, live_compilation_is_local,
 };
 pub use target::CpuPreparationTarget;
 
@@ -82,13 +82,13 @@ impl Executor {
         remote: Option<remote::Session>,
         dependency: std::sync::Arc<preparation::jobs::Jobs>,
     ) -> Result<(), Error> {
-        let recipes = self.native_compute_recipes.take_pending();
+        let recipes = self.programs.compute.take_pending();
         if let Some(remote) = remote {
             return remote.consume(self, root, digests, &recipes, dependency);
         }
         let target = CpuPreparationTarget::from(self.gpu.native_capabilities());
-        let compiler = self.native_compiler.fork_worker();
-        let fault_source = self.native_fault_source;
+        let compiler = self.programs.compiler.fork_worker();
+        let fault_source = self.programs.fault_source;
         let mut driver = install::Session::begin(self, dependency)?;
         let sources = sources::compile(
             root,
@@ -107,7 +107,8 @@ impl Executor {
             },
         )?;
         for compiler in sources.compilers {
-            self.native_compiler
+            self.programs
+                .compiler
                 .merge_prepared(compiler)
                 .map_err(|error| {
                     Error::Unsupported(format!("native prepared compiler handoff: {error}"))

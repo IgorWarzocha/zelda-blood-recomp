@@ -43,12 +43,12 @@ impl Executor {
         if !self.retained_texture_source_available(serial) {
             return Ok(None);
         }
-        if let Some(link) = self.textures.linked_source(serial)
+        if let Some(link) = self.memory.images.linked_source(serial)
             && link.current(runtime)
         {
             return Ok(Some(link.clone()));
         }
-        let Some(native) = self.textures.get(&serial) else {
+        let Some(native) = self.memory.images.get(&serial) else {
             return Ok(None);
         };
         // Dirty owners retain their ordinary conflict path. This receipt
@@ -71,6 +71,7 @@ impl Executor {
         } else if let Some(source) = &native.gpu_source {
             let (backing, version, buffer, copies, stamp) = source.retained_source();
             if self
+                .memory
                 .pools
                 .get(&backing.serial)
                 .is_none_or(|pool| pool.id != buffer)
@@ -78,7 +79,7 @@ impl Executor {
                 return Ok(None);
             }
             for &(id, offset, size, version) in copies {
-                let Some(pool) = self.pools.by_id(id) else {
+                let Some(pool) = self.memory.pools.by_id(id) else {
                     return Ok(None);
                 };
                 if !pool
@@ -92,7 +93,7 @@ impl Executor {
         } else {
             return Ok(None);
         };
-        if self.texture_residents.has_overlap(&[backing]) {
+        if self.memory.backings.has_overlap(&[backing]) {
             return Ok(None);
         }
         let mapped = backing.cpu_address.is_some();
@@ -101,9 +102,9 @@ impl Executor {
             return Ok(None);
         }
 
-        self.textures.subscribe(serial, &valid.0);
-        self.texture_residents.subscribe(backing, &valid.0);
-        self.pools.subscribe_source(backing, &valid.0);
+        self.memory.images.subscribe(serial, &valid.0);
+        self.memory.backings.subscribe(backing, &valid.0);
+        self.memory.pools.subscribe_source(backing, &valid.0);
         let mapping = runtime.pool_catalog()?.mapping_receipt();
         let packet_scoped = !gpu || mapped;
         let Some(packet) =
@@ -152,12 +153,12 @@ impl Executor {
             cpu_epoch: packet_scoped.then_some(cpu_epoch),
             mapped,
         };
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         if !receipt.current(runtime) {
             return Ok(None);
         }
         let link = Arc::new(receipt);
-        self.textures.link_source(serial, link.clone());
+        self.memory.images.link_source(serial, link.clone());
         Ok(Some(link))
     }
 

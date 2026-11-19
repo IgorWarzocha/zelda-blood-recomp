@@ -143,7 +143,7 @@ impl Runtime {
         {
             return;
         }
-        let Some(jobs) = self.asynchronous.queues.get(&queue) else {
+        let Some(jobs) = self.asynchronous.queues.get(&queue).map(|q| &q.jobs) else {
             return;
         };
         let Some(job) = jobs.front() else { return };
@@ -167,10 +167,10 @@ impl Runtime {
             .map(|signal| signal.receipt.as_str())
             .collect();
         let next = jobs.get(1).map(|job| match &job.kind {
-            Kind::Commands { commands, waits } => format!(
+            Kind::Commands { invocation, waits } => format!(
                 "ticket={} operations={:?} sync_waits={waits:?}",
                 job.ticket,
-                operations(commands, 0),
+                operations(&invocation.commands, 0),
             ),
             Kind::Present(_) => format!("ticket={} present", job.ticket),
         });

@@ -51,7 +51,7 @@ pub struct VisibilityWork {
     access: Option<CpuAccess>,
     cpu_publication: Option<writers::CpuPublication>,
     guards: Vec<(::memory::CpuGuard, u64, u64)>,
-    deferred: Option<crate::native::replay::SubmittedReplayParts>,
+    deferred: Option<crate::native::replay::SubmittedPrefix>,
     textures: crate::native::replay::VisibilityTextures,
     release_only: bool,
     access_id: u64,

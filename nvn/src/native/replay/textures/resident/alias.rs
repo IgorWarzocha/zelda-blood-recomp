@@ -60,7 +60,8 @@ impl Executor {
     ) -> Option<Arc<crate::native::texture::Texture>> {
         // Texture serials are never rebound. Semantic retirement removes its
         // native allocation and memberships before removing the definition.
-        self.textures
+        self.memory
+            .images
             .get(&serial)
             .map(|texture| texture.definition.clone())
             .or_else(|| runtime.shared.textures.get(&serial))
@@ -71,10 +72,10 @@ impl Executor {
         serial: u64,
         backing: Span,
     ) {
-        self.texture_cache.source_backings.insert(
+        self.memory.cache.source_backings.insert(
             serial,
             backing,
-            &self.textures[&serial].definition,
+            &self.memory.images[&serial].definition,
         );
     }
 
@@ -83,8 +84,9 @@ impl Executor {
         serial: u64,
         backing: Span,
     ) {
-        self.texture_residents
-            .insert(serial, backing, &self.textures[&serial].definition);
+        self.memory
+            .backings
+            .insert(serial, backing, &self.memory.images[&serial].definition);
     }
 
     pub(in crate::native::replay::textures) fn texture_alias_blocked(
@@ -96,7 +98,7 @@ impl Executor {
             || runtime.frame_dump.is_some()
             || self.operation_textures.view_prepared(serial)
             || self.image_consumers.pinned(serial)
-            || self.textures.get(&serial).is_some_and(|t| {
+            || self.memory.images.get(&serial).is_some_and(|t| {
                 t.progress.pending() || t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty())
             })
     }
@@ -141,7 +143,7 @@ impl Executor {
         let spans = &spans[..];
         timing.resource(serial, size);
         runtime.counter_span_dependency(spans)?;
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         timing.advance("source-proof");
         let mut search = super::super::source::AliasSource::new(spans);
         if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
@@ -180,15 +182,15 @@ impl Executor {
         let [backing] = spans else {
             return Ok(None);
         };
-        let residents = self.texture_residents.exact(*backing, target);
-        let sources = self.texture_cache.source_backings.exact(*backing, target);
+        let residents = self.memory.backings.exact(*backing, target);
+        let sources = self.memory.cache.source_backings.exact(*backing, target);
         let residents = residents.as_deref().map_or(&[][..], Vec::as_slice);
         let sources = sources.as_deref().map_or(&[][..], Vec::as_slice);
         for owner in ordered_union(residents, sources) {
             if owner == serial || self.image_consumers.pinned(owner) {
                 continue;
             }
-            let Some(texture) = self.textures.get(&owner) else {
+            let Some(texture) = self.memory.images.get(&owner) else {
                 continue;
             };
             if texture.progress.pending() {
@@ -255,7 +257,7 @@ impl Executor {
             return Ok(());
         }
         self.protect_texture(owner);
-        let replaced = self.textures.contains_key(&serial);
+        let replaced = self.memory.images.contains_key(&serial);
         if replaced {
             runtime.track_resident_texture(serial, None)?;
             self.retire_texture(serial)?;
@@ -291,7 +293,7 @@ impl Executor {
             || self.image_consumers.pinned(serial)
             || self.operation_textures.contains(&owner)
             || self.operation_textures.view_prepared(serial)
-            || self.textures.get(&serial).is_some_and(|t| {
+            || self.memory.images.get(&serial).is_some_and(|t| {
                 t.progress.pending() || t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty())
             })
         {
@@ -300,13 +302,13 @@ impl Executor {
         let old = self.texture_definition(runtime, owner).ok_or_else(|| {
             Error::Object(owner).context(format!(
                 "image alias owner logical definition missing: owner={owner} target={serial} native_owner_present={}",
-                self.textures.contains_key(&owner),
+                self.memory.images.contains_key(&owner),
             ))
         })?;
         let new = self
             .texture_definition(runtime, serial)
             .ok_or(Error::Object(serial))?;
-        let resident = self.textures[&owner]
+        let resident = self.memory.images[&owner]
             .resident
             .as_ref()
             .ok_or(Error::Argument)?;
@@ -324,7 +326,7 @@ impl Executor {
         // Native CPU stores still invalidate or conflict with this owner.
         // Sharing an image does not acknowledge unseen CPU source mutations.
         self.refresh_mapped_owner(runtime, owner)?;
-        let Some(resident) = self.textures[&owner].resident.as_ref() else {
+        let Some(resident) = self.memory.images[&owner].resident.as_ref() else {
             return Ok(false);
         };
         let dirty = !resident.dirty.is_empty();
@@ -334,9 +336,13 @@ impl Executor {
         self.retire_texture(serial)?;
         runtime.track_resident_texture(serial, dirty.then_some(*backing))?;
         runtime.track_resident_texture(owner, None)?;
-        let mut texture = self.textures.remove(&owner).ok_or(Error::Object(owner))?;
+        let mut texture = self
+            .memory
+            .images
+            .remove(&owner)
+            .ok_or(Error::Object(owner))?;
         self.transfer_texture_residency(owner, serial);
-        self.texture_cache.inactive.transfer(owner, serial);
+        self.memory.cache.inactive.transfer(owner, serial);
         let resident = texture.resident.as_mut().ok_or(Error::Argument)?;
         resident.backing = *backing;
         resident._dirty_lease = lease;
@@ -351,9 +357,9 @@ impl Executor {
         // resident; a later clean CPU source consumer obtains a fresh proof.
         texture.source = None;
         texture.definition = new;
-        self.textures.insert(serial, texture);
-        self.texture_residents.remove(&owner);
-        self.texture_cache.source_backings.remove(&owner);
+        self.memory.images.insert(serial, texture);
+        self.memory.backings.remove(&owner);
+        self.memory.cache.source_backings.remove(&owner);
         self.track_exact_texture_resident(serial, *backing);
         static ADOPTIONS: AtomicU64 = AtomicU64::new(0);
         let count = ADOPTIONS.fetch_add(1, Ordering::Relaxed) + 1;

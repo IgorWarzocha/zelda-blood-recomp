@@ -69,7 +69,7 @@ impl Executor {
         let marker = self.gpu.record_counter(command).map_err(Error::Renderer)?;
         if let Body::ReportCounter(report) = body {
             runtime.record_counter_producer(report.address.value(), fixed_value_mapping)?;
-            self.counter_reports.push_back(Report {
+            self.open.reports.push_back(Report {
                 marker,
                 address: report.address.value(),
             });

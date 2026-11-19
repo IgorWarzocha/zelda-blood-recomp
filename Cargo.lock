@@ -509,11 +509,19 @@ dependencies = [
  "guest-fn",
  "host-cb",
  "memory",
+ "nvn-command",
  "platform",
  "player",
  "range-watch",
  "shader",
  "vk",
+]
+
+[[package]]
+name = "nvn-command"
+version = "0.0.0"
+dependencies = [
+ "draw-stream",
 ]
 
 [[package]]

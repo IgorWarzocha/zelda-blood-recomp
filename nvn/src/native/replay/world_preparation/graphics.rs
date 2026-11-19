@@ -26,7 +26,8 @@ impl Session {
     }
     pub(super) fn begin(owner: &mut Executor, root: &Path) -> Result<Self, Error> {
         owner
-            .native_compiler
+            .programs
+            .compiler
             .recover_graphics_requests()
             .map_err(|error| Error::Unsupported(error.to_string()))?;
         let requests = n::GraphicsRequest::inventory(root).map_err(Error::Unsupported)?;
@@ -39,7 +40,7 @@ impl Session {
         let caps = owner.gpu.native_capabilities();
         let target = CpuPreparationTarget::from(caps);
         let sampled_capacity = owner.gpu.native_sampled_capacity_limit(true);
-        let compiler = owner.native_compiler.fork_worker();
+        let compiler = owner.programs.compiler.fork_worker();
         let root = root.to_path_buf();
         let cancel = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicUsize::new(0));
@@ -263,7 +264,8 @@ impl Session {
             .map_err(Error::Unsupported)?;
         for compiler in compilers {
             owner
-                .native_compiler
+                .programs
+                .compiler
                 .merge_prepared(compiler)
                 .map_err(|e| Error::Unsupported(e.to_string()))?;
         }

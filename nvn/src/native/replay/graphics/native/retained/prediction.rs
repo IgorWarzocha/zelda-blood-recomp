@@ -20,7 +20,7 @@ impl Executor {
         root: &Path,
         families: families::Families,
     ) -> Result<(), Error> {
-        let candidates = families.select(|key| self.native_pipelines.contains_key(key));
+        let candidates = families.select(|key| self.programs.pipelines.contains_key(key));
         self.prepare_prediction_candidates(
             root,
             "vertex family",
@@ -129,7 +129,7 @@ impl Executor {
                 continue;
             };
             counts.products_checked += 1;
-            if self.native_pipelines.contains_key(&key) {
+            if self.programs.pipelines.contains_key(&key) {
                 counts.already_installed += 1;
                 eprintln!("nvn: {label} checked {description}; exact key already owner-installed");
                 continue;
@@ -164,7 +164,7 @@ impl Executor {
                     &mut self.gpu,
                     Duration::from_millis(50),
                     |_, completed, _, _| {
-                        self.native_pipelines.insert(key.clone(), completed);
+                        self.programs.pipelines.insert(key.clone(), completed);
                         self.native_pipeline_counts[1] += 1;
                         counts.installed += 1;
                         ready = true;

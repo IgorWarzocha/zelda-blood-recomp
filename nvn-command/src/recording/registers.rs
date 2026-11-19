@@ -2,11 +2,17 @@
 use super::{BufferBinding, buffer_binding};
 use crate::record::*;
 mod graphics;
-pub(crate) use graphics::Graphics;
+pub use graphics::Graphics;
+
+#[derive(Debug)]
+pub enum RegisterError {
+    Argument,
+    Unsupported(&'static str),
+}
 
 const MAX_COMMANDS: usize = 64;
 
-pub(crate) struct Words<T> {
+pub struct Words<T> {
     pub group: u8,
     pub table: usize,
     pub first: usize,
@@ -14,7 +20,7 @@ pub(crate) struct Words<T> {
 }
 
 #[derive(Default)]
-pub(crate) struct Registers {
+pub struct Registers {
     pub buffers: Box<[BufferBinding]>,
     pub roots: Box<[Words<u32>]>,
     pub handles: Box<[Words<u64>]>,
@@ -59,7 +65,7 @@ pub(crate) fn handle_range(
     (end <= if image { 32 } else { 128 }).then_some((stage, first..end))
 }
 
-pub(crate) fn handle_slots(binding: &BindHandles) -> Option<(usize, usize, usize)> {
+pub fn handle_slots(binding: &BindHandles) -> Option<(usize, usize, usize)> {
     let stage = usize::try_from(binding.stage).ok().filter(|&s| s < 8)?;
     let first = usize::try_from(binding.first).ok()?;
     let count = usize::try_from(binding.count).ok().filter(|&n| n <= 32)?;

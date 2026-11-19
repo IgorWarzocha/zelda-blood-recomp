@@ -28,6 +28,7 @@ impl SourceRange {
     ) -> Result<(u64, u64, u64), Error> {
         let span = self.span;
         let pool = executor
+            .memory
             .pools
             .get(&span.serial)
             .filter(|pool| pool.id == self.id)
@@ -136,7 +137,7 @@ impl Executor {
         self.buffer_source_dependencies(runtime, span, true)?;
         Ok(SourceRange {
             span,
-            id: self.pools[&span.serial].id,
+            id: self.memory.pools[&span.serial].id,
         })
     }
 
@@ -164,7 +165,7 @@ impl Executor {
         runtime: &DeviceSession,
         span: crate::native::virtual_pool::Span,
     ) -> Result<(), Error> {
-        if !self.pools.contains_key(&span.serial) {
+        if !self.memory.pools.contains_key(&span.serial) {
             let id = self.id()?;
             // Native guest stores bypass admission hooks. Importing these
             // mutable CPU pages lets later arena reuse change an earlier GPU
@@ -175,8 +176,8 @@ impl Executor {
             let source = Shadow::new(
                 runtime,
                 span,
-                self.pools.faulted.clone(),
-                self.pools.source_changes.clone(),
+                self.memory.pools.faulted.clone(),
+                self.memory.pools.source_changes.clone(),
             )?;
             if self.gpu.sparse_buffer_supported() {
                 self.gpu
@@ -194,7 +195,9 @@ impl Executor {
             self.gpu
                 .set_buffer_publication(id, source.clone())
                 .map_err(Error::Renderer)?;
-            self.pools.insert(span.serial, Pool { id, shadow: source });
+            self.memory
+                .pools
+                .insert(span.serial, Pool { id, shadow: source });
         }
         Ok(())
     }
@@ -206,11 +209,12 @@ impl Executor {
         );
         let catalog = runtime.pool_catalog()?;
         let generation = catalog.mapping_generation();
-        if self.pools.retirement_current(generation) {
+        if self.memory.pools.retirement_current(generation) {
             return Ok(());
         }
         timing.advance("indexed-resident-owner-check");
         let retired: Vec<_> = self
+            .memory
             .pools
             .keys()
             .copied()
@@ -219,34 +223,11 @@ impl Executor {
         drop(catalog);
         timing.advance("retired-native-resources");
         for serial in retired {
-            let pool = self.pools.get(&serial).ok_or(Error::Object(serial))?;
-            if pool.shadow.has_writers()? {
-                return Err(Error::Unsupported(
-                    "shadow pool retired before canonical completion".into(),
-                ));
-            }
-            let id = pool.id;
-            let views: Vec<_> = self
-                .native_texel_views
-                .keys()
-                .filter(|key| key.1 == id)
-                .copied()
-                .collect();
-            for key in views {
-                let view = self
-                    .native_texel_views
-                    .remove(&key)
-                    .ok_or(Error::Argument)?;
-                self.gpu
-                    .destroy_texel_buffer_view(view)
-                    .map_err(Error::Renderer)?;
-            }
-            self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
-            self.pools.remove(&serial);
+            self.memory.retire_pool(&mut self.gpu, serial)?;
         }
         // Registry insert/remove invalidates this proof. A concurrent catalog
         // mutation has a different generation and is checked on the next loan.
-        self.pools.retirement_checked(generation);
+        self.memory.pools.retirement_checked(generation);
         Ok(())
     }
 }

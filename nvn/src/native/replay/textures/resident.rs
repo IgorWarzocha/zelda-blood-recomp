@@ -64,6 +64,7 @@ mod discard;
 mod materialize;
 mod overwrite;
 mod ownership;
+mod stage;
 mod volumes;
 pub(in crate::native::replay) use overwrite::{
     ClearOverwrite, ClearPreparation, observe_command_clear,

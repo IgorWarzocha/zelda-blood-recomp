@@ -20,7 +20,7 @@ impl Executor {
         let view = attached.view.ok_or(Error::Argument)?;
         if self
             .audit
-            .world_readback(serial, self.textures.get(&serial).map_or(0, |t| t.id))?
+            .world_readback(serial, self.memory.images.get(&serial).map_or(0, |t| t.id))?
             .is_some()
         {
             eager(
@@ -57,19 +57,20 @@ impl Executor {
         };
         let selected = self.texture_coverage(serial, d, 0, 0, 0..1)?;
         let candidates: Vec<_> = self
-            .texture_residents
+            .memory
+            .backings
             .iter()
             .copied()
             .filter(|id| {
                 span_overlaps(
-                    &self.textures[id].resident.as_ref().unwrap().backing,
+                    &self.memory.images[id].resident.as_ref().unwrap().backing,
                     backing,
                 )
             })
             .collect();
         let mut plans = Vec::new();
         for owner in candidates {
-            let native = &self.textures[&owner];
+            let native = &self.memory.images[&owner];
             let resident = native.resident.as_ref().ok_or(Error::Argument)?;
             let cuts = overwrite::project(&selected, *backing, resident.backing)?;
             if cuts.is_empty() {
@@ -109,7 +110,11 @@ impl Executor {
         // bytes remain untouched, including padding and independent CPU stores.
         let count = plans.len();
         for (owner, remaining) in plans {
-            let texture = self.textures.get_mut(&owner).ok_or(Error::Object(owner))?;
+            let texture = self
+                .memory
+                .images
+                .get_mut(&owner)
+                .ok_or(Error::Object(owner))?;
             texture.source = None;
             if let Some(cuts) = remaining {
                 texture
@@ -120,7 +125,7 @@ impl Executor {
             } else {
                 runtime.track_resident_texture(owner, None)?;
                 texture.resident = None;
-                self.texture_residents.remove(&owner);
+                self.memory.backings.remove(&owner);
                 // A future use must reload canonical bytes. The retained GPU
                 // allocation is not a source proof after ownership was dropped.
                 texture
@@ -128,7 +133,7 @@ impl Executor {
                     .lock()
                     .map_err(|_| Error::Argument)?
                     .replace(Default::default(), 0);
-                self.texture_cache.canonical_bytes -= texture.canonical_bytes;
+                self.memory.cache.canonical_bytes -= texture.canonical_bytes;
                 texture.canonical_bytes = 0;
             }
         }

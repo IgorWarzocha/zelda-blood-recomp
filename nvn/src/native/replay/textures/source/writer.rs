@@ -11,7 +11,7 @@ impl Executor {
         size: u64,
         stamp: Option<&::memory::CpuWriteStamp>,
     ) -> Result<(), Error> {
-        if self.textures[&serial].canonical_bytes != 0 {
+        if self.memory.images[&serial].canonical_bytes != 0 {
             return Ok(());
         }
         let bytes = self
@@ -38,9 +38,9 @@ impl Executor {
                 )));
             }
         }
-        let native = self.textures.get_mut(&serial).unwrap();
+        let native = self.memory.images.get_mut(&serial).unwrap();
         native.canonical_bytes = bytes.len() as u64;
-        self.texture_cache.canonical_bytes += native.canonical_bytes;
+        self.memory.cache.canonical_bytes += native.canonical_bytes;
         native
             .shadow
             .lock()

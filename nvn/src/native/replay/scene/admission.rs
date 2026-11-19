@@ -129,7 +129,7 @@ impl Executor {
                     .lease([sampled.serial.value(), owner]),
             ],
         });
-        self.texture_cache.inactive.pin(owner);
+        self.memory.cache.inactive.pin(owner);
         self.scene.trace.begin(self.scene.frame, image);
         eprintln!(
             "nvn: FSR HDR scene captured frame={} queue={:?} image={image} extent={size:?}; immutable GPU depth/camera, HDR colour cut follows its original in-place effects",

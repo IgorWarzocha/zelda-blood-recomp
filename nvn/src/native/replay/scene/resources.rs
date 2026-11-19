@@ -51,7 +51,8 @@ impl Executor {
         size: [u32; 2],
     ) -> Result<g::DepthTarget, Error> {
         let specification = self
-            .textures
+            .memory
+            .images
             .values()
             .flat_map(|texture| texture.views.values())
             .find(|view| view.id == original)
@@ -209,7 +210,7 @@ impl Executor {
         resources: &mut Resources,
         original: u64,
     ) -> Result<Option<u64>, Error> {
-        let Some((image, specification)) = self.textures.values().find_map(|texture| {
+        let Some((image, specification)) = self.memory.images.values().find_map(|texture| {
             texture
                 .views
                 .values()

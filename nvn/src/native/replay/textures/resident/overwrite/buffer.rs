@@ -26,7 +26,7 @@ impl Executor {
             observe(Decision::Unguarded, backing, coverage);
             return Ok(None);
         }
-        let Some(pool) = self.pools.get(&backing.serial) else {
+        let Some(pool) = self.memory.pools.get(&backing.serial) else {
             observe(Decision::NoBuffer, backing, coverage);
             return Ok(None);
         };

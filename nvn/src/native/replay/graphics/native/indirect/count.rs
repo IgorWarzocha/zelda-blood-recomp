@@ -42,7 +42,7 @@ impl Bound {
         {
             return Ok(false);
         }
-        let Some(pool) = executor.pools.get(&self.span.serial) else {
+        let Some(pool) = executor.memory.pools.get(&self.span.serial) else {
             return Ok(false);
         };
         Ok(pool.id == self.buffer
@@ -140,7 +140,7 @@ impl Executor {
         }
         let span = *span;
         drop(catalog);
-        let Some(pool) = self.pools.get(&span.serial) else {
+        let Some(pool) = self.memory.pools.get(&span.serial) else {
             return Ok(None);
         };
         let mut bound = Bound {

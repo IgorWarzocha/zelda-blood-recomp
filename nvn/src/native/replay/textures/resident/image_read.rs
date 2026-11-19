@@ -34,13 +34,14 @@ impl Executor {
             || self.operation_textures.view_prepared(serial)
             || self.image_consumers.pinned(owner)
             || self
-                .textures
+                .memory
+                .images
                 .get(&serial)
                 .is_some_and(|t| t.resident.is_some() || t.progress.pending())
         {
             return Ok(None);
         }
-        let native = &self.textures[&owner];
+        let native = &self.memory.images[&owner];
         let image = native.id;
         let generation = native.image_generation;
         let Some(resident) = native.resident.as_ref() else {
@@ -108,7 +109,7 @@ impl Executor {
         {
             return Ok(None);
         }
-        if let Some(pool) = self.pools.get(&requested.serial) {
+        if let Some(pool) = self.memory.pools.get(&requested.serial) {
             let selected = needed
                 .iter()
                 .map(|range| Span {
@@ -124,7 +125,7 @@ impl Executor {
         // Prove there is no independent current image owner for these texels.
         // Exact image authority excludes newer buffer writes to its texels;
         // the ordinary image-to-buffer/direct-write admission enforces that.
-        for other in self.texture_residents.overlapping(spans) {
+        for other in self.memory.backings.overlapping(spans) {
             if other != serial
                 && other != owner
                 && self.cut_owner_needed(runtime, other, serial, spans)?
@@ -159,9 +160,10 @@ impl Executor {
             .get(&serial)
             .ok_or(Error::Object(serial))?;
         let desc = definition.desc;
-        let id = self.textures[&serial].id;
+        let id = self.memory.images[&serial].id;
         let original = self
-            .textures
+            .memory
+            .images
             .get(&read.owner)
             .ok_or(Error::Object(read.owner))?;
         if (original.id, original.image_generation) != (read.image, read.generation)
@@ -202,9 +204,9 @@ impl Executor {
                 )
             },
         )?;
-        let texture = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
+        let texture = self.memory.images.get_mut(&serial).ok_or(Error::Argument)?;
         texture.next_image_generation()?;
-        self.texture_cache.canonical_bytes -= texture.canonical_bytes;
+        self.memory.cache.canonical_bytes -= texture.canonical_bytes;
         texture.canonical_bytes = 0;
         texture
             .shadow
@@ -212,7 +214,7 @@ impl Executor {
             .map_err(|_| Error::Argument)?
             .replace(Default::default(), 0);
         texture.source = None;
-        self.texture_cache.source_backings.remove(&serial);
+        self.memory.cache.source_backings.remove(&serial);
         report_replica(self.command_cursor, read.owner, serial, read.requested.size);
         Ok(())
     }

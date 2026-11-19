@@ -39,12 +39,9 @@ impl ReplayWork {
                     flush_reason = "cpu-visibility-admission";
                     break;
                 }
-                // A selected earlier head can still own this queue's Pending
-                // during lookahead. Only its completed replay makes this job's
-                // authoritative cursor available; suspension stops the batch.
-                entry.admission = self
-                    .runtime
-                    .admit_replay_writes(entry.queue, &mut entry.job)?;
+                // Select ahead, but admit writers against the state left by
+                // the actual preceding job. Suspension ends the batch.
+                entry.admission = self.runtime.admit_replay_writes(&mut entry.job)?;
                 if entry.admission.is_none() {
                     flush_reason = "writer-admission";
                     break;
@@ -75,10 +72,16 @@ impl ReplayWork {
                 self.runtime.begin_replay_counter_scope(entry.queue)?;
                 timing.advance("execute-job");
                 let progress = match &mut entry.job.kind {
-                    Kind::Commands { commands, .. } => self.runtime.execute_replay(
+                    Kind::Commands { invocation, .. } => self.runtime.execute_replay(
                         entry.queue,
                         entry.job.ticket,
-                        commands,
+                        invocation,
+                        &mut self
+                            .channels
+                            .iter_mut()
+                            .find(|(q, _)| *q == entry.queue)
+                            .ok_or(Error::Argument)?
+                            .1,
                         entry.job.modes,
                     ),
                     Kind::Present(present) => self.runtime.perform_present(entry.queue, present),

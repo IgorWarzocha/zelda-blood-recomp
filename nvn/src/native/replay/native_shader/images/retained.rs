@@ -59,7 +59,7 @@ impl Executor {
             return Ok(Cow::Borrowed(candidates));
         }
         runtime.image_table_sources_healthy()?;
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         let is_live = |serial| {
             let rows = plan.schedule.sample_rows(serial);
             rows.is_empty()

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::record::{Body, CommandHandle, Error};
+use crate::record::{CommandHandle, Error};
 
 pub(super) const COPY_PAGE_SHIFT: u32 = 16;
 
@@ -17,7 +17,7 @@ pub(super) struct Inner {
     pub(super) pages: HashMap<u64, Vec<u64>>,
 }
 pub(super) struct Slot {
-    pub(super) block: Arc<super::blocks::Block>,
+    pub(super) pages: Arc<[Arc<super::blocks::Block>]>,
     hw_bytes: u64,
     pub(super) control: Option<u64>,
 }
@@ -32,11 +32,9 @@ impl Recordings {
         &self,
         lo: u64,
         hi: u64,
-        records: Vec<Body>,
-        leases: crate::texture_lifetime::Leases,
+        pages: Arc<[Arc<super::blocks::Block>]>,
         hw_bytes: u64,
     ) -> Result<CommandHandle, Error> {
-        let block = Arc::new(super::blocks::Block::new(records, leases)?);
         let mut inner = self.lock();
         let id = inner.next_id.checked_add(1).ok_or(Error::Corrupt)?;
         inner.next_id = id;
@@ -51,7 +49,7 @@ impl Recordings {
         inner.slots.insert(
             id,
             Slot {
-                block,
+                pages,
                 hw_bytes,
                 control,
             },
@@ -59,15 +57,15 @@ impl Recordings {
         Ok(CommandHandle::new(id))
     }
 
-    pub(crate) fn inline_body(
+    pub(crate) fn linked_pages(
         &self,
         handle: CommandHandle,
-    ) -> Result<(Arc<super::blocks::Block>, u64), Error> {
+    ) -> Result<(Arc<[Arc<super::blocks::Block>]>, u64), Error> {
         if handle.value() == 0 {
             return Err(Error::NullHandle);
         }
         let inner = self.lock();
         let slot = inner.slots.get(&handle.value()).ok_or(Error::NotLive)?;
-        Ok((slot.block.clone(), slot.hw_bytes))
+        Ok((slot.pages.clone(), slot.hw_bytes))
     }
 }

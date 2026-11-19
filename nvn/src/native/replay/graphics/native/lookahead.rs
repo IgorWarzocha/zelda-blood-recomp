@@ -77,7 +77,8 @@ impl Executor {
         let products =
             self.anticipate_native_graphics_products(runtime, &state, &draw, &sources, &formats)?;
         let recipe = self
-            .native_draw_recipes
+            .programs
+            .graphics
             .get(products.iter().map(|stage| &stage.product));
         let layout = recipe.vertex_layout(&state)?;
         let primitive = if mesh {
@@ -100,7 +101,8 @@ impl Executor {
             samples,
         )?;
         let Some(permit) = self
-            .native_pipelines
+            .programs
+            .pipelines
             .reserve_anticipated(&mut self.gpu, &plan.key)?
         else {
             return Ok(());
@@ -131,7 +133,8 @@ impl Executor {
             &plan.recipe.masks,
             shading,
         )?;
-        self.native_pipelines
+        self.programs
+            .pipelines
             .anticipate_graphics(permit, plan.key, job, plan.options)
     }
 }

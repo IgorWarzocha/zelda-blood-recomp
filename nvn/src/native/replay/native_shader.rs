@@ -13,6 +13,8 @@ pub(super) mod images;
 mod memory;
 mod pointer_reads;
 mod product;
+mod programs;
+pub(super) use programs::Programs;
 mod readonly_inputs;
 pub(super) use memory::Bounds as ScalarBounds;
 pub(in crate::native) use memory::{PreparedGlobals, PreparedMixedGlobals};

@@ -62,21 +62,27 @@ pub(super) struct Services {
 }
 
 #[derive(Default)]
+struct Channel {
+    jobs: VecDeque<Job>,
+    last: u64,
+    presents: Vec<u64>,
+    inputs: Option<Box<prepare::InputBindings>>,
+    registers: Option<Box<super::replay::QueueState>>,
+}
+
+#[derive(Default)]
 pub(super) struct Scheduler {
     issued: u64,
     frontier: u64,
     done: BTreeSet<u64>,
     native_submitted: BTreeSet<u64>,
-    queues: FastMap<u64, VecDeque<Job>>,
+    queues: FastMap<u64, Channel>,
     heads: std::collections::BTreeMap<u64, u64>,
     deferred_presents: VecDeque<(u64, Job)>,
-    queue_present_prerequisites: FastMap<u64, Vec<u64>>,
     present_prerequisites: std::collections::BTreeMap<u64, Vec<u64>>,
-    last: FastMap<u64, u64>,
     preparing: FastMap<u64, prepare::Preparation>,
     next_prepare: u64,
     capturing: Option<(u64, u64)>,
-    inputs: FastMap<u64, Box<prepare::InputBindings>>,
     queued_bytes: usize,
     completed_replay_epoch: u64,
     completed_visibility: BTreeSet<u64>,
@@ -107,7 +113,7 @@ struct Job {
 }
 enum Kind {
     Commands {
-        commands: crate::recording::Commands,
+        invocation: Box<super::replay::Invocation>,
         waits: Vec<u64>,
     },
     Present(super::present::Presentation),
@@ -124,7 +130,7 @@ impl Runtime {
         self.issue(
             queue,
             Kind::Commands {
-                commands: Default::default(),
+                invocation: Default::default(),
                 waits: vec![ticket],
             },
             Default::default(),
@@ -132,7 +138,7 @@ impl Runtime {
         Ok(())
     }
     pub fn last_ticket(&self, queue: u64) -> u64 {
-        self.asynchronous.last.get(&queue).copied().unwrap_or(0)
+        self.asynchronous.queues.get(&queue).map_or(0, |q| q.last)
     }
     pub fn issued_ticket(&self) -> u64 {
         self.asynchronous.issued
@@ -161,7 +167,7 @@ impl Runtime {
             .ok_or(Error::Argument)?;
         packet.ticket = ticket;
         let enqueue_bytes = packet.len();
-        let queue_previous = self.asynchronous.last.get(&queue).copied().unwrap_or(0);
+        let queue_previous = self.asynchronous.queues.get(&queue).map_or(0, |q| q.last);
         match &kind {
             Kind::Commands { waits, .. } => platform::frame_trace::event(
                 "job_enqueue",
@@ -180,7 +186,8 @@ impl Runtime {
             ),
         }
         if ticket <= 8 || ticket % 128 == 0 {
-            if let Kind::Commands { commands, .. } = &kind {
+            if let Kind::Commands { invocation, .. } = &kind {
+                let commands = &invocation.commands;
                 let (blocks, bodies, capture, patched) = commands.stats();
                 eprintln!(
                     "nvn: shared command recipes ticket={ticket} blocks={blocks} commands={bodies} capture_steps={capture} deferred_patches={patched}"
@@ -208,7 +215,7 @@ impl Runtime {
             .note_present_prerequisites(queue, ticket, &kind);
         self.asynchronous.outstanding_presents += usize::from(matches!(kind, Kind::Present(_)));
         self.asynchronous.issued = ticket;
-        self.asynchronous.last.insert(queue, ticket);
+        self.asynchronous.queues.entry(queue).or_default().last = ticket;
         self.asynchronous.queued_bytes = queued_bytes;
         self.asynchronous.enqueue(
             queue,
@@ -234,9 +241,6 @@ impl Runtime {
     }
     pub(super) fn reset_async_queue(&mut self, queue: u64) {
         self.discard_event_waits(Some(queue));
-        self.asynchronous.inputs.remove(&queue);
-        self.asynchronous.last.remove(&queue);
-        self.asynchronous.queue_present_prerequisites.remove(&queue);
         self.asynchronous.queues.remove(&queue);
     }
     /// A bounded queued-byte limit is backpressure only while some head can
@@ -251,7 +255,12 @@ impl Runtime {
         // sizes; changed captures still consume the ordinary bounded budget.
         let mut sources = std::collections::HashSet::new();
         let mut retained = 0usize;
-        for job in self.asynchronous.queues.values().flatten() {
+        for job in self
+            .asynchronous
+            .queues
+            .values()
+            .flat_map(|q| q.jobs.iter())
+        {
             retained = retained.saturating_add(job.packet.retained_len(&mut sources));
             if retained > LIMIT {
                 return Ok(self.completion_pending() || self.any_ready()?);

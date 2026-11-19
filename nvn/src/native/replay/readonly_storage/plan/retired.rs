@@ -39,7 +39,7 @@ impl Executor {
         let mut requested = 0u64;
         // Keep the original physical/CPU-alias priority, even if excluding
         // covered spans would change which alias is first in that index.
-        for pool in self.pools.overlapping(spans) {
+        for pool in self.memory.pools.overlapping(spans) {
             if gaps.spans.is_empty() {
                 break;
             }

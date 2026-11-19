@@ -59,7 +59,7 @@ impl Receipts {
         impl FnMut(&mut vk::GameRenderer, u64, usize, usize) -> bool + 'a,
     ) {
         let screen = &mut executor.preparation;
-        let pipelines = &mut executor.native_pipelines;
+        let pipelines = &mut executor.programs.pipelines;
         let counts = &mut executor.native_pipeline_counts;
         (&mut executor.gpu, move |gpu, id, ready, total| {
             let Some(pending) = self.pending.remove(&id) else {
@@ -134,7 +134,8 @@ impl Session {
             &variant.declarations,
             executor.gpu.native_capabilities(),
         );
-        if executor.native_pipelines.contains_key(&key) || !self.receipts.keys.insert(key.clone()) {
+        if executor.programs.pipelines.contains_key(&key) || !self.receipts.keys.insert(key.clone())
+        {
             return self.poll(executor);
         }
         let id = executor.id()?;

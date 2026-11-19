@@ -52,7 +52,12 @@ impl Executor {
             _ => {}
         }
         let mut patch = crate::recording::GraphicsRegisters::default();
-        let handled = patch.push(body)?;
+        let handled = patch.push(body).map_err(|error| match error {
+            crate::recording::RegisterError::Argument => Error::Argument,
+            crate::recording::RegisterError::Unsupported(reason) => {
+                Error::Unsupported(reason.into())
+            }
+        })?;
         if handled {
             self.apply_graphics_registers(&patch);
         }

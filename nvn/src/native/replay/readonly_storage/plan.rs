@@ -182,8 +182,8 @@ impl Executor {
         let mut owners = Vec::new();
         // Captures made after recording can still contain old canonical RAM.
         // Exact actual GPU-owned bytes override them, not an entire pool bit.
-        self.pools.ensure_healthy(runtime)?;
-        for pool in self.pools.overlapping(spans) {
+        self.memory.pools.ensure_healthy(runtime)?;
+        for pool in self.memory.pools.overlapping(spans) {
             let coverage = pool.shadow.owned_capture_ranges(spans)?;
             if let Some(cut) = &cut {
                 pool.shadow
@@ -217,7 +217,7 @@ impl Executor {
         // live owners, CPU inputs and exact completed payloads keep priority.
         if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
             let gaps = self.select_retired_inputs(runtime, range, geometry, covered, &mut cpu)?;
-            for pool in self.pools.overlapping(&gaps.spans) {
+            for pool in self.memory.pools.overlapping(&gaps.spans) {
                 let mut coverage = pool.shadow.resident_ranges(runtime, &gaps.spans)?;
                 if let Some(cut) = &cut {
                     pool.shadow

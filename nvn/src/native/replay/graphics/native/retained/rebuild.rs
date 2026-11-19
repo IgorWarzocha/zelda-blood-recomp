@@ -67,7 +67,7 @@ impl Executor {
                 }
             }
             let Some(stage) =
-                stage::Checked::load(&mut self.native_compiler, *key, source, spec, projected)?
+                stage::Checked::load(&mut self.programs.compiler, *key, source, spec, projected)?
             else {
                 return Ok(None);
             };
@@ -82,7 +82,7 @@ impl Executor {
         products: &[stage::Product],
         alternative: Option<Alternative<'_>>,
     ) -> Result<Option<Rebuilt>, Error> {
-        let recipe = self.native_draw_recipes.get(products.iter());
+        let recipe = self.programs.graphics.get(products.iter());
         if record.interface_pending {
             let layout = recipe.vertex_layout(&record.state)?;
             record.bindings = layout.bindings;

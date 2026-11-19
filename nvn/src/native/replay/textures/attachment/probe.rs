@@ -50,12 +50,12 @@ impl Executor {
         };
         // Match only resident candidates of the skipped shared-owner route.
         // No source/CPU proof is evaluated and no resident is refreshed here.
-        let candidates = self.texture_residents.exact(*backing, &target)?;
+        let candidates = self.memory.backings.exact(*backing, &target)?;
         let owner = candidates.iter().copied().find(|&owner| {
             if owner == serial || self.image_consumers.pinned(owner) {
                 return false;
             }
-            let Some(native) = self.textures.get(&owner) else {
+            let Some(native) = self.memory.images.get(&owner) else {
                 return false;
             };
             !native.progress.pending()
@@ -72,7 +72,7 @@ impl Executor {
         if number > 8 && !number.is_power_of_two() {
             return None;
         }
-        let native = self.textures.get(&owner)?;
+        let native = self.memory.images.get(&owner)?;
         let info = layout::format_info(target.desc.format).ok()?;
         let compressed = info.block.width != 1 || info.block.height != 1;
         let astc = (0x79..=0x94).contains(&target.desc.format);
@@ -89,7 +89,7 @@ impl Executor {
             owner_prepared: self.operation_textures.view_prepared(owner),
             owner_protected: self.operation_textures.contains(&owner),
             owner_residency_pinned: self.operation_textures.residency_pinned(owner),
-            target_image: self.textures.get(&serial).map(|texture| texture.id),
+            target_image: self.memory.images.get(&serial).map(|texture| texture.id),
             attachment_usage_expected: info.depth
                 || info.stencil
                 || !compressed
@@ -105,8 +105,16 @@ impl Executor {
         let Some(probe) = probe else { return };
         let serial = probe.requested.serial.value();
         let actual_owner = self.operation_textures.owner(serial);
-        let actual_image = self.textures.get(&actual_owner).map(|texture| texture.id);
-        let original_owner_image = self.textures.get(&probe.owner).map(|texture| texture.id);
+        let actual_image = self
+            .memory
+            .images
+            .get(&actual_owner)
+            .map(|texture| texture.id);
+        let original_owner_image = self
+            .memory
+            .images
+            .get(&probe.owner)
+            .map(|texture| texture.id);
         eprintln!(
             "nvn: attachment alias candidate={} elapsed_ms={} command={:?} requested={:?} candidate_owner={} candidate_image={} candidate_generation={} backing={:?} definition={:?} swizzle={:?} candidate_prepared={} candidate_protected={} candidate_residency_pinned={} target_image_before={:?} allocation_attachment_usage_expected={} result_ok={} actual_owner={actual_owner} actual_image={actual_image:?} candidate_owner_image_after={original_owner_image:?} same_native_image={}; exact resident backing/layout/format/swizzle, shared-owner route excluded for attachment; current source proofs, actual Vulkan usage, sampled feedback and clear/load/store ordering are not certified; metadata-only observation",
             probe.number,

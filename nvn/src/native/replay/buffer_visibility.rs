@@ -7,8 +7,8 @@ impl Executor {
     pub(in crate::native) fn cpu_release_required(&self, progress: &super::ReplayProgress) -> bool {
         !matches!(progress, super::ReplayProgress::Yielded(_))
             || self.cpu_materialization_required
-            || !self.release_events.is_empty()
-            || !self.counter_reports.is_empty()
+            || !self.open.accepted.events.is_empty()
+            || !self.open.reports.is_empty()
             || self.forced_texture_release()
     }
 
@@ -32,11 +32,7 @@ impl Executor {
         let staged = self.detach_recording(Some(reason))?;
         self.flush_staged_replays(reason)?;
         let parts = staged.bind(self)?;
-        self.publications = parts.publications;
-        self.storage_faults = parts.faults;
-        self.submitted_counters = parts.counters;
-        self.release_events = parts.events;
-        self.canonical_release_pending = parts.canonical;
+        self.open.accepted = parts.effects;
         Ok(())
     }
 
@@ -102,10 +98,10 @@ impl Executor {
         project_aliases: bool,
     ) -> Result<(), Error> {
         if runtime.phase.recording() {
-            self.pools.ensure_healthy(runtime)?;
+            self.memory.pools.ensure_healthy(runtime)?;
             let mut snapshot = false;
             let mut frozen = None;
-            for pool in self.pools.overlapping(spans) {
+            for pool in self.memory.pools.overlapping(spans) {
                 let (needed, epoch) = pool.shadow.pending_cpu_read(spans)?;
                 snapshot |= needed;
                 if let Some(epoch) = epoch {
@@ -177,8 +173,13 @@ impl Executor {
         // Unguarded CPU access and lifecycle releases cannot leave mutable
         // native guest backing behind a deferred buffer owner.
         self.snapshot_buffer_writes(runtime, true)?;
-        if !self.recorded_publications.has_buffers()
-            && !self.publications.iter().any(|write| write.is_buffer())
+        if !self.open.publications.has_buffers()
+            && !self
+                .open
+                .accepted
+                .publications
+                .iter()
+                .any(|write| write.is_buffer())
         {
             return Ok(());
         }
@@ -193,10 +194,15 @@ impl Executor {
         if !runtime.native_gpu_guard_active() {
             return self.publish_buffer_prefix(runtime);
         }
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         self.snapshot_buffer_cpu_ranges(runtime, ranges)?;
-        if !self.recorded_publications.has_buffers()
-            && !self.publications.iter().any(|write| write.is_buffer())
+        if !self.open.publications.has_buffers()
+            && !self
+                .open
+                .accepted
+                .publications
+                .iter()
+                .any(|write| write.is_buffer())
         {
             return Ok(());
         }
@@ -212,8 +218,8 @@ impl Executor {
         if runtime.phase.deferred() {
             return Ok(());
         }
-        let mut spans = self.recorded_publications.spans()?;
-        for publication in &self.publications {
+        let mut spans = self.open.publications.spans()?;
+        for publication in &self.open.accepted.publications {
             spans.extend_from_slice(publication.spans());
         }
         runtime.canonical_consumer_boundary(&spans, self.can_suspend_image_consumer(runtime))?;
@@ -222,16 +228,18 @@ impl Executor {
             let completed = self.gpu.wait_submitted(token).map_err(Error::Renderer)?;
             self.validate_storage_faults(runtime, &completed)?;
             super::canonical::apply_audited_prefix(
-                &self.publications,
+                &self.open.accepted.publications,
                 runtime,
                 &completed,
                 &mut self.audit,
             )?;
             super::textures::traffic::completed(completed);
-        } else if !self.publications.is_empty() || !self.storage_faults.is_empty() {
+        } else if !self.open.accepted.publications.is_empty()
+            || !self.open.accepted.faults.is_empty()
+        {
             return Err(Error::Argument);
         }
-        self.publications.clear();
+        self.open.accepted.publications.clear();
         Ok(())
     }
 
@@ -241,16 +249,16 @@ impl Executor {
         runtime: &DeviceSession,
     ) -> Result<
         (
-            Option<super::staging::SubmittedReplayParts>,
+            Option<super::staging::SubmittedPrefix>,
             super::VisibilityTextures,
         ),
         Error,
     > {
         let textures = std::mem::take(&mut self.deferred_textures);
-        if self.recorded_publications.is_empty()
-            && self.publications.is_empty()
-            && self.recorded_storage_faults.is_empty()
-            && self.storage_faults.is_empty()
+        if self.open.publications.is_empty()
+            && self.open.accepted.publications.is_empty()
+            && self.open.faults.is_empty()
+            && self.open.accepted.faults.is_empty()
         {
             if !textures.is_empty() {
                 return Err(Error::Argument.context("deferred texture snapshots were not recorded"));
@@ -263,10 +271,12 @@ impl Executor {
         let staged = self.detach_recording(Some("deferred-cpu-publication"))?;
         self.flush_staged_replays("deferred-cpu-publication")?;
         let parts = staged.bind(self)?;
-        if parts.token.is_none() && (!parts.publications.is_empty() || !parts.faults.is_empty()) {
+        if parts.token.is_none()
+            && (!parts.effects.publications.is_empty() || !parts.effects.faults.is_empty())
+        {
             return Err(Error::Argument);
         }
-        if parts.publications.is_empty() && parts.faults.is_empty() {
+        if parts.effects.publications.is_empty() && parts.effects.faults.is_empty() {
             if !textures.is_empty() {
                 return Err(Error::Argument.context("deferred texture snapshots were not sealed"));
             }

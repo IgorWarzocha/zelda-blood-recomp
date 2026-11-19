@@ -98,7 +98,7 @@ impl Executor {
             // Replacing a destination can retire a later candidate's alias.
             // Protect the batch first, then obtain a fresh owner admission.
             if admission.owner.is_some()
-                && self.textures.contains_key(&guest_serial)
+                && self.memory.images.contains_key(&guest_serial)
                 && self.materialize_deferred_image_sources(runtime)?
             {
                 admission = self.texture_owner_admission(runtime, guest_serial)?;
@@ -149,12 +149,13 @@ impl Executor {
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
-        self.texture_cache.clock = self
-            .texture_cache
+        self.memory.cache.clock = self
+            .memory
+            .cache
             .clock
             .checked_add(1)
             .ok_or(Error::Argument)?;
-        let used_at = self.texture_cache.clock;
+        let used_at = self.memory.cache.clock;
         // Texture serials name immutable definitions. The original Arc can
         // flow through this same admission, but never follows an alias swap.
         let (texture, source_reusable) = match admission.checked {
@@ -249,13 +250,14 @@ impl Executor {
             self.reuse_sampled_source(runtime, serial, &texture, geometry.size)?
         };
         if !reuse {
-            if !attachment || !self.textures.contains_key(&serial) {
+            if !attachment || !self.memory.images.contains_key(&serial) {
                 self.materialize_deferred_image_sources(runtime)?;
             }
             let baseline_needed = !overwrite
                 && write
                 && self
-                    .textures
+                    .memory
+                    .images
                     .get(&serial)
                     .is_some_and(|t| t.canonical_bytes == 0);
             if baseline_needed {
@@ -276,7 +278,8 @@ impl Executor {
             }
             let resident_dirty = overwrite
                 || self
-                    .textures
+                    .memory
+                    .images
                     .get(&serial)
                     .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
             // Alias admission may replace the destination and transfer its
@@ -285,7 +288,8 @@ impl Executor {
                 && write
                 && resident_dirty
                 && self
-                    .textures
+                    .memory
+                    .images
                     .get(&serial)
                     .is_some_and(|t| t.canonical_bytes == 0)
             {
@@ -325,7 +329,7 @@ impl Executor {
                 )?
             };
             let source = source.unwrap_or_default();
-            let id = self.textures[&serial].id;
+            let id = self.memory.images[&serial].id;
             timing.advance("source-upload");
             if let Some(bytes) = source.bytes {
                 self.upload_texture_storage(
@@ -352,11 +356,11 @@ impl Executor {
             // Retain only the proof captured before a successful source upload (or
             // the unchanged proof that justified reusing that exact image).
             if !overwrite {
-                self.textures.get_mut(&serial).unwrap().source = source.proof;
-                if let Some(backing) = self.textures[&serial].source_backing() {
+                self.memory.images.get_mut(&serial).unwrap().source = source.proof;
+                if let Some(backing) = self.memory.images[&serial].source_backing() {
                     self.track_exact_texture_source(serial, backing);
                 } else {
-                    self.texture_cache.source_backings.remove(&serial);
+                    self.memory.cache.source_backings.remove(&serial);
                 }
             }
             timing.advance("stage-residency");
@@ -364,7 +368,7 @@ impl Executor {
                 self.stage_texture_residency(runtime, serial, geometry.size)?;
             }
         }
-        self.texture_cache.inactive.touch(serial, used_at);
+        self.memory.cache.inactive.touch(serial, used_at);
         timing.advance("view-resolution");
         let view = attached.view;
         let format = if view.is_some_and(|view| view.set_format) {

@@ -26,15 +26,24 @@ impl ReplayProgress {
     }
 }
 
-pub(super) struct Pending {
-    sequence: u64,
-    commands: crate::recording::Commands,
-    cursor: usize,
+#[derive(Default)]
+pub(in crate::native) struct Invocation {
+    started: bool,
+    pub(in crate::native) commands: crate::recording::Commands,
+    pub(in crate::native) cursor: usize,
     segment: usize,
     reported_wait: bool,
-    blocked: Option<crate::native::ReplayEpoch>,
     compilation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     lookahead: Option<lookahead::Window>,
+}
+
+impl From<crate::recording::Commands> for Invocation {
+    fn from(commands: crate::recording::Commands) -> Self {
+        Self {
+            commands,
+            ..Default::default()
+        }
+    }
 }
 
 impl DeviceSession {
@@ -42,7 +51,8 @@ impl DeviceSession {
         &mut self,
         queue: u64,
         sequence: u64,
-        commands: &crate::recording::Commands,
+        pending: &mut Invocation,
+        state: &mut Box<super::queue_state::QueueState>,
         modes: (bool, bool),
     ) -> Result<ReplayProgress, Error> {
         let (origin, depth) = modes;
@@ -55,7 +65,7 @@ impl DeviceSession {
         executor.depth_minus_w = depth;
         let started = std::time::Instant::now();
         let _timing = super::phase_profile::Span::begin("replay-job", "resume-submission");
-        let result = executor.resume_submission(self, queue, sequence, commands);
+        let result = executor.resume_submission(self, queue, sequence, pending, state);
         self.replay_ns = self
             .replay_ns
             .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
@@ -69,24 +79,12 @@ impl DeviceSession {
 }
 
 impl Executor {
-    pub(in crate::native) fn submission_cursor(
-        &self,
-        queue: u64,
-        sequence: u64,
-    ) -> Result<usize, Error> {
-        match self.pending.get(&queue) {
-            Some(pending) if pending.sequence == sequence => Ok(pending.cursor),
-            Some(_) => Err(Error::Unsupported(
-                "submission overtakes a waiting queue".into(),
-            )),
-            None => Ok(0),
-        }
-    }
-
     pub(in crate::native) fn submission_ready(
         &self,
         runtime: &Runtime,
         queue: u64,
+        pending: Option<&Invocation>,
+        release_epoch: Option<crate::native::ReplayEpoch>,
     ) -> Result<bool, Error> {
         if !self
             .bridge_scratch
@@ -94,7 +92,7 @@ impl Executor {
         {
             return Ok(false);
         }
-        let Some(pending) = self.pending.get(&queue) else {
+        let Some(pending) = pending.filter(|p| p.started) else {
             return Ok(true);
         };
         if pending
@@ -102,12 +100,14 @@ impl Executor {
             .as_ref()
             .is_some_and(|ready| !ready.load(std::sync::atomic::Ordering::Acquire))
             && !self
-                .native_pipelines
+                .programs
+                .pipelines
                 .required_memory_pressure(runtime.reclamation_generation())
             && !self
-                .native_cold_compiler
+                .programs
+                .cold
                 .required_memory_pressure(runtime.reclamation_generation())
-            && !self.native_pipelines.anticipated_progress_ready()
+            && !self.programs.pipelines.anticipated_progress_ready()
             && !pending.lookahead.as_ref().is_some_and(|window| {
                 window.needs_attention(pending.cursor, pending.commands.len())
             })
@@ -120,23 +120,12 @@ impl Executor {
                 pending.cursor,
                 &pending.commands,
                 *wait,
-                self.queues
-                    .get(&queue)
-                    .and_then(|state| state.release_epoch),
+                release_epoch,
             );
-        }
-        if let Some(epoch) = pending.blocked {
-            if !runtime.canonical_epoch_done(epoch)? {
-                return Ok(false);
-            }
         }
         match pending.commands.get(pending.cursor) {
             Some(Body::WaitEvent(wait)) => {
-                if let Some(epoch) = self
-                    .queues
-                    .get(&queue)
-                    .and_then(|state| state.release_epoch)
-                {
+                if let Some(epoch) = release_epoch {
                     if !runtime.canonical_epoch_done(epoch)? {
                         return Ok(false);
                     }
@@ -151,33 +140,14 @@ impl Executor {
         runtime: &DeviceSession,
         queue: u64,
         sequence: u64,
-        commands: &crate::recording::Commands,
+        pending: &mut Invocation,
+        state: &mut Box<super::queue_state::QueueState>,
     ) -> Result<ReplayProgress, Error> {
         if self.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let mut pending = match self.pending.remove(&queue) {
-            Some(pending) if pending.sequence == sequence => pending,
-            Some(pending) => {
-                self.pending.insert(queue, pending);
-                return Err(Error::Unsupported(
-                    "submission overtakes a waiting queue".into(),
-                ));
-            }
-            None => Pending {
-                sequence,
-                commands: commands.clone(),
-                cursor: 0,
-                segment: 0,
-                reported_wait: false,
-                blocked: None,
-                compilation: None,
-                lookahead: None,
-            },
-        };
-        let mut state = self.queues.remove(&queue).unwrap_or_default();
-        std::mem::swap(&mut state, &mut self.active);
-        pending.blocked = None;
+        pending.started = true;
+        std::mem::swap(state, &mut self.active);
         let result = (|| {
             self.poll_image_consumers(runtime)?;
             self.retire_pools(runtime)?;
@@ -192,11 +162,10 @@ impl Executor {
                 );
                 let generation = runtime.reclamation_generation();
                 let driver_required = self
-                    .native_pipelines
+                    .programs
+                    .pipelines
                     .take_required_memory_pressure(generation);
-                let cpu_required = self
-                    .native_cold_compiler
-                    .take_required_memory_pressure(generation);
+                let cpu_required = self.programs.cold.take_required_memory_pressure(generation);
                 if let Some(required) = driver_required.into_iter().chain(cpu_required).max() {
                     self.reclaim_required_pipeline_headroom(runtime, required)?;
                     platform::memory::CompilationPermit::wake_waiters();
@@ -212,7 +181,7 @@ impl Executor {
             }
             let first = pending.cursor;
             while pending.cursor < pending.commands.len() {
-                self.profile_progress(runtime, queue, &pending);
+                self.profile_progress(runtime, queue, sequence, pending);
                 runtime.ensure_replay_healthy()?;
                 let budget = super::workload::COMMAND_LIMIT - (pending.cursor - first);
                 let (command, launch) = match pending
@@ -225,7 +194,7 @@ impl Executor {
                         pending.cursor += count;
                         self.replay_register_run(
                             queue,
-                            pending.sequence,
+                            sequence,
                             pending.cursor - 1,
                             operation,
                             registers,
@@ -334,7 +303,7 @@ impl Executor {
                     ))
                 };
                 match command {
-                    Body::SignalEvent(signal) => self.release_events.push(*signal),
+                    Body::SignalEvent(signal) => self.open.accepted.events.push(*signal),
                     Body::WaitEvent(wait)
                         if !self.acquire_event(runtime, wait).map_err(context)? =>
                     {
@@ -367,7 +336,6 @@ impl Executor {
                     self.active.release_epoch = Some(runtime.active_replay_epoch()?);
                 }
                 if let Some(epoch) = self.canonical_pause.take() {
-                    pending.blocked = Some(epoch);
                     return Ok(ReplayProgress::Blocked(epoch, "post-operation-publication"));
                 }
                 if self.finish_queued_input_operation() {
@@ -409,7 +377,6 @@ impl Executor {
                 if let Some(reason) = self.recording_budget_yield.take() {
                     Ok(ReplayProgress::Yielded(reason))
                 } else {
-                    pending.blocked = Some(epoch);
                     dependency_source = Some(site);
                     Ok(ReplayProgress::Blocked(epoch, "canonical-dependency"))
                 }
@@ -430,11 +397,7 @@ impl Executor {
             ),
         );
         self.command_cursor = None;
-        std::mem::swap(&mut state, &mut self.active);
-        self.queues.insert(queue, state);
-        if !matches!(result, Ok(ReplayProgress::Complete)) {
-            self.pending.insert(queue, pending);
-        }
+        std::mem::swap(state, &mut self.active);
         result
     }
 }

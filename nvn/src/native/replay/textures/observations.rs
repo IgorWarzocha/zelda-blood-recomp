@@ -20,7 +20,7 @@ impl Executor {
     ) {
         let Some(started) = started else { return };
         let ns = platform::frame_trace::now_ns().saturating_sub(started);
-        let native = self.textures.get(&owner);
+        let native = self.memory.images.get(&owner);
         let image = native.map(|t| (t.id, t.image_generation));
         let (route, backing, version) = match native {
             Some(t) if t.resident.is_some() => {
@@ -77,7 +77,11 @@ impl Lineage {
             };
         };
         Self {
-            buffer: executor.pools.get(&backing.serial).map(|pool| pool.id),
+            buffer: executor
+                .memory
+                .pools
+                .get(&backing.serial)
+                .map(|pool| pool.id),
             version: runtime
                 .native_content_version(backing.serial, backing.offset, backing.size)
                 .ok(),
@@ -111,7 +115,7 @@ impl Executor {
         if !platform::frame_trace::event_enabled("image_buffer_commit") {
             return None;
         }
-        let native = self.textures.get(&serial)?;
+        let native = self.memory.images.get(&serial)?;
         let (image, generation) = (native.id, native.image_generation);
         let complete_texels = self
             .full_texture_coverage(serial, description, allocation)
@@ -177,7 +181,7 @@ impl Executor {
         let Ok((view, _, _)) = result else {
             return;
         };
-        let native = self.textures.get(&owner);
+        let native = self.memory.images.get(&owner);
         let backing = native.and_then(|texture| {
             texture
                 .resident

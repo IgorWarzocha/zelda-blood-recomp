@@ -189,7 +189,11 @@ impl Executor {
             .flat_map(|r| r.values_mut())
         {
             if read.pending.is_some_and(|r| last.same_body(r)) {
-                let pool = self.pools.get(&read.span.serial).ok_or(Error::Argument)?;
+                let pool = self
+                    .memory
+                    .pools
+                    .get(&read.span.serial)
+                    .ok_or(Error::Argument)?;
                 if let Some(issued) = read.issued.get_mut()
                     && issued.gpu_only_buffer != Some(pool.id)
                 {
@@ -219,7 +223,7 @@ impl Executor {
         {
             return Ok(false);
         }
-        let Some(pool) = self.pools.get(&read.span.serial) else {
+        let Some(pool) = self.memory.pools.get(&read.span.serial) else {
             return Ok(false);
         };
         Ok(Some(

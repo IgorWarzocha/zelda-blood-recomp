@@ -21,6 +21,7 @@ members = [
     "lifter",
     "memory",
     "nvn",
+    "nvn-command",
     "platform",
     "player",
     "range-watch",

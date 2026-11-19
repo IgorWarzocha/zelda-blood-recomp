@@ -76,7 +76,8 @@ impl Executor {
         let live_state = state_specialization.is_some();
         if let Some(state_specialization) = state_specialization {
             options.specialization = self
-                .native_pipelines
+                .programs
+                .pipelines
                 .specialize(base, state_specialization)?;
         }
         let key = if options.specialization.is_empty() {
@@ -90,25 +91,26 @@ impl Executor {
         let mut generic = None;
         if capture_address.is_none() {
             if plan.ready.is_none() {
-                self.native_pipelines
+                self.programs
+                    .pipelines
                     .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
             }
             if live_state {
-                self.native_pipelines.poll_variants(&mut self.gpu)?;
+                self.programs.pipelines.poll_variants(&mut self.gpu)?;
             }
             if options.specialization.is_empty() {
                 if let Some(id) = plan.ready {
                     return Ok((id, draw_state, None));
                 }
             }
-            if let Some(&id) = self.native_pipelines.get(&key) {
+            if let Some(&id) = self.programs.pipelines.get(&key) {
                 return Ok((id, draw_state, None));
             }
             generic = plan
                 .ready
-                .or_else(|| self.native_pipelines.get(base).copied());
+                .or_else(|| self.programs.pipelines.get(base).copied());
             if let Some(id) = generic {
-                if !self.native_pipelines.wants_variant(&key) {
+                if !self.programs.pipelines.wants_variant(&key) {
                     return Ok((id, draw_state, None));
                 }
             }
@@ -117,14 +119,17 @@ impl Executor {
         // A permit is released automatically if recipe construction fails.
         let required = if capture_address.is_none() && generic.is_none() {
             Some(
-                self.native_pipelines
+                self.programs
+                    .pipelines
                     .reserve_required(&mut self.gpu, base)?,
             )
         } else {
             None
         };
         let permit = if capture_address.is_none() && generic.is_some() {
-            self.native_pipelines.reserve_variant(&mut self.gpu, &key)?
+            self.programs
+                .pipelines
+                .reserve_variant(&mut self.gpu, &key)?
         } else {
             None
         };
@@ -189,7 +194,7 @@ impl Executor {
             match job.with_spec(|spec| self.gpu.install_native_graphics(id, spec, probe_options)) {
                 Ok(()) => {
                     drop(permit);
-                    self.native_pipelines.insert(base.clone(), id);
+                    self.programs.pipelines.insert(base.clone(), id);
                     self.native_pipeline_counts[1] += 1;
                     eprintln!(
                         "nvn: required native graphics cache READY id={id}; owner-installed without cold compilation"
@@ -205,7 +210,8 @@ impl Executor {
                 platform::memory::CompilationPermit::driver_headroom(words),
             )?;
             let signal =
-                self.native_pipelines
+                self.programs
+                    .pipelines
                     .submit_required(permit, base.clone(), job, options)?;
             return Err(Error::NativeCompilationPending(signal));
         }
@@ -234,7 +240,7 @@ impl Executor {
         }
         if let Some(permit) = permit {
             job.id = self.id()?;
-            self.native_pipelines.submit_variant(
+            self.programs.pipelines.submit_variant(
                 permit,
                 key.into_owned(),
                 native_shader::pipeline::VariantJob::Graphics {

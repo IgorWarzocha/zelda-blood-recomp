@@ -241,12 +241,13 @@ impl Executor {
                 }
             }
             let texture = self
-                .textures
+                .memory
+                .images
                 .get_mut(&serial)
                 .ok_or(Error::Object(serial))?;
-            self.texture_cache.canonical_bytes -= texture.canonical_bytes;
+            self.memory.cache.canonical_bytes -= texture.canonical_bytes;
             texture.canonical_bytes = source.len() as u64;
-            self.texture_cache.canonical_bytes += texture.canonical_bytes;
+            self.memory.cache.canonical_bytes += texture.canonical_bytes;
             texture
                 .shadow
                 .lock()

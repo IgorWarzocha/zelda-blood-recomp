@@ -35,7 +35,7 @@ mod provenance;
 mod queue_state;
 mod readonly_storage;
 mod registers;
-mod retire;
+mod residency;
 mod scene;
 mod staging;
 mod startup;
@@ -47,12 +47,13 @@ mod visibility_textures;
 mod workload;
 mod world_preparation;
 pub use progress::ReplayProgress;
-pub(in crate::native) use staging::{RecordedFaults, SubmittedReplayParts};
+pub(in crate::native) use staging::{RecordedFaults, SubmittedPrefix};
 pub(in crate::native) use visibility_textures::VisibilityTextures;
 pub use world_preparation::{
     CpuPreparationReport, CpuPreparationTarget, NativePreparationScope, native_preparation_worker,
     prepare_native_cpu, stream_native_cpu,
 };
+pub(in crate::native) use {progress::Invocation, queue_state::QueueState};
 
 use super::fast_map::FastMap;
 use super::{Error, Runtime};
@@ -68,30 +69,23 @@ pub(super) struct Executor {
     audit: audit::Audit,
     texture_owners: crate::texture_lifetime::Owners,
     // Join driver creation before renderer-owned objects are torn down.
-    native_pipelines: native_shader::pipeline::Pipelines,
+    programs: native_shader::Programs,
     gpu: vk::GameRenderer,
-    native_compiler: shader::native::Compiler,
-    native_cold_compiler: world_preparation::LiveCompiler,
-    native_compute_recipes: native_shader::recipes::Recipes,
-    native_fault_source: Option<[u8; 32]>,
-    native_products: native_shader::metadata::Products,
     native_scalar_bounds: native_shader::ScalarBounds,
     native_fault_mappings: storage_fault::NativeMappings,
     native_input_admission: native_shader::Admission,
+    memory: residency::DeviceMemory,
     buffer_inputs: buffer_inputs::Inputs,
-    native_draw_recipes: graphics::NativeRecipes,
     native_index_bounds: graphics::IndexBounds,
     native_pipeline_counts: [u64; 2],
     native_directories: native_shader::images::Directories,
     native_image_plans: native_shader::images::Plans,
     native_constants: native_shader::constants::Constants,
-    native_texel_views: FastMap<(u64, u64, u64, u64, i32), u64>,
     native_mesh_pairs:
         FastMap<([u8; 32], Option<[u8; 32]>), std::sync::Arc<shader::native::Source>>,
     native_mesh_arguments: Option<u64>,
     preparation_capture_only: bool,
     preparation: Option<preparation::Screen>,
-    pools: pools::Registry,
     readonly_storage: readonly_storage::Cache,
     native_pointer_reads: native_shader::PointerReads,
     next_id: u64,
@@ -102,39 +96,25 @@ pub(super) struct Executor {
     visual_capture: Option<provenance::visual::Capture>,
     storage_alignment: u32,
     faulted: bool,
-    textures: textures::Registry,
-    texture_cache: textures::TextureCache,
     texture_coverage: FastMap<[u32; 14], textures::Texels>,
-    // Only eligible physical image owners, so source binds need not scan the
-    // entire sampled-texture catalog to resolve deferred aliases.
-    texture_residents: backing_index::BackingIndex,
     bridge_scratch: textures::resident::Scratch,
     scene: scene::State,
     window_origin_upper: bool,
     depth_minus_w: bool,
     active: Box<queue_state::QueueState>,
     samplers: images::Samplers,
-    queues: FastMap<u64, Box<queue_state::QueueState>>,
-    pending: FastMap<u64, progress::Pending>,
     image_consumers: image_consumer::Consumers,
     command_cursor: Option<image_consumer::CommandKey>,
     queued_input_scope: Option<pools::InputScope>,
     preparing_image_consumer: bool,
-    counter_reports: std::collections::VecDeque<counter::Report>,
-    submitted_counters: Vec<counter::Submitted>,
-    release_events: Vec<crate::record::SignalEvent>,
+    open: staging::OpenPrefix,
     reported_draw: bool,
     reported_dispatch: bool,
-    recorded_publications: canonical::Recorded,
-    publications: Vec<canonical::Publication>,
-    recorded_storage_faults: Vec<storage_fault::Recorded>,
-    storage_faults: Vec<storage_fault::Submitted>,
     operation_textures: operation_textures::OperationTextures,
     source_observation: ::memory::CpuWriteObservation,
     source_epoch: u64,
     cpu_materialization_required: bool,
     cpu_buffer_reads: Vec<crate::native::virtual_pool::Span>,
-    canonical_release_pending: bool,
     recording_budget_yield: Option<&'static str>,
     /// Set once this command has recorded its guest GPU operation. Later
     /// materialize must not suspend, or the operation would be issued again.
@@ -153,7 +133,7 @@ impl Runtime {
             return Err(Error::Unsupported("GPU work remains queued".into()));
         }
         match &self.renderer {
-            Some(executor) if !executor.faulted && executor.pending.is_empty() => Ok(()),
+            Some(executor) if !executor.faulted => Ok(()),
             _ => Err(Error::Unsupported("no completed GPU replay".into())),
         }
     }
@@ -167,7 +147,7 @@ impl Runtime {
         self.renderer
             .as_ref()
             .ok_or_else(|| Error::Unsupported("GPU replay is not initialized".into()))?
-            .queue_idle(queue)
+            .check_health()
     }
 
     pub(super) fn reset_queue(&mut self, queue: u64) -> Result<(), Error> {
@@ -176,10 +156,8 @@ impl Runtime {
                 "reset of a queue with outstanding work".into(),
             ));
         }
-        if let Some(mut renderer) = self.renderer.take() {
-            let result = renderer.reset_queue(queue);
-            self.renderer = Some(renderer);
-            result?;
+        if let Some(renderer) = &self.renderer {
+            renderer.check_health()?;
         }
         self.reset_counter_queue(queue)?;
         self.reset_async_queue(queue);
@@ -203,7 +181,7 @@ impl Executor {
         self.canonical_pause = None;
         self.clear_operation_textures();
         if let Some(launch) = launch {
-            self.native_draw_recipes.note_tape_launch();
+            self.programs.graphics.note_tape_launch();
             use crate::recording::Launch::*;
             return match launch {
                 Normalized(draw_stream::Launch::Draw(draw)) => {
@@ -246,7 +224,11 @@ impl Executor {
             }
         }
         match command {
-            Body::Barrier(_) => {}
+            Body::Barrier(barrier) => {
+                if barrier.bits != 0 {
+                    self.gpu.synchronize_engines().map_err(Error::Renderer)?;
+                }
+            }
             Body::ResetCounter(_) | Body::ReportCounter(_) => {
                 self.counter_command(runtime, command)?
             }

@@ -25,8 +25,12 @@ impl Executor {
         serial: u64,
         canonical_generation: u64,
     ) -> Result<(), Error> {
-        let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        self.textures.invalidate(serial);
+        let texture = self
+            .memory
+            .images
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
+        self.memory.images.invalidate(serial);
         self.deferred_textures.owners.push(Owner {
             serial,
             image: texture.id,
@@ -38,7 +42,7 @@ impl Executor {
             .leases
             .push(runtime.shared.texture_owners.lease([serial]));
         self.image_consumers.pin_visibility(serial);
-        self.texture_cache.inactive.pin(serial);
+        self.memory.cache.inactive.pin(serial);
         Ok(())
     }
 
@@ -58,7 +62,7 @@ impl Executor {
                 && !self.operation_textures.residency_pinned(owner.serial)
                 && !self.scene.protects(owner.serial)
             {
-                self.texture_cache.inactive.unpin(owner.serial);
+                self.memory.cache.inactive.unpin(owner.serial);
             }
         }
         textures.leases.clear();

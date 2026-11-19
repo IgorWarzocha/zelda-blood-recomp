@@ -40,7 +40,7 @@ impl Executor {
             if !seen.insert(serial) {
                 continue;
             }
-            self.pools.ensure_healthy(runtime)?;
+            self.memory.pools.ensure_healthy(runtime)?;
             let texture = self
                 .texture_definition(runtime, serial)
                 .ok_or(Error::Object(serial))?;
@@ -50,7 +50,7 @@ impl Executor {
             let mut search = source::AliasSource::cohort(
                 &spans,
                 runtime,
-                self.pools.source_revision(),
+                self.memory.pools.source_revision(),
                 &mut cohort,
             );
             if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
@@ -72,7 +72,7 @@ impl Executor {
             // Planning must not transfer authority among opaque alternatives.
             // Their real view route resolves native owners when needed; only
             // conclusively CPU-backed sources enter this publication union.
-            if self.texture_residents.has_overlap(&spans)
+            if self.memory.backings.has_overlap(&spans)
                 || self.ordered_texture_source_candidate(
                     runtime,
                     serial,

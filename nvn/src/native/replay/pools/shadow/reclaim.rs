@@ -90,7 +90,7 @@ impl Executor {
         }
         let mut result = Released::default();
         let mut visited = 0;
-        for pool in self.pools.values() {
+        for pool in self.memory.pools.values() {
             let released = pool
                 .shadow
                 .reclaim_unowned_pages(requested.saturating_sub(result.bytes))?;

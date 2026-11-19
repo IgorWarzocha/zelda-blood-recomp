@@ -20,7 +20,7 @@ impl Executor {
             return Err(Error::Argument.context("scene status lost its original sealed body"));
         }
         runtime.record_fault_checks(1)?;
-        self.recorded_storage_faults.push(Readback {
+        self.open.faults.push(Readback {
             ticket,
             checks: Vec::new(),
             evidence_required: false,

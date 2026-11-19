@@ -39,11 +39,12 @@ impl DeviceSession {
         }
         if let Some(mut renderer) = self.renderer.take() {
             let owners: Vec<_> = renderer
-                .texture_residents
+                .memory
+                .backings
                 .iter()
                 .copied()
                 .filter(|serial| {
-                    let resident = renderer.textures[serial].resident.as_ref().unwrap();
+                    let resident = renderer.memory.images[serial].resident.as_ref().unwrap();
                     !resident.dirty.is_empty()
                         && self.shared.textures.get(serial).is_some_and(|texture| {
                             ranges.iter().any(|&(address, size)| {
@@ -81,11 +82,12 @@ impl DeviceSession {
         }
         if let Some(mut renderer) = self.renderer.take() {
             let owners: Vec<_> = renderer
-                .texture_residents
+                .memory
+                .backings
                 .iter()
                 .copied()
                 .filter(|serial| {
-                    let resident = renderer.textures[serial].resident.as_ref().unwrap();
+                    let resident = renderer.memory.images[serial].resident.as_ref().unwrap();
                     !resident.dirty.is_empty()
                         && (resident.backing.pool == object
                             || self.shared.textures.get(serial).is_some_and(|texture| {

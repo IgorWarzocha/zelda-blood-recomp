@@ -70,27 +70,32 @@ impl Executor {
                 .fault
                 .native_launch(self, runtime, groups, indirect, indirect_guest)?;
             let base = shader.compute_key.as_ref().ok_or(Error::Argument)?;
-            self.native_pipelines.poll_variants(&mut self.gpu)?;
+            self.programs.pipelines.poll_variants(&mut self.gpu)?;
             let mut options = pipeline::compute_options(self.gpu.native_capabilities());
             options.specialization = self
-                .native_pipelines
+                .programs
+                .pipelines
                 .specialize(base, Arc::from([shader.state_specialization.clone()]))?;
             let key = base
                 .clone()
                 .with_specialization(options.specialization.clone());
-            let id = if let Some(&id) = self.native_pipelines.get(&key) {
+            let id = if let Some(&id) = self.programs.pipelines.get(&key) {
                 id
             } else {
-                let generic = if let Some(&id) = self.native_pipelines.get(base) {
+                let generic = if let Some(&id) = self.programs.pipelines.get(base) {
                     id
                 } else {
                     // Resource preparation may refresh a typed product after an
                     // ordered input copy. Its new exact key needs its own PSO.
                     self.native_compute_pipeline(runtime, &shader.product)?
                 };
-                if let Some(permit) = self.native_pipelines.reserve_variant(&mut self.gpu, &key)? {
+                if let Some(permit) = self
+                    .programs
+                    .pipelines
+                    .reserve_variant(&mut self.gpu, &key)?
+                {
                     let id = self.id()?;
-                    self.native_pipelines.submit_variant(
+                    self.programs.pipelines.submit_variant(
                         permit,
                         key,
                         pipeline::VariantJob::Compute {
@@ -133,7 +138,8 @@ impl Executor {
             // Execute the original generic product, never its old root variant.
             let scene_pipeline = if scene_companion.is_some() {
                 Some(
-                    self.native_pipelines
+                    self.programs
+                        .pipelines
                         .get(base)
                         .copied()
                         .ok_or(Error::Argument)?,
@@ -194,11 +200,11 @@ impl Executor {
             } else {
                 None
             };
-            crate::native::lifecycle::catalog(|| self.native_pipelines.observed_ids());
+            crate::native::lifecycle::catalog(|| self.programs.pipelines.observed_ids());
             crate::native::lifecycle::used("compute", id, || {
                 format!(
                     "serial={serial} key={:?} source={:02x?} artifact={:02x?}",
-                    self.native_pipelines.observed_key(id),
+                    self.programs.pipelines.observed_key(id),
                     shader.identity,
                     shader.artifact.fingerprint
                 )
@@ -256,13 +262,15 @@ impl Executor {
         product: &Arc<metadata::Product>,
     ) -> Result<u64, Error> {
         let base = product.compute_key.as_ref().ok_or(Error::Argument)?;
-        self.native_pipelines
+        self.programs
+            .pipelines
             .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
-        if let Some(&id) = self.native_pipelines.get(base) {
+        if let Some(&id) = self.programs.pipelines.get(base) {
             return Ok(id);
         }
         let permit = self
-            .native_pipelines
+            .programs
+            .pipelines
             .reserve_required(&mut self.gpu, base)?;
         self.reclaim_compute_headroom(runtime, product.artifact.spirv.len())?;
         let id = self.id()?;
@@ -273,7 +281,7 @@ impl Executor {
             product.artifact.local_size
         );
         let options = pipeline::compute_options(self.gpu.native_capabilities());
-        let signal = self.native_pipelines.submit_required_compute(
+        let signal = self.programs.pipelines.submit_required_compute(
             permit,
             base.clone(),
             id,

@@ -97,7 +97,7 @@ impl Default for State {
 
 impl Executor {
     pub(super) fn note_stream_relocations(&mut self, skipped: usize) {
-        self.native_draw_recipes.note_static_slots(skipped);
+        self.programs.graphics.note_static_slots(skipped);
     }
     pub(super) fn note_draw_recorded(
         &mut self,
@@ -105,11 +105,11 @@ impl Executor {
         pipeline: u64,
         stages: &[super::native_shader::Prepared],
     ) {
-        crate::native::lifecycle::catalog(|| self.native_pipelines.observed_ids());
+        crate::native::lifecycle::catalog(|| self.programs.pipelines.observed_ids());
         crate::native::lifecycle::used("graphics", pipeline, || {
             format!(
                 "key={:?} stages={:?}",
-                self.native_pipelines.observed_key(pipeline),
+                self.programs.pipelines.observed_key(pipeline),
                 stages
                     .iter()
                     .map(|stage| (

@@ -30,7 +30,7 @@ impl Device {
         Self {
             caps: owner.gpu.native_capabilities(),
             sampled_capacity: owner.gpu.native_sampled_capacity_limit(true),
-            fault_source: owner.native_fault_source,
+            fault_source: owner.programs.fault_source,
         }
     }
 
@@ -123,11 +123,12 @@ impl Checked {
         // in a whole-draw recipe. Transient workers and hypotheses never persist it.
         if observed {
             owner
-                .native_compiler
+                .programs
+                .compiler
                 .remember_live_request(&self.source, &self.spec)
                 .map_err(shader_error)?;
         }
-        owner.native_products.get(
+        owner.programs.products.get(
             self.source.identity(),
             &self.analysis?,
             self.spec,
@@ -227,7 +228,7 @@ pub(super) fn run(
 ) -> Result<(), Error> {
     let started = Instant::now();
     let device = Device::current(owner);
-    let template = owner.native_compiler.fork_worker();
+    let template = owner.programs.compiler.fork_worker();
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_WORKERS)

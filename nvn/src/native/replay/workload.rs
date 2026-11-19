@@ -45,10 +45,12 @@ impl Executor {
             && self.recording_batch_allowed()
             && runtime.frame_dump.is_none()
             && !self.cpu_release_required(&super::ReplayProgress::Yielded("feed-time"))
-            && self.recorded_publications.is_empty()
-            && self.publications.is_empty()
+            && self.open.publications.is_empty()
+            && self.open.accepted.publications.is_empty()
             && !self
-                .submitted_counters
+                .open
+                .accepted
+                .counters
                 .iter()
                 .any(|c| !c.reports.is_empty())
         {

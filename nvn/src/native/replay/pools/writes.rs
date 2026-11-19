@@ -10,13 +10,13 @@ impl Executor {
         runtime: &DeviceSession,
         ranges: &[(u64, u64, u64)],
     ) -> Result<(), Error> {
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         let mut owners = std::collections::HashMap::<u64, Vec<std::ops::Range<usize>>>::new();
         for &(id, offset, size) in ranges {
             if size == 0 {
                 continue;
             }
-            let pool = self.pools.by_id(id).ok_or(Error::Object(id))?;
+            let pool = self.memory.pools.by_id(id).ok_or(Error::Object(id))?;
             let end = offset
                 .checked_add(size)
                 .filter(|end| *end <= pool.shadow.span.size)
@@ -34,7 +34,7 @@ impl Executor {
         let producer = self.producer_fact(runtime);
         let cut = runtime.queued_native_input_cut()?;
         for (id, mut spans) in owners {
-            let pool = self.pools.by_id(id).ok_or(Error::Object(id))?;
+            let pool = self.memory.pools.by_id(id).ok_or(Error::Object(id))?;
             shadow::union(&mut spans);
             let invalidated: Vec<_> = spans
                 .iter()

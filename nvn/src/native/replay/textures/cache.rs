@@ -36,7 +36,7 @@ pub(in crate::native::replay) struct TextureCache {
 
 impl Executor {
     fn release_texture_heap(&mut self, phase: &str) {
-        self.texture_cache.last_heap_release = Some(std::time::Instant::now());
+        self.memory.cache.last_heap_release = Some(std::time::Instant::now());
         let started = std::time::Instant::now();
         if let Some(release) = platform::memory::release_idle_heap() {
             let reclaimed = release
@@ -45,7 +45,7 @@ impl Executor {
                 .map_or(0, |(before, after)| before.saturating_sub(after));
             // Fragmented free arenas may yield almost no physical pages.
             // Do not repeatedly stall the replay worker trimming the same heap.
-            self.texture_cache.heap_release_interval =
+            self.memory.cache.heap_release_interval =
                 std::time::Duration::from_secs(if reclaimed >= 128 * 1024 * 1024 {
                     5
                 } else {
@@ -70,13 +70,14 @@ impl Executor {
 
     fn update_texture_memory_budget(&mut self) -> Result<(), Error> {
         if self
-            .texture_cache
+            .memory
+            .cache
             .last_pressure
             .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500))
         {
             return Ok(());
         }
-        self.texture_cache.last_pressure = Some(std::time::Instant::now());
+        self.memory.cache.last_pressure = Some(std::time::Instant::now());
         let Some(mut pressure) = platform::memory::memory_headroom() else {
             static UNAVAILABLE: std::sync::Once = std::sync::Once::new();
             UNAVAILABLE.call_once(|| eprintln!("nvn: host memory pressure sampling unavailable; retaining the last bounded canonical cache budget"));
@@ -87,9 +88,10 @@ impl Executor {
         // and trimming belong only to actual pressure, not RSS growth alone.
         if pressure.available_bytes < PROCESS_HEADROOM
             && self
-                .texture_cache
+                .memory
+                .cache
                 .last_heap_release
-                .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
+                .is_none_or(|at| at.elapsed() >= self.memory.cache.heap_release_interval)
             && platform::memory::heap_usage()
                 .is_some_and(|heap| heap.free_arena_bytes >= 128 * 1024 * 1024)
         {
@@ -103,26 +105,28 @@ impl Executor {
         if released != 0 {
             if released >= CANONICAL_HYSTERESIS
                 && self
-                    .texture_cache
+                    .memory
+                    .cache
                     .last_heap_release
-                    .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
+                    .is_none_or(|at| at.elapsed() >= self.memory.cache.heap_release_interval)
             {
                 self.release_texture_heap("unowned-buffer-baseline-release");
             }
             pressure = platform::memory::memory_headroom().unwrap_or(pressure);
         }
         let budget = self
-            .texture_cache
+            .memory
+            .cache
             .canonical_bytes
             .saturating_add(pressure.available_bytes)
             .saturating_sub(PROCESS_HEADROOM)
             .clamp(MIN_CANONICAL_BUDGET, CANONICAL_BUDGET);
-        self.texture_cache.pressure_low =
+        self.memory.cache.pressure_low =
             pressure.available_bytes < PROCESS_HEADROOM + 512 * 1024 * 1024;
-        if self.texture_cache.canonical_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
+        if self.memory.cache.canonical_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
             eprintln!(
                 "nvn: canonical residency headroom budget_bytes={budget} maximum={CANONICAL_BUDGET} reserve={PROCESS_HEADROOM} cache_bytes={} available_bytes={} host_available_bytes={} cgroup_limit={:?} cgroup_charge={:?} rss_bytes={:?} heap={:?}; inactive canonical data evictable, prepared GPU objects retained",
-                self.texture_cache.canonical_bytes,
+                self.memory.cache.canonical_bytes,
                 pressure.available_bytes,
                 pressure.host_available_bytes,
                 pressure.cgroup_limit,
@@ -131,7 +135,7 @@ impl Executor {
                 pressure.heap
             );
         }
-        self.texture_cache.canonical_budget = budget;
+        self.memory.cache.canonical_budget = budget;
         Ok(())
     }
 
@@ -148,13 +152,13 @@ impl Executor {
         logical_bytes: u64,
         new_physical_bytes: u64,
     ) -> Result<(), Error> {
-        if !self.texture_cache.gpu_budget_initialized {
-            self.texture_cache.gpu_budget_initialized = true;
-            self.texture_cache.gpu_budget = self.gpu.texture_cache_budget_bytes();
-            self.texture_cache.canonical_budget = CANONICAL_BUDGET;
+        if !self.memory.cache.gpu_budget_initialized {
+            self.memory.cache.gpu_budget_initialized = true;
+            self.memory.cache.gpu_budget = self.gpu.texture_cache_budget_bytes();
+            self.memory.cache.canonical_budget = CANONICAL_BUDGET;
             eprintln!(
                 "nvn: native texture residency budget gpu_bytes={} canonical_bytes={CANONICAL_BUDGET}; guest handles/recordings survive native LRU eviction, physical users retain resources",
-                self.texture_cache.gpu_budget
+                self.memory.cache.gpu_budget
             );
             // All preparation calls have returned before the first guest
             // texture consumer. Drop no native objects: return only free libc
@@ -174,30 +178,33 @@ impl Executor {
             self.gpu.poll_completed().map_err(Error::Renderer)?;
             budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
         }
-        if self.texture_cache.gpu_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
+        if self.memory.cache.gpu_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
             eprintln!(
                 "nvn: native texture residency budget adjusted previous={} current={budget} logical_bytes={} physical_bytes={}; actual device heap headroom, CPU shadow budget independent",
-                self.texture_cache.gpu_budget,
-                self.texture_cache.gpu_bytes,
+                self.memory.cache.gpu_budget,
+                self.memory.cache.gpu_bytes,
                 self.gpu.allocated_texture_bytes(),
             );
         }
-        self.texture_cache.gpu_budget = budget;
-        self.texture_cache
+        self.memory.cache.gpu_budget = budget;
+        self.memory
+            .cache
             .inactive
             .budget(budget, |serial| self.operation_textures.contains(&serial));
-        let canonical_before = self.texture_cache.canonical_bytes;
+        let canonical_before = self.memory.cache.canonical_bytes;
         // RAM and VRAM are independent ownership budgets. A CPU shadow deficit
         // must never enter native-image retirement: doing so emptied VRAM while
         // unrelated live host allocations kept RSS high, then reuploaded it all.
-        if self.texture_cache.canonical_bytes
+        if self.memory.cache.canonical_bytes
             > self
-                .texture_cache
+                .memory
+                .cache
                 .canonical_budget
                 .saturating_add(CANONICAL_HYSTERESIS)
         {
             let target = self
-                .texture_cache
+                .memory
+                .cache
                 .canonical_budget
                 .saturating_sub(CANONICAL_HYSTERESIS)
                 .max(MIN_CANONICAL_BUDGET);
@@ -206,7 +213,7 @@ impl Executor {
         // Enter the native LRU only for actual device-residency pressure, with
         // a low-water mark to avoid reallocating around one allocation boundary.
         let gpu_target = budget.saturating_sub((budget / 8).min(512 * 1024 * 1024));
-        let gpu_pressure = self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > budget
+        let gpu_pressure = self.memory.cache.gpu_bytes.saturating_add(logical_bytes) > budget
             || self
                 .gpu
                 .allocated_texture_bytes()
@@ -223,7 +230,7 @@ impl Executor {
         let mut protected_working_set = false;
         while gpu_pressure {
             if protected_working_set
-                || self.texture_cache.gpu_bytes.saturating_add(logical_bytes) <= gpu_target
+                || self.memory.cache.gpu_bytes.saturating_add(logical_bytes) <= gpu_target
             {
                 self.gpu.poll_completed().map_err(Error::Renderer)?;
                 // Completion moves retired images into the idle pool; only its
@@ -242,7 +249,7 @@ impl Executor {
                         if n.is_power_of_two() {
                             eprintln!(
                                 "nvn: physical image retirement yields={n} logical_bytes={} physical_bytes={physical} retiring_bytes={retiring} next_logical_bytes={logical_bytes} next_physical_bytes={new_physical_bytes} budget_bytes={budget}; submit real recording prefix before retry/allocation, pending users retained",
-                                self.texture_cache.gpu_bytes,
+                                self.memory.cache.gpu_bytes,
                             );
                         }
                         self.recording_budget_yield = Some("image-retirement-budget");
@@ -256,13 +263,14 @@ impl Executor {
                     static OVERSIZE: std::sync::Once = std::sync::Once::new();
                     OVERSIZE.call_once(|| eprintln!(
                         "nvn: prepared command working sets exceed native texture cache budget logical_bytes={} physical_bytes={physical} retiring_bytes=0 next_logical_bytes={logical_bytes} next_physical_bytes={new_physical_bytes} budget_bytes={budget}; no reclaimable candidate or pending image destruction, protected owners retained through one-operation overshoot",
-                        self.texture_cache.gpu_bytes,
+                        self.memory.cache.gpu_bytes,
                     ));
                     break;
                 }
             }
             let candidates = || {
-                self.texture_cache
+                self.memory
+                    .cache
                     .inactive
                     .oldest()
                     // A published ticket can still own its native identity
@@ -271,7 +279,7 @@ impl Executor {
                         !self.operation_textures.contains(serial)
                             && !self.image_consumers.pinned(*serial)
                     })
-                    .map(|serial| (serial, &self.textures[&serial]))
+                    .map(|serial| (serial, &self.memory.images[&serial]))
             };
             let clean = candidates()
                 .find(|(_, t)| {
@@ -286,16 +294,16 @@ impl Executor {
                 // uses reconstruct from the current guest backing, not stale
                 // cached pixels. No guest object or command handle is deleted.
                 runtime.track_resident_texture(serial, None)?;
-                self.texture_cache.inactive.evicted(serial);
+                self.memory.cache.inactive.evicted(serial);
                 self.retire_texture(serial)?;
-                self.texture_cache.evictions += 1;
-                let n = self.texture_cache.evictions;
+                self.memory.cache.evictions += 1;
+                let n = self.memory.cache.evictions;
                 if n.is_power_of_two() {
                     eprintln!(
                         "nvn: native texture LRU evictions={n} live_images={} gpu_bytes={} canonical_bytes={} physically_allocated_bytes={}",
-                        self.textures.len(),
-                        self.texture_cache.gpu_bytes,
-                        self.texture_cache.canonical_bytes,
+                        self.memory.images.len(),
+                        self.memory.cache.gpu_bytes,
+                        self.memory.cache.canonical_bytes,
                         self.gpu.allocated_texture_bytes()
                     );
                 }
@@ -328,12 +336,13 @@ impl Executor {
             }
             protected_working_set = true;
         }
-        if canonical_before.saturating_sub(self.texture_cache.canonical_bytes) >= 128 * 1024 * 1024
-            && self.texture_cache.pressure_low
+        if canonical_before.saturating_sub(self.memory.cache.canonical_bytes) >= 128 * 1024 * 1024
+            && self.memory.cache.pressure_low
             && self
-                .texture_cache
+                .memory
+                .cache
                 .last_heap_release
-                .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
+                .is_none_or(|at| at.elapsed() >= self.memory.cache.heap_release_interval)
             && platform::memory::heap_usage()
                 .is_some_and(|heap| heap.free_arena_bytes >= 128 * 1024 * 1024)
         {

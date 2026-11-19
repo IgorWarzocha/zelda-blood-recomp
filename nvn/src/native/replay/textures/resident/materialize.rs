@@ -30,16 +30,17 @@ impl Executor {
         address: u64,
     ) -> Result<(), Error> {
         let spans = runtime.gpu_spans(address, 16)?;
-        let aliases = self.texture_residents.overlapping(&spans);
+        let aliases = self.memory.backings.overlapping(&spans);
         for serial in aliases {
             if !self.dirty_texture_intersects(runtime, serial, &spans)? {
                 continue;
             }
-            let resident = self.textures[&serial].resident.as_ref().unwrap();
+            let resident = self.memory.images[&serial].resident.as_ref().unwrap();
             if resident.backing.cpu_address.is_some() {
                 if resident.unsnapshotted {
                     self.cpu_materialization_required = true;
-                    self.textures
+                    self.memory
+                        .images
                         .get_mut(&serial)
                         .unwrap()
                         .resident
@@ -64,15 +65,15 @@ impl Executor {
     }
 
     pub(in crate::native) fn dirty_textures(&self) -> impl Iterator<Item = u64> + '_ {
-        self.texture_residents.iter().filter_map(|&serial| {
-            self.textures[&serial]
+        self.memory.backings.iter().filter_map(|&serial| {
+            self.memory.images[&serial]
                 .resident
                 .as_ref()
                 .filter(|r| {
                     !r.dirty.is_empty()
                         && (r.backing.cpu_address.is_none()
                             || r.unsnapshotted
-                            || self.textures[&serial].progress.pending())
+                            || self.memory.images[&serial].progress.pending())
                 })
                 .map(|_| serial)
         })
@@ -81,17 +82,16 @@ impl Executor {
     pub(in crate::native) fn pending_readback_bytes(&self) -> u64 {
         // Resident dirtiness is not host staging. Internal recording budgets
         // must not force every GPU result through RAM merely because it is big.
-        self.publications
+        self.open
+            .accepted
+            .publications
             .iter()
             .map(|w| w.retained_bytes())
-            .chain(self.storage_faults.iter().map(|w| w.retained_bytes()))
-            .chain(
-                self.recorded_storage_faults
-                    .iter()
-                    .map(|w| w.retained_bytes()),
-            )
+            .chain(self.open.accepted.faults.iter().map(|w| w.retained_bytes()))
+            .chain(self.open.faults.iter().map(|w| w.retained_bytes()))
             .fold(
-                self.recorded_publications
+                self.open
+                    .publications
                     .retained_bytes()
                     // Retained scratch is charged to bridge admission, but it
                     // is not a pending readback that a prefix can release.
@@ -108,7 +108,7 @@ impl Executor {
         size: u64,
     ) -> Result<(), Error> {
         let requested = runtime.pool_catalog()?.storage_span(serial, offset, size)?;
-        let owners = self.texture_residents.overlapping(&[requested]);
+        let owners = self.memory.backings.overlapping(&[requested]);
         for owner in owners {
             if self.dirty_texture_intersects(runtime, owner, &[requested])? {
                 self.materialize_texture(runtime, owner)?;
@@ -122,7 +122,7 @@ impl Executor {
         runtime: &DeviceSession,
         operands: &[Span],
     ) -> Result<(), Error> {
-        for owner in self.texture_residents.overlapping(operands) {
+        for owner in self.memory.backings.overlapping(operands) {
             if self.dirty_texture_intersects(runtime, owner, operands)? {
                 self.materialize_texture(runtime, owner)?;
             }
@@ -136,7 +136,7 @@ impl Executor {
         owner: u64,
         operands: &[Span],
     ) -> Result<bool, Error> {
-        let resident = self.textures[&owner]
+        let resident = self.memory.images[&owner]
             .resident
             .as_ref()
             .ok_or(Error::Argument)?;
@@ -194,25 +194,25 @@ impl Executor {
         }
         timing.resource(
             serial,
-            self.textures[&serial]
+            self.memory.images[&serial]
                 .resident
                 .as_ref()
                 .map_or(0, |r| r.backing.size),
         );
-        let writes = self.textures[&serial]
+        let writes = self.memory.images[&serial]
             .resident
             .as_ref()
             .map(|r| r.pending_writes.clone())
             .unwrap_or_default();
         // Retain ownership on failure. Never claim visibility after a failed
         // download or retire an image whose only current bytes are on the GPU.
-        if let Some(resident) = self.textures[&serial]
+        if let Some(resident) = self.memory.images[&serial]
             .resident
             .as_ref()
             .filter(|r| !r.dirty.is_empty())
         {
             if self.replay_can_retry(runtime)
-                && (resident.unsnapshotted || self.textures[&serial].progress.pending())
+                && (resident.unsnapshotted || self.memory.images[&serial].progress.pending())
             {
                 return self.suspend_image_consumer(runtime, &[serial]);
             }
@@ -221,7 +221,8 @@ impl Executor {
                 && resident.unsnapshotted
             {
                 self.cpu_materialization_required = true;
-                self.textures
+                self.memory
+                    .images
                     .get_mut(&serial)
                     .unwrap()
                     .resident
@@ -241,7 +242,7 @@ impl Executor {
                         runtime.wait_previous_writers(&[resident.backing])?;
                     }
                 }
-                if self.textures[&serial].progress.pending() {
+                if self.memory.images[&serial].progress.pending() {
                     return Err(Error::Argument);
                 }
             } else if self.replay_can_retry(runtime) {
@@ -252,7 +253,8 @@ impl Executor {
                 self.texture_writebacks(runtime, serial, &writes)?;
                 if self.deferred_textures.len() != queued {
                     if let Some(resident) = self
-                        .textures
+                        .memory
+                        .images
                         .get_mut(&serial)
                         .and_then(|texture| texture.resident.as_mut())
                     {
@@ -281,7 +283,7 @@ impl Executor {
         runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(), Error> {
-        if let Some(resident) = &mut self.textures.get_mut(&serial).unwrap().resident {
+        if let Some(resident) = &mut self.memory.images.get_mut(&serial).unwrap().resident {
             resident.dirty.clear();
             resident.pending_writes.clear();
             resident._dirty_lease = Default::default();
@@ -301,42 +303,49 @@ impl Executor {
         // Unsupported guard backends retain the eager visibility boundary.
         let guarded = runtime.native_gpu_guard_active();
         let owners: Vec<_> = self
-            .texture_residents
+            .memory
+            .backings
             .iter()
             .copied()
             .filter(|serial| {
-                self.textures[serial].resident.as_ref().is_some_and(|r| {
-                    r.backing.cpu_address.is_some()
-                        && r.unsnapshotted
-                        && !r.dirty.is_empty()
-                        && (!guarded || r.force_snapshot)
-                })
+                self.memory.images[serial]
+                    .resident
+                    .as_ref()
+                    .is_some_and(|r| {
+                        r.backing.cpu_address.is_some()
+                            && r.unsnapshotted
+                            && !r.dirty.is_empty()
+                            && (!guarded || r.force_snapshot)
+                    })
             })
             .collect();
         for serial in owners {
-            let writes = self.textures[&serial]
+            let writes = self.memory.images[&serial]
                 .resident
                 .as_ref()
                 .unwrap()
                 .pending_writes
                 .clone();
             let task = self.queue_texture_writeback(runtime, serial, &writes)?;
-            self.recorded_publications.image(task)?;
-            self.textures
+            self.open.publications.image(task)?;
+            self.memory
+                .images
                 .get_mut(&serial)
                 .unwrap()
                 .resident
                 .as_mut()
                 .unwrap()
                 .unsnapshotted = false;
-            self.textures
+            self.memory
+                .images
                 .get_mut(&serial)
                 .unwrap()
                 .resident
                 .as_mut()
                 .unwrap()
                 .force_snapshot = false;
-            self.textures
+            self.memory
+                .images
                 .get_mut(&serial)
                 .unwrap()
                 .resident
@@ -344,7 +353,8 @@ impl Executor {
                 .unwrap()
                 .pending_writes
                 .clear();
-            self.textures
+            self.memory
+                .images
                 .get_mut(&serial)
                 .unwrap()
                 .resident

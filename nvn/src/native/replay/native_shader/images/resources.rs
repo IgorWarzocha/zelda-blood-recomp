@@ -338,7 +338,7 @@ impl Executor {
             binding.2,
             spec.format as i32,
         );
-        if let Some(&id) = self.native_texel_views.get(&key) {
+        if let Some(&id) = self.memory.views.get(&key) {
             return Ok(id);
         }
         let id = self.id()?;
@@ -351,7 +351,7 @@ impl Executor {
                 v::Format::from_raw(spec.format as i32),
             )
             .map_err(Error::Renderer)?;
-        self.native_texel_views.insert(key, id);
+        self.memory.views.insert(key, id);
         Ok(id)
     }
 }

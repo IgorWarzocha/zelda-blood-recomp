@@ -115,7 +115,8 @@ impl Executor {
         view: u64,
     ) -> Result<&g::TextureView, Error> {
         let owner = self.operation_textures.owner(attached.serial.value());
-        self.textures
+        self.memory
+            .images
             .get(&owner)
             .and_then(|texture| texture.views.values().find(|cached| cached.id == view))
             .map(|cached| &cached.specification)
@@ -128,14 +129,15 @@ impl Executor {
         specification: g::TextureView,
     ) -> Result<u64, Error> {
         let key = Key::from(&specification);
-        if let Some(view) = self.textures[&serial].views.get(&key) {
+        if let Some(view) = self.memory.images[&serial].views.get(&key) {
             return Ok(view.id);
         }
         let id = self.id()?;
         self.gpu
-            .create_texture_view(id, self.textures[&serial].id, &specification)
+            .create_texture_view(id, self.memory.images[&serial].id, &specification)
             .map_err(Error::Renderer)?;
-        self.textures
+        self.memory
+            .images
             .get_mut(&serial)
             .ok_or(Error::Object(serial))?
             .views

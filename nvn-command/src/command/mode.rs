@@ -3,7 +3,7 @@ use super::CommandBuffer;
 use crate::record::{BindState, BindStateKind, Body};
 
 impl CommandBuffer {
-    pub(crate) fn set_recording_mode(&mut self, mode: u32) {
+    pub fn set_recording_mode(&mut self, mode: u32) {
         self.recording_mode = mode;
         if self.recording {
             self.capture_recording_mode();

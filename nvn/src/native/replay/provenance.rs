@@ -27,7 +27,7 @@ impl Executor {
         runtime: &DeviceSession,
         view: u64,
     ) -> Option<crate::native::provenance::ImageIdentity> {
-        self.textures.iter().find_map(|(&serial, gpu)| {
+        self.memory.images.iter().find_map(|(&serial, gpu)| {
             let (key, view) = gpu.views.iter().find(|(_, native)| native.id == view)?;
             let texture = runtime.shared.textures.get(&serial)?;
             let generation = self.gpu.texture_write_generation(gpu.id).ok();
@@ -91,7 +91,7 @@ impl Executor {
                 .iter()
                 .find_map(|&(id, generation)| (id == image).then_some(generation));
             let current = self.gpu.texture_write_generation(image).ok();
-            let Some(texture) = self.textures.get_mut(&serial) else {
+            let Some(texture) = self.memory.images.get_mut(&serial) else {
                 continue;
             };
             texture.recorded_writer = None;
@@ -197,7 +197,8 @@ impl Executor {
                 .iter()
                 .filter_map(|output| {
                     let serial = output.serial.value();
-                    self.textures
+                    self.memory
+                        .images
                         .get(&serial)
                         .map(|texture| (serial, texture.id))
                 })
@@ -205,7 +206,7 @@ impl Executor {
             output_generations: outputs
                 .iter()
                 .filter_map(|output| {
-                    let image = self.textures.get(&output.serial.value())?.id;
+                    let image = self.memory.images.get(&output.serial.value())?.id;
                     Some((image, self.gpu.texture_write_generation(image).ok()?))
                 })
                 .collect(),

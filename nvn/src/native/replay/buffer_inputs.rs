@@ -147,11 +147,11 @@ impl Executor {
         if !runtime.phase.recording()
             || self.command_cursor.is_none()
             || span.size == 0
-            || self.pools.get(&span.serial).is_none()
+            || self.memory.pools.get(&span.serial).is_none()
         {
             return Ok(false);
         }
-        self.pools.ensure_healthy(runtime)?;
+        self.memory.pools.ensure_healthy(runtime)?;
         let broad = tile(span);
         if self.buffer_inputs.ready(broad) || (span != broad && self.buffer_inputs.ready(span)) {
             self.buffer_inputs.observed(true, false, false);
@@ -161,15 +161,16 @@ impl Executor {
             if i == 1 && span == broad {
                 break;
             }
-            if self.texture_residents.has_overlap(&[key]) || self.pools.has_distinct_alias(key) {
+            if self.memory.backings.has_overlap(&[key]) || self.memory.pools.has_distinct_alias(key)
+            {
                 continue;
             }
             let owner = Owner::default();
             if !runtime.link_buffer_publications(key, &owner.0)? {
                 continue;
             }
-            self.texture_residents.subscribe(key, &owner.0);
-            self.pools.subscribe_source(key, &owner.0);
+            self.memory.backings.subscribe(key, &owner.0);
+            self.memory.pools.subscribe_source(key, &owner.0);
             if owner.0.current() {
                 self.buffer_inputs.keep(key, owner);
                 self.buffer_inputs.observed(false, true, i == 1);
