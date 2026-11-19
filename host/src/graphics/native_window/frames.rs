@@ -14,6 +14,14 @@ pub(super) struct Display {
 }
 
 impl Display {
+    pub(super) fn adopt(&mut self, presenter: nvn::Presenter) -> Result<(), BootFault> {
+        if self.presenter.is_some() {
+            return Err(fault("game window already owns a presenter"));
+        }
+        self.presenter = Some(presenter);
+        Ok(())
+    }
+
     pub fn present(
         &mut self,
         device: &mut nvn::Device,
@@ -28,12 +36,7 @@ impl Display {
         }
         crate::presentation::check_focus().map_err(fault)?;
         let overlay = player::prepare_frame().map_err(fault)?;
-        let size = if window.minimized() {
-            [0, 0]
-        } else {
-            let size = window.client_size();
-            [size.width.max(0) as u32, size.height.max(0) as u32]
-        };
+        let size = drawable_size(&window);
         let presenter = match &mut self.presenter {
             Some(presenter) => presenter,
             slot => slot.insert(device.presenter().map_err(fault)?),
@@ -73,6 +76,15 @@ impl Display {
                 Ok(None)
             }
         }
+    }
+}
+
+pub(super) fn drawable_size(window: &GameWindow) -> [u32; 2] {
+    if window.minimized() {
+        [0, 0]
+    } else {
+        let size = window.client_size();
+        [size.width.max(0) as u32, size.height.max(0) as u32]
     }
 }
 

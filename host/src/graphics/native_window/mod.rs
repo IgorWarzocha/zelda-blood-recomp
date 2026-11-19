@@ -3,6 +3,8 @@
 
 mod builder;
 mod frames;
+mod preparation;
+pub(super) use preparation::Preparation;
 
 use super::{
     fault,
