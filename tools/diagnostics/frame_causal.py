@@ -20,6 +20,29 @@ def word(detail, key):
     return match[1] if match else None
 
 
+def report_guest_display(boundaries):
+    # Surface unavailability still produces guest completions. Their cadence
+    # is not displayed FPS, even with a clean trace footer.
+    longest = (0, 0)
+    start, intervals = None, 0
+    for time, displayed in boundaries:
+        if displayed != "true":
+            start, intervals = None, 0
+        elif start is None:
+            start = time
+        elif time > start:
+            intervals += 1
+            longest = max(longest, (intervals, time - start))
+    counts = collections.Counter(displayed for _, displayed in boundaries[1:])
+    print(f"Guest display: {counts['true']} displayed, {counts['false']} not displayed, "
+          f"{counts[None]} unknown after capture start (excludes host redraws).")
+    intervals, elapsed = longest
+    if intervals:
+        scope = "full window" if intervals == len(boundaries) - 1 else "longest uninterrupted segment only"
+        print(f"Guest display: {intervals} consecutive display intervals in {elapsed / 1e9:.3f} s; "
+              f"{intervals * 1e9 / elapsed:.3f} displayed FPS ({scope}).")
+
+
 class Coverage:
     def __init__(self, intervals):
         merged = []
@@ -77,7 +100,7 @@ def analyze(path):
         issues.append("missing CPU clock")
     starts, spans = {}, collections.defaultdict(list)
     enqueue, commands, gpu, roots = {}, {}, [], {}
-    boundaries, clocks = [], {}
+    boundaries, guest_display, clocks = [], [], {}
     guest_sources, guest_roots, phases = {}, {}, collections.defaultdict(list)
     outcomes = collections.Counter()
     waits, releases, video, missing = [], [], [], []
@@ -109,9 +132,11 @@ def analyze(path):
             gpu.append((time, detail))
         elif kind in ("capture_start", "present_complete", "guest_present_complete"):
             frame = number(detail, "boundary_frame" if kind == "capture_start" else "frame")
-            boundaries.append((number(detail, "completed_ns", time), frame))
+            completed = number(detail, "completed_ns", time)
+            boundaries.append((completed, frame))
             if word(detail, "scope") == "guest":
                 guest_sources[frame] = number(detail, "source")
+                guest_display.append((completed, word(detail, "displayed")))
         elif kind == "guest_present_publication":
             guest_roots[number(detail, "frame")] = detail
         elif kind == "present_publication":
@@ -181,6 +206,8 @@ def analyze(path):
     scope = "guest-present completion (independent of WSI)" if guest_sources else "successful host present (legacy capture)"
     if whole and boundaries:
         print(f"Whole-run overview: {len(boundaries) - 1} guest intervals, {(boundaries[-1][0] - boundaries[0][0]) / 1e9:.3f} seconds; filtered queue/frame edges, not per-SVC detail.")
+    if guest_display:
+        report_guest_display(guest_display)
     print(f"Per {scope} interval; CPU/queue envelopes overlap and MUST NOT be added.")
     if outcomes:
         print("WSI outcomes:", dict(outcomes))
@@ -244,7 +271,7 @@ def collect(out, phase):
     lines = output.getvalue().splitlines()
     # Keep recurring health/frame facts; the standalone entry retains exact edges.
     summary = [line for line in lines if (
-        line.startswith(("Whole-run", "GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
+        line.startswith(("Whole-run", "Guest display:", "GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
         or re.match(r"^[0-9]+ [0-9.]+ ", line)
     )]
     return [f"Private frame-causal evidence: {path}"] + summary
