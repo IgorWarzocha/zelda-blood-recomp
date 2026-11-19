@@ -105,7 +105,7 @@ impl Executor {
             // the device-only reader selects and pins them atomically itself.
             let scope = self.queued_input_scope.get_or_insert_with(Default::default);
             shadow.protect_gpu_read(backing.offset, backing.size, scope)?;
-            self.cache_buffer_texture_source(
+            self.admit_buffer_texture_replica(
                 runtime, serial, backing, geometry, extent, info, astc, stamp,
             )?;
             return Ok(true);

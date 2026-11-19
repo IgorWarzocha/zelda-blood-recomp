@@ -59,8 +59,8 @@ impl Executor {
         Ok(live || frozen.is_some())
     }
 
-    /// None means a native feed was recorded. Some supplies canonical texels
-    /// after the exact source prerequisites, without granting writer authority.
+    /// None means a native replica is ready in command order. Some supplies
+    /// canonical texels after the exact prerequisites, without writer authority.
     pub(in crate::native::replay::textures) fn prepare_view_texture_source(
         &mut self,
         runtime: &Runtime,
@@ -93,10 +93,12 @@ impl Executor {
                     scope,
                 )? {
                     OrderedTextureRead::Native { frozen_writer } => {
-                        self.cache_buffer_texture_source(
+                        let recorded = self.admit_buffer_texture_replica(
                             runtime, serial, backing, geometry, extent, info, astc, None,
                         )?;
-                        self.report_ordered_source(serial, backing.size, Some(frozen_writer));
+                        if recorded {
+                            self.report_ordered_source(serial, backing.size, Some(frozen_writer));
+                        }
                         return Ok(None);
                     }
                     OrderedTextureRead::PaddingOnly => {

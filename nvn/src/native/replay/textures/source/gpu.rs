@@ -17,6 +17,39 @@ pub(in crate::native::replay::textures) struct Proof {
 }
 
 impl Proof {
+    fn matches_buffer(
+        &self,
+        backing: Span,
+        buffer: Option<u64>,
+        copies: &[(u64, u64, u64, u64)],
+    ) -> bool {
+        same_backing(self.backing, backing)
+            && buffer == Some(self.buffer)
+            && copies == self.input_copies
+    }
+
+    fn matches_observation(&self, runtime: &Runtime, native_version: u64) -> Result<bool, Error> {
+        if self.native_version != native_version {
+            return Ok(false);
+        }
+        if self.backing.cpu_address.is_some() {
+            let Some(stamp) = &self.stamp else {
+                return Ok(false);
+            };
+            if !runtime
+                .memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_write_unchanged(stamp)
+                .map_err(|_| Error::Argument)?
+            {
+                return Ok(false);
+            }
+        }
+        let old = self.backing;
+        Ok(runtime.native_content_version(old.serial, old.offset, old.size)? == native_version)
+    }
+
     pub(in crate::native::replay::textures) fn retained_source(
         &self,
     ) -> (
@@ -34,6 +67,22 @@ impl Proof {
             self.stamp.as_ref(),
         )
     }
+}
+
+fn same_backing(old: Span, backing: Span) -> bool {
+    (
+        old.serial,
+        old.offset,
+        old.size,
+        old.storage_size,
+        old.cpu_address,
+    ) == (
+        backing.serial,
+        backing.offset,
+        backing.size,
+        backing.storage_size,
+        backing.cpu_address,
+    )
 }
 
 impl Texture {
@@ -132,20 +181,7 @@ impl Executor {
         let [backing] = spans else {
             return Ok(false);
         };
-        let old = proof.backing;
-        if (
-            old.serial,
-            old.offset,
-            old.size,
-            old.storage_size,
-            old.cpu_address,
-        ) != (
-            backing.serial,
-            backing.offset,
-            backing.size,
-            backing.storage_size,
-            backing.cpu_address,
-        ) {
+        if !same_backing(proof.backing, *backing) {
             return Ok(false);
         }
         // This search cannot record copies, replace pools or acquire image
@@ -156,8 +192,8 @@ impl Executor {
             boundary.clone()
         } else {
             let boundary = std::sync::Arc::new(Boundary {
-                buffer: self.pools.get(&old.serial).map(|pool| pool.id),
-                copies: self.gpu_source_copies(old)?,
+                buffer: self.pools.get(&backing.serial).map(|pool| pool.id),
+                copies: self.gpu_source_copies(*backing)?,
                 dirty_images: self.texture_residents.any_overlap(spans, |owner| {
                     self.textures[&owner]
                         .resident
@@ -168,34 +204,16 @@ impl Executor {
             search.state().gpu = Some(boundary.clone());
             boundary
         };
-        if boundary.buffer != Some(proof.buffer)
-            || boundary.copies != proof.input_copies
-            || runtime.native_content_version(old.serial, old.offset, old.size)?
-                != proof.native_version
+        // Image writes have their own resident authority before canonical
+        // publication advances native versions. Do not sample an older copy.
+        if boundary.dirty_images
+            || !proof.matches_buffer(*backing, boundary.buffer, &boundary.copies)
         {
             return Ok(false);
         }
-        // Image writes have their own resident authority before canonical
-        // publication advances native versions. Do not sample an older copy.
-        if boundary.dirty_images {
-            return Ok(false);
-        }
-        if old.cpu_address.is_some() {
-            let Some(stamp) = &proof.stamp else {
-                return Ok(false);
-            };
-            if !runtime
-                .memory
-                .lock()
-                .map_err(|_| Error::Argument)?
-                .cpu_write_unchanged(stamp)
-                .map_err(|_| Error::Argument)?
-            {
-                return Ok(false);
-            }
-        }
-        let valid = runtime.native_content_version(old.serial, old.offset, old.size)?
-            == proof.native_version;
+        let version =
+            runtime.native_content_version(backing.serial, backing.offset, backing.size)?;
+        let valid = proof.matches_observation(runtime, version)?;
         if valid {
             report(true, serial, backing.size);
         }
@@ -293,7 +311,9 @@ impl Executor {
         Ok(())
     }
 
-    pub(in crate::native::replay::textures) fn cache_buffer_texture_source(
+    /// The caller has resolved current image authority and admitted this
+    /// ordered buffer producer, including its live/frozen dependencies.
+    pub(in crate::native::replay::textures) fn admit_buffer_texture_replica(
         &mut self,
         runtime: &Runtime,
         serial: u64,
@@ -303,7 +323,7 @@ impl Executor {
         info: layout::FormatInfo,
         astc: bool,
         stamp: Option<::memory::CpuWriteStamp>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "image-buffer-source",
             "buffer-owner",
@@ -312,15 +332,30 @@ impl Executor {
         let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
         let buffer = pool.id;
         timing.advance("source-proof");
+        let native_version =
+            runtime.native_content_version(backing.serial, backing.offset, backing.size)?;
+        let input_copies = self.gpu_source_copies(backing)?;
+        let native = self.textures.get(&serial).ok_or(Error::Argument)?;
+        if !native.progress.pending()
+            && native.resident.is_none()
+            && let Some(proof) = &native.gpu_source
+            && proof.matches_buffer(backing, Some(buffer), &input_copies)
+            && proof.matches_observation(runtime, native_version)?
+        {
+            // A coarse preflight may have rejected the old replica because
+            // another image owns overlapping storage. Exact route admission
+            // above has already resolved its actual texel dependencies. Keep
+            // the original proof, generation and allocation; no transfer.
+            report(true, serial, backing.size);
+            report_admitted_reuse(backing.size);
+            return Ok(false);
+        }
+        let id = native.id;
         let proof = Proof {
             backing,
             buffer,
-            native_version: runtime.native_content_version(
-                backing.serial,
-                backing.offset,
-                backing.size,
-            )?,
-            input_copies: self.gpu_source_copies(backing)?,
+            native_version,
+            input_copies,
             stamp,
         };
         let desc = runtime
@@ -331,7 +366,7 @@ impl Executor {
         timing.advance("gpu-conversion");
         self.upload_gpu_texture_storage(
             serial,
-            self.textures[&serial].id,
+            id,
             desc,
             geometry,
             extent,
@@ -364,7 +399,20 @@ impl Executor {
             backing.size,
         );
         report(false, serial, backing.size);
-        Ok(())
+        Ok(true)
+    }
+}
+
+fn report_admitted_reuse(bytes: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static REUSES: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    let bytes = BYTES.fetch_add(bytes, Relaxed) + bytes;
+    let count = REUSES.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: ordered image replica detiles skipped={count} logical_source_bytes={bytes}; exact route, original native/copy/CPU proof retained"
+        );
     }
 }
 
