@@ -2,6 +2,7 @@ use super::{
     BootFault, Call, DeviceRef, GuestDevice, Point, add,
     clear::Clear,
     compute::Dispatch,
+    counter::Counter,
     draw_args::Draw,
     fault, handles,
     list::{Draft, Launch, Part},
@@ -328,6 +329,9 @@ pub(super) fn invoke(
             } else if let Some(copy) = texture_copy::Transfer::decode(&guest.resources, call, name)?
             {
                 buffer.launch(device, Launch::Texture(Box::new(copy)), 32)?;
+            } else if let Some(counter) = Counter::decode(call, name)? {
+                buffer.charge(counter.command_bytes())?;
+                counter.record(device, &mut buffer.recording)?;
             } else if let Some(transfer) = Transfer::decode(call, name)? {
                 buffer.charge(32)?;
                 let recording = buffer

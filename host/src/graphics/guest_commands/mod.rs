@@ -6,6 +6,7 @@ mod buffer;
 mod clear;
 mod compute;
 mod context_inputs;
+mod counter;
 mod draw_args;
 mod events;
 mod graphics;
