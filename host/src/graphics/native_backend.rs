@@ -42,9 +42,12 @@ pub(crate) struct GuestDevice {
 
 impl GuestDevice {
     pub(super) fn open() -> Result<Self, BootFault> {
-        let device = native_window::open_device().map_err(|error| BootFault::Graphics {
+        let mut device = native_window::open_device().map_err(|error| BootFault::Graphics {
             detail: format!("nvn device creation: {error}"),
         })?;
+        device
+            .set_timestamp_clock(crate::ticks::now, crate::ticks::HZ)
+            .map_err(fault)?;
         eprintln!(
             "graphics: guest NVN backend = nvn; GPU = {}; no legacy renderer",
             device.name(),
