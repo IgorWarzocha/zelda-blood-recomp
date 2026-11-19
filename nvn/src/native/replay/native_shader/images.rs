@@ -1,7 +1,7 @@
 //! Select eligible typed image resources from exact handles or actual directories.
 use super::*;
 use crate::native::DeviceSession;
-use crate::native::descriptor_slot::Value;
+use crate::native::descriptor_slot::{ImageGeometry, Value};
 use crate::record::{AttachedTexture, DescriptorPoolRef};
 
 mod admission;
@@ -47,7 +47,7 @@ use types::{consumes_sampler, dimension};
 
 enum Candidate {
     Word(u32),
-    Registered(u32, AttachedTexture),
+    Registered(u32, AttachedTexture, ImageGeometry),
 }
 
 impl Executor {
@@ -101,7 +101,9 @@ impl Executor {
             };
             let candidates = word.values().iter().copied().map(Candidate::Word).chain(
                 directory.iter().filter_map(|&(id, value)| match value {
-                    Value::Texture(attached) => Some(Candidate::Registered(id, attached)),
+                    Value::Texture(attached, geometry) => {
+                        Some(Candidate::Registered(id, attached, geometry))
+                    }
                     _ => None,
                 }),
             );
@@ -116,7 +118,9 @@ impl Executor {
                             attached
                         } else {
                             let attached = match plan.dependencies.descriptor(runtime, pool, id)? {
-                                Some(Value::Texture(attached)) => Some(attached),
+                                Some(Value::Texture(attached, geometry)) => {
+                                    Some((attached, geometry))
+                                }
                                 _ => None,
                             };
                             direct_handles.insert(id, attached);
@@ -124,12 +128,14 @@ impl Executor {
                         };
                         (id, attached, Some(word >> 20))
                     }
-                    Candidate::Registered(id, attached) => (id, Some(attached), None),
+                    Candidate::Registered(id, attached, geometry) => {
+                        (id, Some((attached, geometry)), None)
+                    }
                 };
                 if handle >= pool.count {
                     continue;
                 }
-                let Some(attached) = attached else {
+                let Some((attached, texture)) = attached else {
                     // Only an explicitly zero handle and genuinely empty TIC
                     // denote NVN's null texture; no missing nonzero substitute.
                     if handle != 0
@@ -180,11 +186,6 @@ impl Executor {
                     }
                     continue;
                 };
-                let texture = runtime
-                    .shared
-                    .textures
-                    .get(&attached.serial.value())
-                    .ok_or(Error::Object(attached.serial.value()))?;
                 let Some(candidate) = types::candidate(usage, &texture, attached)? else {
                     continue;
                 };

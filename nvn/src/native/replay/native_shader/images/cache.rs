@@ -145,7 +145,7 @@ impl Plans {
                 plan.abi
             );
             eprintln!(
-                "nvn: EXPERIMENT dependency-keyed image/sampler plans uses={} reused={} rebuilt={} cached={} misses=[cold:{},definitions:{},mappings:{},null:{},race:{}] outside_changes_reused={} definition_checks={} mapping_checks={} lru_evicted={} raced_builds={} latest_groups={} latest_images={} latest_descriptor_capacity={} latest_samplers={}; exact mutation ranges, live queued handles/counter/null/resource admission retained",
+                "nvn: dependency-keyed image/sampler plans uses={} reused={} rebuilt={} cached={} misses=[cold:{},definitions:{},mappings:{},null:{},race:{}] outside_changes_reused={} definition_checks={} mapping_checks={} lru_evicted={} raced_builds={} latest_groups={} latest_images={} latest_descriptor_capacity={} latest_samplers={}; exact mutation ranges, live queued handles/counter/null/resource admission retained",
                 self.uses,
                 self.hits,
                 self.uses - self.hits,

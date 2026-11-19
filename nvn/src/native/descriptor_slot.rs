@@ -11,8 +11,17 @@ pub(super) struct Key {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct ImageGeometry {
+    pub storage: u64,
+    pub size: u64,
+    pub target: u32,
+    pub format: u32,
+    pub swizzle: [u8; 4],
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Value {
-    Texture(AttachedTexture),
+    Texture(AttachedTexture, ImageGeometry),
     Sampler([u8; 44]),
 }
 
@@ -24,7 +33,7 @@ pub(super) struct Registration {
 impl Registration {
     pub(super) fn texture(&self) -> Option<AttachedTexture> {
         match self.value {
-            Value::Texture(t) => Some(t),
+            Value::Texture(t, _) => Some(t),
             Value::Sampler(_) => None,
         }
     }
@@ -105,7 +114,7 @@ impl Runtime {
             key,
             Registration {
                 _texture_lease: self.shared.texture_owners.lease(match value {
-                    Value::Texture(t) => Some(t.serial.value()),
+                    Value::Texture(t, _) => Some(t.serial.value()),
                     Value::Sampler(_) => None,
                 }),
                 value,

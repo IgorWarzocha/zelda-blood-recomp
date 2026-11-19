@@ -50,12 +50,34 @@ impl Runtime {
     }
 
     pub(super) fn texture_serial(&self, address: u64) -> Result<u64, Error> {
+        let serial = self.texture_object_serial(address)?;
+        self.shared
+            .textures
+            .contains_key(&serial)
+            .then_some(serial)
+            .ok_or(Error::Object(address))
+    }
+
+    pub(super) fn texture_object_definition(
+        &self,
+        address: u64,
+    ) -> Result<(u64, std::sync::Arc<super::texture::Texture>), Error> {
+        let serial = self.texture_object_serial(address)?;
+        Ok((
+            serial,
+            self.shared
+                .textures
+                .get(&serial)
+                .ok_or(Error::Object(address))?,
+        ))
+    }
+
+    fn texture_object_serial(&self, address: u64) -> Result<u64, Error> {
         let bytes = self.read(address, 128)?;
-        let serial = super::memory::u64_at(&bytes, 120);
-        if &bytes[..4] != b"TEX\0" || !self.shared.textures.contains_key(&serial) {
+        if &bytes[..4] != b"TEX\0" {
             return Err(Error::Object(address));
         }
-        Ok(serial)
+        Ok(super::memory::u64_at(&bytes, 120))
     }
 }
 

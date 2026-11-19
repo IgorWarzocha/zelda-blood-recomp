@@ -3,7 +3,7 @@ use super::{Entry, Key};
 use crate::native::fast_map::FastMap;
 use std::sync::Arc;
 
-const LIMIT: usize = 128;
+const LIMIT: usize = 2048;
 
 struct Slot {
     key: Arc<Key>,

@@ -3,14 +3,10 @@ use super::*;
 
 pub(super) fn candidate(
     usage: &n::ImageUse,
-    texture: &crate::native::texture::Texture,
+    texture: &ImageGeometry,
     attached: AttachedTexture,
 ) -> Result<Option<n::ImageBinding>, Error> {
-    let target = attached
-        .view
-        .filter(|view| view.set_target)
-        .map_or(texture.desc.target, |view| u32::from(view.target));
-    let (shape, arrayed, multisampled) = match target {
+    let (shape, arrayed, multisampled) = match texture.target {
         0 => (n::ImageShape::D1, false, false),
         3 => (n::ImageShape::D1, true, false),
         10 => (n::ImageShape::Buffer, false, false),
@@ -21,16 +17,17 @@ pub(super) fn candidate(
         2 => (n::ImageShape::D3, false, false),
         8 => (n::ImageShape::Cube, false, false),
         9 => (n::ImageShape::Cube, true, false),
-        _ => return Err(Error::Unsupported(format!("native image target {target}"))),
+        _ => {
+            return Err(Error::Unsupported(format!(
+                "native image target {}",
+                texture.target
+            )));
+        }
     };
     if !dimension_matches(usage, shape, arrayed)? {
         return Ok(None);
     }
-    let format = attached
-        .view
-        .filter(|view| view.set_format)
-        .map_or(texture.desc.format, |view| u32::from(view.format));
-    let info = crate::native::texture_layout::format_info(format)
+    let info = crate::native::texture_layout::format_info(texture.format)
         .map_err(|error| Error::Unsupported(format!("native image format {error:?}")))?;
     let stencil = attached
         .view

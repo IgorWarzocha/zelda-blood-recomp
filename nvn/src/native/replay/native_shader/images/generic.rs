@@ -182,16 +182,11 @@ impl Executor {
             return Ok(None);
         }
         let mut plan = Plan::default();
-        let Some(Value::Texture(attached)) = plan.dependencies.descriptor(runtime, tics, id)?
+        let Some(Value::Texture(attached, texture)) =
+            plan.dependencies.descriptor(runtime, tics, id)?
         else {
             return Ok(None);
         };
-        let serial = attached.serial.value();
-        let texture = runtime
-            .shared
-            .textures
-            .get(&serial)
-            .ok_or(Error::Object(serial))?;
         // Every certified operation is non-array sampled D2. Comparison
         // eligibility/access differ by the selected group, not guest handle.
         let Some(actual) = types::candidate(&analysis.images[0], &texture, attached)? else {

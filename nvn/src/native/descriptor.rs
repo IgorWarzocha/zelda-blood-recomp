@@ -1,4 +1,4 @@
-use super::descriptor_slot::Value;
+use super::descriptor_slot::{ImageGeometry, Value};
 use super::{Error, Outcome, Runtime};
 use crate::record::{AttachedTexture, DescriptorPoolRef, TextureSerial};
 
@@ -42,15 +42,29 @@ impl Runtime {
                 if index >= pool.count {
                     return Err(Error::Argument);
                 }
-                let serial = self.texture_serial(x[2])?;
+                let (serial, texture) = self.texture_object_definition(x[2])?;
                 let view = self.read_view(x[3])?;
+                let geometry = ImageGeometry {
+                    storage: texture.storage,
+                    size: texture.layout.size,
+                    target: view
+                        .filter(|v| v.set_target)
+                        .map_or(texture.desc.target, |v| u32::from(v.target)),
+                    format: view
+                        .filter(|v| v.set_format)
+                        .map_or(texture.desc.format, |v| u32::from(v.format)),
+                    swizzle: texture.swizzle,
+                };
                 self.register_descriptor(
                     pool,
                     index,
-                    Value::Texture(AttachedTexture {
-                        serial: TextureSerial::new(serial),
-                        view,
-                    }),
+                    Value::Texture(
+                        AttachedTexture {
+                            serial: TextureSerial::new(serial),
+                            view,
+                        },
+                        geometry,
+                    ),
                 )?;
             }
             "nvnSamplerPoolRegisterSampler" | "nvnSamplerPoolRegisterSamplerBuilder" => {

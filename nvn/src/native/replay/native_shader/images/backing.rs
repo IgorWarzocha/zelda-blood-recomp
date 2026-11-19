@@ -11,7 +11,7 @@ impl Mapped {
         &mut self,
         runtime: &DeviceSession,
         serial: u64,
-        texture: &crate::native::texture::Texture,
+        texture: &ImageGeometry,
         dependencies: &mut dependencies::Dependencies,
     ) -> Result<bool, Error> {
         if let Some(&mapped) = self.0.get(&serial) {
@@ -25,10 +25,10 @@ impl Mapped {
 
 pub(super) fn available(
     runtime: &DeviceSession,
-    texture: &crate::native::texture::Texture,
+    texture: &ImageGeometry,
     dependencies: &mut dependencies::Dependencies,
 ) -> Result<bool, Error> {
-    let size = texture.layout.size;
+    let size = texture.size;
     dependencies.mapping(texture.storage, size);
     let catalog = runtime.pool_catalog()?;
     match catalog.probe_range(texture.storage, size) {
