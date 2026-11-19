@@ -115,6 +115,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "cpu_visibility_release"
             | "cpu_copy_route"
             | "cpu_copy_prefix"
+            | "cpu_native_fault_prefix"
             | "cpu_visibility_avoided"
             | "video_delivered"
             | "video_submit_result"
