@@ -1,10 +1,15 @@
-use crate::{Error, context::Context};
+use crate::{Error, context::Context, fault::Snapshot};
 use ash::vk;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 pub(crate) struct Timeline {
     pub ctx: Arc<Context>,
     pub semaphore: vk::Semaphore,
+    lost: AtomicBool,
+    observed: AtomicU64,
 }
 impl Timeline {
     pub fn new(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
@@ -19,10 +24,41 @@ impl Timeline {
         Ok(Arc::new(Self {
             ctx: ctx.clone(),
             semaphore,
+            lost: AtomicBool::new(false),
+            observed: AtomicU64::new(0),
         }))
     }
     pub fn completed(&self) -> Result<u64, Error> {
-        Ok(unsafe { self.ctx.vk.get_semaphore_counter_value(self.semaphore) }?)
+        self.check_alive()?;
+        let completed = self.track(
+            unsafe { self.ctx.vk.get_semaphore_counter_value(self.semaphore) }.map_err(Into::into),
+        )?;
+        Ok(self.remember(completed))
+    }
+    fn remember(&self, value: u64) -> u64 {
+        let observed = self.observed.load(Ordering::Acquire);
+        if observed < value {
+            self.observed.fetch_max(value, Ordering::AcqRel).max(value)
+        } else {
+            observed
+        }
+    }
+    fn known_complete(&self, value: u64) -> Result<bool, Error> {
+        self.check_alive()?;
+        Ok(self.observed.load(Ordering::Acquire) >= value)
+    }
+    pub fn check_alive(&self) -> Result<(), Error> {
+        if self.lost.load(Ordering::Acquire) {
+            Err(vk::Result::ERROR_DEVICE_LOST.into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn track<T>(&self, status: Result<T, Error>) -> Result<T, Error> {
+        if matches!(&status, Err(Error::Vulkan(vk::Result::ERROR_DEVICE_LOST))) {
+            self.lost.store(true, Ordering::Release);
+        }
+        status
     }
 }
 impl Drop for Timeline {
@@ -36,24 +72,50 @@ impl Drop for Timeline {
 pub struct Submission {
     pub(crate) timeline: Arc<Timeline>,
     pub(crate) value: u64,
+    pub(crate) verdict: Option<Arc<Snapshot>>,
 }
 impl Submission {
     pub fn value(&self) -> u64 {
         self.value
     }
     pub fn completed(&self) -> Result<bool, Error> {
-        Ok(self.timeline.completed()? >= self.value)
+        if !self.timeline.known_complete(self.value)? && self.timeline.completed()? < self.value {
+            return Ok(false);
+        }
+        self.verify()?;
+        Ok(true)
     }
     pub fn wait_timeout(&self, nanoseconds: u64) -> Result<bool, Error> {
+        if !self.wait_physical(nanoseconds)? {
+            return Ok(false);
+        }
+        self.verify()?;
+        Ok(true)
+    }
+    fn verify(&self) -> Result<(), Error> {
+        self.timeline.check_alive()?;
+        self.timeline.track(
+            self.verdict
+                .as_ref()
+                .map_or(Ok(()), |receipt| receipt.verify()),
+        )
+    }
+    pub(crate) fn wait_physical(&self, nanoseconds: u64) -> Result<bool, Error> {
+        if self.timeline.known_complete(self.value)? {
+            return Ok(true);
+        }
         let sem = [self.timeline.semaphore];
         let values = [self.value];
         let info = vk::SemaphoreWaitInfo::default()
             .semaphores(&sem)
             .values(&values);
         match unsafe { self.timeline.ctx.vk.wait_semaphores(&info, nanoseconds) } {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.timeline.remember(self.value);
+                Ok(true)
+            }
             Err(vk::Result::TIMEOUT) => Ok(false),
-            Err(err) => Err(err.into()),
+            Err(err) => self.timeline.track(Err(err.into())),
         }
     }
 }

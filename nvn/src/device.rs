@@ -1,9 +1,14 @@
 use crate::{
-    Error, Pool, Program, Recorder, Recording, Submission, allocation::Buffer, context::Context,
-    map::Maps, program::Compiled, timeline::Timeline,
+    Error, Pool, Program, Recorder, Recording, Submission,
+    allocation::Buffer,
+    context::Context,
+    fault::{self, Faults},
+    map::Maps,
+    program::Compiled,
+    timeline::Timeline,
 };
 use ash::vk;
-use std::{collections::VecDeque, sync::Arc};
+use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub struct Device {
     ctx: Arc<Context>,
@@ -11,6 +16,7 @@ pub struct Device {
     pub(crate) maps: Maps,
     pub(crate) uploads: crate::upload_arena::Uploads,
     pub(crate) fault: Arc<Buffer>,
+    faults: Faults,
     submitted: u64,
     pending: VecDeque<(u64, Program)>,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
@@ -31,14 +37,10 @@ impl Device {
     }
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
-        let fault = Buffer::upload(
-            &ctx,
-            &[1u32, 0, 0, 0, 0, 0, 0, 0x4e564e31]
-                .map(u32::to_le_bytes)
-                .concat(),
-        )?;
+        let fault = fault::bank(&ctx)?;
         Ok(Self {
             fault,
+            faults: Default::default(),
             uploads: Default::default(),
             ctx,
             timeline,
@@ -125,11 +127,14 @@ impl Device {
         if lists.is_empty() {
             return Err(Error::Invalid("empty submission"));
         }
+        self.timeline.check_alive()?;
+        let mut shaders = false;
         for p in lists {
             if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
                 return Err(Error::WrongDevice);
             }
             p.0.validate(&self.maps)?;
+            shaders |= p.0.has_shaders;
         }
         let init = if self.new_images.is_empty() {
             None
@@ -144,12 +149,24 @@ impl Device {
                 Ok(())
             })?)
         };
-        let buffers: Vec<_> = init
-            .iter()
-            .chain(lists)
-            .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd))
-            .collect();
-        let receipt = self.enqueue(&buffers, None, None, vk::Fence::null())?;
+        let mut buffers =
+            Vec::with_capacity(lists.len() + usize::from(init.is_some()) + usize::from(shaders));
+        buffers.extend(
+            init.iter()
+                .chain(lists)
+                .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd)),
+        );
+        let receipt =
+            match self.enqueue(Cow::Owned(buffers), None, None, vk::Fence::null(), shaders) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
+                        self.pending
+                            .extend(init.iter().chain(lists).map(|p| (u64::MAX, p.clone())));
+                    }
+                    return Err(error);
+                }
+            };
         self.new_images.clear();
         if let Some(init) = init {
             self.pending.push_back((receipt.value, init));
@@ -166,7 +183,7 @@ impl Device {
             return Err(Error::WrongDevice);
         }
         self.enqueue(
-            &[],
+            Cow::Borrowed(&[]),
             Some(
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(self.timeline.semaphore)
@@ -175,7 +192,18 @@ impl Device {
             ),
             None,
             vk::Fence::null(),
+            false,
         )
+    }
+    /// Capture the last shader verdict ordered before this WSI blit. Keep this
+    /// receipt with the frame; a later lookup would include unrelated producers.
+    pub fn present_fault_dependency(&self) -> Option<Submission> {
+        let last = self.faults.last.as_ref()?;
+        Some(Submission {
+            timeline: self.timeline.clone(),
+            value: last.value,
+            verdict: Some(last.clone()),
+        })
     }
     pub(crate) fn submit_present(
         &mut self,
@@ -188,25 +216,43 @@ impl Device {
         let wait = vk::SemaphoreSubmitInfo::default()
             .semaphore(acquired)
             .stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER);
-        self.enqueue(&buffer, Some(wait), Some(rendered), retire)
+        self.enqueue(
+            Cow::Borrowed(&buffer),
+            Some(wait),
+            Some(rendered),
+            retire,
+            false,
+        )
     }
     pub(crate) fn context(&self) -> &Arc<Context> {
         &self.ctx
     }
     fn enqueue(
         &mut self,
-        buffers: &[vk::CommandBufferSubmitInfo],
+        mut buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
         wait: Option<vk::SemaphoreSubmitInfo>,
         signal: Option<vk::Semaphore>,
         fence: vk::Fence,
+        shaders: bool,
     ) -> Result<Submission, Error> {
         let value = self
             .submitted
             .checked_add(1)
             .ok_or(Error::Invalid("timeline exhausted"))?;
-        if self.pending.len() >= 64 && value % 16 == 0 {
+        self.timeline.check_alive()?;
+        self.faults.status()?;
+        if !self.pending.is_empty() && value.is_multiple_of(16) {
             self.retire()?;
         }
+        let snapshot = if shaders {
+            let slot = self.faults.prepare(&self.fault)?;
+            buffers
+                .to_mut()
+                .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command));
+            Some(slot)
+        } else {
+            None
+        };
         let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
         let signals = [
             vk::SemaphoreSubmitInfo::default()
@@ -218,35 +264,49 @@ impl Device {
                 .stage_mask(stages),
         ];
         let submit = [vk::SubmitInfo2::default()
-            .command_buffer_infos(buffers)
+            .command_buffer_infos(&buffers)
             .wait_semaphore_infos(wait.as_slice())
             .signal_semaphore_infos(&signals[..1 + usize::from(signal.is_some())])];
-        unsafe { self.ctx.vk.queue_submit2(self.ctx.queue, &submit, fence) }?;
+        let submitted = {
+            let _queue = self.ctx.graphics_queue_lock();
+            unsafe { self.ctx.vk.queue_submit2(self.ctx.queue, &submit, fence) }
+        };
+        if let Err(error) = submitted {
+            if let Some(snapshot) = snapshot {
+                self.faults
+                    .cancel(snapshot, error == vk::Result::ERROR_DEVICE_LOST);
+            }
+            return self.timeline.track(Err(error.into()));
+        }
         self.submitted = value;
+        if let Some(snapshot) = snapshot {
+            self.faults.accept(value, snapshot);
+        }
         Ok(Submission {
             timeline: self.timeline.clone(),
             value,
+            verdict: self.faults.last.clone(),
         })
     }
     pub fn retire(&mut self) -> Result<u64, Error> {
         let completed = self.timeline.completed()?;
-        self.release(completed);
+        self.release(completed)?;
         Ok(completed)
     }
-    fn release(&mut self, value: u64) {
+    fn release(&mut self, value: u64) -> Result<(), Error> {
         while self.pending.front().is_some_and(|p| p.0 <= value) {
             self.pending.pop_front();
         }
+        self.timeline.track(self.faults.retire(value))
     }
     pub fn wait(&mut self, s: &Submission) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {
             return Err(Error::WrongDevice);
         }
-        if !s.wait_timeout(u64::MAX)? {
+        if !s.wait_physical(u64::MAX)? {
             return Err(vk::Result::TIMEOUT.into());
         }
-        self.release(s.value);
-        Ok(())
+        self.release(s.value)
     }
 
     /// An explicit CPU reader gets a private copy after the copy's own receipt.
@@ -296,6 +356,7 @@ impl Drop for Device {
         // Only shutdown drains the physical queue. Keep native command pools and their
         // allocations alive across user handle drops until physical completion.
         unsafe {
+            let _queue = self.ctx.graphics_queue_lock();
             if let Err(e) = self.ctx.vk.queue_wait_idle(self.ctx.queue) {
                 eprintln!("nvn: queue shutdown: {e:?}")
             }
