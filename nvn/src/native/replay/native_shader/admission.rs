@@ -9,6 +9,7 @@ mod fixed;
 mod geometry;
 mod inputs;
 mod reuse;
+mod sources;
 
 type Revision = (u64, u64, u64, usize);
 type Command = (u64, u64, usize);
@@ -20,6 +21,7 @@ const LIMIT: usize = 4096;
 pub(in crate::native::replay) struct Admission {
     ranges: FastMap<Span, Admitted>,
     direct: direct::Selections,
+    sources: sources::Sources,
     cut: Option<NativeInputCut>,
     declarations: Option<Arc<Declarations>>,
     live_geometry: geometry::Geometry,
@@ -60,6 +62,7 @@ struct Admitted {
     recorded: vk::Recorded,
     command: Command,
     inputs: inputs::Inputs,
+    source: Option<sources::SourceReceipt>,
 }
 
 struct Reused {
@@ -155,10 +158,10 @@ impl Admission {
         delta: u64,
         size: u64,
     ) -> Result<Option<Outcome>, Error> {
-        let Some(previous) = self.ranges.get(&key) else {
+        let Some(previous) = self.ranges.get_mut(&key) else {
             return Ok(None);
         };
-        match previous.reuse(executor, runtime, delta, size)? {
+        match previous.reuse(executor, runtime, delta, size, &mut self.sources)? {
             Reuse::Ready(result) => {
                 let across_commands = Some(previous.command) != executor.command_cursor;
                 let coverage = previous.inputs.coverage();
@@ -285,9 +288,15 @@ impl Admission {
             REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias and selected physical-consumer checks retained"));
         }
         if let Some(readonly) = readonly
-            && let Some(binding) = self
-                .direct
-                .reuse(executor, runtime, span, readonly, kind, transients)?
+            && let Some(binding) = self.direct.reuse(
+                executor,
+                runtime,
+                span,
+                readonly,
+                kind,
+                transients,
+                &mut self.sources,
+            )?
         {
             timing.resource(binding.0, binding.2);
             return Ok(Outcome {
@@ -429,6 +438,7 @@ impl Admission {
                 recorded,
                 command: executor.command_cursor.ok_or(Error::Argument)?,
                 inputs,
+                source: None,
             },
         );
         self.body = Some(recorded);

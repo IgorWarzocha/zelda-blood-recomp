@@ -1,5 +1,6 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
 mod admission;
+pub(in crate::native) use admission::SourceReceipt;
 mod checkpoint;
 pub(in crate::native) use checkpoint::PacketGpuInputs;
 mod closure;
@@ -46,6 +47,7 @@ pub(super) struct Visibility {
     // Recording GPU ownership must not erase CPU delta comparison history.
     canonical_sources: HashMap<u64, crate::native::range_versions::Versions>,
     pub(super) active: Option<Packet>,
+    input_receipts: Option<admission::ActiveInputs>,
     cpu_epoch: u64,
     events: HashMap<u64, u64>,
     gpu_events: HashMap<u64, ReplayEpoch>,

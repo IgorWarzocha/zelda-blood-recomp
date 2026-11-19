@@ -12,6 +12,7 @@ struct Selection {
     output: std::ops::Range<u64>,
     cpu_changed: bool,
     completed_gpu: bool,
+    source: Option<sources::SourceReceipt>,
 }
 
 enum ResultKind {
@@ -44,9 +45,12 @@ impl Selections {
         readonly: &ReadOnlyInputs,
         kind: InputKind,
         transients: &mut Vec<u64>,
+        sources: &mut sources::Sources,
     ) -> Result<Option<(u64, u64, u64)>, Error> {
-        let result = match self.entries.get(&key) {
-            Some(selection) => selection.binding(executor, runtime, readonly, kind, transients)?,
+        let result = match self.entries.get_mut(&key) {
+            Some(selection) => {
+                selection.binding(executor, runtime, readonly, kind, transients, sources)?
+            }
             None => ResultKind::Missing,
         };
         let (reason, binding) = match result {
@@ -119,6 +123,7 @@ impl Selections {
                 output: part.output.clone(),
                 cpu_changed: part.cpu_changed,
                 completed_gpu: part.completed_gpu,
+                source: None,
             },
         );
         Ok(())
@@ -127,17 +132,18 @@ impl Selections {
 
 impl Selection {
     fn binding(
-        &self,
+        &mut self,
         executor: &mut Executor,
         runtime: &Runtime,
         readonly: &ReadOnlyInputs,
         kind: InputKind,
         transients: &mut Vec<u64>,
+        sources: &mut sources::Sources,
     ) -> Result<ResultKind, Error> {
         if self.mapping != runtime.pool_catalog()?.mapping_generation() {
             return Ok(ResultKind::Mapping);
         }
-        let Some(before) = runtime.queued_input_range_revision(self.span)? else {
+        let Some(before) = sources.revision(runtime, self.span, &mut self.source)? else {
             return Ok(ResultKind::Source);
         };
         if !inputs::Inputs::Cpu.same_source(self.revision, before) {
@@ -150,7 +156,7 @@ impl Selection {
         // Only the actual physical consumer needs pool protection/residency.
         let source = executor.range_source_span(runtime, self.span)?;
         let original = source.binding();
-        let Some(after) = runtime.queued_input_range_revision(self.span)? else {
+        let Some(after) = sources.revision(runtime, self.span, &mut self.source)? else {
             return Ok(ResultKind::Source);
         };
         if !inputs::Inputs::Cpu.same_source(self.revision, after) {

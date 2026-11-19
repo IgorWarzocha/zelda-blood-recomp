@@ -3,11 +3,12 @@ use super::*;
 
 impl Admitted {
     pub(super) fn reuse(
-        &self,
+        &mut self,
         executor: &mut Executor,
         runtime: &Runtime,
         delta: u64,
         size: u64,
+        sources: &mut sources::Sources,
     ) -> Result<Reuse, Error> {
         let mut timing =
             super::super::super::phase_profile::Span::begin("native-input-reuse", "dependencies");
@@ -56,12 +57,17 @@ impl Admitted {
             executor.buffer_source_dependencies(runtime, span, false)?;
         }
         timing.advance("input-revision");
-        let Some((revision, copied_version)) = self.inputs.observe(
-            runtime,
-            self.span,
-            Some((self.revision, self.copied_version)),
-        )?
-        else {
+        let observed = match &self.inputs {
+            inputs::Inputs::Cpu => sources
+                .revision(runtime, self.span, &mut self.source)?
+                .map(|revision| (revision, revision.2)),
+            inputs::Inputs::Mixed(_) => self.inputs.observe(
+                runtime,
+                self.span,
+                Some((self.revision, self.copied_version)),
+            )?,
+        };
+        let Some((revision, copied_version)) = observed else {
             return Ok(Reuse::Miss);
         };
         if let Some(rejection) = self.source_rejection(revision, copied_version) {
