@@ -79,7 +79,8 @@ def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
     return env
 
 
-def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=False):
+def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=False,
+           kill_escalated=False):
     debugger = out / "gdb.txt"
     # GDB stacks can be large; signal/exit markers are all the runner interprets.
     fault, exited = None, False
@@ -97,11 +98,12 @@ def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=F
     status = ("visual-failure" if gate.failure else "timeout" if timed_out else
               "captured-interrupt" if intentional else "crash" if fault else
               "incomplete-debugger" if incomplete else
+              "budget-stop-unresponsive" if budget_stopped and kill_escalated and returncode == -9 else
               "budget-complete" if budget_stopped and returncode == -15 else
               "process-error" if returncode not in (0, 124) else "ended")
     result = dict(status=status, runner_exit=returncode, signal=fault,
                   outcome=gate.failure["reason"] if gate.failure else status,
-                  intentional_interrupt=intentional, gameplay_verified=False,
+                  intentional_interrupt=intentional, runner_escalated_stop=kill_escalated, gameplay_verified=False,
                   forest_verified=False,
                   boundary="Process, counters and nonblank pixels do not verify gameplay")
     (out / "result.json").write_text(json.dumps(result, indent=2))

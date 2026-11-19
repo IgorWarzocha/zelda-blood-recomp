@@ -336,6 +336,7 @@ def main():
         timed_out = False
         interrupted = False
         budget_stopped = False
+        kill_escalated = False
         checkpoint_reported = False
         preparation_reported = False
         scene_reported = False
@@ -462,10 +463,13 @@ def main():
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     os.killpg(proc.pid, signal.SIGKILL)
+                    kill_escalated = True
+                    gate.checkpoint("runner-escalated-stop", time.monotonic() - start,
+                                    reason="no exit after 5s of SIGTERM", signal="SIGKILL")
                     proc.wait()
         (out / "exit.txt").write_text(str(proc.returncode) + "\n")
     result, exit_code = finish(out, gate, args.mode, proc.returncode, timed_out,
-                               interrupted, budget_stopped)
+                               interrupted, budget_stopped, kill_escalated)
     publish(out, args.report_to, "exit")
     print(f"{result['outcome']}; runner exit {proc.returncode}; artifacts: {out}")
     return exit_code
