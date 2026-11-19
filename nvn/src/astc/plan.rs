@@ -152,7 +152,7 @@ impl Plan {
     }
 
     pub fn row_ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        (0..u64::from(self.region.extent[2])).flat_map(|z| {
+        (0..u64::from(self.region.extent[2])).flat_map(move |z| {
             (0..u64::from(self.rows)).map(move |y| (z * self.slice + y * self.pitch, self.row))
         })
     }
