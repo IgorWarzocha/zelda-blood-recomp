@@ -1,5 +1,6 @@
 //! Canonical image dependencies park one command, not the recording owner.
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 use crate::native::ReplayEpoch;
 use std::collections::{BTreeMap, HashMap};
 
@@ -21,7 +22,7 @@ struct PendingConsumer {
 }
 
 impl PendingConsumer {
-    fn pending_epoch(&self, runtime: &Runtime) -> Result<Option<ReplayEpoch>, Error> {
+    fn pending_epoch(&self, runtime: &DeviceSession) -> Result<Option<ReplayEpoch>, Error> {
         for owner in &self.owners {
             if !runtime.canonical_epoch_done(owner.epoch)? {
                 return Ok(Some(owner.epoch));
@@ -74,21 +75,21 @@ impl Executor {
         self.command_cursor.ok_or(Error::Argument)
     }
 
-    pub(super) fn can_suspend_image_consumer(&self, runtime: &Runtime) -> bool {
-        runtime.replay_recording
+    pub(super) fn can_suspend_image_consumer(&self, runtime: &DeviceSession) -> bool {
+        runtime.phase.recording()
             && self.command_cursor.is_some()
             && self.preparing_image_consumer
             && !self.audit.enabled()
     }
 
     /// A live replay command can leave its prefix with the completion worker.
-    pub(super) fn replay_command(&self, runtime: &Runtime) -> bool {
-        runtime.replay_recording && self.command_cursor.is_some() && !self.audit.enabled()
+    pub(super) fn replay_command(&self, runtime: &DeviceSession) -> bool {
+        runtime.phase.recording() && self.command_cursor.is_some() && !self.audit.enabled()
     }
 
     /// Suspension retries the command. That is only sound before its GPU
     /// operation has been recorded.
-    pub(super) fn replay_can_retry(&self, runtime: &Runtime) -> bool {
+    pub(super) fn replay_can_retry(&self, runtime: &DeviceSession) -> bool {
         self.replay_command(runtime) && !self.guest_operation_recorded
     }
 
@@ -96,7 +97,7 @@ impl Executor {
     /// Post-operation writebacks and synchronous CPU admission cannot restart.
     pub(super) fn suspend_image_consumer(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serials: &[u64],
     ) -> Result<(), Error> {
         let key = self.image_consumer_key()?;
@@ -142,7 +143,7 @@ impl Executor {
             PendingConsumer {
                 owners,
                 published: false,
-                _leases: runtime.texture_owners.lease(serials.iter().copied()),
+                _leases: runtime.shared.texture_owners.lease(serials.iter().copied()),
             },
         );
         self.image_consumers.submitted += 1;
@@ -179,7 +180,7 @@ impl Executor {
     /// Any recording loan may retire published dependencies. Otherwise an
     /// older ready queue could starve the originating queue while holding its
     /// completed owner pin. Publication alone never mutates renderer owners.
-    pub(super) fn poll_image_consumers(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(super) fn poll_image_consumers(&mut self, runtime: &DeviceSession) -> Result<(), Error> {
         let mut completed = Vec::new();
         for (&key, consumer) in &self.image_consumers.commands {
             if !consumer.published && consumer.pending_epoch(runtime)?.is_none() {
@@ -194,7 +195,7 @@ impl Executor {
 
     fn complete_ready_image_consumer(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         key: CommandKey,
     ) -> Result<(), Error> {
         let owners = self
@@ -218,7 +219,7 @@ impl Executor {
         Ok(())
     }
 
-    pub(super) fn resume_image_consumer(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(super) fn resume_image_consumer(&mut self, runtime: &DeviceSession) -> Result<(), Error> {
         let key = self.image_consumer_key()?;
         if self
             .image_consumers

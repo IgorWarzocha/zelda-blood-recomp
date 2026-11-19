@@ -1,11 +1,12 @@
 //! Reuse seeded inputs after the current consumer's ordinary ownership gates.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Admitted {
     pub(super) fn reuse(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         delta: u64,
         size: u64,
         sources: &mut sources::Sources,

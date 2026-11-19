@@ -1,10 +1,11 @@
 //! A draw owns its entire known image set before any native allocation.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(super) fn native_graphics_samples(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         targets: &super::super::state::TargetSet,
     ) -> Result<u32, Error> {
         if let Some(samples) = targets.samples.get() {
@@ -13,6 +14,7 @@ impl Executor {
         let mut samples = None;
         for attached in &targets.active {
             let texture = runtime
+                .shared
                 .textures
                 .get(&attached.serial.value())
                 .ok_or(Error::Object(attached.serial.value()))?;
@@ -29,7 +31,7 @@ impl Executor {
 
     pub(super) fn prepare_native_graphics_resources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         sources: &[BoundSource],
         timing: &mut Span,

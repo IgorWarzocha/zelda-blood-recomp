@@ -2,10 +2,14 @@
 use super::{Error, Range, Writer};
 use crate::native::interval_tree::Tree;
 use std::collections::{BTreeMap, BTreeSet};
+mod authority;
 mod transitions;
+use authority::Authority;
+pub(super) use authority::Plane;
 
 #[derive(Default)]
 pub(super) struct Ledger {
+    pub(super) authority: Authority,
     entries: BTreeMap<u64, Writer>,
     geometry: Tree,
     unsealed: BTreeSet<u64>,
@@ -18,10 +22,6 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -56,6 +56,7 @@ impl Ledger {
     }
 
     fn insert_raw(&mut self, id: u64, writer: Writer) {
+        self.authority.insert(&writer);
         self.geometry
             .insert(writer.range.start as u64, writer.range.end as u64, id);
         if !writer.sealed {
@@ -74,6 +75,7 @@ impl Ledger {
 
     fn remove_record(&mut self, id: u64) -> Writer {
         let writer = self.entries.remove(&id).expect("indexed writer is live");
+        self.authority.remove(&writer);
         self.geometry.remove(writer.range.start as u64, id);
         if !writer.sealed {
             self.unsealed.remove(&id);
@@ -139,23 +141,7 @@ impl Ledger {
     }
 
     pub(super) fn overlaps(&self, range: &Range<usize>) -> bool {
-        !range.is_empty()
-            && self
-                .geometry
-                .intersects((range.start as u64, range.end as u64))
-    }
-
-    pub(super) fn any_overlapping(
-        &self,
-        range: Range<usize>,
-        mut select: impl FnMut(&Writer) -> bool,
-    ) -> bool {
-        !range.is_empty()
-            && self
-                .geometry
-                .any_crossing_id((range.start as u64, range.end as u64), |id| {
-                    select(&self.entries[&id])
-                })
+        self.authority.ranges(Plane::Owned).overlaps(range)
     }
 
     pub(super) fn retire_publications(&mut self, ids: impl IntoIterator<Item = u64>) {

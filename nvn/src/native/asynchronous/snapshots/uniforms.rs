@@ -1,16 +1,18 @@
 //! Imported CPU shader inputs: capture, ordered invalidation and packet ownership.
 use super::*;
+use crate::native::DeviceSession;
 mod geometry;
 mod mapped;
 pub(in crate::native) use mapped::InputGeometry;
 mod selection;
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn queued_native_input_cut(
         &self,
     ) -> Result<Option<NativeInputCut>, Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -21,7 +23,8 @@ impl Runtime {
         &self,
     ) -> Result<(Option<NativeInputCut>, Option<Arc<Declarations>>), Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -38,7 +41,8 @@ impl Runtime {
         &self,
     ) -> Result<Option<(u64, u64, u64, usize)>, Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -60,7 +64,8 @@ impl Runtime {
         root_storage: Vec<crate::native::replay::Range>,
     ) -> Result<(Packet, u64, Declarations), Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -145,7 +150,8 @@ impl Runtime {
         mapping: Option<u64>,
     ) -> Result<(Vec<CapturedInputPart>, bool), Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;

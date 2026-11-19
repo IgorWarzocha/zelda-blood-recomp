@@ -1,5 +1,6 @@
 //! One physical ticket and one staging borrow for an ordered scalar cohort.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(super) type Key = (u64, u64);
 enum Ticket {
@@ -53,7 +54,7 @@ impl Batch {
 impl Executor {
     pub(in crate::native::replay) fn poll_native_pointer_reads(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         let Some(command) = self.command_cursor else {
             return Ok(());

@@ -1,6 +1,7 @@
 //! Original compute kernels run on private images and private compacted lists.
 use super::cone::{Cone, PrivateBuffer};
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::native_shader::{Prepared, fork::Fork};
 use shader::native::{self as n, ScenePostprocessStage as Stage};
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn prepare_scene_compute(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         original: &Prepared,
         groups: [u32; 3],
@@ -44,7 +45,7 @@ impl Executor {
 
     fn scene_compute_resources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         original: &Prepared,
         groups: [u32; 3],
@@ -171,6 +172,7 @@ impl Executor {
         let original_target = self.scene_view_image(writers[0])?;
         let attached = original.image_writes[0];
         let desc = runtime
+            .shared
             .textures
             .get(&attached.serial.value())
             .ok_or(Error::Object(attached.serial.value()))?
@@ -334,7 +336,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn record_scene_compute(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         compute: Compute,
         pipeline: u64,
     ) -> Result<(), Error> {

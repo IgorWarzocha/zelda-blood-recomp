@@ -1,4 +1,5 @@
 //! Original Ampere sources and queue-owned physical resource roots.
+use crate::native::DeviceSession;
 mod admission;
 pub(super) use admission::Admission;
 mod bank_bytes;
@@ -25,7 +26,7 @@ pub(super) mod recipes;
 mod state_arena;
 mod state_specialization;
 
-use super::{Error, Executor, Range, Runtime, storage_fault};
+use super::{Error, Executor, Range, storage_fault};
 use banks::Banks;
 use shader::native as n;
 use std::sync::Arc;
@@ -115,7 +116,7 @@ impl Executor {
 
     pub(super) fn prepare_native_shader_admitted(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         source: &n::Source,
         input: StageProduct,
@@ -170,11 +171,11 @@ impl Executor {
         let mut fault_context = storage_fault::NativeContext::new(
             runtime,
             &mut self.native_fault_mappings,
-            &self.native_bank_bytes,
+            &self.active.native_bank_bytes,
             serial,
             info,
-            &self.ubos[stage][..usize::from(info.driver.uniform_buffers)],
-            &self.ssbos[stage][..usize::from(info.driver.storage_buffers)],
+            &self.active.ubos[stage][..usize::from(info.driver.uniform_buffers)],
+            &self.active.ssbos[stage][..usize::from(info.driver.storage_buffers)],
             storage_fault::NativeRecording {
                 command: self.producer_command,
                 replay_epoch: runtime.active_replay_epoch().ok(),
@@ -190,10 +191,10 @@ impl Executor {
         timing.advance("constant-banks");
         let mut root = n::RootState::default();
         if matches!(info.stage, n::Stage::Task | n::Stage::Mesh) {
-            root.first_mesh_group = self.graphics.native_mesh_first();
+            root.first_mesh_group = self.active.graphics.native_mesh_first();
         }
         if info.stage == n::Stage::Fragment {
-            let (function, reference) = self.graphics.native_alpha_state();
+            let (function, reference) = self.active.graphics.native_alpha_state();
             if !(1..=8).contains(&function) {
                 return Err(Error::Argument.context("native alpha comparison function"));
             }
@@ -235,7 +236,7 @@ impl Executor {
                 2 if info.stage != n::Stage::Compute => banks.data(self, 2)?,
                 17 if stage != 2 => banks.data(self, 17)?,
                 3..=17 => {
-                    let range = self.ubos[stage][bank - 3];
+                    let range = self.active.ubos[stage][bank - 3];
                     if range.size == 0 || range.address == 0 {
                         continue;
                     }
@@ -341,7 +342,7 @@ impl Executor {
                 runtime,
                 &spans,
                 &[1u8, 2, 3].map(|slot| {
-                    let range = self.ssbos[stage][usize::from(slot)];
+                    let range = self.active.ssbos[stage][usize::from(slot)];
                     (slot, range.address, range.size)
                 }),
             )?;

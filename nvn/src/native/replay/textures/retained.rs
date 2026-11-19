@@ -1,5 +1,6 @@
 //! A sampled source receipt follows one native image, not its stage's other rows.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{
     source_receipt::{Owner, Receipt},
     virtual_pool::Span,
@@ -23,7 +24,7 @@ impl SourceReceipt {
         self.cpu_epoch.is_none()
     }
 
-    pub(in crate::native::replay) fn current(&self, runtime: &Runtime) -> bool {
+    pub(in crate::native::replay) fn current(&self, runtime: &DeviceSession) -> bool {
         self.valid.0.current()
             && self.packet.current()
             && self.mapping.current()
@@ -36,7 +37,7 @@ impl SourceReceipt {
 impl Executor {
     pub(in crate::native::replay) fn retain_texture_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<Option<Arc<SourceReceipt>>, Error> {
         if !self.retained_texture_source_available(serial) {
@@ -119,8 +120,8 @@ impl Executor {
         let definition = self
             .texture_definition(runtime, serial)
             .ok_or(Error::Object(serial))?;
-        let spans = runtime.gpu_spans(definition.storage, definition.layout.size)?;
-        if !matches!(spans.as_slice(), [current] if same_backing(*current, backing))
+        let spans = definition.spans(runtime, definition.layout.size)?;
+        if !matches!(&spans[..], [current] if same_backing(*current, backing))
             || !self.reuse_sampled_source_spans(
                 runtime,
                 serial,
@@ -131,6 +132,7 @@ impl Executor {
         }
         if let Some(stamp) = stamp {
             let qualified = runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -161,7 +163,7 @@ impl Executor {
 
     pub(super) fn retained_texture_source_still_current(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> bool {
         self.retained_texture_source_available(serial)

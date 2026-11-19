@@ -1,5 +1,6 @@
 //! Complete CPU sources retain the exact range owner's unchanged observation.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in crate::native::asynchronous::snapshots) struct ActiveInputs(Arc<AtomicBool>);
@@ -31,23 +32,27 @@ impl SourceReceipt {
 
     // Complete CPU sources are unaffected by appended layout. Mixed sources
     // must still observe the current layout and their native complement.
-    pub(in crate::native) fn current(&self, runtime: &Runtime) -> Result<Option<Revision>, Error> {
+    pub(in crate::native) fn current(
+        &self,
+        runtime: &DeviceSession,
+    ) -> Result<Option<Revision>, Error> {
         // Avoid the loan, not its failure verdict. A poisoned visibility owner
         // cannot validate a source even if no range mutation reached its memo.
-        if runtime.asynchronous.visibility.is_poisoned() {
+        if runtime.shared.sync.visibility.is_poisoned() {
             return Err(Error::Argument);
         }
         Ok((self.active.load(Ordering::Acquire) && self.range.current()).then_some(self.revision))
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn queued_input_source_receipt(
         &self,
         span: crate::native::virtual_pool::Span,
     ) -> Result<Option<SourceReceipt>, Error> {
         let mut visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;

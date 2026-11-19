@@ -1,5 +1,6 @@
 //! One draw's source/mapping proof for qualified handle-selection bytes.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::image_receipt::Reason;
 use crate::native::virtual_pool::Span;
 
@@ -24,7 +25,7 @@ pub(in crate::native::replay::native_shader) struct Read<'a> {
 impl Proof {
     pub(in crate::native::replay::native_shader) fn new(
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         sources: &[&n::Source],
         attachments: &[crate::record::AttachedTexture],
     ) -> Result<(Option<Arc<Self>>, Reason), Error> {
@@ -60,6 +61,7 @@ impl Proof {
         let mut attachment_ranges = Vec::with_capacity(attachments.len());
         for attached in attachments {
             let texture = runtime
+                .shared
                 .textures
                 .get(&attached.serial.value())
                 .ok_or(Error::Object(attached.serial.value()))?;
@@ -102,7 +104,7 @@ impl Proof {
     pub(in crate::native::replay::native_shader) fn begin(
         &self,
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: [u8; 32],
     ) -> Result<Result<Read<'_>, Reason>, Error> {
         if !self.sources.contains(&source) || !self.current_cut(executor, runtime)? {
@@ -121,7 +123,7 @@ impl Proof {
         }))
     }
 
-    fn current_cut(&self, executor: &Executor, runtime: &Runtime) -> Result<bool, Error> {
+    fn current_cut(&self, executor: &Executor, runtime: &DeviceSession) -> Result<bool, Error> {
         Ok(executor.command_cursor == Some(self.command)
             && runtime
                 .queued_input_revision()?
@@ -134,7 +136,7 @@ impl Read<'_> {
     pub(in crate::native::replay::native_shader) fn current(
         &self,
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<bool, Error> {
         let mapping = runtime.pool_catalog()?.mapping_generation();
         Ok(mapping == self.mapping && self.proof.current_cut(executor, runtime)?)
@@ -143,7 +145,7 @@ impl Read<'_> {
     pub(in crate::native::replay::native_shader) fn rejection(
         &self,
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<Option<Reason>, Error> {
         if !self.current(executor, runtime)? || range.size == 0 {

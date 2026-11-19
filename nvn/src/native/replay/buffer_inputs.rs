@@ -1,7 +1,8 @@
 //! Demand-linked buffer sources. Never inspect a future command to decide
 //! whether the current range has a producer. Only empty dependencies are
 //! retained; the selected physical consumer still owns its bytes and hazards.
-use super::{Error, Executor, Range, Runtime};
+use super::{Error, Executor, Range};
+use crate::native::DeviceSession;
 use crate::native::{
     asynchronous::Declarations,
     fast_map::FastMap,
@@ -82,7 +83,7 @@ impl Inputs {
 
     pub(super) fn resolve(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         prepared: Option<(u64, Span)>,
         declarations: Option<&Declarations>,
@@ -96,7 +97,7 @@ impl Inputs {
                 .or_else(|| geometry.get(&key).copied())
         };
         if let Some((generation, receipt)) = &self.mapping
-            && !runtime.virtual_pools.is_poisoned()
+            && !runtime.shared.virtual_pools.is_poisoned()
             && receipt.current()
         {
             if require_original && prepared.is_some_and(|p| p.0 != *generation) {
@@ -140,10 +141,10 @@ impl Inputs {
 impl Executor {
     pub(super) fn linked_buffer_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: Span,
     ) -> Result<bool, Error> {
-        if !runtime.replay_recording
+        if !runtime.phase.recording()
             || self.command_cursor.is_none()
             || span.size == 0
             || self.pools.get(&span.serial).is_none()

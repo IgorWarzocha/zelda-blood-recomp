@@ -1,6 +1,7 @@
 use super::super::Range;
 use super::super::native_shader::{Admission, InputKind, ReadOnlyInputs};
-use super::{Error, Executor, Runtime, state::Snapshot};
+use super::{Error, Executor, state::Snapshot};
+use crate::native::DeviceSession;
 use shader::ScalarType;
 use vk::graphics::{self as g, api as v};
 
@@ -100,7 +101,7 @@ pub(super) fn scalar(format: v::Format) -> ScalarType {
 impl Executor {
     pub(super) fn fixed_buffer_input(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
@@ -116,7 +117,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     fn fixed_buffer_input_declared(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         declared: Range,
         transients: &mut Vec<u64>,
@@ -135,7 +136,7 @@ impl Executor {
 
     pub(super) fn graphics_vertices_layout(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         layout: &Layout,
         transients: &mut Vec<u64>,

@@ -1,11 +1,12 @@
 //! Resolve a consumer's exact native source union under its physical owner.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::NativeInputCut;
 
 impl Shadow {
     pub(in crate::native::replay) fn materialize_native_input(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: Span,
         cut: Option<&NativeInputCut>,
         scope: &InputScope,

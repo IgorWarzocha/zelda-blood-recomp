@@ -1,9 +1,10 @@
 //! Error-only source metadata; never a substitute for queued input authority.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(super) fn unavailable(
     executor: &Executor,
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     command: Command,
     range: Range,
     span: Span,

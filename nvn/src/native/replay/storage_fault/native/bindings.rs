@@ -1,5 +1,6 @@
 //! Queue-owned immutable bound geometry and fresh diagnostic observations.
-use super::{Mappings, Runtime, n};
+use super::{Mappings, n};
+use crate::native::DeviceSession;
 use crate::native::{
     provenance::RangeFacts,
     replay::Range,
@@ -60,7 +61,7 @@ impl Cache {
     // Returns the immutable geometry, reuse, and missing-catalogue observation.
     pub(in crate::native::replay) fn select(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         mappings: &mut Mappings,
         layout: n::DriverLayout,
         uniforms: &[Range],
@@ -155,7 +156,7 @@ struct Facts {
 }
 
 impl Observed {
-    pub(super) fn new(runtime: &Runtime, geometry: Arc<Geometry>) -> Self {
+    pub(super) fn new(runtime: &DeviceSession, geometry: Arc<Geometry>) -> Self {
         let spans: [Option<Span>; 4] = std::array::from_fn(|index| {
             let bound = geometry.bounds.get(index)?;
             let mut span = bound.first_span?;

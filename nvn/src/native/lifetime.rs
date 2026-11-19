@@ -9,6 +9,7 @@ impl Runtime {
     ) -> Result<(), Error> {
         self.retire_texture_source_versions(old.serial)?;
         let retired: Vec<_> = self
+            .shared
             .descriptors
             .keys()
             .filter(|key| {
@@ -33,7 +34,7 @@ impl Runtime {
             })
             .collect();
         for key in retired {
-            self.descriptors.remove(&key);
+            self.shared.descriptors.remove(&key);
         }
         if let Some(mut renderer) = self.renderer.take() {
             let result = renderer.retire_pools(self);
@@ -49,11 +50,11 @@ impl Runtime {
         if self.replay_in_flight() {
             return Ok(());
         }
-        for serial in self.texture_owners.take_candidates() {
+        for serial in self.shared.texture_owners.take_candidates() {
             if let Some(renderer) = &mut self.renderer {
                 renderer.retire_texture(serial)?;
             }
-            self.textures.remove(&serial);
+            self.shared.textures.remove(&serial);
         }
         Ok(())
     }

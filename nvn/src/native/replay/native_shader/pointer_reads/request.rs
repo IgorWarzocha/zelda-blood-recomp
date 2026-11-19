@@ -1,5 +1,6 @@
 //! Admit words in their original order; combine only adjacent non-mutating reads.
 use super::{batch::Key, *};
+use crate::native::DeviceSession;
 
 const MAX_WORDS: usize = 64;
 
@@ -24,7 +25,7 @@ struct Request {
 impl Executor {
     pub(in crate::native::replay) fn request_native_pointer_reads(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         caller: Caller,
         source: [u8; 32],
         mut ranges: Vec<Range>,
@@ -79,7 +80,7 @@ impl Request {
     fn admit(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
     ) -> Result<(), Error> {
@@ -187,7 +188,7 @@ impl Request {
         Ok(())
     }
 
-    fn flush(&mut self, executor: &mut Executor, runtime: &Runtime) -> Result<(), Error> {
+    fn flush(&mut self, executor: &mut Executor, runtime: &DeviceSession) -> Result<(), Error> {
         if self.words.is_empty() {
             return Ok(());
         }

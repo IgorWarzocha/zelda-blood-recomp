@@ -1,11 +1,12 @@
 //! Static constant uses admit their prefix after checking the whole declaration.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Admission {
     pub(in crate::native::replay) fn constant(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         original: Range,
         constant: &n::ConstantUse,
         transients: &mut Vec<u64>,

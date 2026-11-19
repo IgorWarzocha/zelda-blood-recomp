@@ -1,10 +1,11 @@
 //! Only dynamic rows re-enter the ordinary mutable proof loop.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay::native_shader::memory) fn mixed_global_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         source_plan: &metadata::SourcePlan,
         banks: &mut Banks,

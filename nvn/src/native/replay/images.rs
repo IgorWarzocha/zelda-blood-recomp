@@ -11,6 +11,10 @@ pub(super) struct Images {
     pub(super) texture_pool: Option<DescriptorPoolRef>,
     pub(super) sampler_pool: Option<DescriptorPoolRef>,
     pub(super) stage_packets: super::native_shader::images::StagePackets,
+}
+
+#[derive(Default)]
+pub(super) struct Samplers {
     sampler_ids: HashMap<[u8; 44], u64>,
     sampler_use: sampler_use::Usage,
 }
@@ -24,8 +28,6 @@ impl Default for Images {
             texture_pool: None,
             sampler_pool: None,
             stage_packets: Default::default(),
-            sampler_ids: HashMap::new(),
-            sampler_use: Default::default(),
         }
     }
 }
@@ -39,11 +41,10 @@ impl Images {
             texture_pool: self.texture_pool,
             sampler_pool: self.sampler_pool,
             stage_packets: Default::default(),
-            sampler_ids: HashMap::new(),
-            sampler_use: Default::default(),
         }
     }
-
+}
+impl Samplers {
     pub(super) fn capture_sampler_parameters(&self, id: u64) -> Option<&[u8; 44]> {
         self.sampler_ids
             .iter()
@@ -64,11 +65,11 @@ impl Executor {
             return Err(Error::Unsupported("unprepared deferred handle bind".into()));
         };
         let array: &mut [u64] = if image {
-            &mut self.images.images[stage]
+            &mut self.active.images.images[stage]
         } else if sampler {
-            &mut self.images.samplers[stage]
+            &mut self.active.images.samplers[stage]
         } else {
-            &mut self.images.textures[stage]
+            &mut self.active.images.textures[stage]
         };
         let target = array
             .get_mut(first..first.checked_add(count).ok_or(Error::Argument)?)
@@ -76,7 +77,8 @@ impl Executor {
         let values = &handles[..count];
         let changed = target != values;
         target.copy_from_slice(values);
-        self.native_bank_bytes
+        self.active
+            .native_bank_bytes
             .handles_changed(stage, sampler, changed);
         Ok(())
     }
@@ -104,7 +106,7 @@ impl Executor {
     }
 
     pub(super) fn sampler(&mut self, parameters: [u8; 44]) -> Result<u64, Error> {
-        if let Some(&id) = self.images.sampler_ids.get(&parameters) {
+        if let Some(&id) = self.samplers.sampler_ids.get(&parameters) {
             return Ok(id);
         }
         if parameters[7] != 0 {
@@ -170,7 +172,7 @@ impl Executor {
         self.gpu
             .create_sampler(id, &spec)
             .map_err(Error::Renderer)?;
-        self.images.sampler_ids.insert(parameters, id);
+        self.samplers.sampler_ids.insert(parameters, id);
         Ok(id)
     }
 }

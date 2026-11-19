@@ -1,14 +1,19 @@
 //! Ordered attachment discard relinquishes texels, not physical GPU work.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay) fn discard_attachment(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
     ) -> Result<(), Error> {
         let serial = attached.serial.value();
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let d = texture.desc;
         let info = layout::format_info(d.format).map_err(texture_error)?;
         let geometry = texture.layout;
@@ -28,7 +33,7 @@ impl Executor {
         // native ownership cuts to the entire ordinary 2D subresource; complex
         // shapes retain their real writes rather than widening a discard mask.
         if self.audit.enabled()
-            || !runtime.replay_recording
+            || !runtime.phase.recording()
             || !matches!(d.target, 1 | 7)
             || d.samples > 1
             || d.level_count() != 1
@@ -45,8 +50,8 @@ impl Executor {
             );
             return Ok(());
         }
-        let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
-        let [backing] = spans.as_slice() else {
+        let spans = texture.spans(runtime, geometry.size)?;
+        let [backing] = &spans[..] else {
             eager(256, "discard retains noncontiguous attachment contents");
             return Ok(());
         };

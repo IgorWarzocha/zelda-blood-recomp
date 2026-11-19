@@ -1,6 +1,8 @@
 //! Resident GPU dirtiness outlives a physical prefix. Only a frozen publication
 //! acquires immutable staging and may later release canonical ownership.
-use super::{Error, Publication, ReplayEpoch, Runtime, Shadow, Span, union};
+use super::writer_ledger::Plane;
+use super::{Error, Publication, ReplayEpoch, Shadow, Span, union};
+use crate::native::DeviceSession;
 use std::ops::Range;
 
 impl Shadow {
@@ -14,8 +16,18 @@ impl Shadow {
         }
         let mut snapshot = false;
         let mut frozen = None;
-        let matches = self.matching_writers(&state, spans);
-        for index in matches {
+        let mut frozen_ranges = Vec::new();
+        for range in spans.iter().filter_map(|s| self.writer_range(s)) {
+            snapshot |= state.writers.authority.ranges(Plane::Live).overlaps(&range);
+            frozen_ranges.extend(
+                state
+                    .writers
+                    .authority
+                    .ranges(Plane::Frozen)
+                    .intersections(&range),
+            );
+        }
+        for index in state.writers.matching(frozen_ranges) {
             let writer = state.writers.get(index);
             if let Some(id) = writer.publication {
                 let epoch = state
@@ -33,8 +45,6 @@ impl Shadow {
                         if old.0 >= epoch.0 { old } else { epoch }
                     },
                 ));
-            } else {
-                snapshot = true;
             }
         }
         Ok((snapshot, frozen))
@@ -66,21 +76,20 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let mut ranges = state
+        Ok(state
             .writers
-            .iter()
-            .filter(|w| w.publication.is_none())
-            .map(|w| w.range.clone())
-            .collect();
-        union(&mut ranges);
-        Ok(ranges)
+            .authority
+            .ranges(Plane::Live)
+            .as_slice()
+            .to_vec())
     }
 
     pub(in crate::native::replay) fn dirty_ranges_in(
         &self,
         requested: &[Range<usize>],
     ) -> Result<Vec<Range<usize>>, Error> {
-        self.select_dirty_ranges(requested, None)?.ok_or(Error::Argument)
+        self.select_dirty_ranges(requested, None)?
+            .ok_or(Error::Argument)
     }
 
     /// A joined readback cannot consume a frozen snapshot or an unrelated
@@ -107,6 +116,10 @@ impl Shadow {
         let mut ranges = Vec::new();
         let mut rejected = false;
         for request in requested.iter().filter(|range| !range.is_empty()) {
+            if tail.is_none() {
+                ranges.extend(writers.authority.ranges(Plane::Live).intersections(request));
+                continue;
+            }
             writers.visit_overlapping(request.clone(), |writer| {
                 if let Some(tail) = tail
                     && (writer.publication.is_some()
@@ -134,11 +147,11 @@ impl Shadow {
 
     pub(in crate::native::replay::pools) fn freeze(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range<usize>,
         recorded: vk::Recorded,
     ) -> Result<u64, Error> {
-        let epoch = if runtime.replay_recording || runtime.defer_canonical_publication {
+        let epoch = if runtime.phase.recording() || runtime.phase.deferred() {
             Some(runtime.active_replay_epoch()?)
         } else {
             None

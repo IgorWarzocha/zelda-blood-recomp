@@ -1,6 +1,7 @@
 //! Retired native output is an immutable copy source, never live ownership.
 use super::content::NativeObservation;
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::CapturedInputPart;
 mod renewal;
 mod store;
@@ -138,7 +139,7 @@ impl Shadow {
 
     pub(in crate::native::replay) fn completed_inputs(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[Span],
     ) -> Result<Vec<CapturedInputPart>, Error> {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
@@ -159,7 +160,7 @@ impl Shadow {
 
     pub(super) fn completed_generation_parts(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[Span],
         state: &State,
     ) -> Result<Vec<(CapturedInputPart, u64)>, Error> {

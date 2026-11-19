@@ -1,5 +1,6 @@
 //! Record diagnostic copies without changing the selected operation's ownership.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{
     frame_dump::{compute::Output, input},
     provenance::ImageIdentity,
@@ -25,7 +26,7 @@ pub(super) struct Recorded {
 impl Executor {
     pub(super) fn prepare_compute_output(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         shader: &Prepared,
         pipeline: u64,
         groups: [u32; 3],
@@ -162,7 +163,7 @@ impl Executor {
 
     pub(super) fn finish_compute_output(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         output: Recorded,
     ) -> Result<(), Error> {
         // Only called after normal write ownership and fault checks exist.
@@ -208,7 +209,7 @@ impl Executor {
 }
 
 fn compute_capture_backing(
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     identity: &ImageIdentity,
 ) -> Result<Vec<Span>, Error> {
     let layout = crate::native::texture_layout::layout(&identity.description)

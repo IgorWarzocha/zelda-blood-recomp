@@ -1,5 +1,6 @@
 //! Queue capture observes the real retained shadow, never a second dirty ledger.
 use super::{Error, Shadow};
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::Span;
 use std::sync::{Arc, Weak};
 
@@ -34,7 +35,7 @@ impl BufferOwner {
 
     pub(in crate::native) fn capture_generation(
         &self,
-        runtime: &crate::native::Runtime,
+        runtime: &DeviceSession,
         pools: &[crate::native::virtual_pool::PoolInfo],
     ) -> Result<Option<GenerationCut>, Error> {
         let Some(shadow) = self.0.upgrade() else {
@@ -76,7 +77,7 @@ impl BufferOwner {
         let Some(shadow) = self.0.upgrade() else {
             return Ok(false);
         };
-        Ok(shadow.pending_epoch(spans)?.is_some())
+        Ok(shadow.owns_any(spans)?)
     }
 
     pub(in crate::native) fn owns_cpu_ranges(&self, ranges: &[(u64, u64)]) -> Result<bool, Error> {
@@ -103,6 +104,6 @@ impl BufferOwner {
             .collect();
         // The retained owner is authoritative even after its mapping or ordinary
         // epoch retires. Unrelated owners need no Shadow lock at all.
-        Ok(!spans.is_empty() && shadow.pending_epoch(&spans)?.is_some())
+        Ok(!spans.is_empty() && shadow.owns_any(&spans)?)
     }
 }

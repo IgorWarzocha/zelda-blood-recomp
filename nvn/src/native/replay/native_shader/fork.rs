@@ -1,5 +1,6 @@
 //! Companion operations reuse admitted resources, never a previous GPU verdict.
 use super::*;
+use crate::native::DeviceSession;
 use std::collections::HashMap;
 
 pub(super) struct Snapshot {
@@ -44,7 +45,7 @@ impl Prepared {
 impl Executor {
     pub(in crate::native::replay) fn fork_native_shader(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         original: &Prepared,
         request: Fork<'_>,
@@ -137,7 +138,7 @@ impl Executor {
         let mut context = storage_fault::NativeContext::new(
             runtime,
             &mut self.native_fault_mappings,
-            &self.native_bank_bytes,
+            &self.active.native_bank_bytes,
             snapshot.serial,
             info,
             &[],

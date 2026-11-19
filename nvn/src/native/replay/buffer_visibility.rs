@@ -1,6 +1,7 @@
 //! Recorded writers become submitted only at flush; CPU visibility requires
 //! actual hardware proof. GPU bindings consume their ordered buffer owners.
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native) fn cpu_release_required(&self, progress: &super::ReplayProgress) -> bool {
@@ -13,7 +14,7 @@ impl Executor {
 
     pub(in crate::native) fn record_canonical_release(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         include_device_only: bool,
     ) -> Result<(), Error> {
         self.snapshot_buffer_writes(runtime, include_device_only)?;
@@ -37,7 +38,7 @@ impl Executor {
 
     pub(super) fn materialize_buffer_address(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
     ) -> Result<(), Error> {
@@ -47,16 +48,16 @@ impl Executor {
 
     pub(super) fn buffer_span_read_barrier(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
         self.buffer_span_read_dependencies(runtime, spans, false)?;
         if let Some(epoch) = runtime.previous_span_epoch(spans)? {
-            if runtime.replay_recording {
+            if runtime.phase.recording() {
                 return Err(Error::blocked_on_replay(epoch));
             }
         }
-        if !runtime.replay_recording && !runtime.canonical_completion {
+        if !runtime.phase.recording() && !runtime.phase.canonical() {
             runtime.wait_previous_writers(spans)?;
         }
         Ok(())
@@ -64,16 +65,16 @@ impl Executor {
 
     pub(super) fn canonical_buffer_span_read_barrier(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
         self.buffer_span_read_dependencies(runtime, spans, false)?;
-        runtime.canonical_byte_consumer_boundary(spans, runtime.replay_recording)
+        runtime.canonical_byte_consumer_boundary(spans, runtime.phase.recording())
     }
 
     pub(super) fn canonical_texture_words(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
         runtime.counter_span_dependency(spans)?;
@@ -82,7 +83,7 @@ impl Executor {
 
     pub(super) fn canonical_texture_word_data(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
         self.buffer_span_read_dependencies(runtime, spans, true)?;
@@ -92,11 +93,11 @@ impl Executor {
 
     fn buffer_span_read_dependencies(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[crate::native::virtual_pool::Span],
         project_aliases: bool,
     ) -> Result<(), Error> {
-        if runtime.replay_recording {
+        if runtime.phase.recording() {
             self.pools.ensure_healthy(runtime)?;
             let mut snapshot = false;
             let mut frozen = None;
@@ -145,20 +146,20 @@ impl Executor {
             }
         }
         self.buffer_alias_dependency(runtime, spans, None)?;
-        runtime.canonical_consumer_boundary(spans, runtime.replay_recording)?;
+        runtime.canonical_consumer_boundary(spans, runtime.phase.recording())?;
         Ok(())
     }
 
     pub(in crate::native) fn complete_gpu_prefix(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         self.publish_canonical_prefix(runtime, true)
     }
 
     pub(in crate::native) fn publish_canonical_prefix(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         include_device_only: bool,
     ) -> Result<(), Error> {
         self.record_canonical_release(runtime, include_device_only)?;
@@ -167,7 +168,7 @@ impl Executor {
 
     pub(in crate::native) fn publish_buffer_prefix(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         // Unguarded CPU access and lifecycle releases cannot leave mutable
         // native guest backing behind a deferred buffer owner.
@@ -182,7 +183,7 @@ impl Executor {
 
     pub(in crate::native) fn publish_cpu_buffer_ranges(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         ranges: &[(u64, u64)],
     ) -> Result<(), Error> {
         if !runtime.native_gpu_guard_active() {
@@ -198,10 +199,13 @@ impl Executor {
         self.complete_recorded_prefix(runtime)
     }
 
-    pub(super) fn complete_recorded_prefix(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(super) fn complete_recorded_prefix(
+        &mut self,
+        runtime: &DeviceSession,
+    ) -> Result<(), Error> {
         // CPU visibility seals this prefix and returns the renderer. The
         // completion worker performs the hardware wait and canonical apply.
-        if runtime.defer_canonical_publication {
+        if runtime.phase.deferred() {
             return Ok(());
         }
         let mut spans = self.recorded_publications.spans()?;
@@ -230,7 +234,7 @@ impl Executor {
     /// Seal recorded canonical snapshots without waiting for the device.
     pub(in crate::native) fn take_deferred_prefix(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<
         (
             Option<super::staging::SubmittedReplayParts>,
@@ -268,7 +272,7 @@ impl Executor {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn materialize_native_buffer_visibility(
         &mut self,
         ranges: &[(u64, u64)],

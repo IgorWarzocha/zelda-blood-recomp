@@ -7,6 +7,7 @@ impl Ledger {
         self.unsealed.retain(|id| {
             let writer = entries.get_mut(id).expect("unsealed writer is live");
             if last.covers(writer.recorded) {
+                self.authority.seal(writer);
                 writer.sealed = true;
                 false
             } else {
@@ -21,6 +22,7 @@ impl Ledger {
         self.unsubmitted.retain(|id| {
             let writer = entries.get_mut(id).expect("unsubmitted writer is live");
             if batch.covers(writer.recorded) {
+                self.authority.seal(writer);
                 writer.submitted = true;
                 if writer.publication.is_none() {
                     resident.push(*id);
@@ -49,6 +51,7 @@ impl Ledger {
         for id in ids {
             let writer = &self.entries[&id];
             if range.start <= writer.range.start && writer.range.end <= range.end {
+                self.authority.freeze(writer);
                 // Whole-record freezing changes membership, not geometry.
                 if writer.submitted {
                     self.resident.remove(&writer.range.start);

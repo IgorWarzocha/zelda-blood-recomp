@@ -1,5 +1,6 @@
 //! CPU reservations stay live through memory access and publish on release.
 use super::*;
+use crate::native::DeviceSession;
 mod canonical;
 mod visibility_neighbors;
 
@@ -100,13 +101,13 @@ impl Drop for CpuAccess {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn track_resident_texture(
         &self,
         serial: u64,
         span: Option<Span>,
     ) -> Result<(), Error> {
-        let mut state = self.asynchronous.writers.lock()?;
+        let mut state = self.shared.sync.writers.lock()?;
         state.healthy()?;
         if let Some(span) = span.filter(|span| span.cpu_address.is_some()) {
             let base = span.cpu_address.unwrap();
@@ -118,12 +119,13 @@ impl Runtime {
         }
         Ok(())
     }
-
+}
+impl Runtime {
     pub(in crate::native::asynchronous) fn cpu_access_has_resident_textures(
         &self,
         access: &CpuAccess,
     ) -> Result<bool, Error> {
-        if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
+        if !Arc::ptr_eq(&self.shared.sync.writers, &access.coordinator) {
             return Err(Error::Argument);
         }
         let state = access.coordinator.lock()?;
@@ -139,7 +141,7 @@ impl Runtime {
         &self,
         access: &CpuAccess,
     ) -> Result<Vec<(u64, u64)>, Error> {
-        if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
+        if !Arc::ptr_eq(&self.shared.sync.writers, &access.coordinator) {
             return Err(Error::Argument);
         }
         let state = access.coordinator.lock()?;
@@ -155,7 +157,7 @@ impl Runtime {
     }
 
     pub(in crate::native) fn cpu_access_ready(&self, access: &CpuAccess) -> Result<bool, Error> {
-        if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
+        if !Arc::ptr_eq(&self.shared.sync.writers, &access.coordinator) {
             return Err(Error::Argument);
         }
         let state = access.coordinator.lock()?;
@@ -171,10 +173,11 @@ impl Runtime {
     /// Clone CPU admission independently of the graphics frontend lock.
     pub fn cpu_access_reservations(&self) -> CpuAccessReservations {
         CpuAccessReservations {
-            coordinator: self.asynchronous.writers.clone(),
-            memory: self.memory.clone(),
+            coordinator: self.shared.sync.writers.clone(),
+            memory: self.shared.memory.clone(),
             resident_visibility: true,
             guard: self
+                .shared
                 .memory
                 .lock()
                 .expect("guest memory poisoned")
@@ -195,9 +198,11 @@ impl Runtime {
             PrefixVisibility::NativeFault,
         )
     }
-
+}
+impl DeviceSession {
     pub(in crate::native) fn publish_cpu_sources(&self) {
-        self.asynchronous
+        self.shared
+            .sync
             .writers
             .cpu_publication
             .try_update(
@@ -209,7 +214,8 @@ impl Runtime {
     }
 
     pub(in crate::native) fn source_publication_epoch(&self) -> u64 {
-        self.asynchronous
+        self.shared
+            .sync
             .writers
             .cpu_publication
             .load(std::sync::atomic::Ordering::Acquire)

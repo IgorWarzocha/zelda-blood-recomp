@@ -1,5 +1,6 @@
 //! GPU recording and submission behind asynchronous guest queues. Physical and
 //! canonical completion is owned independently; ordinary operations do not wait.
+use crate::native::DeviceSession;
 mod answers;
 mod audit;
 mod backing_index;
@@ -94,42 +95,34 @@ pub(super) struct Executor {
     readonly_storage: readonly_storage::Cache,
     native_pointer_reads: native_shader::PointerReads,
     next_id: u64,
-    program: Option<u64>,
     producer_command: Option<crate::native::provenance::Command>,
     producer_compute_key: Option<shader::CacheKey>,
     producer_native_sources: Vec<(shader::native::Stage, [u8; 32])>,
     producer_native_pipeline: Option<std::sync::Arc<crate::native::provenance::NativePipeline>>,
     visual_capture: Option<provenance::visual::Capture>,
-    ubos: Box<[[Range; 18]; 8]>,
-    ssbos: Box<[[Range; 16]; 8]>,
-    roots: Box<[[[u32; 64]; 8]; 8]>,
-    native_bank_bytes: native_shader::BankBytes,
     storage_alignment: u32,
     faulted: bool,
     textures: textures::Registry,
     texture_cache: textures::TextureCache,
-    texture_coverage: FastMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
+    texture_coverage: FastMap<[u32; 14], textures::Texels>,
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
     texture_residents: backing_index::BackingIndex,
     bridge_scratch: textures::resident::Scratch,
-    graphics: graphics::State,
     scene: scene::State,
-    images: images::Images,
     window_origin_upper: bool,
     depth_minus_w: bool,
-    queues: FastMap<u64, queue_state::QueueState>,
+    active: Box<queue_state::QueueState>,
+    samplers: images::Samplers,
+    queues: FastMap<u64, Box<queue_state::QueueState>>,
     pending: FastMap<u64, progress::Pending>,
     image_consumers: image_consumer::Consumers,
     command_cursor: Option<image_consumer::CommandKey>,
     queued_input_scope: Option<pools::InputScope>,
     preparing_image_consumer: bool,
-    copy_strides: [u64; 2],
     counter_reports: std::collections::VecDeque<counter::Report>,
     submitted_counters: Vec<counter::Submitted>,
     release_events: Vec<crate::record::SignalEvent>,
-    release_epoch: Option<crate::native::ReplayEpoch>,
-    recording_mode: u32,
     reported_draw: bool,
     reported_dispatch: bool,
     recorded_publications: canonical::Recorded,
@@ -178,6 +171,11 @@ impl Runtime {
     }
 
     pub(super) fn reset_queue(&mut self, queue: u64) -> Result<(), Error> {
+        if !self.ticket_done(self.last_ticket(queue)) {
+            return Err(Error::Unsupported(
+                "reset of a queue with outstanding work".into(),
+            ));
+        }
         if let Some(mut renderer) = self.renderer.take() {
             let result = renderer.reset_queue(queue);
             self.renderer = Some(renderer);
@@ -197,7 +195,7 @@ impl Executor {
 
     fn command(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         command: &Body,
         launch: Option<&crate::recording::Launch>,
     ) -> Result<(), Error> {
@@ -239,10 +237,10 @@ impl Executor {
                 if mode > 4 {
                     return Err(Error::Argument);
                 }
-                if mode != self.recording_mode {
+                if mode != self.active.recording_mode {
                     // Engine transitions order GPU work without a host wait.
                     self.gpu.synchronize_engines().map_err(Error::Renderer)?;
-                    self.recording_mode = mode;
+                    self.active.recording_mode = mode;
                 }
                 return Ok(());
             }

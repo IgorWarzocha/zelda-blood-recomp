@@ -1,5 +1,6 @@
 //! Narrow original root allocations only with complete compiler address bounds.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::PoolInfo;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -32,7 +33,7 @@ impl<'a> Windows<'a> {
         hop: Option<i32>,
         pointer: u64,
         object: Range,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pool: PoolInfo,
     ) -> Range {
         let window = if let Some(offset) = hop {
@@ -166,7 +167,7 @@ fn contained(object: Range, pointer: u64, min: i64, max: i64, width: u32) -> Opt
     })
 }
 
-fn full_mapping(runtime: &Runtime, pool: PoolInfo, object: Range) -> bool {
+fn full_mapping(runtime: &DeviceSession, pool: PoolInfo, object: Range) -> bool {
     let Ok(catalog) = runtime.pool_catalog() else {
         return false;
     };

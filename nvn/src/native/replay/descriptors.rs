@@ -3,10 +3,10 @@ use super::{Error, Executor, Range};
 impl Executor {
     pub(super) fn driver_bank(&self, stage: usize) -> Result<Vec<u8>, Error> {
         let mut bytes = vec![0; 0x1000];
-        for (index, range) in self.ubos[stage][..16].iter().enumerate() {
+        for (index, range) in self.active.ubos[stage][..16].iter().enumerate() {
             put_range(&mut bytes, 0x210 + index * 16, *range)?;
         }
-        for (index, range) in self.ssbos[stage].iter().enumerate() {
+        for (index, range) in self.active.ssbos[stage].iter().enumerate() {
             put_range(
                 &mut bytes,
                 (match stage {

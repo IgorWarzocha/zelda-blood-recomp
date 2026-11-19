@@ -2,35 +2,38 @@ use super::{Error, Outcome, Runtime};
 use crate::record::*;
 
 impl Runtime {
-    pub(super) fn record_command(&mut self, name: &str, x: &[u64; 32]) -> Result<bool, Error> {
+    pub(super) fn record_command(
+        &mut self,
+        route: super::Route,
+        name: &str,
+        x: &[u64; 32],
+    ) -> Result<Outcome, Error> {
         let a = |n: usize| x[n] as i32;
-        let body = match name {
-            "nvnCommandBufferBindProgram" => {
+        use super::Route::*;
+        let body = match route {
+            BindProgram => {
                 let bytes = self.read(x[1], 0x70)?;
                 let serial = super::memory::u64_at(&bytes, 0x68);
-                if !self.programs.contains_key(&serial) {
+                if !self.shared.programs.contains_key(&serial) {
                     return Err(Error::Object(x[1]));
                 }
-                Body::BindProgram(BindProgram {
+                Some(Body::BindProgram(crate::record::BindProgram {
                     program: ProgramSerial::new(serial),
                     stages: a(2),
-                })
+                }))
             }
-            _ => match self
-                .record_counter(name, x)?
-                .or(self.record_transfer(name, x)?)
-                .or(self.record_texture(name, x)?)
-                .or(self.event_record(name, x)?)
-            {
-                Some(body) => body,
-                None => return Ok(false),
-            },
-        };
+            Counter => self.record_counter(name, x)?,
+            Transfer => self.record_transfer(name, x)?,
+            RecordTexture => self.record_texture(name, x)?,
+            RecordEvent => self.event_record(name, x)?,
+            _ => None,
+        }
+        .ok_or_else(|| Error::Unsupported(name.into()))?;
         let prepare = match &body {
             Body::BindProgram(binding) => Some(binding.program.value()),
             _ => None,
         };
-        self.commands.with(x[0], |command| {
+        self.shared.commands.with(x[0], |command| {
             if !command.is_recording() {
                 return Err(Error::Recording(crate::RecordError::NotRecording));
             }
@@ -40,14 +43,18 @@ impl Runtime {
         // Guest preload constructs whole catalogues. Prepare only after an
         // actual recorded bind, outside the command owner and before submit.
         if let Some(serial) = prepare {
-            let program = self.programs.get(&serial).expect("recorded program retained");
+            let program = self
+                .shared
+                .programs
+                .get(&serial)
+                .expect("recorded program retained");
             for stage in &program.stages {
                 if let Some(source) = &stage.native {
                     source.queue_analysis();
                 }
             }
         }
-        Ok(true)
+        Ok(Outcome::Done)
     }
 
     pub(super) fn submit(&mut self, cpu: &cpu::Cpu) -> Result<Outcome, Error> {
@@ -61,6 +68,7 @@ impl Runtime {
             .map(|bytes| CommandHandle::new(u64::from_le_bytes(bytes.try_into().unwrap())))
             .collect();
         let commands = self
+            .shared
             .recordings
             .owned_submission(&handles)
             .map_err(Error::Recording)?;

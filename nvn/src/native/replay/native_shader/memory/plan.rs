@@ -1,5 +1,6 @@
 //! Operation-owned logical windows and current physical mapping preparation.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::StorageFailures;
 
 #[derive(Clone, Copy, Default)]
@@ -21,7 +22,7 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn finish(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         failures: &StorageFailures,
         mut ranges: Vec<(Range, u32)>,
         hints: Hints<'_>,
@@ -33,7 +34,7 @@ impl Plan {
     }
 
     pub(super) fn finish_prepared(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         failures: &StorageFailures,
         mut ranges: Vec<(Range, u32)>,
         hints: Hints<'_>,

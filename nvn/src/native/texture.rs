@@ -1,5 +1,6 @@
 //! Guest texture builders and immutable initialization identities.
 mod creation_trace;
+mod mapping;
 
 use super::memory::u64_at;
 use super::{Error, Outcome, Runtime, texture_layout};
@@ -9,6 +10,7 @@ pub(super) struct Texture {
     // Initialization validates this once. The immutable definition owns the
     // storage geometry, but current mappings and contents still need admission.
     pub(super) layout: texture_layout::Layout,
+    mapping: mapping::Mapping,
     pub(super) storage: u64,
     pub(super) pool: u64,
     pub(super) swizzle: [u8; 4],
@@ -182,10 +184,11 @@ impl Runtime {
                 object[120..128].copy_from_slice(&serial.to_le_bytes());
                 self.write(address, &object)?;
                 self.live_textures
-                    .insert(address, self.texture_owners.lease([serial]));
-                self.textures.insert(
+                    .insert(address, self.shared.texture_owners.lease([serial]));
+                self.shared.textures.insert(
                     serial,
                     Texture {
+                        mapping: Default::default(),
                         desc,
                         layout,
                         storage,
@@ -208,7 +211,9 @@ impl Runtime {
                         "texture_initialize",
                         format_args!(
                             "serial={serial} bytes={} packaged={} backing={backing:?} format={}",
-                            layout.size, packaged != 0, desc.format
+                            layout.size,
+                            packaged != 0,
+                            desc.format
                         ),
                     );
                 }
@@ -227,7 +232,11 @@ impl Runtime {
             | "nvnTextureGetTextureAddress" => {
                 let bytes = self.read(address, 128)?;
                 let serial = u64_at(&bytes, 120);
-                let texture = self.textures.get(&serial).ok_or(Error::Object(address))?;
+                let texture = self
+                    .shared
+                    .textures
+                    .get(&serial)
+                    .ok_or(Error::Object(address))?;
                 result = Some(match name {
                     "nvnTextureGetWidth" => u64::from(texture.desc.width),
                     "nvnTextureGetHeight" => u64::from(texture.desc.height),

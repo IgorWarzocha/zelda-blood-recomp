@@ -25,7 +25,7 @@ impl Runtime {
             .as_mut()
             .expect("continuation admitted with renderer")
             .begin_recording_loan(self.event_attention_generation());
-        work.runtime.asynchronous.reclamation_generation = self.asynchronous.reclamation_generation;
+        work.runtime.reclamation_generation = self.reclamation_generation;
         work.runtime.window_extent = self.window_extent;
         work.runtime.present_hooks = self.present_hooks;
         work.first_epoch = admission.epoch;
@@ -60,7 +60,9 @@ impl Runtime {
         // An earlier ready head takes the ordinary scheduler path. No
         // reshuffling or speculative admission of later heads is necessary
         // to continue the oldest currently runnable ticket.
-        for head in self.asynchronous.replay_heads() {
+        let mut after = 0;
+        while let Some(head) = self.asynchronous.next_head(after) {
+            after = head.ticket;
             if head.ticket >= entry.job.ticket {
                 break;
             }

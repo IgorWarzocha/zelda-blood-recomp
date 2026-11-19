@@ -1,5 +1,6 @@
 //! A private native input keeps its complete admitted CPU-cut lineage.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::NativeInputCut;
 mod lineage;
 use lineage::{Lineage, Observed, Revision};
@@ -222,7 +223,7 @@ impl Generation {
 impl Shadow {
     pub(in crate::native::replay) fn packet_source_facts(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         offset: u64,
         size: u64,
     ) -> Result<Vec<String>, Error> {
@@ -260,7 +261,7 @@ impl Shadow {
 
     pub(in crate::native::replay) fn remember_packet_sources(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         cut: &NativeInputCut,
         ranges: &[Range<u64>],
     ) -> Result<(), Error> {
@@ -297,7 +298,7 @@ impl Shadow {
 
     pub(in crate::native::replay) fn packet_source_ranges(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         cut: &NativeInputCut,
         ranges: &[Range<u64>],
     ) -> Result<Vec<Range<u64>>, Error> {
@@ -310,7 +311,7 @@ impl Shadow {
 
     pub(super) fn packet_source_ranges_locked(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         cut: &NativeInputCut,
         ranges: &[Range<u64>],
         state: &State,
@@ -337,7 +338,7 @@ impl Shadow {
 
     pub(in crate::native::replay) fn remember_packet_capture(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         cut: &NativeInputCut,
         spans: &[Span],
         coverage: &[Range<u64>],
@@ -361,7 +362,7 @@ impl Shadow {
 
     pub(in crate::native::replay) fn packet_capture_ranges(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         cut: &NativeInputCut,
         spans: &[Span],
     ) -> Result<Vec<Range<u64>>, Error> {

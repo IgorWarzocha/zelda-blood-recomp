@@ -1,6 +1,7 @@
 //! Complete queued input admissions retain exact copy and comparison proofs.
 use super::super::pools::{InputCopy, InputCopyReuse};
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::{CapturedInputPart, Declarations, NativeInputCut};
 use crate::native::fast_map::FastMap;
 use crate::native::virtual_pool::Span;
@@ -83,7 +84,7 @@ enum Reuse {
 }
 
 impl Admission {
-    fn begin(&mut self, executor: &Executor, runtime: &Runtime) -> Result<(), Error> {
+    fn begin(&mut self, executor: &Executor, runtime: &DeviceSession) -> Result<(), Error> {
         let body = executor.gpu.recorded();
         if self.command != executor.command_cursor
             || !body.zip(self.body).is_some_and(|(a, b)| a.same_body(b))
@@ -152,7 +153,7 @@ impl Admission {
     fn try_reuse(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         key: Span,
         logical: u64,
         delta: u64,
@@ -197,7 +198,7 @@ impl Admission {
     pub(in crate::native::replay) fn range(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
@@ -216,7 +217,7 @@ impl Admission {
     pub(super) fn range_prepared(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
         mapped: Option<(u64, crate::native::virtual_pool::Span)>,
@@ -232,7 +233,7 @@ impl Admission {
     fn range_inner(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
         mapped: Option<(u64, Span)>,

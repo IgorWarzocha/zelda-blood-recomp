@@ -1,5 +1,6 @@
 //! Packet ownership, mutation progress and CPU acquire reconciliation.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Packet {
     pub(in crate::native::asynchronous) fn set_buffer_declarations(
@@ -90,10 +91,11 @@ impl Packet {
         self.ranges.iter().map(|r| r.bytes.len()).sum()
     }
 }
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native::asynchronous) fn input_capture_epoch(&self) -> Result<u64, Error> {
         Ok(self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
@@ -102,7 +104,8 @@ impl Runtime {
 
     pub(in crate::native) fn acquire_uniforms(&self, epoch: u64) -> Result<(), Error> {
         let mut v = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -126,7 +129,8 @@ impl Runtime {
             Ok(changed)
         });
         let mut v = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -148,7 +152,8 @@ impl Runtime {
 
     pub(in crate::native::asynchronous) fn adopt_packet(&self, mut p: Packet) -> Result<(), Error> {
         let mut v = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -161,7 +166,8 @@ impl Runtime {
 
     pub(in crate::native::asynchronous) fn release_packet(&self) -> Result<Packet, Error> {
         let mut visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -169,7 +175,8 @@ impl Runtime {
         visibility.image_table_cut = None;
         visibility.active.take().ok_or(Error::Argument)
     }
-
+}
+impl Runtime {
     pub(in crate::native::asynchronous) fn prune_writes(&self) -> Result<(), Error> {
         let oldest = self
             .asynchronous
@@ -181,7 +188,8 @@ impl Runtime {
             .chain(self.asynchronous.capturing.map(|(_, epoch)| epoch))
             .min();
         let mut v = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;

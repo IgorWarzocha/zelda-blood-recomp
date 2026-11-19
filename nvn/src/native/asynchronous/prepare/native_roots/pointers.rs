@@ -1,7 +1,8 @@
 //! Queue-time pointer candidates retain original authority and mapping checks.
 use super::*;
+use crate::native::DeviceSession;
 
-impl Runtime {
+impl DeviceSession {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn native_root_pointer(
         &self,
@@ -147,7 +148,7 @@ impl Runtime {
             .collect::<Result<Vec<_>, _>>()?;
         let mut bytes = [0; 8];
         {
-            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
             let address = ::memory::GuestAddr::new(cpu_address);
             let stamp = match memory.cpu_write_stamp(address, 8) {
                 Ok(stamp) => stamp,

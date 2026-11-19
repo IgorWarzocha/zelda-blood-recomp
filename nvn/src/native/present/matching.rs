@@ -1,7 +1,8 @@
 //! Pixel selection precedes the selected source's expensive ancestry capture.
 use super::*;
+use crate::native::DeviceSession;
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn match_white_source(
         &mut self,
         source: &super::super::frame_dump::Source,

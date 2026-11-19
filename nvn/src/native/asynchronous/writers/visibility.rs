@@ -1,5 +1,6 @@
 //! CPU publication retires exact bytes while unrelated epochs remain pending.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::atomic::Ordering;
 mod lease;
 
@@ -37,9 +38,11 @@ impl Writers {
     }
 }
 
-impl Runtime {
-    pub(in crate::native) fn join_waiting_cpu_visibility(&self) -> Result<Option<JoinedVisibility>, Error> {
-        let coordinator = &self.asynchronous.writers;
+impl DeviceSession {
+    pub(in crate::native) fn join_waiting_cpu_visibility(
+        &self,
+    ) -> Result<Option<JoinedVisibility>, Error> {
+        let coordinator = &self.shared.sync.writers;
         let mut writers = coordinator.lock()?;
         writers.healthy()?;
         let epoch = writers.active.ok_or(Error::Argument)?;
@@ -92,12 +95,13 @@ impl Runtime {
             _lease: lease,
         }))
     }
-
+}
+impl Runtime {
     pub(in crate::native::asynchronous) fn clear_cpu_visibility_request(
         &self,
         access: &CpuAccess,
     ) -> Result<(), Error> {
-        if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
+        if !Arc::ptr_eq(&self.shared.sync.writers, &access.coordinator) {
             return Err(Error::Argument);
         }
         let mut writers = access.coordinator.lock()?;
@@ -115,7 +119,7 @@ impl Runtime {
         access: &CpuAccess,
         renderer_needed: bool,
     ) -> Result<Option<CpuPublication>, Error> {
-        if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
+        if !Arc::ptr_eq(&self.shared.sync.writers, &access.coordinator) {
             return Err(Error::Argument);
         }
         let mut writers = access.coordinator.lock()?;
@@ -168,11 +172,12 @@ impl Runtime {
             neighbor_lease: None,
         }))
     }
-
+}
+impl DeviceSession {
     pub(in crate::native::asynchronous) fn cpu_visibility_waiting_for_renderer(
         &self,
     ) -> Result<bool, Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        let writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         Ok(writers.accesses.values().any(|access| {
             access.visibility_attention.is_some()
@@ -182,19 +187,20 @@ impl Runtime {
                     .is_none()
         }))
     }
-
+}
+impl Runtime {
     pub(in crate::native::asynchronous) fn begin_cpu_publication(
         &self,
         epoch: ReplayEpoch,
         publication: &mut CpuPublication,
     ) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if publication.lease.is_some() {
             return Err(Error::Argument);
         }
         publication.lease = Some(lease::PublicationLease::acquire(
-            &self.asynchronous.writers,
+            &self.shared.sync.writers,
             &mut writers,
             epoch,
             publication.id,
@@ -209,7 +215,7 @@ impl Runtime {
         epoch: ReplayEpoch,
         publication: CpuPublication,
     ) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if writers.active == Some(epoch)
             || writers.fault_checks.contains_key(&epoch.0)
@@ -245,7 +251,7 @@ impl Runtime {
             ));
         }
         access.visibility_attention = None;
-        self.asynchronous.writers.released.notify_all();
+        self.shared.sync.writers.released.notify_all();
         Ok(())
     }
 
@@ -255,7 +261,7 @@ impl Runtime {
         publication: &CpuPublication,
     ) -> Result<(), Error> {
         let dependencies = {
-            let writers = self.asynchronous.writers.lock()?;
+            let writers = self.shared.sync.writers.lock()?;
             writers.healthy()?;
             writers.cpu_publication_dependencies(&publication.ranges)
         };
@@ -267,7 +273,7 @@ impl Runtime {
         epoch: ReplayEpoch,
         ranges: &[(u64, u64)],
     ) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         writers.publications.begin(epoch.0);
         for &(start, end) in ranges {
@@ -281,7 +287,7 @@ impl Runtime {
         epoch: ReplayEpoch,
         joined: Option<&JoinedVisibility>,
     ) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if let Some(joined) = joined {
             if joined.epoch != epoch || writers.fault_checks.range(..=epoch.0).next().is_some() {
@@ -326,13 +332,14 @@ impl Runtime {
                 for id in ready {
                     writers.accesses.get_mut(&id).unwrap().visibility_attention = Some(true);
                 }
-                self.asynchronous
+                self.shared
+                    .sync
                     .writers
                     .event_attention
                     .fetch_add(1, Ordering::Release);
             }
         }
-        self.asynchronous.writers.released.notify_all();
+        self.shared.sync.writers.released.notify_all();
         Ok(())
     }
 }
@@ -346,7 +353,8 @@ impl Writers {
         if let Some(producer) = prerequisite {
             self.intervals.release_ranges_through(producer.0, ranges);
             self.destinations.release_ranges_through(producer.0, ranges);
-            self.reserved_results.release_ranges_through(producer.0, ranges);
+            self.reserved_results
+                .release_ranges_through(producer.0, ranges);
         }
     }
 

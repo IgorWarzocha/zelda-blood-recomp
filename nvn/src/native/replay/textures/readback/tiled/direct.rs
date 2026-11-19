@@ -131,13 +131,10 @@ impl Executor {
         }
         let mut full = Vec::with_capacity(levels.len());
         for &(layer, level, ref geometry) in &levels {
-            full.push(self.texture_coverage(
-                serial,
-                description,
-                layer,
-                level,
-                0..geometry.slices,
-            )?);
+            full.push(
+                self.texture_coverage(serial, description, layer, level, 0..geometry.slices)?
+                    .ranges(),
+            );
         }
         // Complete coverage uses the simpler forward GOB address. Otherwise
         // intersect each immutable mip footprint with surviving ownership and

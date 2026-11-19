@@ -1,5 +1,6 @@
 //! Bounded metadata receipts for the first captured scene's recorded operations.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::native_shader::Prepared;
 use vk::graphics as g;
 
@@ -87,7 +88,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn snapshot_scene_operation(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         launch: Launch,
         stages: &[Prepared],
         images: &[g::ImageBinding],
@@ -140,7 +141,7 @@ impl Executor {
             ));
         }
         for binding in images.iter().take(BINDINGS) {
-            facts.push(format!("binding={} element={} storage_write={:?} view={:?} sampler={:?} host_sampler_parameters_pre_vulkan_policy={:?}", binding.binding, binding.element, binding.storage_write, binding.view, binding.sampler, binding.sampler.and_then(|id| self.images.capture_sampler_parameters(id))));
+            facts.push(format!("binding={} element={} storage_write={:?} view={:?} sampler={:?} host_sampler_parameters_pre_vulkan_policy={:?}", binding.binding, binding.element, binding.storage_write, binding.view, binding.sampler, binding.sampler.and_then(|id| self.samplers.capture_sampler_parameters(id))));
             if let Some(view) = binding.view {
                 facts.push(self.scene_view_fact(view, runtime));
             }
@@ -155,7 +156,7 @@ impl Executor {
             let image = self.textures.get(&owner).map(|t| t.id);
             let generation = image.map(|id| self.gpu.texture_write_generation(id));
             output_serials.push(serial);
-            facts.push(format!("output attached={attached:?} owner={owner} image={image:?} pre_write_generation={generation:?} description={:?}", runtime.textures.get(&serial).map(|t| t.desc)));
+            facts.push(format!("output attached={attached:?} owner={owner} image={image:?} pre_write_generation={generation:?} description={:?}", runtime.shared.textures.get(&serial).map(|t| t.desc)));
         }
         facts.push(format!(
             "omitted_bindings={} omitted_outputs={}",
@@ -171,7 +172,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn snapshot_scene_transfer(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         body: &crate::record::Body,
     ) -> Option<Operation> {
         use crate::record::Body;
@@ -218,7 +219,7 @@ impl Executor {
         for attached in inputs {
             let owner = self.operation_textures.owner(attached.serial.value());
             let image = self.textures.get(&owner).map(|t| t.id);
-            receipt.facts.push(format!("transfer_input={attached:?} owner={owner} image={image:?} pre_write_generation={:?} storage_description={:?}", image.map(|id| self.gpu.texture_write_generation(id)), runtime.textures.get(&attached.serial.value()).map(|t| (t.storage, t.desc))));
+            receipt.facts.push(format!("transfer_input={attached:?} owner={owner} image={image:?} pre_write_generation={:?} storage_description={:?}", image.map(|id| self.gpu.texture_write_generation(id)), runtime.shared.textures.get(&attached.serial.value()).map(|t| (t.storage, t.desc))));
         }
         Some(receipt)
     }
@@ -251,7 +252,7 @@ impl Executor {
         }
     }
 
-    fn scene_view_fact(&self, view: u64, runtime: &Runtime) -> String {
+    fn scene_view_fact(&self, view: u64, runtime: &DeviceSession) -> String {
         let found = self.textures.iter().find_map(|(&owner, texture)| {
             texture
                 .views
@@ -274,7 +275,11 @@ impl Executor {
                 spec.layers,
                 spec.components,
                 spec.usage,
-                runtime.textures.get(&owner).map(|t| (t.storage, t.desc))
+                runtime
+                    .shared
+                    .textures
+                    .get(&owner)
+                    .map(|t| (t.storage, t.desc))
             )
         } else {
             format!("view={view} identity=unavailable; no_image_ancestry_inferred")

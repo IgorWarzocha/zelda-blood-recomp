@@ -1,5 +1,6 @@
 //! Queue-local immutable selections. All physical and guest-visible work stays downstream.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::{image_receipt::Reason, native_shader::banks::ImageBanks};
 
 struct Packet {
@@ -98,7 +99,7 @@ impl Executor {
             self.native_image_plans.packets.ineligible += 1;
             return;
         }
-        self.images.stage_packets.insert(
+        self.active.images.stage_packets.insert(
             analysis.program.stage.nvn_index(),
             Packet {
                 plan: plan.clone(),
@@ -111,7 +112,7 @@ impl Executor {
 
     pub(super) fn borrow_native_image_packet(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         stage: n::Stage,
         banks: &mut Banks,
@@ -121,7 +122,7 @@ impl Executor {
         let validation = self.check_native_image_packet(runtime, source, stage, banks)?;
         match validation {
             Ok(generation) => {
-                let packet = self.images.stage_packets.slots.as_mut().unwrap()[stage]
+                let packet = self.active.images.stage_packets.slots.as_mut().unwrap()[stage]
                     .as_mut()
                     .unwrap();
                 packet.validation.generation = generation;
@@ -143,12 +144,12 @@ impl Executor {
 
     fn check_native_image_packet(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         stage: usize,
         banks: &Banks,
     ) -> Result<Result<Generation, Fallback>, Error> {
-        let Some(packet) = self.images.stage_packets.get(stage) else {
+        let Some(packet) = self.active.images.stage_packets.get(stage) else {
             return Ok(Err(Fallback::NoPacket));
         };
         if !packet.validation.matches(self, source) {

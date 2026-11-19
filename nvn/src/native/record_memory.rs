@@ -2,19 +2,6 @@
 use super::{Error, command_store::CommandStore, memory::CpuMemory, record_operands};
 use crate::record::{Body, GuestAddr, UpdateUniform};
 
-pub(super) fn record(
-    commands: &CommandStore,
-    memory: &CpuMemory<'_>,
-    name: &str,
-    x: &[u64; 32],
-) -> Result<bool, Error> {
-    let Some(plan) = record_operands::prepare(name, x)? else {
-        return Ok(false);
-    };
-    capture(commands, memory, name, x, plan)?;
-    Ok(true)
-}
-
 pub(super) fn capture(
     commands: &CommandStore,
     memory: &CpuMemory<'_>,

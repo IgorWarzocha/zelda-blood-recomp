@@ -2,6 +2,7 @@
 //! Plan before recording; transfer exact canonical ownership only after the
 //! real native clear has been recorded successfully.
 use super::*;
+use crate::native::DeviceSession;
 mod buffer;
 use buffer::BufferOverwrite;
 mod commit;
@@ -32,9 +33,13 @@ impl ClearOverwrite {
         (self.discarded_dirty_texels, self.owners.len())
     }
     /// This is still preparation: no prior GPU owner has been cut yet.
-    pub(in crate::native::replay) fn validate(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(in crate::native::replay) fn validate(
+        &mut self,
+        runtime: &DeviceSession,
+    ) -> Result<(), Error> {
         if let Some(stamp) = &self.stamp {
             if runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -54,6 +59,7 @@ impl ClearOverwrite {
                 .context("full clear original buffer ownership changed"));
             }
             let next = runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -66,6 +72,7 @@ impl ClearOverwrite {
                 .iter()
                 .any(|r| current[r.clone()] != self.baseline[r.clone()])
                 || !runtime
+                    .shared
                     .memory
                     .lock()
                     .map_err(|_| Error::Argument)?
@@ -88,7 +95,7 @@ impl ClearOverwrite {
 impl Executor {
     pub(in crate::native::replay::textures) fn texture_texels_overlap(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         a: u64,
         a_span: Span,
         b: u64,
@@ -96,7 +103,11 @@ impl Executor {
     ) -> Result<bool, Error> {
         let mut coverage = Vec::new();
         for serial in [a, b] {
-            let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let texture = runtime
+                .shared
+                .textures
+                .get(&serial)
+                .ok_or(Error::Object(serial))?;
             let d = texture.desc;
             let geometry = texture.layout;
             if !matches!(d.target, 1 | 7) || d.level_count() != 1 || geometry.layers != 1 {
@@ -110,13 +121,17 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn cut_owner_needed(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         owner: u64,
         serial: u64,
         spans: &[Span],
     ) -> Result<bool, Error> {
         let [requested] = spans else { return Ok(true) };
-        let definition = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let definition = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let d = definition.desc;
         let geometry = definition.layout;
         let texture = &self.textures[&owner];
@@ -144,7 +159,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn prepare_clear_overwrite(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
         aspects: v::ImageAspectFlags,
     ) -> Result<ClearPreparation, Error> {
@@ -160,7 +175,11 @@ impl Executor {
             AUDIT.call_once(|| eprintln!("nvn: full-clear canonical consumer fallback while explicit GPU image auditing is active"));
             return Ok(ClearPreparation::Fallback(ClearFallback::Audit));
         }
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let d = texture.desc;
         let info = layout::format_info(d.format).map_err(texture_error)?;
         let all_aspects = if info.depth || info.stencil {
@@ -178,7 +197,7 @@ impl Executor {
         };
         let geometry = texture.layout;
         let view = attached.view.ok_or(Error::Argument)?;
-        if !runtime.replay_recording
+        if !runtime.phase.recording()
             || !matches!(d.target, 1 | 7)
             || d.samples > 1
             || d.level_count() != 1
@@ -193,14 +212,14 @@ impl Executor {
             SHAPE.call_once(|| eprintln!("nvn: full-clear ownership capability fallback: target={} levels={} layers={} aspects={aspects:?}/{all_aspects:?}; ordinary canonical consumer retained for partial/complex clears", d.target, d.level_count(), geometry.layers));
             return Ok(ClearPreparation::Fallback(ClearFallback::Shape));
         }
-        let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
-        for &span in &spans {
+        let spans = texture.spans(runtime, geometry.size)?;
+        for &span in spans.iter() {
             runtime.arm_native_gpu_span(span)?;
         }
         runtime
             .counter_span_dependency(&spans)
             .map_err(|error| self.clear_dependency_error("counter-producer", serial, error))?;
-        let [backing] = spans.as_slice() else {
+        let [backing] = &spans[..] else {
             return Ok(ClearPreparation::Fallback(ClearFallback::SplitBacking));
         };
         let backing = *backing;
@@ -358,7 +377,7 @@ impl Executor {
             serial,
             storage: texture.storage,
             backing,
-            coverage: selected,
+            coverage: selected.ranges(),
             baseline,
             stamp,
             owners,

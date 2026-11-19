@@ -1,5 +1,6 @@
 //! Private selected-draw shader output storage, never a guest buffer or root.
 use super::*;
+use crate::native::DeviceSession;
 mod fragment;
 
 const SLOTS: usize = 12 * 64;
@@ -115,7 +116,7 @@ impl Invocations {
 impl Executor {
     pub(in crate::native::replay) fn prepare_vertex_invocations(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stages: &[super::super::super::native_shader::Prepared],
         area: vk::graphics::api::Rect2D,
         formats: &[vk::graphics::api::Format],

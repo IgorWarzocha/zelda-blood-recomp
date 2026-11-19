@@ -4,7 +4,7 @@ use super::{Error, Outcome, Runtime};
 
 impl Runtime {
     pub(super) fn state_object(&self, name: &str, cpu: &cpu::Cpu) -> Result<Outcome, Error> {
-        set_state(&CpuMemory(&self.memory), name, cpu).map(|()| Outcome::Done)
+        set_state(&CpuMemory(&self.shared.memory), name, cpu).map(|()| Outcome::Done)
     }
 }
 

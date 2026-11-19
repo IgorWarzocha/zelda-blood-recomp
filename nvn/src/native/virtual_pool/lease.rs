@@ -1,6 +1,6 @@
 //! Storage ownership independent of catalog retirement or virtual remapping.
-use super::super::Runtime;
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::Arc;
 mod publication;
 pub(in crate::native) use publication::{
@@ -16,7 +16,7 @@ pub(in crate::native) enum BackingLease {
     Physical(Arc<Mutex<Physical>>),
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn lease_pool_storage(&self, span: Span) -> Result<BackingLease, Error> {
         let physical = {
             let pools = self.pool_catalog()?;
@@ -45,7 +45,7 @@ impl Runtime {
             .ok_or(Error::Argument)?
             & !(::memory::PAGE_SIZE - 1);
         let pin = ::memory::PinnedHostRange::new(
-            self.memory.clone(),
+            self.shared.memory.clone(),
             ::memory::GuestAddr::new(lo),
             hi - lo,
         )
@@ -56,7 +56,7 @@ impl Runtime {
             ))
         })?;
         Ok(BackingLease::Guest {
-            memory: self.memory.clone(),
+            memory: self.shared.memory.clone(),
             _pin: pin,
             base,
         })

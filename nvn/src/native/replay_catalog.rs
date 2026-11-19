@@ -24,20 +24,15 @@ impl<K, V> Definitions<K, V> {
     }
 }
 
-pub(super) struct Catalog<K, V>(Arc<RwLock<Definitions<K, V>>>);
-impl<K, V> Clone for Catalog<K, V> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
+pub(super) struct Catalog<K, V>(RwLock<Definitions<K, V>>);
 impl<K, V> Default for Catalog<K, V> {
     fn default() -> Self {
-        Self(Arc::new(RwLock::new(Definitions {
+        Self(RwLock::new(Definitions {
             entries: FastMap::default(),
             directory: BTreeSet::new(),
             generation: 0,
             mutations: Default::default(),
-        })))
+        }))
     }
 }
 impl<K: Ord + Hash + Clone + TrackedKey, V> Catalog<K, V> {
@@ -72,14 +67,14 @@ impl<K: Ord + Hash + Clone + TrackedKey, V> Catalog<K, V> {
             .entries
             .contains_key(key)
     }
-    pub(super) fn insert(&mut self, key: K, value: V) {
+    pub(super) fn insert(&self, key: K, value: V) {
         self.insert_with_equivalence(key, value, |_, _| false);
     }
     /// Always publish the new immutable definition and provenance. Only an
     /// equal immediate predecessor may retain the semantic point stamp;
     /// removals and intervening unequal values remain observable mutations.
     pub(super) fn insert_with_equivalence(
-        &mut self,
+        &self,
         key: K,
         value: V,
         equivalent: impl FnOnce(&V, &V) -> bool,
@@ -100,7 +95,7 @@ impl<K: Ord + Hash + Clone + TrackedKey, V> Catalog<K, V> {
         definitions.entries.insert(key, Arc::new(value));
         unchanged
     }
-    pub(super) fn remove(&mut self, key: &K) {
+    pub(super) fn remove(&self, key: &K) {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
         if definitions.entries.remove(key).is_some() {
             if K::INDEX_DIRECTORY {

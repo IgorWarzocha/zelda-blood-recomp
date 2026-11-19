@@ -1,5 +1,6 @@
 //! Equal-format copies retain resident image owners until a real CPU consumer.
-use super::super::{Error, Executor, Runtime};
+use super::super::{Error, Executor};
+use crate::native::DeviceSession;
 use crate::native::{texture_layout as layout, virtual_pool::Span};
 use crate::record::{AttachedTexture, CopyRegion, CopyTexture, TextureSerial, TextureView};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -25,17 +26,19 @@ fn overlaps(a: &Span, b: &Span) -> bool {
 impl Executor {
     pub(super) fn resident_texture_copy(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         copy: &CopyTexture,
     ) -> Result<bool, Error> {
         // Shared CPU metadata validation performs no allocation or detiling.
         runtime.validate_texture_region(copy.src.value(), copy.src_view, copy.src_region)?;
         runtime.validate_texture_region(copy.dst.value(), copy.dst_view, copy.dst_region)?;
         let src = runtime
+            .shared
             .textures
             .get(&copy.src.value())
             .ok_or(Error::Object(copy.src.value()))?;
         let dst = runtime
+            .shared
             .textures
             .get(&copy.dst.value())
             .ok_or(Error::Object(copy.dst.value()))?;
@@ -51,8 +54,8 @@ impl Executor {
         {
             return fallback(1, "converted, compressed or volume depth/stencil storage");
         }
-        let source_spans = runtime.gpu_spans(src.storage, src.layout.size)?;
-        let destination_spans = runtime.gpu_spans(dst.storage, dst.layout.size)?;
+        let source_spans = src.spans(runtime, src.layout.size)?;
+        let destination_spans = dst.spans(runtime, dst.layout.size)?;
         // Includes distinct texture objects, virtual mappings and CPU aliases.
         // Keep memmove-like self copies on the canonical snapshot path.
         if copy.src == copy.dst

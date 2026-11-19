@@ -18,8 +18,11 @@ impl Shadow {
         }
         let mut protected: Vec<_> = state
             .writers
+            .authority
+            .ranges(super::writer_ledger::Plane::Owned)
+            .as_slice()
             .iter()
-            .map(|writer| writer.range.clone())
+            .cloned()
             .chain(
                 state
                     .publications

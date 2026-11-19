@@ -52,7 +52,7 @@ impl Runtime {
         self.renderer = Some(Box::new(Executor::open(
             gpu,
             cache,
-            self.texture_owners.clone(),
+            self.shared.texture_owners.clone(),
             Box::new(window),
             native_startup,
         )?));

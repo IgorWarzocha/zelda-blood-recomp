@@ -1,7 +1,8 @@
 //! Pool lifecycle visibility affects that mapping, not every live GPU image.
 use super::*;
+use crate::native::DeviceSession;
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn materialize_pool_visibility(
         &mut self,
         object: u64,
@@ -44,7 +45,7 @@ impl Runtime {
                 .filter(|serial| {
                     let resident = renderer.textures[serial].resident.as_ref().unwrap();
                     !resident.dirty.is_empty()
-                        && self.textures.get(serial).is_some_and(|texture| {
+                        && self.shared.textures.get(serial).is_some_and(|texture| {
                             ranges.iter().any(|&(address, size)| {
                                 overlaps(texture.storage, resident.backing.size, address, size)
                             })
@@ -87,7 +88,7 @@ impl Runtime {
                     let resident = renderer.textures[serial].resident.as_ref().unwrap();
                     !resident.dirty.is_empty()
                         && (resident.backing.pool == object
-                            || self.textures.get(serial).is_some_and(|texture| {
+                            || self.shared.textures.get(serial).is_some_and(|texture| {
                                 overlaps(
                                     texture.storage,
                                     resident.backing.size,

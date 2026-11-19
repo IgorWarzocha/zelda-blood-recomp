@@ -1,10 +1,12 @@
 //! Event word ownership and atomic CPU/GPU source provenance.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Runtime {
     pub(in crate::native) fn attach_event(&self, address: u64, attach: bool) -> Result<(), Error> {
         let mut v = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -21,7 +23,8 @@ impl Runtime {
         }
         Ok(())
     }
-
+}
+impl DeviceSession {
     pub(in crate::native) fn signal_event_word(
         &self,
         address: u64,
@@ -38,7 +41,8 @@ impl Runtime {
             Vec::new()
         };
         let mut v = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -50,7 +54,7 @@ impl Runtime {
         if producer.is_some() {
             v.written(
                 &aliases,
-                self.canonical_source_ticket,
+                self.phase.source_ticket(),
                 "completed-gpu-event-word",
             )?;
         }
@@ -66,20 +70,23 @@ impl Runtime {
         }
         Ok(())
     }
-
+}
+impl Runtime {
     pub(in crate::native) fn event_snapshot(
         &self,
         address: u64,
     ) -> Result<crate::native::events::word::Snapshot, Error> {
         self.snapshot_event_word(address, || self.event_read_atomic(address))
     }
-
+}
+impl DeviceSession {
     pub(in crate::native) fn canonical_event_snapshot(
         &self,
         address: u64,
     ) -> Result<crate::native::events::word::Snapshot, Error> {
         self.snapshot_event_word(address, || {
-            self.memory
+            self.shared
+                .memory
                 .lock()
                 .map_err(|_| Error::Memory { address, size: 4 })?
                 .canonical_atomic_load_u32(::memory::GuestAddr::new(address))
@@ -93,7 +100,8 @@ impl Runtime {
         read: impl FnOnce() -> Result<u32, Error>,
     ) -> Result<crate::native::events::word::Snapshot, Error> {
         let v = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;

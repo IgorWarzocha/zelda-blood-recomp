@@ -1,4 +1,5 @@
 //! Scene reconstruction follows guest resources and logical present sources.
+use crate::native::DeviceSession;
 mod admission;
 mod color;
 mod compute;
@@ -143,8 +144,12 @@ impl Executor {
         Ok((owner, image))
     }
 
-    fn scene_view_is_whole(runtime: &Runtime, attached: AttachedTexture) -> Result<bool, Error> {
+    fn scene_view_is_whole(
+        runtime: &DeviceSession,
+        attached: AttachedTexture,
+    ) -> Result<bool, Error> {
         let texture = runtime
+            .shared
             .textures
             .get(&attached.serial.value())
             .ok_or(Error::Object(attached.serial.value()))?;

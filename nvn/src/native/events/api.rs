@@ -31,6 +31,7 @@ impl Runtime {
                     return Err(Error::Argument);
                 };
                 let writable = self
+                    .shared
                     .memory
                     .lock()
                     .map_err(|_| Error::Memory { address, size: 4 })?

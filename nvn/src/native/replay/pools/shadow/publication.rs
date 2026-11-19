@@ -22,15 +22,14 @@ impl Shadow {
         // sealed owners crossing those pages, including neighbouring bytes,
         // without collecting every retained writer in the allocation.
         let candidates = self.page_envelopes(touched.iter().chain(&reads).cloned());
-        let mut owned: Vec<_> = state
+        let protected = state
             .writers
-            .matching(candidates)
-            .into_iter()
-            .map(|id| state.writers.get(id))
-            .filter(|w| w.sealed || w.submitted)
-            .map(|w| w.range.clone())
+            .authority
+            .ranges(super::writer_ledger::Plane::Protected);
+        let owned: Vec<_> = candidates
+            .iter()
+            .flat_map(|r| protected.intersections(r))
             .collect();
-        union(&mut owned);
         let plan = self.input_pages(state, touched, reads, &owned);
         report_owned_pages(plan.skipped_owned);
         // Fully owned pages consume no CPU bytes in this prologue. Keep their

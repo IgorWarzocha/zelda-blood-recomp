@@ -12,6 +12,8 @@ mod cpu_calls;
 mod descriptor;
 mod descriptor_slot;
 mod device;
+mod dispatch;
+pub use dispatch::Route;
 mod events;
 mod fast_map;
 mod frame_dump;
@@ -19,7 +21,6 @@ mod interval_tree;
 mod lifecycle;
 mod lifetime;
 mod memory;
-mod names;
 mod objects;
 mod present;
 mod program;
@@ -54,6 +55,9 @@ pub use asynchronous::{
     VisibilityCompletion, VisibilityWork,
 };
 mod sampler;
+mod session;
+pub use session::DeviceSession;
+use session::{DeviceOwners, Phase};
 mod source_receipt;
 mod state;
 mod texture;
@@ -61,7 +65,7 @@ mod texture_region;
 mod texture_view;
 mod virtual_pool;
 mod window;
-pub use cpu_calls::{CpuApi, cpu_operand_ranges};
+pub use cpu_calls::{CpuApi, RecordCall, cpu_value_ranges};
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
 pub use replay::ReplayProgress;
 pub use replay::phase_profile::first_displayed_present_time;
@@ -75,10 +79,8 @@ pub mod astc;
 pub mod texture_layout;
 
 use crate::Recordings;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-
-pub use names::PROCEDURES;
 
 #[derive(Clone, Debug)]
 pub enum Error {
@@ -183,74 +185,33 @@ pub enum Outcome {
 }
 
 pub struct Runtime {
-    memory: Arc<Mutex<::memory::AddressSpace>>,
-    commands: command_store::CommandStore,
-    recordings: Recordings,
-    objects: HashMap<u64, objects::Object>,
-    programs: replay_catalog::Catalog<u64, program::Program>,
+    session: DeviceSession,
     next_program: u64,
-    // Renderer loans move this unique handle, never the executor's large
-    // register/state arrays. Keep the allocation through every return path.
-    renderer: Option<Box<replay::Executor>>,
-    textures: replay_catalog::Catalog<u64, texture::Texture>,
-    descriptors: replay_catalog::Catalog<descriptor_slot::Key, descriptor_slot::Registration>,
-    present_hooks: Option<(BeforePresent, AfterPresent)>,
-    window_extent: Option<[u32; 2]>,
-    replay_ns: u64,
-    replayed_submissions: BTreeSet<u64>,
-    replay_frontier: u64,
     live_textures: HashMap<u64, crate::texture_lifetime::Leases>,
-    texture_owners: crate::texture_lifetime::Owners,
-    cpu_api: CpuApi,
-    virtual_pools: Arc<std::sync::RwLock<virtual_pool::Pools>>,
     asynchronous: asynchronous::Scheduler,
-    frame_dump: Option<frame_dump::FrameDump>,
-    canonical_completion: bool,
-    canonical_source_ticket: Option<u64>,
-    replay_recording: bool,
-    /// CPU visibility records its prefix, then the completion worker waits.
-    defer_canonical_publication: bool,
 }
-
+impl std::ops::Deref for Runtime {
+    type Target = DeviceSession;
+    fn deref(&self) -> &DeviceSession {
+        &self.session
+    }
+}
+impl std::ops::DerefMut for Runtime {
+    fn deref_mut(&mut self) -> &mut DeviceSession {
+        &mut self.session
+    }
+}
 impl Runtime {
     pub fn new(memory: Arc<Mutex<::memory::AddressSpace>>) -> Self {
-        let recordings = Recordings::new();
-        let texture_owners = recordings.texture_owners.clone();
-        let commands = command_store::CommandStore::default();
         Self {
-            texture_owners,
-            cpu_api: CpuApi::new(memory.clone(), commands.clone()),
-            memory,
-            commands,
-            recordings,
-            objects: HashMap::new(),
-            programs: Default::default(),
+            session: DeviceSession::new(Arc::new(DeviceOwners::new(memory)), Phase::Frontend),
             next_program: 0,
-            renderer: None,
-            textures: Default::default(),
-            descriptors: Default::default(),
-            present_hooks: None,
-            window_extent: None,
-            replay_ns: 0,
-            replayed_submissions: BTreeSet::new(),
-            replay_frontier: 0,
-            live_textures: HashMap::new(),
-            virtual_pools: Default::default(),
+            live_textures: Default::default(),
             asynchronous: Default::default(),
-            frame_dump: None,
-            canonical_completion: false,
-            canonical_source_ticket: None,
-            replay_recording: false,
-            defer_canonical_publication: false,
         }
     }
-
-    pub fn procedures() -> &'static [&'static str] {
-        PROCEDURES
-    }
-
     pub fn cpu_api(&self) -> CpuApi {
-        self.cpu_api.clone()
+        self.shared.cpu_api.clone()
     }
 
     pub fn set_window_extent(&mut self, width: u32, height: u32) -> Result<(), Error> {
@@ -261,122 +222,13 @@ impl Runtime {
         Ok(())
     }
 
-    pub fn invoke(&mut self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
-        if self.preparation_blocks_call(name) {
-            return Err(Error::Unsupported(format!(
-                "{name} requires input capture admission"
-            )));
-        }
-        if self.frontend_replay_barrier(name, cpu)?.is_some() {
-            return Err(Error::Unsupported(format!(
-                "{name} requires renderer epoch admission"
-            )));
-        }
-        let packaged_texture = name == "nvnTextureInitialize"
-            && u64::from_le_bytes(
-                self.read(cpu.x[1].checked_add(80).ok_or(Error::Argument)?, 8)?
-                    .try_into()
-                    .unwrap(),
-            ) != 0;
-        if packaged_texture
-            || matches!(
-                name,
-                "nvnTextureWriteTexels"
-                    | "nvnTextureWriteTexelsStrided"
-                    | "nvnTextureFlushTexels"
-                    | "nvnTextureInvalidateTexels"
-                    | "nvnMemoryPoolInitialize"
-                    | "nvnMemoryPoolMapVirtual"
-                    | "nvnMemoryPoolFinalize"
-                    | "nvnMemoryPoolFlushMappedRange"
-                    | "nvnBufferFlushMappedRange"
-            )
-        {
-            self.publish_cpu_sources();
-        }
-        let pool_object = cpu.x[0];
-        let replaced_pool = if matches!(name, "nvnMemoryPoolInitialize" | "nvnMemoryPoolFinalize") {
-            self.pool_info(pool_object).ok()
-        } else {
-            None
-        };
-        if let Some(outcome) = self.pool_api(name, cpu)? {
-            if let Some(old) = replaced_pool {
-                if !self
-                    .pool_info(pool_object)
-                    .is_ok_and(|new| new.serial == old.serial)
-                {
-                    self.retire_pool_descriptors(old)?;
-                }
-            }
-            return Ok(outcome);
-        }
-        if let Some(outcome) = self.admin(name, cpu)? {
-            return Ok(outcome);
-        }
-        if let Some(outcome) = self.texture_region_api(name, cpu)? {
-            return Ok(outcome);
-        }
-        if let Some(outcome) = self.query(name, cpu)? {
-            return Ok(outcome);
-        }
-        if let Some(outcome) = self.event_api(name, cpu)? {
-            return Ok(outcome);
-        }
-        if name.starts_with("nvnCommandBuffer") {
-            return self.command(name, cpu);
-        }
-        if name.starts_with("nvnProgramBuilder") || name == "nvnProgramInitializeFromBuilder" {
-            return self.program_builder(name, cpu);
-        }
-        if name.starts_with("nvnProgram") {
-            return self.program(name, cpu);
-        }
-        if name.starts_with("nvnWindow") {
-            return self.window(name, cpu);
-        }
-        if name.starts_with("nvnSampler") && !name.starts_with("nvnSamplerPool") {
-            return self.sampler(name, cpu);
-        }
-        if name.starts_with("nvnTexturePool")
-            || name.starts_with("nvnSamplerPool")
-            || matches!(
-                name,
-                "nvnDeviceGetTextureHandle"
-                    | "nvnDeviceGetImageHandle"
-                    | "nvnDeviceGetTexelFetchHandle"
-            )
-        {
-            return self.descriptor(name, cpu);
-        }
-        if name.starts_with("nvnTextureView") {
-            return self.texture_view(name, cpu);
-        }
-        if name.starts_with("nvnTexture") && !name.starts_with("nvnTexturePool") {
-            return self.texture(name, cpu);
-        }
-        if name.contains("StateSet") {
-            return self.state_object(name, cpu);
-        }
-        match name {
-            "nvnQueueSubmitCommands" => self.submit(cpu),
-            "nvnQueuePresentTexture" => self.present(cpu),
-            "nvnQueueFinish" => Ok(Outcome::Finish { queue: cpu.x[0] }),
-            name if name.starts_with("nvnQueue") || name.starts_with("nvnSync") => {
-                self.queue(name, cpu)
-            }
-            name if name.starts_with("nvnDevice") => self.device(name, cpu),
-            _ => self.object(name, cpu),
-        }
-    }
-
     pub fn resume(&mut self, resume: Resume, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
         match resume {
             Resume::Done => Ok(Outcome::Done),
             Resume::EndRecording(address) => {
-                let handle = self.commands.with(address, |command| {
+                let handle = self.shared.commands.with(address, |command| {
                     command
-                        .end_recording(&self.recordings, |_, _| {})
+                        .end_recording(&self.shared.recordings, |_, _| {})
                         .map_err(Error::Recording)
                 })?;
                 self.write(

@@ -1,10 +1,11 @@
 //! Canonical conflict evidence for an admitted image writer.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay::textures) fn capture_missing_texture_writer_baseline(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         storage: u64,
         size: u64,
@@ -21,6 +22,7 @@ impl Executor {
             // acknowledge stores that raced the snapshot read. A new
             // observation, not cached page coverage, validates the source.
             if !runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?

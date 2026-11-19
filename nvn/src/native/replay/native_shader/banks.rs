@@ -24,6 +24,7 @@ impl Banks {
 
     pub(super) fn image_inputs_match(&self, executor: &Executor, original: &ImageBanks) -> bool {
         executor
+            .active
             .native_bank_bytes
             .image_inputs_match(executor, self.info, &self.cpu, original)
     }
@@ -58,20 +59,22 @@ impl Banks {
                 if self.cpu.driver.is_none() {
                     self.cpu.driver = Some(
                         executor
+                            .active
                             .native_bank_bytes
                             .driver(executor, self.info, None)?,
                     );
                 }
                 Ok(self.cpu.driver.as_deref().unwrap())
             }
-            2 if self.info.stage != n::Stage::Compute => Ok(self
-                .cpu
-                .textures
-                .get_or_insert_with(|| executor.native_bank_bytes.textures(executor, stage))),
+            2 if self.info.stage != n::Stage::Compute => {
+                Ok(self.cpu.textures.get_or_insert_with(|| {
+                    executor.active.native_bank_bytes.textures(executor, stage)
+                }))
+            }
             17 if self.info.stage != n::Stage::Geometry => Ok(self
                 .cpu
                 .roots
-                .get_or_insert_with(|| executor.native_bank_bytes.roots(executor, stage))),
+                .get_or_insert_with(|| executor.active.native_bank_bytes.roots(executor, stage))),
             _ => Err(Error::Argument),
         }
     }
@@ -84,6 +87,7 @@ impl Banks {
         if groups.is_some() {
             self.cpu.driver = Some(
                 executor
+                    .active
                     .native_bank_bytes
                     .driver(executor, self.info, groups)?,
             );

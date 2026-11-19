@@ -1,5 +1,6 @@
 //! Typed groups own descriptor cardinality and exact handle membership.
 use super::*;
+use crate::native::DeviceSession;
 use std::collections::{HashMap, hash_map};
 
 pub(super) struct Entry {
@@ -86,7 +87,7 @@ impl Plan {
 
     pub(super) fn finish(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stage: n::Stage,
         sampled_capacity: u32,
     ) -> Result<(), Error> {

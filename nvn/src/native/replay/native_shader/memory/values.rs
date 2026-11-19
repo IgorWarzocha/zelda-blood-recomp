@@ -1,5 +1,6 @@
 //! Scalar proofs consume immutable queued bytes, never a later CPU arena.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::NativeRootProof;
 use std::collections::{HashMap, HashSet};
 mod discovery;
@@ -17,7 +18,7 @@ pub(super) enum Proof {
 
 pub(super) struct Words<'a> {
     executor: &'a Executor,
-    runtime: &'a Runtime,
+    runtime: &'a DeviceSession,
     source: &'a n::Source,
     info: n::ProgramInfo,
     groups: Option<[u32; 3]>,
@@ -35,7 +36,7 @@ pub(super) struct Words<'a> {
 impl<'a> Words<'a> {
     pub(super) fn new(
         executor: &'a Executor,
-        runtime: &'a Runtime,
+        runtime: &'a DeviceSession,
         source: &'a n::Source,
         info: n::ProgramInfo,
         banks: &'a mut Banks,
@@ -219,7 +220,7 @@ impl<'a> Words<'a> {
             17 if stage != 2 => self.banks.word(self.executor, self.source, bank, byte),
             3..=17 => {
                 let slot = usize::from(bank) - 3;
-                let range = self.executor.ubos[stage][slot];
+                let range = self.executor.active.ubos[stage][slot];
                 if range.address == 0
                     || u64::from(byte)
                         .checked_add(4)

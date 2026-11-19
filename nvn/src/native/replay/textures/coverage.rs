@@ -4,6 +4,29 @@ mod selection;
 pub(super) use selection::{Selection, SelectionPlans};
 
 type Ranges = std::sync::Arc<[std::ops::Range<usize>]>;
+/// Construction validates interval order once. Consumers still check their live backing size.
+#[derive(Clone)]
+pub(in crate::native::replay) struct Texels(Ranges);
+impl Texels {
+    fn checked(ranges: Ranges) -> Result<Self, Error> {
+        if ranges.iter().any(|r| r.is_empty()) || ranges.windows(2).any(|r| r[0].end > r[1].start) {
+            return Err(Error::Argument);
+        }
+        Ok(Self(ranges))
+    }
+    pub(in crate::native::replay) fn fits(&self, size: usize) -> bool {
+        self.0.last().is_none_or(|r| r.end <= size)
+    }
+    pub(super) fn ranges(self) -> Ranges {
+        self.0
+    }
+}
+impl std::ops::Deref for Texels {
+    type Target = [std::ops::Range<usize>];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 type LayoutKey = [u32; 10];
 
 fn layout_key(d: layout::TexDesc) -> LayoutKey {
@@ -23,7 +46,7 @@ fn layout_key(d: layout::TexDesc) -> LayoutKey {
 
 #[derive(Default)]
 pub(super) struct WholePlans {
-    entries: crate::native::fast_map::FastMap<LayoutKey, Ranges>,
+    entries: crate::native::fast_map::FastMap<LayoutKey, Texels>,
     requests: u64,
     reused: u64,
 }
@@ -49,7 +72,7 @@ impl Executor {
         serial: u64,
         d: layout::TexDesc,
         geometry: layout::Layout,
-    ) -> Result<Ranges, Error> {
+    ) -> Result<Texels, Error> {
         if let Some(ranges) = self
             .textures
             .get(&serial)
@@ -83,7 +106,7 @@ impl Executor {
                         )?);
                     }
                 }
-                merge(ranges).into()
+                Texels::checked(merge(ranges).into())?
             };
             self.texture_cache
                 .full_coverage
@@ -105,7 +128,7 @@ impl Executor {
         layer: u32,
         level: u32,
         slices: std::ops::Range<u32>,
-    ) -> Result<std::sync::Arc<[std::ops::Range<usize>]>, Error> {
+    ) -> Result<Texels, Error> {
         let local = (layer, level, slices.start, slices.end);
         if let Some(ranges) = self
             .textures
@@ -126,6 +149,7 @@ impl Executor {
                 layout::retile_ranges(&d, level, layer, slices)
                     .map_err(texture_error)?
                     .into();
+            let ranges = Texels::checked(ranges)?;
             self.texture_coverage.insert(key, ranges.clone());
             let count = self.texture_coverage.len();
             if count.is_power_of_two() && count <= 65536 {

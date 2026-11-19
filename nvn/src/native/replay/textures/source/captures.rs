@@ -1,6 +1,7 @@
 //! One immutable canonical capture per physical source, shared by TIC views.
 //! Weak metadata never pins payloads after canonical-shadow reclamation.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::comparison::Comparison;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
@@ -153,7 +154,7 @@ impl Captures {
 impl Executor {
     pub(in crate::native::replay::textures) fn capture_texture_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
         baseline: Comparison,
@@ -163,7 +164,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn capture_texture_baseline(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
         baseline: Comparison,
@@ -173,7 +174,7 @@ impl Executor {
 
     pub(super) fn capture_padding_independent_bytes(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
         baseline: Comparison,
@@ -190,7 +191,7 @@ impl Executor {
 
     fn capture_texture_bytes(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
         baseline: Comparison,
@@ -295,6 +296,7 @@ impl Executor {
             if let Some(proof) = &proof {
                 let stable = match &proof.stamp {
                     Some(stamp) => runtime
+                        .shared
                         .memory
                         .lock()
                         .map_err(|_| Error::Argument)?
@@ -363,7 +365,12 @@ impl Executor {
                 .remember(key, proof.clone(), canonical_version, &bytes);
         }
         self.texture_cache.captures.record(false, size, equal);
-        self.trace_capture(started, Some(*backing), size, if equal { "equal" } else { "read" });
+        self.trace_capture(
+            started,
+            Some(*backing),
+            size,
+            if equal { "equal" } else { "read" },
+        );
         Ok(Snapshot { proof, bytes })
     }
 

@@ -1,8 +1,9 @@
 //! A bounded cross-domain snapshot at an actual guest command boundary.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
-    pub(super) fn profile_progress(&self, runtime: &Runtime, queue: u64, pending: &Pending) {
+    pub(super) fn profile_progress(&self, runtime: &DeviceSession, queue: u64, pending: &Pending) {
         let Some(probe) = super::super::phase_profile::snapshot_due() else {
             return;
         };

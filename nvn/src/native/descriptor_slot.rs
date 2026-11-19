@@ -1,5 +1,6 @@
 //! A descriptor names 32 backing bytes, not a pool wrapper and local index.
 use super::{Error, Runtime};
+use crate::native::DeviceSession;
 use crate::record::{AttachedTexture, DescriptorPoolRef};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -45,14 +46,14 @@ pub(super) fn ranges(spans: &[super::virtual_pool::Span]) -> Result<Vec<(u64, u6
         .collect()
 }
 
-impl Runtime {
+impl DeviceSession {
     /// Canonical slot coordinates match descriptor_key, including CPU aliases.
     /// Deleted slots retain a mutation stamp in the owning definition catalog.
     pub(super) fn descriptor_ranges_version(
         &self,
         spans: &[super::virtual_pool::Span],
     ) -> Result<u64, Error> {
-        Ok(self.descriptors.range_version(&ranges(spans)?))
+        Ok(self.shared.descriptors.range_version(&ranges(spans)?))
     }
 
     pub(super) fn descriptor_key(&self, pool: DescriptorPoolRef, index: u32) -> Result<Key, Error> {
@@ -91,6 +92,8 @@ impl Runtime {
         };
         Ok((key, *span))
     }
+}
+impl Runtime {
     pub(super) fn register_descriptor(
         &mut self,
         pool: DescriptorPoolRef,
@@ -98,10 +101,10 @@ impl Runtime {
         value: Value,
     ) -> Result<(), Error> {
         let key = self.descriptor_key(pool, index)?;
-        let unchanged = self.descriptors.insert_with_equivalence(
+        let unchanged = self.shared.descriptors.insert_with_equivalence(
             key,
             Registration {
-                _texture_lease: self.texture_owners.lease(match value {
+                _texture_lease: self.shared.texture_owners.lease(match value {
                     Value::Texture(t) => Some(t.serial.value()),
                     Value::Sampler(_) => None,
                 }),
@@ -123,6 +126,8 @@ impl Runtime {
         }
         Ok(())
     }
+}
+impl DeviceSession {
     pub(super) fn texture_descriptor(
         &self,
         pool: DescriptorPoolRef,
@@ -130,6 +135,7 @@ impl Runtime {
     ) -> Result<Option<AttachedTexture>, Error> {
         let key = self.descriptor_key(pool, index)?;
         Ok(self
+            .shared
             .descriptors
             .get(&key)
             .and_then(|registration| registration.texture()))

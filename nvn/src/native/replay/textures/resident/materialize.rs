@@ -1,5 +1,6 @@
 //! Dirty ownership, release snapshots and actual canonical consumers.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native) fn has_dirty_textures(&self) -> bool {
@@ -8,7 +9,7 @@ impl Executor {
 
     pub(in crate::native) fn materialize_texture_address(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
     ) -> Result<(), Error> {
@@ -25,7 +26,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn counter_destination_boundary(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
     ) -> Result<(), Error> {
         let spans = runtime.gpu_spans(address, 16)?;
@@ -101,7 +102,7 @@ impl Executor {
 
     pub(in crate::native) fn materialize_texture_span(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         offset: u64,
         size: u64,
@@ -118,7 +119,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn materialize_texture_words(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         operands: &[Span],
     ) -> Result<(), Error> {
         for owner in self.texture_residents.overlapping(operands) {
@@ -131,7 +132,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures::resident) fn dirty_texture_intersects(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         owner: u64,
         operands: &[Span],
     ) -> Result<bool, Error> {
@@ -164,7 +165,7 @@ impl Executor {
 
     pub(in crate::native) fn materialize_textures(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         if !self.healthy() {
             return Err(Error::Renderer(vk::Error::Device));
@@ -178,7 +179,7 @@ impl Executor {
 
     pub(in crate::native) fn materialize_texture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(), Error> {
         let mut timing =
@@ -215,7 +216,7 @@ impl Executor {
             {
                 return self.suspend_image_consumer(runtime, &[serial]);
             }
-            if runtime.replay_recording
+            if runtime.phase.recording()
                 && resident.backing.cpu_address.is_some()
                 && resident.unsnapshotted
             {
@@ -230,7 +231,7 @@ impl Executor {
                 return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
             }
             if resident.backing.cpu_address.is_some() && !resident.unsnapshotted {
-                if !runtime.canonical_completion {
+                if !runtime.phase.canonical() {
                     if self.replay_can_retry(runtime) {
                         if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
                             return Err(Error::blocked_on_replay(epoch));
@@ -269,7 +270,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn retire_materialized_texture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(), Error> {
         self.relinquish_texture_dirty_owner(runtime, serial)
@@ -277,7 +278,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn relinquish_texture_dirty_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(), Error> {
         if let Some(resident) = &mut self.textures.get_mut(&serial).unwrap().resident {
@@ -293,7 +294,7 @@ impl Executor {
 
     pub(in crate::native) fn snapshot_mapped_textures(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         // Native loads/stores cannot pass guarded guest PTEs. Keep their GPU
         // owner until actual CPU admission or an explicit canonical consumer.

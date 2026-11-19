@@ -8,7 +8,8 @@ impl Runtime {
         let x = cpu.x;
         match name {
             "nvnDeviceFinalizeCommandHandle" => {
-                self.recordings
+                self.shared
+                    .recordings
                     .retire(crate::CommandHandle::new(x[1]))
                     .map_err(Error::Recording)?;
                 self.retire_texture_candidates()?;
@@ -56,7 +57,7 @@ impl Runtime {
                 )?;
             }
             "nvnDeviceGetInteger" => {
-                get_integer(&CpuMemory(&self.memory), cpu)?;
+                get_integer(&CpuMemory(&self.shared.memory), cpu)?;
             }
             "nvnDeviceRegisterFastClearColor"
             | "nvnDeviceRegisterFastClearColori"

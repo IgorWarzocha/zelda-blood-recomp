@@ -1,5 +1,6 @@
 //! Pool identity, native ID and full backing aliases change together.
 use super::{Error, Pool};
+use crate::native::DeviceSession;
 use crate::native::fast_map::FastMap;
 use crate::native::replay::backing_index::{Owners, Ranges};
 use crate::native::virtual_pool::Span;
@@ -39,7 +40,7 @@ impl Registry {
 
     pub(in crate::native::replay) fn ensure_healthy(
         &self,
-        runtime: &crate::native::Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         runtime.ensure_replay_healthy()?;
         if self.faulted.load(std::sync::atomic::Ordering::Acquire) {

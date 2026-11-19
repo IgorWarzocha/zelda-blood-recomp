@@ -1,5 +1,6 @@
 //! Capture owns immutable window/mapping work, never a live GPU admission.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::NativeRoot;
 
 pub(in crate::native) struct PreparedGlobals {
@@ -13,7 +14,7 @@ pub(in crate::native) struct PreparedGlobals {
 impl PreparedGlobals {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::native) fn capture<'a>(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: [u8; 32],
         analysis: &n::Analysis,
         roots: impl Iterator<Item = &'a NativeRoot> + Clone,
@@ -76,7 +77,7 @@ impl PreparedGlobals {
 
     pub(super) fn matches(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: [u8; 32],
         failures: &StorageFailures,
         pointers: &[u64],

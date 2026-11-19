@@ -1,5 +1,6 @@
 //! Close pointer paths over the immutable packet before returning its submitter.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::prepare::CapturedRoots;
 use crate::native::{replay::Range, virtual_pool::Span};
 use shader::native as n;
@@ -11,7 +12,7 @@ struct Reads {
     bytes: u64,
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native::asynchronous) fn complete_native_root_capture(
         &self,
         packet: &mut Packet,
@@ -209,7 +210,8 @@ impl Runtime {
             packet.index.append(&packet.ranges);
         }
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -299,7 +301,8 @@ impl Runtime {
                 }
             }
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;

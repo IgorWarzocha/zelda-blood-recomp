@@ -1,5 +1,6 @@
 use super::memory::u64_at;
 use super::{Error, Outcome, Runtime};
+use crate::native::DeviceSession;
 use crate::record::{AttachedTexture, TextureSerial};
 use std::sync::atomic::{AtomicU8, Ordering};
 mod deferred;
@@ -9,8 +10,8 @@ pub use vk::{PresentOverlay, PresentTimings};
 pub type BeforePresent = fn() -> Result<Option<PresentOverlay>, String>;
 pub type AfterPresent = fn(PresentTimings) -> Result<(), String>;
 
-#[derive(Clone, Copy)]
 pub(super) struct Presentation {
+    _texture_lease: crate::texture_lifetime::Leases,
     pub(super) texture: AttachedTexture,
     pub(super) window: u64,
     crop: [i32; 4],
@@ -38,7 +39,7 @@ impl Pending {
         self
     }
 
-    pub(super) fn apply(self, runtime: &mut Runtime) -> Result<(), Error> {
+    pub(super) fn apply(self, runtime: &mut DeviceSession) -> Result<(), Error> {
         runtime.publish_present(self, None, false, None, None)
     }
 }
@@ -70,6 +71,7 @@ impl Runtime {
         self.enqueue_present(
             queue,
             Presentation {
+                _texture_lease: self.shared.texture_owners.lease([attached.serial.value()]),
                 texture: attached,
                 window,
                 crop,
@@ -79,7 +81,8 @@ impl Runtime {
         )?;
         Ok(Outcome::Done)
     }
-
+}
+impl DeviceSession {
     pub(super) fn perform_present(
         &mut self,
         queue: u64,
@@ -176,7 +179,7 @@ impl Runtime {
             after: self.present_hooks.map(|(_, after)| after),
         };
         if !capture {
-            self.asynchronous.present_result = Some(pending);
+            self.present_result = Some(pending);
             return Ok(super::ReplayProgress::Complete);
         }
         // Exact source capture is opt-in and must precede reuse of this image.
@@ -225,7 +228,7 @@ impl Runtime {
                     "present_publication",
                     format_args!(
                         "window={window} frame={frame} source={serial} ticket={:?} acquire_ns={} present_ns={} completion_wait_ns={} replay_ns={replay_ns} gpu_envelope_ns={:?}",
-                        self.canonical_source_ticket,
+                        self.phase.source_ticket(),
                         timings.acquire_ns,
                         timings.present_ns,
                         timings.gpu_ns,
@@ -272,7 +275,7 @@ impl Runtime {
             frame,
             serial,
             host_displayed,
-            self.canonical_source_ticket,
+            self.phase.source_ticket(),
         );
         // Source capture is explicitly opt-in. Its ordinal and metadata are
         // separate from successful physical presentation; no renderer fallback.

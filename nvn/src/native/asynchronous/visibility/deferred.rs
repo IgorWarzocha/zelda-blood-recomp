@@ -14,13 +14,15 @@ impl VisibilityWork {
     pub(super) fn stage_cpu_ranges(&mut self, ranges: &[(u64, u64)]) -> Result<(), Error> {
         // Hosts without native guards cannot leave mutable imported backing
         // behind a deferred publication boundary.
-        self.runtime.defer_canonical_publication = self.cpu_publication.is_some();
+        self.runtime.phase = crate::native::Phase::Visibility {
+            deferred: self.cpu_publication.is_some(),
+        };
         self.runtime.wait_previous_fault_checks()?;
         self.runtime.materialize_native_buffer_visibility(ranges)?;
         for &(address, size) in ranges {
             self.runtime.materialize_cpu_textures(address, size)?;
         }
-        if !self.runtime.defer_canonical_publication {
+        if !self.runtime.phase.deferred() {
             return Ok(());
         }
         let mut renderer = self.runtime.renderer.take().ok_or(Error::Argument)?;
@@ -58,8 +60,7 @@ impl Runtime {
                 .cpu_visibility_followup
                 .remove(&access.id())
                 .ok_or(Error::Argument)?;
-            self.asynchronous.reclamation_generation =
-                self.asynchronous.reclamation_generation.wrapping_add(1);
+            self.reclamation_generation = self.reclamation_generation.wrapping_add(1);
             platform::frame_trace::event(
                 "cpu_visibility_release",
                 format_args!(
@@ -80,10 +81,10 @@ impl Runtime {
             .cpu_visibility_followup
             .remove(&access.id())
             .ok_or(Error::Argument)?;
-        let mut runtime = self.replay_facade();
-        runtime.canonical_completion = true;
+        let mut runtime = self.worker(crate::native::Phase::Visibility { deferred: false });
+
         runtime.renderer = self.renderer.take();
-        self.asynchronous.in_flight = Some(followup.epoch);
+        self.loan_epoch = Some(followup.epoch);
         Ok(Some(CpuVisibilityAdmission::Work(VisibilityWork {
             runtime,
             epoch: followup.epoch,

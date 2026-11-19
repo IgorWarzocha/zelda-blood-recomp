@@ -1,10 +1,11 @@
 //! CPU-only reclamation: native image owners and queued GPU work stay intact.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay) fn reclaim_compute_headroom(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         words: usize,
     ) -> Result<(), Error> {
         let required = platform::memory::CompilationPermit::driver_headroom(words).max(
@@ -16,7 +17,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn reclaim_required_pipeline_headroom(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         required: u64,
     ) -> Result<(), Error> {
         // This attempt cannot issue its draw/dispatch: the executable is absent.
@@ -29,7 +30,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn reclaim_cold_headroom(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         required: u64,
     ) -> Result<(), Error> {
         let Some(mut before) = platform::memory::memory_pressure() else {
@@ -102,7 +103,7 @@ impl Executor {
 
     pub(super) fn reclaim_canonical_shadows(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         target: u64,
     ) -> Result<(), Error> {
         if self.texture_cache.canonical_bytes <= target {

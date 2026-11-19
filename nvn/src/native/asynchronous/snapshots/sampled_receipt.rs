@@ -1,8 +1,9 @@
 //! Exact source versions invalidate readers before another owner can reuse them.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{source_receipt::Receipt, virtual_pool::Span};
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn subscribe_image_source(
         &self,
         span: Span,
@@ -12,7 +13,8 @@ impl Runtime {
         receipt: &Receipt,
     ) -> Result<Option<Receipt>, Error> {
         let mut visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -47,9 +49,9 @@ impl Runtime {
     }
 
     pub(in crate::native) fn image_table_sources_healthy(&self) -> Result<(), Error> {
-        if self.asynchronous.visibility.is_poisoned()
-            || self.memory.is_poisoned()
-            || self.virtual_pools.is_poisoned()
+        if self.shared.sync.visibility.is_poisoned()
+            || self.shared.memory.is_poisoned()
+            || self.shared.virtual_pools.is_poisoned()
         {
             return Err(Error::Argument);
         }

@@ -1,5 +1,6 @@
 use super::super::frame_dump::Source;
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 use crate::record::AttachedTexture;
 use vk::graphics::api as v;
 
@@ -8,7 +9,7 @@ impl Executor {
     /// command cursor, this phase can seal a prefix and resume after completion.
     pub(in crate::native) fn prepare_present_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         queue: u64,
         texture: AttachedTexture,
     ) -> Result<Option<super::ReplayProgress>, Error> {
@@ -53,7 +54,7 @@ impl Executor {
 
     pub(in super::super) fn present(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         texture: AttachedTexture,
         crop: [i32; 4],
         overlay: Option<&vk::PresentOverlay>,
@@ -64,7 +65,7 @@ impl Executor {
 
     pub(in crate::native) fn capture_present_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         texture: AttachedTexture,
         crop: [i32; 4],
         extent: Option<[u32; 2]>,
@@ -101,7 +102,7 @@ impl Executor {
 
     fn present_source(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         texture: AttachedTexture,
         crop: [i32; 4],
         extent: Option<[u32; 2]>,
@@ -117,6 +118,7 @@ impl Executor {
             .ok_or(Error::Object(texture.serial.value()))?
             .id;
         let desc = runtime
+            .shared
             .textures
             .get(&texture.serial.value())
             .ok_or(Error::Object(texture.serial.value()))?
@@ -211,7 +213,7 @@ impl Executor {
 
     pub(in crate::native) fn capture_source_grid(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &Source,
     ) -> Result<(Vec<u8>, [u32; 2]), Error> {
         self.finish_replay_recording()?;

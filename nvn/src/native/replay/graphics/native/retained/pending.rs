@@ -1,10 +1,11 @@
 //! Retain an actual draw before its first cold stage has finished compiling.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay::graphics) fn retain_pending_graphics_recipe(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         formats: &[v::Format],

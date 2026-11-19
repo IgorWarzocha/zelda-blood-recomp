@@ -1,5 +1,6 @@
 //! Batch only when an actual image source needs preparation or eviction.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct DeferredSources {
@@ -55,10 +56,10 @@ impl DeferredSources {
 impl Executor {
     pub(in crate::native::replay::native_shader::images::cache) fn defer_native_image_sources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stages: &[StageImages],
     ) -> bool {
-        if !runtime.replay_recording || self.audit.enabled() || runtime.frame_dump.is_some() {
+        if !runtime.phase.recording() || self.audit.enabled() || runtime.frame_dump.is_some() {
             return false;
         }
         let mut generation = None;
@@ -105,7 +106,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn materialize_deferred_image_sources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<bool, Error> {
         let Some(generation) = self.operation_textures.deferred_images.generation.take() else {
             return Ok(false);

@@ -1,6 +1,7 @@
 //! Reuse uploaded sources with ordered canonical GPU mutation observation,
 //! plus native CPU write observation whenever CPU bytes can address backing.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod boundary;
@@ -41,7 +42,7 @@ impl Proof {
 
     fn unchanged(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         backing: Span,
         gpu_version: u64,
         observation: &mut ::memory::CpuWriteObservation,
@@ -66,6 +67,7 @@ impl Proof {
         match (backing.cpu_address, &self.stamp) {
             (None, None) => Ok(true),
             (Some(address), Some(stamp)) => runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -81,9 +83,14 @@ impl Proof {
         }
     }
 
-    fn acquire(runtime: &Runtime, backing: Span, gpu_version: u64) -> Result<Option<Self>, Error> {
+    fn acquire(
+        runtime: &DeviceSession,
+        backing: Span,
+        gpu_version: u64,
+    ) -> Result<Option<Self>, Error> {
         let stamp = if let Some(address) = backing.cpu_address {
             let stamp = runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -178,7 +185,7 @@ impl<'a> AliasSource<'a> {
 
     pub(super) fn cohort(
         spans: &'a [Span],
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         revision: u64,
         cohort: &'a mut Cohort,
     ) -> Self {
@@ -208,9 +215,9 @@ impl Executor {
     /// domain and the original physical/CPU proof have been checked.
     pub(super) fn reuse_sampled_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
-        storage: u64,
+        definition: &crate::native::texture::Texture,
         size: u64,
     ) -> Result<bool, Error> {
         let Some(native) = self.textures.get(&serial) else {
@@ -223,14 +230,14 @@ impl Executor {
             return Ok(false);
         }
         self.pools.ensure_healthy(runtime)?;
-        let spans = runtime.gpu_spans(storage, size)?;
+        let spans = definition.spans(runtime, size)?;
         runtime.counter_span_dependency(&spans)?;
         self.reuse_sampled_source_spans(runtime, serial, &mut AliasSource::new(&spans))
     }
 
     pub(super) fn reuse_sampled_source_spans(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         search: &mut AliasSource<'_>,
     ) -> Result<bool, Error> {
@@ -271,18 +278,18 @@ impl Executor {
         )
     }
 
-    pub(in crate::native) fn begin_source_observation(&mut self, runtime: &Runtime) {
+    pub(in crate::native) fn begin_source_observation(&mut self, runtime: &DeviceSession) {
         self.source_observation = Default::default();
         self.source_epoch = runtime.source_publication_epoch();
     }
-    pub(in crate::native::replay) fn sync_source_observation(&mut self, runtime: &Runtime) {
+    pub(in crate::native::replay) fn sync_source_observation(&mut self, runtime: &DeviceSession) {
         if self.source_epoch != runtime.source_publication_epoch() {
             self.begin_source_observation(runtime);
         }
     }
     pub(super) fn prepare_texture_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         size: u64,
     ) -> Result<Prepared, Error> {
@@ -291,7 +298,7 @@ impl Executor {
 
     pub(super) fn prepare_padding_independent_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         size: u64,
         boundary: PaddingBoundary,
@@ -301,7 +308,7 @@ impl Executor {
 
     fn prepare_texture_source_inner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         size: u64,
         padding: Option<PaddingBoundary>,
@@ -310,13 +317,13 @@ impl Executor {
         let texture = self
             .texture_definition(runtime, serial)
             .ok_or(Error::Object(serial))?;
-        let spans = runtime.gpu_spans(texture.storage, size)?;
+        let spans = texture.spans(runtime, size)?;
         runtime.counter_span_dependency(&spans)?;
         let previous = self
             .textures
             .get_mut(&serial)
             .and_then(|texture| texture.source.take());
-        let [backing] = spans.as_slice() else {
+        let [backing] = &spans[..] else {
             if padding.is_some() {
                 return Err(
                     Error::Argument.context("texture padding route lost contiguous mapping")

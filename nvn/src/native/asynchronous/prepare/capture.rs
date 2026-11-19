@@ -1,10 +1,12 @@
 //! Immutable input capture lends no renderer and never holds frontend State.
 use super::*;
+use crate::native::DeviceSession;
 mod statistics;
 
 #[must_use = "execute and commit before returning the submitting guest"]
 pub struct PreparationWork {
-    runtime: Runtime,
+    runtime: DeviceSession,
+    bindings: Box<state::QueueState>,
     id: u64,
     preparation: Preparation,
 }
@@ -13,7 +15,7 @@ pub struct PreparationWork {
 pub struct PreparationCompletion {
     id: u64,
     preparation: Preparation,
-    result: Result<(snapshots::Packet, state::QueueState), Error>,
+    result: Result<(snapshots::Packet, Box<state::QueueState>), Error>,
 }
 
 impl PreparationWork {
@@ -31,7 +33,7 @@ impl PreparationWork {
             let mut timing = statistics::Capture::begin();
             let mut inputs = self
                 .runtime
-                .prepare_inputs(self.preparation.queue, &self.preparation.commands)?;
+                .prepare_inputs(&mut self.bindings, &self.preparation.commands)?;
             timing.mark(0);
             let (mut packet, input_reads, declarations) = self.runtime.capture_uniforms(
                 inputs.uniforms,
@@ -49,10 +51,7 @@ impl PreparationWork {
             self.runtime.checkpoint_native_targets(&mut packet)?;
             timing.mark(3);
             timing.report(self.id, &packet, input_reads, closure_reads);
-            Ok((
-                packet,
-                state::QueueState::capture(&self.runtime, self.preparation.queue),
-            ))
+            Ok((packet, self.bindings))
         }))
         .unwrap_or_else(|_| Err(Error::Unsupported("CPU input capture panicked".into())));
         PreparationCompletion {
@@ -94,14 +93,16 @@ impl Runtime {
                 return Err(error);
             }
         };
-        let mut runtime = self.replay_facade();
-        // The capture lease excludes frontend binding/lifecycle changes while
-        // recording and canonical completion remain independent. Root expansion
-        // and pointer collection belong to the loan, not the State mutex.
-        state::QueueState::capture(self, preparation.queue)
-            .install(&mut runtime, preparation.queue);
+        let runtime = self.worker(crate::native::Phase::Capture);
+        let bindings = self
+            .asynchronous
+            .inputs
+            .get(&preparation.queue)
+            .cloned()
+            .unwrap_or_default();
         Ok(PreparationWork {
             runtime,
+            bindings,
             id,
             preparation,
         })
@@ -123,21 +124,19 @@ impl Runtime {
             ));
         }
         let p = completion.preparation;
-        bindings.install(self, p.queue);
-        let sequence = self.recordings.issue_owned();
         let ticket = self.issue(
             p.queue,
             Kind::Commands {
-                sequence,
                 commands: p.commands,
                 waits: p.waits,
             },
             packet,
         )?;
+        self.asynchronous.inputs.insert(p.queue, bindings);
         platform::frame_trace::event(
             "preparation_enqueue",
             format_args!(
-                "preparation={} queue={} sequence={sequence} ticket={ticket}",
+                "preparation={} queue={} sequence={ticket} ticket={ticket}",
                 completion.id, p.queue
             ),
         );

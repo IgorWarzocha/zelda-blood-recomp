@@ -1,5 +1,6 @@
 //! Timestamp-only reports have a fixed counter word, not a fixed timestamp.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Default)]
 pub(super) struct Words(Vec<(u64, Span, u64)>);
@@ -40,15 +41,15 @@ impl Words {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn recorded_timestamp_words(
         &self,
         addresses: [u64; 2],
         spans: [Span; 2],
         mapping: u64,
     ) -> Result<[bool; 2], Error> {
-        let coordinator = &self.asynchronous.writers;
-        if !self.replay_recording
+        let coordinator = &self.shared.sync.writers;
+        if !self.phase.recording()
             || !coordinator
                 .has_counter_producers
                 .load(std::sync::atomic::Ordering::Acquire)

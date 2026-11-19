@@ -1,5 +1,6 @@
 //! Writable GPU producers consume their own queued CPU input generation too.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay) fn finish_queued_input_operation(&mut self) -> bool {
@@ -19,7 +20,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn range_with_queued_inputs(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {
@@ -29,7 +30,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn seed_queued_pool_inputs(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         mut range: Range,
         binding: (u64, u64, u64),
         transients: &mut Vec<u64>,
@@ -41,7 +42,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn seed_pool_inputs(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         binding: (u64, u64, u64),
         inputs: Vec<crate::native::asynchronous::CapturedInputPart>,
         transients: &mut Vec<u64>,

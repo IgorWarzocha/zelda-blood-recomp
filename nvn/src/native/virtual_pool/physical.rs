@@ -1,6 +1,6 @@
 //! Canonical bytes and their mutation witness share one storage lock.
-use super::super::Runtime;
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::native) struct CanonicalWitness {
@@ -59,7 +59,7 @@ impl Physical {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn physical_canonical_witness(
         &self,
         span: Span,

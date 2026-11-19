@@ -1,5 +1,6 @@
 //! Mesh launch parameters stay on GPU; immutable counts bound host expansion.
 use super::*;
+use crate::native::DeviceSession;
 use crate::record::DrawMeshIndirect;
 mod count;
 pub(in crate::native::replay::graphics) use count::Bound as MeshCount;
@@ -14,7 +15,7 @@ pub(in crate::native::replay::graphics) struct MeshLaunch {
 impl Executor {
     pub(in crate::native::replay::graphics) fn graphics_mesh_native_indirect(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         draw: &DrawMeshIndirect,
         state: &Snapshot,
     ) -> Result<(), Error> {
@@ -22,7 +23,7 @@ impl Executor {
             return Ok(());
         }
         let max = u32::try_from(draw.max_draws).map_err(|_| Error::Argument)?;
-        let (first, mut bounded) = match self.graphics.mesh_indirect {
+        let (first, mut bounded) = match self.active.graphics.mesh_indirect {
             Some((saved, first, count, bounded)) if saved == *draw && count == max => {
                 (first, bounded)
             }
@@ -87,11 +88,11 @@ impl Executor {
                         // No source stage can change this count, and this tail
                         // has zero mesh invocations. Preserve the driver's
                         // final register state without preparing empty draws.
-                        self.graphics.mesh_first = 0;
-                        self.graphics.mesh_dim = [0; 3];
-                        self.graphics.mesh_initial_stage = bound.initial_stage;
+                        self.active.graphics.mesh_first = 0;
+                        self.active.graphics.mesh_dim = [0; 3];
+                        self.active.graphics.mesh_initial_stage = bound.initial_stage;
                         if draw.multi {
-                            self.graphics.mesh_index = max - 1;
+                            self.active.graphics.mesh_index = max - 1;
                         }
                         count::suppressed(max, index, bound.end);
                         break;
@@ -105,10 +106,10 @@ impl Executor {
                         )
                         .map_err(Error::Renderer)?;
                     transients.push(state_id);
-                    self.graphics.mesh_first = 0;
-                    self.graphics.mesh_dim = [0; 3];
+                    self.active.graphics.mesh_first = 0;
+                    self.active.graphics.mesh_dim = [0; 3];
                     if draw.multi {
-                        self.graphics.mesh_index = index;
+                        self.active.graphics.mesh_index = index;
                     }
                     self.graphics_draw_native(
                         runtime,
@@ -119,7 +120,7 @@ impl Executor {
                             instances: 1,
                             first: 0,
                             base_vertex: 0,
-                            first_instance: self.graphics.base_instance,
+                            first_instance: self.active.graphics.base_instance,
                             index: None,
                         },
                         None,
@@ -135,7 +136,7 @@ impl Executor {
                     )?;
                 }
                 self.note_guest_launch();
-                self.graphics.mesh_indirect = Some((*draw, index + 1, max, bounded));
+                self.active.graphics.mesh_indirect = Some((*draw, index + 1, max, bounded));
                 if let Some(reason) =
                     self.recording_slice_reason(runtime, (index - first + 1) as usize)
                 {
@@ -144,9 +145,9 @@ impl Executor {
                 }
             }
             if draw.multi && draw.is_3d {
-                self.graphics.mesh_index = 0;
+                self.active.graphics.mesh_index = 0;
             }
-            self.graphics.mesh_indirect = None;
+            self.active.graphics.mesh_indirect = None;
             Ok(())
         })();
         if !result

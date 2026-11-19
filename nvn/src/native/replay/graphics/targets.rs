@@ -1,4 +1,5 @@
-use super::{Attachment, Error, Executor, Runtime, state::Snapshot};
+use super::{Attachment, Error, Executor, state::Snapshot};
+use crate::native::DeviceSession;
 use crate::record::*;
 use vk::graphics::{self as g, api as v};
 
@@ -14,12 +15,18 @@ pub(super) struct Targets<'a> {
 impl Executor {
     pub(in crate::native::replay) fn graphics_discard(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         color: Option<i32>,
     ) -> Result<(), Error> {
-        let targets = self.graphics.snapshot.targets.as_ref().ok_or_else(|| {
-            Error::Unsupported("NVN attachment discard without render targets".into())
-        })?;
+        let targets = self
+            .active
+            .graphics
+            .snapshot
+            .targets
+            .as_ref()
+            .ok_or_else(|| {
+                Error::Unsupported("NVN attachment discard without render targets".into())
+            })?;
         let attached = if let Some(index) = color {
             let index = usize::try_from(index)
                 .ok()
@@ -38,7 +45,7 @@ impl Executor {
 
     pub(super) fn graphics_targets<'a>(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &'a Snapshot,
     ) -> Result<Targets<'a>, Error> {
         let targets = state
@@ -118,7 +125,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn graphics_clear_color(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         clear: &ClearColor,
     ) -> Result<(), Error> {
         if clear.mask == 0 {
@@ -132,10 +139,13 @@ impl Executor {
                 "NVN masked color attachment clear".into(),
             ));
         }
-        let targets =
-            self.graphics.snapshot.targets.as_ref().ok_or_else(|| {
-                Error::Unsupported("NVN color clear without render targets".into())
-            })?;
+        let targets = self
+            .active
+            .graphics
+            .snapshot
+            .targets
+            .as_ref()
+            .ok_or_else(|| Error::Unsupported("NVN color clear without render targets".into()))?;
         let index = usize::try_from(clear.index)
             .ok()
             .filter(|&n| n < targets.count as usize)
@@ -159,7 +169,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn graphics_clear_depth(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         clear: &ClearDepthStencil,
     ) -> Result<(), Error> {
         let stencil_mask = clear.stencil_mask as u32 & 255;
@@ -175,6 +185,7 @@ impl Executor {
             ));
         }
         let attached = self
+            .active
             .graphics
             .snapshot
             .targets

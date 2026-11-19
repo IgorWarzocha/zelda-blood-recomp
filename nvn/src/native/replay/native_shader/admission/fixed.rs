@@ -1,5 +1,6 @@
 //! Fixed fetches reuse the same resident owner and its original input receipt.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Clone, Copy)]
 struct Consumer {
@@ -49,7 +50,7 @@ impl Admission {
     pub(in crate::native::replay) fn fixed_buffer(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
@@ -75,7 +76,7 @@ impl Admission {
     fn fixed_input(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         mut range: Range,
         transients: &mut Vec<u64>,
         readonly: Option<&ReadOnlyInputs>,
@@ -117,7 +118,7 @@ impl Admission {
 impl Executor {
     pub(in crate::native::replay) fn retained_indirect_input(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {

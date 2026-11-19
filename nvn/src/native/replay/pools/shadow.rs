@@ -1,4 +1,5 @@
 //! Private GPU storage publishes canonical snapshots behind physical proof.
+use crate::native::DeviceSession;
 mod baseline;
 mod batch;
 mod canonical_input;
@@ -29,7 +30,7 @@ mod writer_batch;
 mod writer_index;
 mod writer_ledger;
 mod writers;
-use super::{Error, Runtime};
+use super::Error;
 use crate::native::replay::comparison::Comparison;
 use crate::native::{
     ReplayEpoch,
@@ -168,7 +169,7 @@ impl Shadow {
     }
 
     pub(super) fn new(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: Span,
         faulted: Arc<std::sync::atomic::AtomicBool>,
         source_changes: Arc<std::sync::atomic::AtomicU64>,

@@ -1,5 +1,6 @@
 //! Exact capture authority includes owners retained beyond canonical epochs.
 use super::*;
+use crate::native::DeviceSession;
 
 enum SourceAuthority {
     CurrentCanonical,
@@ -22,7 +23,8 @@ impl Runtime {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let owners = self
-            .asynchronous
+            .shared
+            .sync
             .writers
             .buffer_owner_cpu_candidates(&ranges)?;
         for owner in owners {
@@ -32,13 +34,14 @@ impl Runtime {
         }
         Ok(false)
     }
-
+}
+impl DeviceSession {
     pub(in crate::native::asynchronous) fn captured_gpu_metadata_ownership(
         &self,
     ) -> Result<Vec<(u64, u64)>, Error> {
         let mut ranges = Vec::new();
         {
-            let state = self.asynchronous.writers.lock()?;
+            let state = self.shared.sync.writers.lock()?;
             state.healthy()?;
             // Destination reservations include the active loan's future
             // commands. They grant CPU exclusion, not a recorded GPU value:
@@ -76,7 +79,7 @@ impl Runtime {
             })
             .collect();
         {
-            let state = self.asynchronous.writers.lock()?;
+            let state = self.shared.sync.writers.lock()?;
             state.healthy()?;
             let reserved = match authority {
                 SourceAuthority::CurrentCanonical => state
@@ -110,7 +113,7 @@ impl Runtime {
         }
         // Shadow publication can acquire coordinator metadata. Never hold
         // either coordinator lock while consulting its retained owners.
-        let owners = self.asynchronous.writers.buffer_owner_candidates(spans)?;
+        let owners = self.shared.sync.writers.buffer_owner_candidates(spans)?;
         for owner in owners {
             if owner.has_pending_writer(spans)? {
                 return Ok(false);

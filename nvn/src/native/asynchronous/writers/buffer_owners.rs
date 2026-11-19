@@ -1,6 +1,7 @@
 //! Immutable retained backing envelopes select live Shadow admission checks.
 use super::intervals::tree::Tree;
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::pools::BufferOwner;
 use std::collections::BTreeMap;
 use std::sync::{
@@ -154,14 +155,15 @@ impl Coordinator {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn register_buffer_owner(
         &self,
         span: Span,
         owner: BufferOwner,
         faulted: &Arc<AtomicBool>,
     ) -> Result<(), Error> {
-        self.asynchronous
+        self.shared
+            .sync
             .writers
             .buffer_owners
             .lock()

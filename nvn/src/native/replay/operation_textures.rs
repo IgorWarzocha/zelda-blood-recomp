@@ -1,6 +1,6 @@
 //! Insertion-ordered alias ownership with indexed residency protection.
 use super::Executor;
-use super::textures::{SourceReceipt, source_geometry::PreflightGeometry};
+use super::textures::SourceReceipt;
 use crate::native::fast_map::FastMap;
 use std::sync::Arc;
 mod continuation;
@@ -11,7 +11,6 @@ pub(super) struct OperationTextures {
     members: FastMap<u64, ()>,
     prepared_views: FastMap<u64, ()>,
     aliases: FastMap<u64, u64>,
-    pub(super) source_geometry: FastMap<u64, PreflightGeometry>,
     pub(super) deferred_images: super::native_shader::images::DeferredSources,
     pub(super) retained_preflight: FastMap<usize, Vec<u64>>,
     pub(super) retained_sampled_sources: FastMap<u64, Arc<SourceReceipt>>,
@@ -116,7 +115,6 @@ impl Executor {
         self.operation_textures.members.clear();
         self.operation_textures.prepared_views.clear();
         self.operation_textures.aliases.clear();
-        self.operation_textures.source_geometry.clear();
         self.operation_textures.retained_preflight.clear();
         self.operation_textures.retained_sampled_sources.clear();
         self.operation_textures.order.clear();

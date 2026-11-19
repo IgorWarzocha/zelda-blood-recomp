@@ -1,5 +1,6 @@
 //! Prefixes resolved only through the operation's final native BDA map.
-use crate::native::{Error, Runtime};
+use crate::native::DeviceSession;
+use crate::native::Error;
 use std::fmt::Write as _;
 
 #[derive(Default)]
@@ -24,7 +25,7 @@ impl Memory {
 
     pub(super) fn resolve(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[shader::native::MemorySpan],
         targets: &[(u8, u64, u64)],
         kind: &str,
@@ -120,7 +121,7 @@ impl Memory {
         Ok(())
     }
 
-    fn provenance(&mut self, runtime: &Runtime, label: &str, guest: u64, size: u64) {
+    fn provenance(&mut self, runtime: &DeviceSession, label: &str, guest: u64, size: u64) {
         // Observe only retained metadata at this exact prepared operation.
         // A missing writer is unknown provenance, not evidence of CPU origin.
         match runtime.gpu_spans(guest, size) {

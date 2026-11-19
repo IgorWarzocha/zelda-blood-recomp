@@ -1,5 +1,6 @@
 //! Physical query proof folds exactly one queue's ordered semantic ledger.
-use super::{Error, Runtime};
+use super::Error;
+use crate::native::DeviceSession;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Default)]
@@ -21,14 +22,15 @@ pub(in crate::native) struct Submitted {
 impl Submitted {
     pub(in crate::native) fn apply(
         self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         completed: &vk::Completed,
     ) -> Result<(), Error> {
         let queue = self.queries.scope();
         let results = self.queries.resolve(completed).map_err(Error::Renderer)?;
         let mut reports = self.reports;
         let mut ledger = runtime
-            .asynchronous
+            .shared
+            .sync
             .counters
             .lock()
             .map_err(|_| Error::Argument)?;

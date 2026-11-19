@@ -1,13 +1,14 @@
 //! Build a fresh logical access plan from this operation's original queued roots.
 use super::plan::{Facts, Plan};
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::NativeRoot;
 pub(super) mod row;
 
 impl Executor {
     pub(super) fn build_global_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         source_plan: &metadata::SourcePlan,
         banks: &mut Banks,
@@ -70,9 +71,9 @@ impl Executor {
         }
         let storage_count = usize::from(info.driver.storage_buffers);
         let uniform_count = usize::from(info.driver.uniform_buffers);
-        let mut ranges: Vec<_> = self.ssbos[stage][..storage_count]
+        let mut ranges: Vec<_> = self.active.ssbos[stage][..storage_count]
             .iter()
-            .chain(&self.ubos[stage][..uniform_count])
+            .chain(&self.active.ubos[stage][..uniform_count])
             .copied()
             .map(|range| {
                 (

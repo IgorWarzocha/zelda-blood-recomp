@@ -1,5 +1,5 @@
 //! Immutable staging snapshots publish only with physical proof.
-use super::{Error, Runtime, shadow::Shadow};
+use super::{Error, shadow::Shadow};
 use std::sync::Arc;
 mod batch;
 

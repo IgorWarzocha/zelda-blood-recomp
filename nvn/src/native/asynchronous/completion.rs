@@ -1,6 +1,7 @@
 //! Physical proof and canonical publication run independently of the renderer.
 //! Returning a recording loan never retires a guest ticket or a CPU lease.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(super) struct SubmittedReplay {
     pub epoch: ReplayEpoch,
@@ -23,7 +24,7 @@ pub(super) struct SubmittedReplay {
 
 #[must_use]
 pub struct CompletionWork {
-    runtime: Runtime,
+    runtime: DeviceSession,
     submitted: SubmittedReplay,
     wait: bool,
 }
@@ -155,7 +156,9 @@ impl CompletionWork {
                 self.runtime
                     .complete_fault_checks(self.submitted.epoch, count)?;
                 if self.submitted.joined_visibility.is_some()
-                    && !self.runtime.fault_checks_done_through(Some(self.submitted.epoch))?
+                    && !self
+                        .runtime
+                        .fault_checks_done_through(Some(self.submitted.epoch))?
                 {
                     return Err(
                         Error::Argument.context("joined CPU visibility has unresolved GPU faults")
@@ -233,25 +236,6 @@ impl CompletionWork {
 }
 
 impl Runtime {
-    pub(super) fn replay_facade(&self) -> Runtime {
-        let mut timing =
-            crate::native::replay::phase_profile::Span::begin("runtime-facade", "default-owners");
-        let mut runtime = Runtime::new(self.memory.clone());
-        timing.advance("share-existing-owners");
-        runtime.cpu_api = self.cpu_api.clone();
-        runtime.texture_owners = self.texture_owners.clone();
-        runtime.programs = self.programs.clone();
-        runtime.textures = self.textures.clone();
-        runtime.descriptors = self.descriptors.clone();
-        runtime.virtual_pools = self.virtual_pools.clone();
-        runtime.asynchronous.visibility = self.asynchronous.visibility.clone();
-        runtime.asynchronous.storage_sources = self.asynchronous.storage_sources.clone();
-        runtime.asynchronous.writers = self.asynchronous.writers.clone();
-        runtime.asynchronous.counters = self.asynchronous.counters.clone();
-        runtime.asynchronous.reclamation_generation = self.asynchronous.reclamation_generation;
-        runtime
-    }
-
     pub fn fault_replay(&mut self) {
         self.fault_pending_writes(Error::Unsupported(
             "GPU replay stopped by its owner without a retained lower-level cause".into(),
@@ -279,11 +263,9 @@ impl Runtime {
         };
         self.asynchronous.completion_in_flight = Some(submitted.epoch);
         self.asynchronous.completion_present = submitted.present;
-        timing.advance("facade-construction");
-        let mut runtime = self.replay_facade();
+        timing.advance("device-session");
+        let runtime = self.worker(crate::native::Phase::Completion(submitted.source_ticket));
         timing.advance("completion-owner");
-        runtime.canonical_completion = true;
-        runtime.canonical_source_ticket = Some(submitted.source_ticket);
         Ok(Some(CompletionWork {
             runtime,
             submitted,
@@ -342,22 +324,21 @@ impl Runtime {
             return Err(error);
         }
         if !submitted.publications.is_empty() {
-            self.asynchronous.reclamation_generation =
-                self.asynchronous.reclamation_generation.wrapping_add(1);
+            self.reclamation_generation = self.reclamation_generation.wrapping_add(1);
         }
         self.asynchronous.submitted_bytes = self
             .asynchronous
             .submitted_bytes
             .saturating_sub(submitted.retained_bytes);
         if let Some(job) = submitted.job {
+            self.asynchronous.outstanding_presents -=
+                usize::from(matches!(job.kind, Kind::Present(_)));
             self.asynchronous.native_submitted.remove(&job.ticket);
-            if let Kind::Commands { sequence, .. } = job.kind {
-                self.commit_recording_progress(sequence);
-            }
             self.asynchronous.queued_bytes = self
                 .asynchronous
                 .queued_bytes
-                .saturating_sub(job.packet.len());
+                .checked_sub(job.enqueue_bytes)
+                .ok_or(Error::Argument)?;
             self.asynchronous.done.insert(job.ticket);
             while self
                 .asynchronous

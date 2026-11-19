@@ -99,7 +99,9 @@ impl Executor {
             && let Some((&(layer, level), slices)) = subresources.first_key_value()
             && let [slice] = slices.as_slice()
         {
-            return self.texture_coverage(serial, description, layer, level, slice.clone());
+            return self
+                .texture_coverage(serial, description, layer, level, slice.clone())
+                .map(super::Texels::ranges);
         }
         let key = layout_key(description);
         if let Some(ranges) = self.texture_cache.selected_coverage.find(key, subresources) {

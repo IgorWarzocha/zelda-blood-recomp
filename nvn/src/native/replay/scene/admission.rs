@@ -1,5 +1,6 @@
 //! Original HDR identity and GPU-visible camera/depth form the scene cut.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::{Range, graphics::Snapshot};
 use shader::native as n;
 
@@ -9,7 +10,7 @@ const CAMERA_BYTES: u64 = 21 * 16;
 impl Executor {
     pub(in crate::native::replay) fn capture_scene_before_draw(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         fragment: Option<&n::Source>,
         transients: &mut Vec<u64>,
@@ -35,10 +36,10 @@ impl Executor {
                 .reject("HDR color zero and depth attachment are both required");
             return Ok(());
         };
-        let Some(pool) = self.images.texture_pool else {
+        let Some(pool) = self.active.images.texture_pool else {
             return Ok(());
         };
-        let handle = self.images.textures[n::Stage::Fragment.nvn_index()][10];
+        let handle = self.active.images.textures[n::Stage::Fragment.nvn_index()][10];
         let Some(sampled) = runtime.texture_descriptor(pool, (handle & 0xfffff) as u32)? else {
             return Ok(());
         };
@@ -88,7 +89,7 @@ impl Executor {
                     .into(),
             ));
         }
-        let camera = self.ubos[n::Stage::Fragment.nvn_index()][0];
+        let camera = self.active.ubos[n::Stage::Fragment.nvn_index()][0];
         if camera.address == 0 || camera.size < CAMERA_BYTES {
             return Err(Error::Unsupported(
                 "scene camera UBO0 lacks its original 336 bytes".into(),
@@ -123,6 +124,7 @@ impl Executor {
             extent: size,
             _leases: vec![
                 runtime
+                    .shared
                     .texture_owners
                     .lease([sampled.serial.value(), owner]),
             ],

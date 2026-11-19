@@ -1,5 +1,6 @@
 //! Metadata only: bounded producer history and exact queued-coverage facts.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{provenance as p, virtual_pool::Span};
 use std::sync::Arc;
 
@@ -186,14 +187,15 @@ impl Visibility {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn record_image_producer(
         &self,
         spans: &[Span],
         producer: Arc<p::Producer>,
         views: &[crate::record::AttachedTexture],
     ) -> Result<(), Error> {
-        self.asynchronous
+        self.shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
@@ -206,7 +208,8 @@ impl Runtime {
         span: Span,
     ) -> Result<p::RangeFacts, Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -218,7 +221,8 @@ impl Runtime {
         spans: [Option<Span>; N],
     ) -> Result<[Option<p::RangeFacts>; N], Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;

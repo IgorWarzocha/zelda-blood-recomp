@@ -1,11 +1,12 @@
 //! Publish raw completed texels before updating retained comparison witnesses.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::Arc;
 
 impl ImageWriteback {
     pub(super) fn apply_tiled(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         completed: &vk::Completed,
         ticket: &vk::BufferReadbackTicket,
     ) -> Result<(), Error> {
@@ -95,7 +96,7 @@ impl ImageWriteback {
 
     pub(super) fn validate_publication_backing(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         size: usize,
     ) -> Result<(), Error> {
         let current = runtime.gpu_spans(self.storage, size as u64)?;
@@ -119,7 +120,7 @@ impl ImageWriteback {
 
     pub(super) fn finish_publication(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         ticket_bytes: u64,
         size: usize,
     ) -> Result<(), Error> {

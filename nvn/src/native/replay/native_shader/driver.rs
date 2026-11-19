@@ -26,7 +26,7 @@ impl Executor {
         }
         let mut out = vec![0; 0x800];
         let mut at = 16;
-        for (root, &count) in self.roots[stage].iter().zip(&layout.roots) {
+        for (root, &count) in self.active.roots[stage].iter().zip(&layout.roots) {
             for &word in &root[..usize::from(count)] {
                 out[at..at + 4].copy_from_slice(&word.to_le_bytes());
                 at += 4;
@@ -34,8 +34,8 @@ impl Executor {
             at = at.div_ceil(16) * 16;
         }
         for ranges in [
-            &self.ubos[stage][..usize::from(layout.uniform_buffers)],
-            &self.ssbos[stage][..usize::from(layout.storage_buffers)],
+            &self.active.ubos[stage][..usize::from(layout.uniform_buffers)],
+            &self.active.ssbos[stage][..usize::from(layout.storage_buffers)],
         ] {
             for range in ranges {
                 out[at..at + 8].copy_from_slice(&range.address.to_le_bytes());
@@ -48,8 +48,8 @@ impl Executor {
             }
         }
         for handles in [
-            &self.images.textures[stage][..usize::from(layout.textures)],
-            &self.images.images[stage][..usize::from(layout.images)],
+            &self.active.images.textures[stage][..usize::from(layout.textures)],
+            &self.active.images.images[stage][..usize::from(layout.images)],
         ] {
             for handle in handles {
                 out[at..at + 8].copy_from_slice(&handle.to_le_bytes());
@@ -63,9 +63,9 @@ impl Executor {
     pub(super) fn native_texture_bank(&self, stage: usize) -> Vec<u8> {
         let mut out = vec![0; 0x568];
         for (offset, handles) in [
-            (0x20, &self.images.textures[stage][..32]),
-            (0x120, &self.images.images[stage][..9]),
-            (0x168, &self.images.samplers[stage][..128]),
+            (0x20, &self.active.images.textures[stage][..32]),
+            (0x120, &self.active.images.images[stage][..9]),
+            (0x168, &self.active.images.samplers[stage][..128]),
         ] {
             for (index, handle) in handles.iter().enumerate() {
                 let at = offset + index * 8;

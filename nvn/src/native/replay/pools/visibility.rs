@@ -1,5 +1,6 @@
 //! CPU faults publish their physical pages, not unrelated GPU-resident outputs.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::Span;
 
 const SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
@@ -8,7 +9,7 @@ type Pending = (u64, Arc<Shadow>, std::ops::Range<usize>);
 impl Executor {
     pub(in crate::native::replay) fn snapshot_buffer_writes(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         include_device_only: bool,
     ) -> Result<(), Error> {
         let first = self.cpu_buffer_reads.first();
@@ -22,6 +23,7 @@ impl Executor {
         // active guard only the original requests select resident writers.
         let guarded = !include_device_only
             && runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -64,7 +66,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn snapshot_buffer_cpu_ranges(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         ranges: &[(u64, u64)],
     ) -> Result<(), Error> {
         let (pending, selected) = self
@@ -77,7 +79,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn snapshot_joined_visibility(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         ranges: &[(u64, u64)],
         tail: vk::Recorded,
     ) -> Result<u64, Error> {
@@ -140,7 +142,7 @@ impl Executor {
     /// All release scopes share the same immutable ticket size and ownership cut.
     pub(super) fn record_buffer_publications(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pending: Vec<Pending>,
     ) -> Result<(), Error> {
         let mut batch = Vec::new();

@@ -1,5 +1,6 @@
 //! Immutable copies of explicitly selected inputs from this Prepared operation.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::frame_dump::compute::{OperandFile, OperandSelection};
 
 struct File {
@@ -68,7 +69,7 @@ impl RecordedInputs {
 impl Executor {
     pub(super) fn record_compute_operands(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         shader: &Prepared,
         selection: &OperandSelection,
         mut bytes: u64,

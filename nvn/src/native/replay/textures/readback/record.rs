@@ -1,9 +1,10 @@
 //! Record image downloads and their exact mip/layer/slice coverage.
 use super::*;
+use crate::native::DeviceSession;
 impl Executor {
     pub(in crate::native::replay) fn texture_written(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
     ) -> Result<(), Error> {
         let serial = attached.serial.value();
@@ -12,7 +13,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn textures_written(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         writes: &[AttachedTexture],
     ) -> Result<(), Error> {
         let mut index = 0;
@@ -20,6 +21,7 @@ impl Executor {
             let attached = writes[index];
             let serial = attached.serial.value();
             if runtime
+                .shared
                 .textures
                 .get(&serial)
                 .is_some_and(|t| t.desc.target == 2)
@@ -42,23 +44,27 @@ impl Executor {
 
     fn texture_writes(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<(), Error> {
         // This hook runs after the guest operation was recorded. A later
         // materialize in the same command must not replay that operation.
         self.guest_operation_recorded = true;
-        let description = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let description = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let spans = if let Some(backing) = self
             .textures
             .get(&serial)
             .and_then(|t| t.resident.as_ref())
             .map(|r| r.backing)
         {
-            vec![backing]
+            std::sync::Arc::<[_]>::from([backing])
         } else {
-            runtime.gpu_spans(description.storage, description.layout.size)?
+            description.spans(runtime, description.layout.size)?
         };
         runtime.record_image_producer(&spans, self.producer_fact(runtime), writes)?;
         let owner = self.operation_textures.owner(serial);
@@ -87,7 +93,7 @@ impl Executor {
             .and_then(|t| t.resident.as_mut())
         {
             runtime.track_resident_texture(serial, Some(resident.backing))?;
-            resident._dirty_lease = runtime.texture_owners.lease([serial]);
+            resident._dirty_lease = runtime.shared.texture_owners.lease([serial]);
             resident.unsnapshotted = true;
             resident.require_prefix_snapshot();
             for &attached in writes {
@@ -103,7 +109,7 @@ impl Executor {
             // history advances only when that readback actually commits.
             return Ok(());
         }
-        if self.replay_command(runtime) && !runtime.canonical_completion {
+        if self.replay_command(runtime) && !runtime.phase.canonical() {
             // The download joins this job's completion prefix. Block the queue
             // after the command commits; do not wait on the recording CPU and
             // do not replay the operation.
@@ -118,7 +124,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn texture_writebacks(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<(), Error> {
@@ -126,19 +132,23 @@ impl Executor {
             "image-consumer",
             "prior-writer-completion",
         );
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let size = texture.layout.size;
         timing.resource(serial, size);
-        if !runtime.replay_recording && !runtime.canonical_completion {
-            runtime.wait_previous_writers(&runtime.gpu_spans(texture.storage, size)?)?;
+        if !runtime.phase.recording() && !runtime.phase.canonical() {
+            runtime.wait_previous_writers(&texture.spans(runtime, size)?)?;
         }
         timing.advance("record-snapshot");
         let task = self.queue_texture_writeback(runtime, serial, writes)?;
-        if runtime.defer_canonical_publication {
+        if runtime.phase.deferred() {
             self.retain_visibility_texture(runtime, serial, task.generation())?;
         }
         self.recorded_publications.image(task)?;
-        if runtime.defer_canonical_publication {
+        if runtime.phase.deferred() {
             return Ok(());
         }
         timing.advance("ordered-canonical-consumer");
@@ -147,13 +157,17 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn queue_texture_writeback(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<RecordedImageWriteback, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("image-snapshot", "layout");
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let info = layout::format_info(texture.desc.format).map_err(texture_error)?;
         let description = texture.desc;
         let raw_format = if (0x79..=0x94).contains(&description.format) {
@@ -166,7 +180,7 @@ impl Executor {
             info.format
         };
         let allocation = texture.layout;
-        let backing = runtime.gpu_spans(texture.storage, allocation.size)?.into();
+        let backing = texture.spans(runtime, allocation.size)?.into();
         timing.resource(serial, allocation.size);
         timing.advance("write-coverage");
         let specs = write_specs(&texture, writes)?;
@@ -232,14 +246,14 @@ impl Executor {
             )
         };
         timing.advance("canonical-generation");
-        let epoch = if runtime.replay_recording || runtime.defer_canonical_publication {
+        let epoch = if runtime.phase.recording() || runtime.phase.deferred() {
             Some(runtime.active_replay_epoch()?)
         } else {
             None
         };
         let generation = progress.next(written_ranges.clone(), image_generation, epoch)?;
         Ok(Writeback {
-            _texture_lease: runtime.texture_owners.lease([serial]),
+            _texture_lease: runtime.shared.texture_owners.lease([serial]),
             ticket,
             shadow,
             progress,
@@ -267,11 +281,15 @@ impl Executor {
     }
     pub(in crate::native::replay::textures) fn texture_write_coverage(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<std::sync::Arc<[std::ops::Range<usize>]>, Error> {
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let specs = write_specs(&texture, writes)?;
         let coverage = self.coverage_for_subresources(serial, texture.desc, &specs)?;
         Ok(self.owned_texture_coverage(serial, coverage))

@@ -1,5 +1,5 @@
 //! Actual resource transfers; paired cycles require a captured content proof.
-use super::Runtime;
+use crate::native::DeviceSession;
 use std::{
     collections::BTreeSet,
     sync::{Mutex, OnceLock},
@@ -140,7 +140,7 @@ pub(in crate::native) fn readback(bytes: u64) {
 }
 
 pub(in crate::native::replay::textures) fn materialized(
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     address: u64,
     size: u64,
 ) {

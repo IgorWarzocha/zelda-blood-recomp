@@ -1,9 +1,11 @@
 //! Fault admission retains its CPU reservation through checked publication.
 use super::*;
+use crate::native::DeviceSession;
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn native_gpu_guard_active(&self) -> bool {
-        self.memory
+        self.shared
+            .memory
             .lock()
             .expect("guest memory poisoned")
             .cpu_guard()
@@ -19,7 +21,7 @@ impl Runtime {
             // reservation arriving after this must wait for this prefix;
             // an earlier CPU owner must finish before revocation.
             self.pending_gpu_spans(&[span])?;
-            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
             if memory.cpu_guard().is_some_and(|g| g.is_active()) {
                 memory
                     .arm_gpu_write(::memory::GuestAddr::new(address), span.size)
@@ -28,10 +30,11 @@ impl Runtime {
         }
         Ok(())
     }
-
+}
+impl Runtime {
     pub(super) fn cpu_access_has_guarded_pages(&self, access: &CpuAccess) -> Result<bool, Error> {
         let ranges = self.cpu_access_ranges(access)?;
-        let memory = self.memory.lock().map_err(|_| Error::Argument)?;
+        let memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
         Ok(memory.cpu_guard().is_some_and(|guard| {
             ranges
                 .iter()
@@ -43,7 +46,12 @@ impl Runtime {
         &self,
         ranges: &[(u64, u64)],
     ) -> Result<(Vec<(u64, u64)>, Vec<(::memory::CpuGuard, u64, u64)>), Error> {
-        let guard = self.memory.lock().map_err(|_| Error::Argument)?.cpu_guard();
+        let guard = self
+            .shared
+            .memory
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .cpu_guard();
         let mut pages = std::collections::BTreeSet::new();
         for &(address, size) in ranges {
             let end = address.checked_add(size).ok_or(Error::Argument)?;
@@ -93,8 +101,7 @@ impl Runtime {
             .is_some_and(|f| f.published && f.textures.is_empty() && f.guards.is_empty())
         {
             followups.remove(&access.id());
-            self.asynchronous.reclamation_generation =
-                self.asynchronous.reclamation_generation.wrapping_add(1);
+            self.reclamation_generation = self.reclamation_generation.wrapping_add(1);
         }
         // The reservation excludes later overlapping producers. A page whose
         // original writers have published needs no renderer loan just to prove

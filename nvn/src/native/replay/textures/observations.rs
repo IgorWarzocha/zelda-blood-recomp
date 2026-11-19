@@ -1,5 +1,6 @@
 //! Bounded source/consumer observations; these records grant no reuse authority.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::Span;
 
 const MAX_COPY_PARTS: usize = 32;
@@ -22,7 +23,9 @@ impl Executor {
         let native = self.textures.get(&owner);
         let image = native.map(|t| (t.id, t.image_generation));
         let (route, backing, version) = match native {
-            Some(t) if t.resident.is_some() => ("resident", t.resident.as_ref().map(|r| r.backing), None),
+            Some(t) if t.resident.is_some() => {
+                ("resident", t.resident.as_ref().map(|r| r.backing), None)
+            }
             Some(t) if t.gpu_source.is_some() => {
                 let (s, v, _, _, _) = t.gpu_source.as_ref().unwrap().retained_source();
                 ("buffer", Some(s), Some(v))
@@ -39,7 +42,8 @@ impl Executor {
             "texture_use",
             format_args!(
                 "command={:?} requested={requested} owner={owner} read_only={read_only} ok={} service_ns={ns} route={route} image={image:?} backing={backing:?} retained_version={version:?} dependency={dependency:?}",
-                self.command_cursor, result.is_ok()
+                self.command_cursor,
+                result.is_ok()
             ),
         );
     }
@@ -64,7 +68,7 @@ struct Lineage {
 }
 
 impl Lineage {
-    fn observe(executor: &Executor, runtime: &Runtime, backing: Option<Span>) -> Self {
+    fn observe(executor: &Executor, runtime: &DeviceSession, backing: Option<Span>) -> Self {
         let Some(backing) = backing else {
             return Self {
                 buffer: None,
@@ -128,7 +132,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn commit_image_buffer_observation(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         observation: Option<Box<Handoff>>,
     ) {
         if !platform::frame_trace::event_enabled("image_buffer_commit") {
@@ -162,7 +166,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn observe_view_admitted(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         (requested, owner): (u64, u64),
         (storage, attachment, overwrite, write): (bool, bool, bool, bool),
         result: &Result<(u64, v::Format, v::Extent3D), Error>,

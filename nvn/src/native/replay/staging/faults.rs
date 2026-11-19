@@ -1,5 +1,6 @@
 //! Inline consumers may check earlier sealed verdicts, never their CPU effects.
-use super::{Error, Runtime, storage_fault};
+use super::{Error, storage_fault};
+use crate::native::DeviceSession;
 use crate::native::ReplayEpoch;
 
 enum Phase {
@@ -76,7 +77,11 @@ impl RecordedFaults {
         Ok(std::mem::take(&mut self.submitted))
     }
 
-    fn validate(&mut self, runtime: &Runtime, completed: &vk::Completed) -> Result<(), Error> {
+    fn validate(
+        &mut self,
+        runtime: &DeviceSession,
+        completed: &vk::Completed,
+    ) -> Result<(), Error> {
         match self.phase {
             Phase::Checked => return Ok(()),
             Phase::HandedOff => return Err(Error::Renderer(vk::Error::Phase)),
@@ -100,12 +105,12 @@ impl RecordedFaults {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn validate_recorded_prefix_faults(
         &self,
         completed: &vk::Completed,
     ) -> Result<(), Error> {
-        for faults in &self.asynchronous.recorded_faults {
+        for faults in &self.recorded_faults {
             faults
                 .lock()
                 .map_err(|_| Error::Argument)?

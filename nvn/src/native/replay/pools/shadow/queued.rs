@@ -27,6 +27,13 @@ impl Protection {
         scope: &InputScope,
         ranges: &[Range<usize>],
     ) -> Result<(), Error> {
+        self.protect_ranges(scope, ranges.iter().cloned())
+    }
+    pub(super) fn protect_ranges(
+        &mut self,
+        scope: &InputScope,
+        ranges: impl IntoIterator<Item = Range<usize>>,
+    ) -> Result<(), Error> {
         // The retained weak owner keeps its allocation identity alive even
         // after expiration. Compare that identity without taking a new weak
         // reference for every range in the same operation.
@@ -38,7 +45,7 @@ impl Protection {
             self.scope = Arc::downgrade(&scope.0);
         }
         for range in ranges {
-            self.ranges.insert(range.clone());
+            self.ranges.insert(range);
         }
         Ok(())
     }

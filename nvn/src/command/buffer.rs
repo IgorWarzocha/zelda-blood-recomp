@@ -10,7 +10,7 @@ use crate::record::{Body, COMMAND_BUFFER_MAGIC, CommandHandle, Error, GuestAddr,
 use crate::recording::Recordings;
 
 /// In-progress host recording. Not an overlay of the guest object.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CommandBuffer {
     pub(super) magic: u32,
     pub(super) texture_owners: crate::texture_lifetime::Owners,
@@ -36,19 +36,13 @@ pub struct CommandBuffer {
     pub(super) control_callback: bool,
 }
 
-impl Default for CommandBuffer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl CommandBuffer {
-    pub fn new() -> Self {
+    pub(crate) fn new(device: GuestAddr, texture_owners: crate::texture_lifetime::Owners) -> Self {
         Self {
-            magic: 0,
-            texture_owners: Default::default(),
+            magic: COMMAND_BUFFER_MAGIC,
+            texture_owners,
             texture_leases: Default::default(),
-            device: GuestAddr::new(0),
+            device,
             recording: false,
             recording_mode: 0,
             buffer_open: false,
@@ -65,21 +59,6 @@ impl CommandBuffer {
             command_callback: true,
             control_callback: true,
         }
-    }
-
-    /// Clears a previous host buffer. Copies already finished stay with their
-    /// control memory; this does not free them.
-    pub(crate) fn set_texture_owners(&mut self, owners: crate::texture_lifetime::Owners) {
-        self.texture_leases = owners.records(&self.records);
-        self.texture_owners = owners;
-    }
-
-    pub fn initialize(&mut self, device: GuestAddr) {
-        let owners = self.texture_owners.clone();
-        *self = Self::new();
-        self.texture_owners = owners;
-        self.magic = COMMAND_BUFFER_MAGIC;
-        self.device = device;
     }
 
     /// Drops the host buffer. The recording flag and the finished handles
@@ -104,10 +83,6 @@ impl CommandBuffer {
 
     pub fn is_recording(&self) -> bool {
         self.recording
-    }
-
-    pub fn recorded(&self) -> &[Body] {
-        &self.records
     }
 
     /// Opens a recording. The callback runs only when no command memory has
@@ -145,8 +120,8 @@ impl CommandBuffer {
         let handle = recordings.publish_copy(
             lo,
             hi,
-            self.records.clone(),
-            self.buffer_bytes,
+            std::mem::take(&mut self.records),
+            std::mem::take(&mut self.texture_leases),
             self.hw_recorded,
         )?;
         self.control_used = self.control_used.wrapping_add(CONTROL_PER_RECORDING);

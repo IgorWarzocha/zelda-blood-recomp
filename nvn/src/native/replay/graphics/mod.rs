@@ -1,4 +1,5 @@
 //! NVN graphics records, translated without inventing a host render workload.
+use crate::native::DeviceSession;
 mod device;
 mod diagnostic;
 mod draw;
@@ -15,7 +16,7 @@ mod state;
 mod targets;
 mod vertex;
 
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
 use vk::graphics::api as v;
 
 pub(super) use native::recipe::Recipes as NativeRecipes;
@@ -128,13 +129,14 @@ impl Executor {
     }
     pub(super) fn bind_native_program(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         binding: &crate::record::BindProgram,
     ) -> Result<(), Error> {
         if binding.stages < 0 || binding.stages & !0xff != 0 {
             return Err(Error::Argument);
         }
         let program = runtime
+            .shared
             .programs
             .get(&binding.program.value())
             .ok_or(Error::Object(binding.program.value()))?;
@@ -144,9 +146,10 @@ impl Executor {
                     .stages
                     .iter()
                     .any(|s| super::descriptors::nvn_stage(s.stage) == stage);
-                self.graphics.snapshot.programs[stage] = present.then_some(binding.program.value());
+                self.active.graphics.snapshot.programs[stage] =
+                    present.then_some(binding.program.value());
                 if stage == 5 {
-                    self.program = present.then_some(binding.program.value());
+                    self.active.program = present.then_some(binding.program.value());
                 }
             }
         }
@@ -161,7 +164,7 @@ impl Executor {
         bytes[0x610..0x614].copy_from_slice(&2047f32.to_le_bytes());
         for (at, word) in [0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0]
             .into_iter()
-            .zip(self.graphics.native_driver_words(stage))
+            .zip(self.active.graphics.native_driver_words(stage))
         {
             bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
         }

@@ -1,9 +1,10 @@
 use super::*;
+use crate::native::DeviceSession;
 mod probe;
 impl Executor {
     pub(in super::super) fn attachment(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: &AttachedTexture,
     ) -> Result<super::super::graphics::Attachment, Error> {
         self.attachment_with_access(runtime, attached, false)
@@ -11,7 +12,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn clear_attachment(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: &AttachedTexture,
         aspects: v::ImageAspectFlags,
     ) -> Result<
@@ -31,11 +32,12 @@ impl Executor {
 
     fn attachment_with_access(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: &AttachedTexture,
         overwrite: bool,
     ) -> Result<super::super::graphics::Attachment, Error> {
         let texture = runtime
+            .shared
             .textures
             .get(&attached.serial.value())
             .ok_or(Error::Object(attached.serial.value()))?;
@@ -58,10 +60,11 @@ impl Executor {
 
     pub(in crate::native::replay) fn native_attachment_format(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
     ) -> Result<(v::Format, v::ImageAspectFlags), Error> {
         let texture = runtime
+            .shared
             .textures
             .get(&attached.serial.value())
             .ok_or(Error::Object(attached.serial.value()))?;

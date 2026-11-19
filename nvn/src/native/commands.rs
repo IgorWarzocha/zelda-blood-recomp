@@ -5,19 +5,15 @@ impl Runtime {
     pub(super) fn command(&mut self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
         let x = cpu.x;
         let address = x[0];
-        if self.command_mode(name, &x)? {
-            return Ok(Outcome::Done);
-        }
         if name == "nvnCommandBufferInitialize" {
             let mut bytes = vec![0; 0xa0];
             bytes[..4].copy_from_slice(b"CMDB");
             bytes[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
             bytes[0x40..0x48].copy_from_slice(&x[1].to_le_bytes());
             self.write(address, &bytes)?;
-            let mut command = CommandBuffer::new();
-            command.set_texture_owners(self.texture_owners.clone());
-            command.initialize(GuestAddr::new(x[1]));
-            self.commands.insert(address, command)?;
+            let command =
+                CommandBuffer::new(GuestAddr::new(x[1]), self.shared.texture_owners.clone());
+            self.shared.commands.insert(address, command)?;
             cpu.x[0] = 1;
             return Ok(Outcome::Done);
         }
@@ -26,15 +22,6 @@ impl Runtime {
         } else {
             None
         };
-        // Record decoding can read guest pointers, so it runs before lending
-        // the command buffer mutably to the dispatcher.
-        if self.cpu_api.record(name, cpu)?
-            || self.record_hints(name, cpu)?
-            || self.record_arrays(name, &x)?
-            || self.record_command(name, &x)?
-        {
-            return Ok(Outcome::Done);
-        }
         if matches!(
             name,
             "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
@@ -48,11 +35,11 @@ impl Runtime {
                 .chunks_exact(8)
                 .map(|b| crate::CommandHandle::new(u64::from_le_bytes(b.try_into().unwrap())))
                 .collect();
-            self.commands.with(address, |command| {
+            self.shared.commands.with(address, |command| {
                 let recorded = if name == "nvnCommandBufferCallCommands" {
-                    command.call_commands(&self.recordings, &handles)
+                    command.call_commands(&self.shared.recordings, &handles)
                 } else {
-                    command.copy_commands(&self.recordings, &handles)
+                    command.copy_commands(&self.shared.recordings, &handles)
                 };
                 recorded.map_err(Error::Recording)
             })?;
@@ -77,7 +64,7 @@ impl Runtime {
                 &x[1].to_le_bytes(),
             )?;
         }
-        let finish = self.commands.with(address, |command| {
+        let finish = self.shared.commands.with(address, |command| {
             let mut result = None;
             match name {
                 "nvnCommandBufferFinalize" => command.finalize(),
@@ -101,7 +88,7 @@ impl Runtime {
                 }
                 "nvnCommandBufferAddCommandMemory" => command.add_command_memory(pool, x[2], x[3]),
                 "nvnCommandBufferAddControlMemory" => {
-                    command.add_control_memory(&self.recordings, GuestAddr::new(x[1]), x[2])
+                    command.add_control_memory(&self.shared.recordings, GuestAddr::new(x[1]), x[2])
                 }
                 "nvnCommandBufferGetCommandMemorySize" => {
                     result = Some(command.command_memory_size())

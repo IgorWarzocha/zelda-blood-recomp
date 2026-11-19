@@ -1,6 +1,7 @@
 //! Sparse attachment alias candidates during the existing bounded phase capture.
 //! Metadata observations never grant contents, ownership or feedback semantics.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub(in crate::native::replay::textures) struct Probe {
@@ -23,7 +24,7 @@ pub(in crate::native::replay::textures) struct Probe {
 impl Executor {
     pub(in crate::native::replay::textures) fn probe_attachment_alias(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         requested: AttachedTexture,
         attachment: bool,
     ) -> Option<Box<Probe>> {

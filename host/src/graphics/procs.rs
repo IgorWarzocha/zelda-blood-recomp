@@ -3,8 +3,8 @@
 use super::{invoke, run};
 
 macro_rules! procedures {
-    ($($name:ident),* $(,)?) => {
-        $(extern "C" fn $name(cpu: *mut cpu::Cpu) { run(cpu, |cpu| invoke(stringify!($name), cpu)); })*
+    ($($name:ident => $route:ident),* $(,)?) => {
+        $(extern "C" fn $name(cpu: *mut cpu::Cpu) { run(cpu, |cpu| invoke(nvn::native::Route::$route,stringify!($name), cpu)); })*
         pub(super) const PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
     };
 }

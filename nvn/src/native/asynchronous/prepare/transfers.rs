@@ -1,5 +1,6 @@
 //! CPU transfer sources retain the generation published with their queue job.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::Range;
 
 #[derive(Clone, Default)]
@@ -13,7 +14,7 @@ impl TransferInputs {
     }
     pub(super) fn copy_buffer_to_texture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         copy: &crate::record::CopyBufferToTexture,
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {

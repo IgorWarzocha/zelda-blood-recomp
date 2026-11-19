@@ -1,4 +1,5 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
+use crate::native::DeviceSession;
 mod admission;
 pub(in crate::native) use admission::SourceReceipt;
 mod checkpoint;
@@ -223,7 +224,7 @@ impl Visibility {
         Ok(())
     }
 }
-impl Runtime {
+impl DeviceSession {
     /// Publish one completed canonical mutation batch. Alias discovery is per
     /// backing batch, not per changed byte/page; gaps remain unmodified and do
     /// not invalidate unrelated source ranges. All intervals share one epoch.
@@ -245,16 +246,17 @@ impl Runtime {
         if aliases.is_empty() {
             return Ok(());
         }
-        self.asynchronous
+        self.shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
             .published(
                 &aliases,
-                self.canonical_source_ticket,
-                if self.canonical_completion {
+                self.phase.source_ticket(),
+                if self.phase.canonical() {
                     "canonical-completion"
-                } else if self.replay_recording {
+                } else if self.phase.recording() {
                     "canonical-replay-write"
                 } else {
                     "canonical-host-write"
@@ -273,7 +275,8 @@ impl Runtime {
         if aliases.is_empty() {
             return Ok(());
         }
-        self.asynchronous
+        self.shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
@@ -345,7 +348,8 @@ impl Runtime {
         offset: u64,
         size: u64,
     ) -> Result<u64, Error> {
-        self.asynchronous
+        self.shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
@@ -353,13 +357,15 @@ impl Runtime {
             .get_mut(&serial)
             .map_or(Ok(0), |v| v.version(offset, size))
     }
-
+}
+impl Runtime {
     pub(in crate::native) fn retire_texture_source_versions(
         &self,
         serial: u64,
     ) -> Result<(), Error> {
         let mut visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -369,7 +375,8 @@ impl Runtime {
         visibility.producers.remove(&serial);
         Ok(())
     }
-
+}
+impl DeviceSession {
     pub(in crate::native) fn canonical_source_version(
         &self,
         serial: u64,
@@ -377,7 +384,8 @@ impl Runtime {
         size: u64,
     ) -> Result<u64, Error> {
         let versions = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?

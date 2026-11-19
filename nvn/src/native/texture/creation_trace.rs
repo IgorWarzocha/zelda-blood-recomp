@@ -14,7 +14,7 @@ impl Runtime {
         }) {
             return;
         }
-        let Some(texture) = self.textures.get(&serial) else {
+        let Some(texture) = self.shared.textures.get(&serial) else {
             return;
         };
         let desc = &texture.desc;

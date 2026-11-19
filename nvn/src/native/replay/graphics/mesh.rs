@@ -1,11 +1,12 @@
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 use crate::record::{DrawMesh, DrawMeshIndirect};
 use vk::graphics as g;
 
 impl Executor {
     pub(super) fn graphics_mesh_condition(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &super::state::Snapshot,
     ) -> Result<bool, Error> {
         self.graphics_render_gate(runtime, state.render, state.condition)
@@ -13,14 +14,14 @@ impl Executor {
 
     pub(in crate::native::replay) fn graphics_mesh(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         draw: &DrawMesh,
     ) -> Result<(), Error> {
-        self.graphics.mesh_first = draw.first;
+        self.active.graphics.mesh_first = draw.first;
         if draw.is_3d {
-            self.graphics.mesh_dim = draw.count;
+            self.active.graphics.mesh_dim = draw.count;
         }
-        let state = self.graphics.snapshot.clone();
+        let state = self.active.graphics.snapshot.clone();
         if (draw.is_3d && draw.count.contains(&0)) || (!draw.is_3d && draw.count[0] == 0) {
             return Ok(());
         }
@@ -36,7 +37,7 @@ impl Executor {
                 instances: 1,
                 first: 0,
                 base_vertex: 0,
-                first_instance: self.graphics.base_instance,
+                first_instance: self.active.graphics.base_instance,
                 index: None,
             },
             None,
@@ -53,13 +54,13 @@ impl Executor {
 
     pub(in crate::native::replay) fn graphics_mesh_indirect(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         draw: &DrawMeshIndirect,
     ) -> Result<(), Error> {
         if draw.max_draws <= 0 {
             return Ok(());
         }
-        let state = self.graphics.snapshot.clone();
+        let state = self.active.graphics.snapshot.clone();
         self.graphics_mesh_native_indirect(runtime, draw, &state)
     }
 }

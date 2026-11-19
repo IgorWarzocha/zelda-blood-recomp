@@ -2,6 +2,7 @@
 use super::completed::Fragment;
 use super::content::NativeObservation;
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::PublishRenewal;
 
 #[derive(Default)]
@@ -108,7 +109,7 @@ impl Shadow {
 
     pub(in crate::native::replay) fn resident_ranges(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[Span],
     ) -> Result<Vec<Range<u64>>, Error> {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
@@ -120,7 +121,7 @@ impl Shadow {
 
     pub(super) fn resident_ranges_locked(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[Span],
         state: &State,
     ) -> Result<Vec<Range<u64>>, Error> {

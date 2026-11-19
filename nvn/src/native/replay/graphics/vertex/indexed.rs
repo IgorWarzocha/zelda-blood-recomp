@@ -1,6 +1,7 @@
 //! Fixed fetch ranges proved by the immutable indices actually bound to a draw.
 use super::super::{draw::Draw, enums};
 use super::*;
+use crate::native::DeviceSession;
 mod summary;
 pub(in crate::native::replay) use summary::IndexBounds;
 
@@ -13,7 +14,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::native::replay::graphics) fn graphics_fixed_inputs(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         layout: &Layout,
@@ -74,7 +75,7 @@ impl Executor {
 
     fn prepare_cpu_indexed_inputs(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         layout: &Layout,

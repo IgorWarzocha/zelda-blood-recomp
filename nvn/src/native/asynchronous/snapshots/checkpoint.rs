@@ -1,4 +1,5 @@
 //! Queue generations for exact CPU leaves selected later by real GPU pointers.
+use crate::native::DeviceSession;
 mod gpu;
 pub(in crate::native) use gpu::PacketGpuInputs;
 mod history;
@@ -105,7 +106,7 @@ impl Packet {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native::asynchronous) fn checkpoint_native_targets(
         &self,
         packet: &mut Packet,
@@ -138,7 +139,8 @@ impl Runtime {
         let scopes = self.cpu_generation_scopes(&cpu_ranges, cpu_owned);
         let canonical = {
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;
@@ -152,7 +154,7 @@ impl Runtime {
                 })
                 .collect()
         };
-        let generation = ::memory::CpuReadGeneration::new(self.memory.clone(), &scopes);
+        let generation = ::memory::CpuReadGeneration::new(self.shared.memory.clone(), &scopes);
         match generation {
             Ok(generation) => {
                 packet.target_checkpoint = Some(Arc::new(Checkpoint {
@@ -176,6 +178,7 @@ impl Runtime {
             .map(|&(lo, hi)| (::memory::GuestAddr::new(lo), hi - lo))
             .collect();
         let native = self
+            .shared
             .memory
             .lock()
             .map_err(|_| Error::Argument)?
@@ -211,7 +214,8 @@ impl Runtime {
         let spans = self.gpu_spans(range.address, range.size)?;
         let (ticket, cpu_epoch, layout_len, checkpoint, gaps) = {
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;
@@ -265,7 +269,8 @@ impl Runtime {
             return Ok(false);
         }
         let mut visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -333,7 +338,8 @@ impl Runtime {
         }
         {
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;
@@ -344,7 +350,7 @@ impl Runtime {
         let Capture::Unchanged(native) = &checkpoint.capture else {
             return Ok(false);
         };
-        let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+        let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
         for span in spans {
             let Some(address) = span.cpu_address else {
                 return Ok(false);

@@ -1,14 +1,15 @@
 //! Resolve real source routes before allocating a directory's destination images.
 use super::*;
+use crate::native::DeviceSession;
 use std::collections::HashSet;
 
 impl Executor {
     pub(in crate::native::replay) fn prepare_texture_source_visibility(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         candidates: impl IntoIterator<Item = u64>,
     ) -> Result<(), Error> {
-        if !runtime.replay_recording || self.audit.enabled() || runtime.frame_dump.is_some() {
+        if !runtime.phase.recording() || self.audit.enabled() || runtime.frame_dump.is_some() {
             // Diagnostic source capture preserves its original per-view order;
             // synchronous CPU consumers retain their explicit loan boundary.
             return Ok(());
@@ -26,7 +27,8 @@ impl Executor {
             return Ok(());
         };
         let _trace = platform::frame_trace::Span::begin(
-            "texture_source_visibility", format_args!("command={:?}", self.command_cursor),
+            "texture_source_visibility",
+            format_args!("command={:?}", self.command_cursor),
         );
         let candidates = std::iter::once(first)
             .chain(std::iter::once(second))
@@ -42,8 +44,8 @@ impl Executor {
             let texture = self
                 .texture_definition(runtime, serial)
                 .ok_or(Error::Object(serial))?;
-            let (geometry, spans) =
-                self.remember_texture_source_geometry(runtime, serial, &texture)?;
+            let geometry = texture.layout;
+            let spans = texture.spans(runtime, geometry.size)?;
             runtime.counter_span_dependency(&spans)?;
             let mut search = source::AliasSource::cohort(
                 &spans,

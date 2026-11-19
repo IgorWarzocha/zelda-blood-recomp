@@ -1,5 +1,6 @@
 //! Move device-only image authority to the existing native buffer owner.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) enum Bridge {
@@ -46,11 +47,11 @@ impl Executor {
     /// records a transfer and does not bypass the real view's pending checks.
     pub(super) fn can_route_device_image(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         backing: Span,
     ) -> Result<bool, Error> {
-        if !runtime.replay_recording
+        if !runtime.phase.recording()
             || self.audit.enabled()
             || runtime.frame_dump.is_some()
             || self.image_consumers.pinned(serial)
@@ -59,17 +60,21 @@ impl Executor {
         {
             return Ok(false);
         }
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let Some(source) = raw_source(&texture)? else {
             return Ok(false);
         };
-        let spans = runtime.gpu_spans(texture.storage, source.allocation.size)?;
-        Ok(matches!(spans.as_slice(), [current] if current_backing(backing, *current)))
+        let spans = texture.spans(runtime, source.allocation.size)?;
+        Ok(matches!(&spans[..], [current] if current_backing(backing, *current)))
     }
 
     pub(in crate::native::replay) fn admit_texture_buffer_consumer(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         requested: Span,
     ) -> Result<(), Error> {
         let owners = self.texture_residents.overlapping(&[requested]);
@@ -88,7 +93,7 @@ impl Executor {
 
     pub(super) fn move_image_to_buffer(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<Bridge, Error> {
         let original_cpu_proof = if let Some(source) = self.textures.get(&serial) {
@@ -108,6 +113,7 @@ impl Executor {
         };
         if let Some(proof) = &original_cpu_proof
             && !runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -136,7 +142,7 @@ impl Executor {
             );
             return Ok(Bridge::Unsupported("mapped-without-native-guard"));
         }
-        let blocked = if !runtime.replay_recording {
+        let blocked = if !runtime.phase.recording() {
             Some("synchronous-consumer")
         } else if self.audit.enabled() {
             Some("image-audit")
@@ -162,7 +168,11 @@ impl Executor {
         }
         let backing = resident.backing;
         let writes = resident.pending_writes.clone();
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let Some(RawSource {
             description,
             allocation,
@@ -174,8 +184,8 @@ impl Executor {
             );
             return Ok(Bridge::Unsupported("unsupported-storage-conversion"));
         };
-        let spans = runtime.gpu_spans(texture.storage, allocation.size)?;
-        let [current] = spans.as_slice() else {
+        let spans = texture.spans(runtime, allocation.size)?;
+        let [current] = &spans[..] else {
             return Ok(Bridge::Unsupported("split-current-backing"));
         };
         if !current_backing(backing, *current) {

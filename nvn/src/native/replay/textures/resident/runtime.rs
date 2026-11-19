@@ -1,5 +1,6 @@
 //! Renderer-loan entry points for texture visibility.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Runtime {
     pub(in crate::native) fn materialize_gpu_textures(
@@ -19,7 +20,8 @@ impl Runtime {
         }
         Ok(())
     }
-
+}
+impl DeviceSession {
     pub(in crate::native) fn materialize_range_visibility(
         &mut self,
         address: u64,

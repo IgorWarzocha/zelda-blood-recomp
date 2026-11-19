@@ -8,9 +8,9 @@ impl Words<'_> {
         origin: &n::GlobalRoot,
     ) -> Result<Option<Range>, Error> {
         let stage = self.info.stage.nvn_index();
-        let declared = self.executor.ubos[stage]
+        let declared = self.executor.active.ubos[stage]
             .iter()
-            .chain(&self.executor.ssbos[stage])
+            .chain(&self.executor.active.ssbos[stage])
             .copied()
             .filter(|range| {
                 pointer

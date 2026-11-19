@@ -1,12 +1,13 @@
 //! Ordinary buffer transfers stay in VRAM and in recorder order. Canonical
 //! copies are a release/CPU-consumer effect, never the transfer implementation.
-use super::{Error, Executor, Range, Runtime};
+use super::{Error, Executor, Range};
+use crate::native::DeviceSession;
 use crate::record::Body;
 
 impl Executor {
     pub(super) fn buffer_transfer_command(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         command: &Body,
     ) -> Result<(), Error> {
         match command {
@@ -50,7 +51,7 @@ impl Executor {
 
     fn buffer_destinations(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
     ) -> Result<Vec<(u64, u64, u64)>, Error> {
@@ -76,7 +77,7 @@ impl Executor {
 
     fn copy_gpu_buffer(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: u64,
         destination: u64,
         size: u64,

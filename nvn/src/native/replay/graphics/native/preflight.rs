@@ -1,6 +1,7 @@
 //! Required driver compilation needs immutable products and fetch declarations.
 //! Live roots, texture input uploads and vertex/index buffers follow readiness.
 use super::*;
+use crate::native::DeviceSession;
 use assembly::{Declaration, Fetch, Fixed, PreparedDraw};
 
 pub(super) struct Plan {
@@ -35,7 +36,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn preflight_native_graphics_pipeline(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         products: &[native_shader::StageProduct],

@@ -1,6 +1,7 @@
 //! One scalar validation plan for CPU admission and actual record capture.
 use super::Error;
 
+#[derive(Clone, Copy)]
 pub(super) enum Kind {
     State,
     Buffers,
@@ -9,6 +10,7 @@ pub(super) enum Kind {
     Uniform { destination: u64 },
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Plan {
     pub kind: Kind,
     /// Some zero-length reads are part of the existing memory/error boundary.

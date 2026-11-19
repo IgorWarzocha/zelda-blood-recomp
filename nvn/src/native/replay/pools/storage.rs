@@ -1,6 +1,7 @@
 //! Stable private backing ownership, range admission and physical retirement.
 use super::shadow::Shadow;
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::Arc;
 
 pub(in crate::native::replay) struct Pool {
@@ -23,7 +24,7 @@ impl SourceRange {
     pub(in crate::native::replay) fn pool(
         self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(u64, u64, u64), Error> {
         let span = self.span;
         let pool = executor
@@ -68,7 +69,7 @@ impl SourceRange {
 impl Executor {
     pub(in crate::native::replay) fn range(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<(u64, u64, u64), Error> {
         self.range_source(runtime, range)?.pool(self, runtime)
@@ -76,7 +77,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn range_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<SourceRange, Error> {
         if range.address == 0 {
@@ -119,7 +120,7 @@ impl Executor {
     // readonly CPU source can choose a different physical binding afterward.
     pub(in crate::native::replay) fn range_span(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: crate::native::virtual_pool::Span,
     ) -> Result<(u64, u64, u64), Error> {
         self.range_source_span(runtime, span)?.pool(self, runtime)
@@ -129,7 +130,7 @@ impl Executor {
     // dependency in its original order, including the shared health check.
     pub(in crate::native::replay) fn range_source_span(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: crate::native::virtual_pool::Span,
     ) -> Result<SourceRange, Error> {
         self.buffer_source_dependencies(runtime, span, true)?;
@@ -141,7 +142,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn buffer_source_dependencies(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: crate::native::virtual_pool::Span,
         ensure_storage: bool,
     ) -> Result<(), Error> {
@@ -149,7 +150,7 @@ impl Executor {
             return Ok(());
         }
         runtime.counter_span_dependency(&[span])?;
-        runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
+        runtime.canonical_image_consumer_boundary(&[span], runtime.phase.recording())?;
         if ensure_storage {
             self.ensure_pool_storage(runtime, span)?;
         }
@@ -160,7 +161,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn ensure_pool_storage(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: crate::native::virtual_pool::Span,
     ) -> Result<(), Error> {
         if !self.pools.contains_key(&span.serial) {
@@ -198,7 +199,7 @@ impl Executor {
         Ok(())
     }
 
-    pub(in crate::native) fn retire_pools(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(in crate::native) fn retire_pools(&mut self, runtime: &DeviceSession) -> Result<(), Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "pool-retirement",
             "catalog-generation",

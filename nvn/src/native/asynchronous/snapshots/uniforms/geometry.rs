@@ -1,5 +1,6 @@
 //! Queue-capture geometry from one catalogue loan, without content authority.
-use super::{Declarations, Error, Packet, Runtime, storage};
+use super::{Declarations, Error, Packet, storage};
+use crate::native::DeviceSession;
 use crate::native::{
     replay::Range,
     virtual_pool::{RangeCursor, Span},
@@ -16,7 +17,7 @@ const FIXED: u8 = 4;
 const ROOT: u8 = 8;
 
 pub(super) fn prepare(
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     packet: &mut Packet,
     ranges: Vec<crate::native::constant_window::Capture>,
     storage_ranges: Vec<Range>,

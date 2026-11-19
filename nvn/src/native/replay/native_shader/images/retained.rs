@@ -1,5 +1,6 @@
 //! A live storage/texel row does not force its sampled neighbors to re-admit.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{fast_map::FastMap, replay::textures::SourceReceipt};
 use std::borrow::Cow;
 
@@ -10,7 +11,7 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    fn current(&self, runtime: &Runtime, row: usize) -> bool {
+    fn current(&self, runtime: &DeviceSession, row: usize) -> bool {
         self.proofs
             .get(&row)
             .is_some_and(|proof| proof.current(runtime))
@@ -43,13 +44,13 @@ impl Plan {
 }
 
 impl Executor {
-    pub(super) fn retained_image_sources_enabled(&self, runtime: &Runtime) -> bool {
-        runtime.replay_recording && !self.audit.enabled() && runtime.frame_dump.is_none()
+    pub(super) fn retained_image_sources_enabled(&self, runtime: &DeviceSession) -> bool {
+        runtime.phase.recording() && !self.audit.enabled() && runtime.frame_dump.is_none()
     }
 
     pub(super) fn live_image_source_candidates<'a>(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         plan: &'a Plan,
         previous: &Rows,
     ) -> Result<Cow<'a, [u64]>, Error> {
@@ -83,7 +84,7 @@ impl Executor {
 
     pub(super) fn append_image_preflight(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         plan: &Plan,
         live: &mut Vec<u64>,
     ) -> Result<(), Error> {
@@ -106,7 +107,7 @@ impl Executor {
 
     pub(super) fn close_complete_image_table(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         plan: &Plan,
         previous: &Rows,
     ) -> Option<Used> {
@@ -128,7 +129,7 @@ impl Executor {
 
     pub(super) fn use_retained_image_row(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         previous: &Rows,
         row: usize,
         serial: u64,

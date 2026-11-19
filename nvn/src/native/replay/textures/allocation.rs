@@ -1,9 +1,10 @@
 //! Native allocation creation and immutable format compatibility.
 use super::*;
+use crate::native::DeviceSession;
 impl Executor {
     pub(super) fn ensure_texture_allocation(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         definition: &std::sync::Arc<crate::native::texture::Texture>,
         geometry: layout::Layout,

@@ -8,6 +8,7 @@ mod indirect;
 mod native_roots;
 mod state;
 pub use capture::{PreparationCompletion, PreparationWork};
+pub(super) use state::QueueState as InputBindings;
 mod storage;
 pub(super) use native_roots::{CapturedRoots, NativeRootInputs};
 mod transfers;
@@ -17,7 +18,6 @@ mod vertices;
 pub(super) use vertices::VertexInputs;
 
 pub(super) struct Preparation {
-    _texture_leases: crate::texture_lifetime::Leases,
     pub(super) queue: u64,
     pub(super) commands: crate::recording::Commands,
     waits: Vec<u64>,
@@ -98,7 +98,6 @@ impl Runtime {
         self.asynchronous.preparing.insert(
             id,
             Preparation {
-                _texture_leases: commands.leases(&self.texture_owners),
                 queue,
                 commands,
                 waits,

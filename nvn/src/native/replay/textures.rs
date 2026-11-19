@@ -1,9 +1,11 @@
+use crate::native::DeviceSession;
 mod allocation;
 mod attachment;
 mod cache;
 mod coverage;
 pub(in crate::native) use attachment::attachment_write;
 pub(super) use cache::TextureCache;
+pub(super) use coverage::Texels;
 mod description;
 mod multisample;
 mod observations;
@@ -17,7 +19,6 @@ pub(super) use retained::SourceReceipt;
 pub(super) mod resident;
 pub(super) use resident::{ClearPreparation, observe_command_clear};
 mod source;
-pub(super) mod source_geometry;
 mod source_visibility;
 pub(in crate::native) mod traffic;
 mod upload;
@@ -34,7 +35,7 @@ pub(super) use native::Texture;
 impl Executor {
     pub(super) fn texture_view(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
         storage: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
@@ -45,7 +46,7 @@ impl Executor {
     /// reservations, guards and a canonical conflict baseline.
     pub(super) fn native_texture_view(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
         storage: bool,
         write: bool,
@@ -55,7 +56,7 @@ impl Executor {
 
     pub(super) fn resolve_texture_view(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
         storage: bool,
         attachment: bool,
@@ -72,7 +73,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn clear_texture_view(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         self.resolve_texture_view_inner(runtime, attached, false, true, true, true)
@@ -80,7 +81,7 @@ impl Executor {
 
     fn resolve_texture_view_inner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         mut attached: AttachedTexture,
         storage: bool,
         attachment: bool,
@@ -120,7 +121,13 @@ impl Executor {
         );
         self.preparing_image_consumer = previous;
         self.observe_attachment_alias(probe, &result);
-        self.trace_texture_use(started, guest_serial, attached.serial.value(), !write, &result);
+        self.trace_texture_use(
+            started,
+            guest_serial,
+            attached.serial.value(),
+            !write,
+            &result,
+        );
         self.observe_view_admitted(
             runtime,
             (guest_serial, attached.serial.value()),
@@ -132,7 +139,7 @@ impl Executor {
 
     fn resolve_texture_view_prepared(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
         storage: bool,
         attachment: bool,
@@ -177,7 +184,7 @@ impl Executor {
         };
         let geometry = texture.layout;
         if write {
-            for span in runtime.gpu_spans(texture.storage, geometry.size)? {
+            for &span in texture.spans(runtime, geometry.size)?.iter() {
                 runtime.arm_native_gpu_span(span)?;
             }
         }
@@ -239,7 +246,7 @@ impl Executor {
         } else if let Some(reusable) = source_reusable {
             reusable
         } else {
-            self.reuse_sampled_source(runtime, serial, texture.storage, geometry.size)?
+            self.reuse_sampled_source(runtime, serial, &texture, geometry.size)?
         };
         if !reuse {
             if !attachment || !self.textures.contains_key(&serial) {

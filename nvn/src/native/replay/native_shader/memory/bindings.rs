@@ -1,5 +1,6 @@
 //! Bind the exact union of proven windows, retaining permissions and mappings.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::{RangeCursor, ResolvedRange, Span};
 
 #[derive(Clone)]
@@ -66,7 +67,7 @@ impl Binding {
 }
 
 pub(super) fn coalesced(
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     failures: &crate::native::asynchronous::StorageFailures,
     ranges: Vec<(Range, u32)>,
 ) -> Result<(Vec<Binding>, u64, u64), Error> {
@@ -74,7 +75,7 @@ pub(super) fn coalesced(
 }
 
 pub(super) fn with_prepared(
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     failures: &crate::native::asynchronous::StorageFailures,
     mut ranges: Vec<(Range, u32)>,
     mut mapped: Vec<Binding>,

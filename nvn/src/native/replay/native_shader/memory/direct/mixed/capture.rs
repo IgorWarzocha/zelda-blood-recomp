@@ -1,9 +1,10 @@
 //! Capture compiles fixed rows without evaluating any scalar expression.
 use super::*;
+use crate::native::DeviceSession;
 
 impl PreparedMixedGlobals {
     pub(in crate::native) fn capture<'a>(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: [u8; 32],
         analysis: &n::Analysis,
         roots: impl Iterator<Item = &'a NativeRoot>,
@@ -80,7 +81,7 @@ impl PreparedMixedGlobals {
 
 impl Run {
     fn capture(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         analysis: &n::Analysis,
         hint_keys: &[n::GlobalHintKey],
         roots: &[&NativeRoot],

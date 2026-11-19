@@ -1,10 +1,11 @@
 //! Layout-changing aliases consume the actual pool GPU version.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay::textures) fn buffer_texture_producer(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         geometry: layout::Layout,
     ) -> Result<Option<(Span, std::sync::Arc<[std::ops::Range<usize>]>)>, Error> {
@@ -13,7 +14,7 @@ impl Executor {
             "eligibility",
         );
         timing.resource(serial, geometry.size);
-        if !runtime.replay_recording
+        if !runtime.phase.recording()
             || self.audit.enabled()
             || self
                 .textures
@@ -22,13 +23,17 @@ impl Executor {
         {
             return Ok(None);
         }
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         if texture.desc.samples > 1 {
             return Ok(None);
         }
         timing.advance("mapping");
-        let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
-        let [backing] = spans.as_slice() else {
+        let spans = texture.spans(runtime, geometry.size)?;
+        let [backing] = &spans[..] else {
             return Ok(None);
         };
         if backing.cpu_address.is_some() && !runtime.native_gpu_guard_active() {
@@ -46,12 +51,12 @@ impl Executor {
         if !shadow.transferable(backing.offset, backing.size, &coverage)? {
             return Ok(None);
         }
-        Ok(Some((*backing, coverage)))
+        Ok(Some((*backing, coverage.ranges())))
     }
 
     pub(in crate::native::replay::textures) fn import_buffer_texture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         geometry: layout::Layout,
         extent: v::Extent3D,
@@ -69,7 +74,11 @@ impl Executor {
             return Ok(false);
         };
         timing.advance("owner-selection");
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let desc = texture.desc;
         let spans = [backing];
         let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
@@ -87,6 +96,7 @@ impl Executor {
         timing.advance("cpu-proof");
         let stamp = if let Some(address) = backing.cpu_address {
             runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -127,6 +137,7 @@ impl Executor {
         timing.advance("cpu-proof-recheck");
         if let Some(stamp) = &stamp
             && !runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -189,7 +200,7 @@ impl Executor {
             backing,
             dirty: writes.clone(),
             pending_writes: writes,
-            _dirty_lease: runtime.texture_owners.lease([serial]),
+            _dirty_lease: runtime.shared.texture_owners.lease([serial]),
             unsnapshotted: true,
             force_snapshot: false,
             prefix_snapshot: false,

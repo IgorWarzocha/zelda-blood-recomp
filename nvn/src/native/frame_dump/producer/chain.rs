@@ -1,11 +1,12 @@
 //! Selected present's unchanged upstream inputs, not a recursive retained graph.
 use super::*;
+use crate::native::DeviceSession;
 
 impl CaptureProducer {
     pub(super) fn trace_input_chain(
         &mut self,
         renderer: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         let mut cursor = 0;
         let mut raw_bytes = self.inputs.iter().try_fold(0u64, |sum, input| {

@@ -2,7 +2,11 @@
 use super::{Error, Runtime};
 
 impl Runtime {
-    pub(super) fn query_state(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    pub(in crate::native) fn query_state(
+        &self,
+        name: &str,
+        cpu: &mut cpu::Cpu,
+    ) -> Result<bool, Error> {
         let x = cpu.x;
         let scalar = match name {
             "nvnBlendStateGetBlendTarget" => Some((8, 0, 3)),

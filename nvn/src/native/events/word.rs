@@ -1,4 +1,5 @@
 use super::super::{Error, Runtime};
+use crate::native::DeviceSession;
 use crate::record::EventSignalMode;
 
 pub(in crate::native) struct Snapshot {
@@ -11,7 +12,8 @@ impl Runtime {
     pub(in crate::native) fn event_read(&self, address: u64) -> Result<u32, Error> {
         Ok(self.event_snapshot(address)?.value)
     }
-
+}
+impl DeviceSession {
     pub(in crate::native) fn event_producer_done(
         &self,
         snapshot: &Snapshot,
@@ -51,13 +53,13 @@ impl Runtime {
         super::super::replay::phase_profile::observe_signal(
             *signal,
             epoch,
-            self.canonical_source_ticket,
+            self.phase.source_ticket(),
         );
         platform::frame_trace::event(
             "event_release",
             format_args!(
                 "ticket={:?} epoch={} address={} mode={:?} value={}",
-                self.canonical_source_ticket,
+                self.phase.source_ticket(),
                 epoch.0,
                 signal.storage.value(),
                 signal.mode,
@@ -66,15 +68,18 @@ impl Runtime {
         );
         Ok(())
     }
-
+}
+impl Runtime {
     pub(in crate::native) fn event_read_atomic(&self, address: u64) -> Result<u32, Error> {
-        self.memory
+        self.shared
+            .memory
             .lock()
             .map_err(|_| Error::Memory { address, size: 4 })?
             .atomic_load_u32(::memory::GuestAddr::new(address))
             .map_err(|_| Error::Memory { address, size: 4 })
     }
-
+}
+impl DeviceSession {
     /// GPU replay calls this only after its preceding hardware work completes.
     /// CPU signals use the same atomic word as native guest memory operations.
     pub(in crate::native) fn event_write_atomic(
@@ -84,6 +89,7 @@ impl Runtime {
         value: u32,
     ) -> Result<(), Error> {
         let mut space = self
+            .shared
             .memory
             .lock()
             .map_err(|_| Error::Memory { address, size: 4 })?;

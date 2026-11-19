@@ -17,6 +17,21 @@ impl Ranges {
         std::mem::take(&mut self.0)
     }
 
+    pub(super) fn overlaps(&self, range: &Range<usize>) -> bool {
+        !range.is_empty()
+            && self
+                .0
+                .get(self.0.partition_point(|r| r.end <= range.start))
+                .is_some_and(|r| r.start < range.end)
+    }
+    pub(super) fn crossing(&self, range: &Range<usize>) -> &[Range<usize>] {
+        if range.is_empty() {
+            return &[];
+        }
+        let first = self.0.partition_point(|r| r.end <= range.start);
+        let past = first + self.0[first..].partition_point(|r| r.start < range.end);
+        &self.0[first..past]
+    }
     pub(super) fn covers(&self, range: &Range<usize>) -> bool {
         let at = self.0.partition_point(|old| old.end <= range.start);
         range.is_empty()
@@ -121,10 +136,8 @@ impl Ranges {
     }
 
     pub(super) fn intersections(&self, range: &Range<usize>) -> Vec<Range<usize>> {
-        let first = self.0.partition_point(|old| old.end <= range.start);
-        self.0[first..]
+        self.crossing(range)
             .iter()
-            .take_while(|old| old.start < range.end)
             .map(|old| old.start.max(range.start)..old.end.min(range.end))
             .collect()
     }

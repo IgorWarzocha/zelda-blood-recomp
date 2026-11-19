@@ -1,5 +1,6 @@
 //! Recording slices bound host work without waiting for physical completion.
-use super::{Body, Error, Executor, Runtime};
+use super::{Body, Error, Executor};
+use crate::native::DeviceSession;
 use std::time::{Duration, Instant};
 
 const FEED_SLICE: Duration = Duration::from_millis(2);
@@ -11,13 +12,13 @@ impl Executor {
         self.workload.event_attention = event_attention;
     }
 
-    pub(in crate::native) fn recording_attention_pending(&self, runtime: &Runtime) -> bool {
+    pub(in crate::native) fn recording_attention_pending(&self, runtime: &DeviceSession) -> bool {
         self.workload.event_attention != runtime.event_attention_generation()
     }
 
     pub(super) fn recording_slice_reason(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         commands: usize,
     ) -> Option<&'static str> {
         self.workload.observe_submission(self.gpu.submitted());

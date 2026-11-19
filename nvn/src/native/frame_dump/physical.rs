@@ -1,5 +1,6 @@
 //! Selected physical-input policy; replay owns all GPU copies and their lifetime.
-use crate::native::{Error, Runtime, provenance::Command, replay::storage_fault::BindingCapture};
+use crate::native::DeviceSession;
+use crate::native::{Error, provenance::Command, replay::storage_fault::BindingCapture};
 use std::fmt::Write as _;
 mod memory;
 
@@ -34,7 +35,7 @@ impl Constants {
         }
     }
 
-    pub(in crate::native) fn new(runtime: &Runtime, source: [u8; 32]) -> Self {
+    pub(in crate::native) fn new(runtime: &DeviceSession, source: [u8; 32]) -> Self {
         Self {
             enabled: runtime
                 .frame_dump
@@ -64,7 +65,7 @@ impl Constants {
 
     pub(in crate::native) fn memory_prefixes(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[shader::native::MemorySpan],
         targets: &[(u8, u64, u64)],
     ) -> Result<(), Error> {
@@ -76,7 +77,7 @@ impl Constants {
 
     pub(in crate::native) fn graphics_memory(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         program: u64,
         stage: usize,
         spans: &[shader::native::MemorySpan],
@@ -242,7 +243,7 @@ impl Plan {
     }
 
     pub(in crate::native) fn from_compute(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stage: Stage<'_>,
         pipeline: u64,
         command: Option<Command>,
@@ -279,7 +280,7 @@ impl Plan {
     }
 
     pub(in crate::native) fn from_draw(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stages: &[Stage<'_>],
         packet: &vk::graphics::DrawPacket<'_>,
         color_formats: &[vk::graphics::api::Format],

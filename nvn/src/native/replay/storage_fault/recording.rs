@@ -1,10 +1,11 @@
 //! Fault ticket recording and synchronous consumer boundaries.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay) fn record_storage_fault_checks(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         checks: &[Check],
     ) -> Result<(), Error> {
         if checks.is_empty() {
@@ -14,7 +15,7 @@ impl Executor {
         REPORTED.call_once(|| {
             eprintln!("nvn: GPU fault latches use immutable per-command tickets; recording continues, physical verdicts gate canonical bytes/events/presentation and guest CPU admission");
         });
-        if runtime.replay_recording {
+        if runtime.phase.recording() {
             let operation = self.gpu.recorded();
             let mut checks = checks.to_vec();
             for check in &mut checks {
@@ -89,7 +90,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn validate_storage_faults(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         completed: &vk::Completed,
     ) -> Result<(), Error> {
         runtime.validate_recorded_prefix_faults(completed)?;

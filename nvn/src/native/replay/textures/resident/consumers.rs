@@ -1,6 +1,7 @@
 //! A typed stage is one canonical consumer of its overlapping device images.
 //! Record independent snapshots together rather than fencing each directory entry.
 use super::*;
+use crate::native::DeviceSession;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,7 +20,7 @@ fn batchable(texture: &Texture) -> bool {
 impl Executor {
     pub(in crate::native::replay) fn materialize_texture_candidates(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         candidates: &[u64],
     ) -> Result<(), Error> {
         // Membership was deduplicated when the immutable typed plan was built.
@@ -45,14 +46,13 @@ impl Executor {
         let mut owners = Vec::new();
         let mut retained = 0;
         for &serial in candidates {
-            let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-            let (_, spans) = self.texture_source_geometry(
-                runtime,
-                serial,
-                &texture,
-                source_geometry::Consumer::CanonicalBatch,
-            )?;
-            let spans = spans.as_slice();
+            let texture = runtime
+                .shared
+                .textures
+                .get(&serial)
+                .ok_or(Error::Object(serial))?;
+            let spans = texture.spans(runtime, texture.layout.size)?;
+            let spans = &spans[..];
             runtime.counter_span_dependency(spans)?;
             let mut shared = None;
             for owner in self.texture_residents.overlapping(spans) {
@@ -116,7 +116,7 @@ impl Executor {
 
     fn materialize_device_image_batch(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         owners: &[u64],
     ) -> Result<(), Error> {
         if owners.is_empty() {

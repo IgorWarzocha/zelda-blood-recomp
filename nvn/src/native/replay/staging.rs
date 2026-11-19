@@ -1,7 +1,6 @@
 //! Per-job immutable recording ownership, independent of physical submit groups.
-use super::{
-    Error, Executor, ReplayProgress, Runtime, canonical, counter, storage_fault, textures,
-};
+use super::{Error, Executor, ReplayProgress, canonical, counter, storage_fault, textures};
+use crate::native::DeviceSession;
 use crate::native::asynchronous::JoinedVisibility;
 use std::sync::{Arc, Mutex};
 mod faults;
@@ -114,7 +113,10 @@ impl RecordedReplay {
 }
 
 impl Executor {
-    pub(super) fn register_recorded_publications(&self, runtime: &Runtime) -> Result<(), Error> {
+    pub(super) fn register_recorded_publications(
+        &self,
+        runtime: &DeviceSession,
+    ) -> Result<(), Error> {
         let mut spans = self.recorded_publications.spans()?;
         let mut images = self.recorded_publications.image_spans()?;
         for publication in &self.publications {
@@ -194,7 +196,7 @@ impl Executor {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn stage_replay_prefix(
         &mut self,
         progress: &ReplayProgress,
@@ -268,9 +270,7 @@ impl Runtime {
                 .lock()
                 .map_err(|_| Error::Argument)?
                 .register(self.active_replay_epoch()?);
-            self.asynchronous
-                .recorded_faults
-                .push(staged.faults.clone());
+            self.recorded_faults.push(staged.faults.clone());
             renderer.cpu_materialization_required = false;
             renderer.cpu_buffer_reads.clear();
             Ok(staged)

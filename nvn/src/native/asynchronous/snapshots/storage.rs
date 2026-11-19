@@ -1,5 +1,6 @@
 //! Immutable CPU generations shared by queue capture and event acquire.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{replay::Range, virtual_pool::Span};
 mod cache;
 mod capture;
@@ -25,14 +26,15 @@ pub(super) fn unavailable_fixed_input(error: &Error) -> bool {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn captured_storage_failure(
         &self,
         range: Range,
     ) -> Result<Option<Error>, Error> {
         let failures = {
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;
@@ -69,7 +71,8 @@ impl Runtime {
             })
             .collect::<Vec<_>>();
         let mut sources = self
-            .asynchronous
+            .shared
+            .sync
             .storage_sources
             .lock()
             .map_err(|_| Error::Argument)?;

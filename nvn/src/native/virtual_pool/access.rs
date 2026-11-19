@@ -1,5 +1,6 @@
 use super::super::Runtime;
 use super::*;
+use crate::native::DeviceSession;
 mod delta;
 mod read;
 
@@ -29,21 +30,27 @@ impl PublicationObservation<'_> {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn pool_catalog(
         &self,
     ) -> Result<std::sync::RwLockReadGuard<'_, Pools>, Error> {
-        self.virtual_pools
+        self.shared
+            .virtual_pools
             .read()
             .map_err(|_| Error::Unsupported("pool catalog poisoned".into()))
     }
+}
+impl Runtime {
     pub(in crate::native) fn pool_catalog_mut(
         &self,
     ) -> Result<std::sync::RwLockWriteGuard<'_, Pools>, Error> {
-        self.virtual_pools
+        self.shared
+            .virtual_pools
             .write()
             .map_err(|_| Error::Unsupported("pool catalog poisoned".into()))
     }
+}
+impl DeviceSession {
     pub(in crate::native) fn gpu_contiguous(&self, address: u64) -> Result<Span, Error> {
         self.pool_catalog()?
             .contiguous(address)
@@ -169,9 +176,6 @@ impl Runtime {
         Ok(observation.after)
     }
 
-    /// Read a selected batch of immutable input fragments at one dependency
-    /// boundary. Catalogue resolution and canonical access remain authoritative.
-
     fn gpu_access(
         &self,
         address: u64,
@@ -234,7 +238,7 @@ impl Runtime {
             })
             .transpose()?;
         let selected = changed.as_deref().or(ranges);
-        if data.is_some() && !self.canonical_completion {
+        if data.is_some() && !self.phase.canonical() {
             // CPU transfers and eager image/buffer writebacks mutate these
             // exact canonical spans under AddressSpace, not their whole pools.
             self.pending_gpu_spans(spans)?;
@@ -260,6 +264,7 @@ impl Runtime {
             );
         }
         let mut memory = self
+            .shared
             .memory
             .lock()
             .map_err(|_| missing(address, size as u64))?;

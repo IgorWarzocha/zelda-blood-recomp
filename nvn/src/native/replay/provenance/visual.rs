@@ -1,5 +1,6 @@
 //! One selected operation's physical inputs, copied before the operation can write.
 use super::*;
+use crate::native::DeviceSession;
 use std::fmt::Write as _;
 pub(in crate::native::replay) mod invocations;
 mod operation;
@@ -56,7 +57,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn begin_visual_capture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stages: &[super::super::native_shader::Prepared],
         packet: &vk::graphics::DrawPacket<'_>,
         color_formats: &[vk::graphics::api::Format],
@@ -127,7 +128,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn begin_visual_compute_capture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         shader: &super::super::native_shader::Prepared,
         pipeline: u64,
         groups: [u32; 3],

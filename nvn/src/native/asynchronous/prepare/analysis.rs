@@ -213,9 +213,9 @@ impl Runtime {
     ) -> Result<Vec<Arc<shader::native::Source>>, Error> {
         let mut programs = self
             .asynchronous
-            .program_bindings
+            .inputs
             .get(&preparation.queue)
-            .copied()
+            .map(|v| v.programs)
             .unwrap_or([None; 8]);
         let mut seen = std::collections::HashSet::new();
         let mut sources = Vec::new();
@@ -252,7 +252,7 @@ impl Runtime {
         if self.preparation_in_flight()
             // Visibility loans must commit and invoke atomically; recording
             // loans have a retained packet epoch and may proceed concurrently.
-            || (self.asynchronous.in_flight.is_some()
+            || (self.loan_epoch.is_some()
                 && self.asynchronous.recording_packet_epoch.is_none())
         {
             return Ok(None);

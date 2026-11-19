@@ -1,6 +1,7 @@
 //! Immutable host recording facts, never additional admission or GPU work.
 #![allow(dead_code)]
 use super::*;
+use crate::native::DeviceSession;
 use shader::native as n;
 mod binding_capture;
 mod bindings;
@@ -85,7 +86,7 @@ impl Check {
     pub(in crate::native::replay) fn native_launch(
         &mut self,
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         groups: [u32; 3],
         indirect: Option<vk::graphics::IndirectBuffer>,
         guest: Option<u64>,
@@ -247,7 +248,7 @@ impl NativeContext {
     }
 
     pub(in crate::native::replay) fn detail_requested(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         identity: [u8; 32],
         stage: n::Stage,
         capture_scalars: bool,
@@ -268,7 +269,7 @@ impl NativeContext {
     }
 
     pub(in crate::native::replay) fn new(
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         mappings: &mut Mappings,
         bank_bytes: &super::super::native_shader::BankBytes,
         program_serial: u64,

@@ -7,7 +7,7 @@ impl Executor {
         &mut self,
         patch: &GraphicsRegisters,
     ) {
-        let state = &mut self.graphics.snapshot;
+        let state = &mut self.active.graphics.snapshot;
         macro_rules! set {
             ($($field:ident),* $(,)?) => { $(
                 if let Some(value) = patch.$field { state.$field = value; }

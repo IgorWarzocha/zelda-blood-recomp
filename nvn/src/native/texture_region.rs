@@ -1,5 +1,6 @@
 //! Region access to the coherent guest backing, in native block format.
-use super::{Error, Runtime, texture_layout as layout};
+use super::{Error, texture_layout as layout};
+use crate::native::DeviceSession;
 use crate::record::{CopyRegion, TextureView};
 
 pub(super) enum Buffer {
@@ -148,7 +149,7 @@ impl Plan {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     /// Exact GPU buffer read/write ranges used by copy_texture_buffer. Keep
     /// strided holes and adjacent-pool row transfers out of bulk visibility
     /// resolution, just as the actual copy does.
@@ -161,7 +162,11 @@ impl Runtime {
         row: u64,
         image: u64,
     ) -> Result<Vec<(u64, u64)>, Error> {
-        let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let plan = Plan::metadata(&texture, view, region)?;
         let packed = &plan.region;
         let (row_stride, image_stride) = packed.strides(row, image)?;
@@ -198,7 +203,11 @@ impl Runtime {
         region: CopyRegion,
         source: Option<&[u8]>,
     ) -> Result<Region, Error> {
-        let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let mut plan = Plan::new(&texture, view, region)?;
         if source.is_some_and(|bytes| bytes.len() != plan.region.bytes.len()) {
             return Err(Error::Argument);
@@ -282,7 +291,11 @@ impl Runtime {
         view: Option<TextureView>,
         region: CopyRegion,
     ) -> Result<(), Error> {
-        let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         Plan::metadata(&texture, view, region).map(|_| ())
     }
 
@@ -300,7 +313,11 @@ impl Runtime {
         // destination here would be discarded; texture_region(Some) still
         // observes it once when preserving texels outside the written region.
         let mut packed = if to_texture {
-            let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let texture = self
+                .shared
+                .textures
+                .get(&serial)
+                .ok_or(Error::Object(serial))?;
             Plan::new(&texture, view, region)?.region
         } else {
             self.texture_region(serial, view, region, None)?

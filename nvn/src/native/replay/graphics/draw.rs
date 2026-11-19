@@ -1,5 +1,6 @@
 use super::super::Range;
-use super::{Error, Executor, Runtime, enums};
+use super::{Error, Executor, enums};
+use crate::native::DeviceSession;
 use crate::record::Body;
 use vk::graphics::{self as g, api as v};
 
@@ -7,7 +8,7 @@ pub(super) use draw_stream::Draw;
 impl Executor {
     pub(in crate::native::replay) fn indexed_indirect(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         body: &Body,
         input: &crate::record::DrawIndexedIndirect,
     ) -> Result<(), Error> {
@@ -21,7 +22,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn graphics_index(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &super::state::Snapshot,
         index: Option<(u64, i32)>,
         count: u32,
@@ -99,7 +100,7 @@ impl Executor {
 
     fn draw_indirect(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         d: &crate::record::DrawIndexedIndirect,
         phase: &mut &'static str,
     ) -> Result<(), Error> {
@@ -163,7 +164,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn linked_draw(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         body: &Body,
         draw: &Draw,
     ) -> Result<(), Error> {
@@ -178,7 +179,7 @@ impl Executor {
 
     fn issue_geometry(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         draw: &Draw,
         indirect: Option<g::IndirectBuffer>,
         phase: &mut &'static str,
@@ -187,8 +188,8 @@ impl Executor {
         if draw.count == 0 || draw.instances == 0 {
             return Ok(());
         }
-        let state = self.graphics.snapshot.clone();
-        self.graphics.base_instance = draw.first_instance;
+        let state = self.active.graphics.snapshot.clone();
+        self.active.graphics.base_instance = draw.first_instance;
         if state.render && state.condition.is_some() {
             timing.mark(phase, "conditional-render-read");
         }

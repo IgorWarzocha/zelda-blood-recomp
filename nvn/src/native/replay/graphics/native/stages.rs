@@ -1,5 +1,6 @@
 //! All original stage artifacts must be ready before live resource uploads.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(super) fn native_scalar(scalar: shader::ScalarType) -> n::Scalar {
     match scalar {
@@ -12,7 +13,7 @@ pub(super) fn native_scalar(scalar: shader::ScalarType) -> n::Scalar {
 impl Executor {
     pub(super) fn native_graphics_products(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         sources: &sources::SourceSet,
@@ -77,7 +78,7 @@ impl Executor {
 
     pub(super) fn anticipate_native_graphics_products(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         sources: &[BoundSource],
@@ -101,7 +102,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     fn collect_native_graphics_products(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         sources: &[BoundSource],
@@ -186,7 +187,7 @@ impl Executor {
 
     pub(super) fn prepare_native_graphics_stages(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         sources: &[BoundSource],
         products: Vec<native_shader::StageProduct>,
         attachments: &[crate::record::AttachedTexture],

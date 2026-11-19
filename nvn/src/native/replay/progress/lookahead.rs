@@ -1,5 +1,6 @@
 //! Discover immutable compile work beyond a parked command. No guest operation
 //! runs here; the real cursor and all live resource admission remain unchanged.
+use crate::native::DeviceSession;
 mod evidence;
 use super::*;
 use crate::native::replay::queue_state::QueueState;
@@ -42,7 +43,7 @@ impl Window {
 impl Executor {
     pub(super) fn anticipate_submission(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         commands: &crate::recording::Commands,
         current: usize,
         retained: &mut Option<Window>,
@@ -55,13 +56,11 @@ impl Executor {
                 segment: 0,
                 cursor: current + 1,
                 stopped: false,
-                bindings: Box::new(QueueState::bindings(self)),
+                bindings: Box::new(self.active.fork()),
                 waiting: Vec::new(),
             });
         }
         let window = retained.as_mut().unwrap();
-        let mut original = QueueState::bindings(self);
-        original.swap(self);
         let started = std::time::Instant::now();
         let end = commands.len().min(current.saturating_add(COMMANDS + 1));
         let before = window.cursor;
@@ -80,9 +79,9 @@ impl Executor {
                 at += 1;
                 continue;
             }
-            entry.bindings.swap(self);
+            std::mem::swap(&mut entry.bindings, &mut self.active);
             let result = self.anticipate_operation(runtime, &entry.command);
-            entry.bindings.swap(self);
+            std::mem::swap(&mut entry.bindings, &mut self.active);
             if let Some(signal) = evidence.observe(result) {
                 entry.signal = signal;
                 at += 1;
@@ -95,7 +94,7 @@ impl Executor {
                 break;
             }
         }
-        window.bindings.swap(self);
+        std::mem::swap(&mut window.bindings, &mut self.active);
         while !window.stopped
             && window.cursor < end
             && evidence.attempts < OPERATIONS
@@ -128,7 +127,7 @@ impl Executor {
                         window.waiting.push(Waiting {
                             cursor: window.cursor,
                             command: command.clone(),
-                            bindings: Box::new(QueueState::bindings(self)),
+                            bindings: Box::new(self.active.fork()),
                             signal,
                         });
                     }
@@ -156,7 +155,7 @@ impl Executor {
                     }
                     // The real cursor alone calls synchronize_engines. This
                     // owner interprets only the recorded scalar binding state.
-                    self.recording_mode = mode;
+                    self.active.recording_mode = mode;
                     evidence.engines += 1;
                 }
                 // These operations change bytes/ownership, never the immutable
@@ -187,8 +186,7 @@ impl Executor {
             }
             window.cursor += 1;
         }
-        window.bindings.swap(self);
-        original.swap(self);
+        std::mem::swap(&mut window.bindings, &mut self.active);
         if evidence.attempts != 0 || window.cursor != before || evidence.stop.is_some() {
             eprintln!(
                 "nvn: native compile lookahead cursor={current} through={} commands_total={} operations={} deferred={} unavailable={} waiting={} synchronization_crossed={} engine_switches={} stopped={:?} first_missing={:?} elapsed_us={}; binding shadow only, no event acquire, guest operation or resource readiness",
@@ -207,16 +205,24 @@ impl Executor {
         }
     }
 
-    fn anticipate_operation(&mut self, runtime: &Runtime, command: &Body) -> Result<(), Error> {
+    fn anticipate_operation(
+        &mut self,
+        runtime: &DeviceSession,
+        command: &Body,
+    ) -> Result<(), Error> {
         match command {
             Body::Dispatch(_) | Body::DispatchInd(_) => self.anticipate_compute(runtime),
             _ => self.anticipate_graphics(runtime, command),
         }
     }
 
-    fn anticipate_compute(&mut self, runtime: &Runtime) -> Result<(), Error> {
-        let serial = self.program.ok_or(Error::Argument)?;
-        let program = runtime.programs.get(&serial).ok_or(Error::Object(serial))?;
+    fn anticipate_compute(&mut self, runtime: &DeviceSession) -> Result<(), Error> {
+        let serial = self.active.program.ok_or(Error::Argument)?;
+        let program = runtime
+            .shared
+            .programs
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let source = program
             .stages
             .iter()

@@ -72,27 +72,37 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn replay_heads(&self) -> Vec<Head> {
-        let mut heads: Vec<_> = self
-            .queues
-            .iter()
-            .filter_map(|(&queue, jobs)| {
-                jobs.front().map(|job| Head {
-                    ticket: job.ticket,
-                    queue,
-                    deferred: false,
-                })
-            })
-            .collect();
-        if let Some((queue, job)) = self.deferred_presents.front() {
-            heads.push(Head {
+    /// The live queue heads are indexed at mutation. A returned job is not a
+    /// readiness proof; the selector still admits its current dependencies.
+    pub(super) fn next_head(&self, after: u64) -> Option<Head> {
+        let next = self
+            .heads
+            .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
+            .next()
+            .map(|(&ticket, &queue)| Head {
+                ticket,
+                queue,
+                deferred: false,
+            });
+        if let Some((queue, job)) = self.deferred_presents.front()
+            && job.ticket > after
+            && next.is_none_or(|h| job.ticket < h.ticket)
+        {
+            return Some(Head {
                 ticket: job.ticket,
                 queue: *queue,
                 deferred: true,
             });
         }
-        heads.sort_unstable_by_key(|head| head.ticket);
-        heads
+        next
+    }
+
+    pub(super) fn enqueue(&mut self, queue: u64, job: Job) {
+        let jobs = self.queues.entry(queue).or_default();
+        if jobs.is_empty() {
+            self.heads.insert(job.ticket, queue);
+        }
+        jobs.push_back(job);
     }
 
     pub(super) fn replay_head(&self, head: Head) -> Result<&Job, Error> {
@@ -110,9 +120,13 @@ impl Scheduler {
         if head.deferred {
             self.deferred_presents.pop_front().map(|(_, job)| job)
         } else {
-            self.queues
-                .get_mut(&head.queue)
-                .and_then(|jobs| jobs.pop_front())
+            let jobs = self.queues.get_mut(&head.queue).ok_or(Error::Argument)?;
+            self.heads.remove(&head.ticket);
+            let job = jobs.pop_front();
+            if let Some(next) = jobs.front() {
+                self.heads.insert(next.ticket, head.queue);
+            }
+            job
         }
         .ok_or(Error::Argument)
     }
@@ -124,7 +138,12 @@ impl Scheduler {
                 .partition_point(|(_, pending)| pending.ticket < job.ticket);
             self.deferred_presents.insert(index, (queue, job));
         } else {
-            self.queues.entry(queue).or_default().push_front(job);
+            let jobs = self.queues.entry(queue).or_default();
+            if let Some(old) = jobs.front() {
+                self.heads.remove(&old.ticket);
+            }
+            self.heads.insert(job.ticket, queue);
+            jobs.push_front(job);
         }
     }
 }

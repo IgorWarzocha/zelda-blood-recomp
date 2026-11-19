@@ -187,34 +187,12 @@ fn visit_crossings(root: &Link, (lo, hi): (u64, u64), visit: &mut impl FnMut(u64
     visit_crossings(&root.right, (lo, hi), visit);
 }
 
-fn any_crossing(root: &Link, (lo, hi): (u64, u64), select: &mut impl FnMut(u64) -> bool) -> bool {
-    let Some(root) = root else { return false };
-    if root.max_end <= lo || root.min_start >= hi {
-        return false;
-    }
-    (root.start < hi && lo < root.end && select(root.epoch))
-        || any_crossing(&root.left, (lo, hi), select)
-        || any_crossing(&root.right, (lo, hi), select)
-}
-
 #[derive(Default)]
 pub(super) struct Tree {
     root: Link,
 }
 
 impl Tree {
-    pub(super) fn intersects(&self, range: (u64, u64)) -> bool {
-        any_crossing(&self.root, range, &mut |_| true)
-    }
-
-    pub(super) fn any_crossing_id(
-        &self,
-        range: (u64, u64),
-        mut select: impl FnMut(u64) -> bool,
-    ) -> bool {
-        any_crossing(&self.root, range, &mut select)
-    }
-
     pub(super) fn insert(&mut self, start: u64, end: u64, epoch: u64) {
         self.root = Some(insert(self.root.take(), start, end, epoch));
     }

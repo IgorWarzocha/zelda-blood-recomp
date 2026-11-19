@@ -1,14 +1,15 @@
 //! New writers and CPU admissions expire table reuse before granting access.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::source_receipt::Receipt;
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn subscribe_image_writer_domains(
         &self,
         spans: &[Span],
         receipt: &Receipt,
     ) -> Result<bool, Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if writers.counter_index.predecessor(spans, None).is_some() {
             return Ok(false);

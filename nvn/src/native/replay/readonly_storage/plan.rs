@@ -1,5 +1,6 @@
 //! Coverage algebra depends on interval count, never guest descriptor length.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::InputGeometry;
 use crate::native::replay::coverage;
 use crate::native::virtual_pool::Span;
@@ -89,7 +90,7 @@ impl Plan {
 impl Executor {
     pub(in crate::native::replay) fn probe_queued_input_plan(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<Option<Plan>, Error> {
         self.probe_queued_input_plan_with_witness(runtime, range)
@@ -98,7 +99,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn probe_queued_input_plan_with_witness(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<Option<(Plan, Option<(u64, Span)>)>, Error> {
         for _ in 0..2 {
@@ -114,7 +115,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn queued_input_plan(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<Plan, Error> {
         self.queued_input_plan_prepared(runtime, range, None)
@@ -122,7 +123,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn queued_input_plan_prepared(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         mapped: Option<(u64, Span)>,
     ) -> Result<Plan, Error> {
@@ -138,7 +139,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn complete_queued_input_range(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         mut capture: impl FnMut(Range) -> Result<bool, Error>,
     ) -> Result<bool, Error> {
@@ -172,7 +173,7 @@ impl Executor {
 
     fn queued_input_plan_in_geometry(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         geometry: &InputGeometry,
     ) -> Result<Option<Plan>, Error> {

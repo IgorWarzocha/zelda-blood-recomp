@@ -1,5 +1,6 @@
 //! Recording retains command-position queries; completion alone folds totals.
 use super::{Error, Executor, Runtime};
+use crate::native::DeviceSession;
 use crate::record::Body;
 mod completion;
 mod dependencies;
@@ -7,13 +8,16 @@ pub(in crate::native) use completion::{Ledger, Report, Submitted};
 
 impl Runtime {
     pub(in crate::native) fn reset_counter_queue(&self, queue: u64) -> Result<(), Error> {
-        self.asynchronous
+        self.shared
+            .sync
             .counters
             .lock()
             .map_err(|_| Error::Argument)?
             .remove(&queue);
         Ok(())
     }
+}
+impl DeviceSession {
     pub(in crate::native) fn begin_replay_counter_scope(
         &mut self,
         queue: u64,
@@ -28,7 +32,11 @@ impl Runtime {
 }
 
 impl Executor {
-    pub(super) fn counter_command(&mut self, runtime: &Runtime, body: &Body) -> Result<(), Error> {
+    pub(super) fn counter_command(
+        &mut self,
+        runtime: &DeviceSession,
+        body: &Body,
+    ) -> Result<(), Error> {
         let mut fixed_value_mapping = None;
         let command = match body {
             Body::ResetCounter(reset) => vk::CounterCommand::Reset {
@@ -50,7 +58,7 @@ impl Executor {
                     spans
                 };
                 runtime.pending_gpu_spans(&spans)?;
-                let (now, frequency) = runtime.cpu_api.counter_clock()?;
+                let (now, frequency) = runtime.shared.cpu_api.counter_clock()?;
                 vk::CounterCommand::Report {
                     selector: report.counter_type,
                     clock: vk::CounterClock { now, frequency },

@@ -1,5 +1,6 @@
 //! Image/buffer transfers consume resident owners, not canonical CPU texels.
-use super::super::{Error, Executor, Range, Runtime};
+use super::super::{Error, Executor, Range};
+use crate::native::DeviceSession;
 use crate::native::{texture_layout as layout, virtual_pool::Span};
 use crate::record::{AttachedTexture, CopyRegion, TextureSerial, TextureView};
 use std::sync::{
@@ -68,7 +69,7 @@ fn observed(to_texture: bool, mode: usize, pieces: usize) {
 impl Executor {
     pub(super) fn resident_texture_buffer_copy(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: TextureSerial,
         view: Option<TextureView>,
         region: CopyRegion,
@@ -86,7 +87,7 @@ impl Executor {
             &mut transients,
         ).map_err(|error| error.context(format!(
             "resident texture/buffer transfer texture={} buffer={address:#x} to_texture={to_texture} region={region:?} view={view:?} strides={:?}",
-            serial.value(), self.copy_strides,
+            serial.value(), self.active.copy_strides,
         )));
         if !result.as_ref().is_err_and(|error| error.renderer_failure()) {
             for id in transients {
@@ -98,7 +99,7 @@ impl Executor {
 
     fn resident_texture_buffer_copy_inner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: TextureSerial,
         view: Option<TextureView>,
         region: CopyRegion,
@@ -110,6 +111,7 @@ impl Executor {
             return Ok(false);
         }
         let texture = runtime
+            .shared
             .textures
             .get(&serial.value())
             .ok_or(Error::Object(serial.value()))?;
@@ -120,8 +122,8 @@ impl Executor {
             view,
             region,
             address,
-            self.copy_strides[0],
-            self.copy_strides[1],
+            self.active.copy_strides[0],
+            self.active.copy_strides[1],
         )?;
         let info = layout::format_info(desc.format)
             .map_err(|e| Error::Unsupported(format!("resident transfer format: {e:?}")))?;
@@ -136,7 +138,7 @@ impl Executor {
         }
         let allocation = texture.layout;
         let alias_mapping = runtime.pool_catalog()?.mapping_generation();
-        let image_spans = runtime.gpu_spans(texture.storage, allocation.size)?;
+        let image_spans = texture.spans(runtime, allocation.size)?;
         // A linear buffer alias of this very tiled image cannot be treated as
         // an independent owner, even when the logical copy region is disjoint.
         let mut buffer_spans = Vec::new();
@@ -306,15 +308,15 @@ impl Executor {
                 plans.len(),
             )));
         }
-        let row_pitch = if self.copy_strides[0] == 0 {
+        let row_pitch = if self.active.copy_strides[0] == 0 {
             tight_row
         } else {
-            self.copy_strides[0]
+            self.active.copy_strides[0]
         };
-        let image_pitch = if self.copy_strides[1] == 0 {
+        let image_pitch = if self.active.copy_strides[1] == 0 {
             row_pitch.checked_mul(rows).ok_or(Error::Argument)?
         } else {
-            self.copy_strides[1]
+            self.active.copy_strides[1]
         };
         let footprint = (slices - 1)
             .checked_mul(image_pitch)
@@ -409,7 +411,7 @@ impl Executor {
 
     fn resident_texture_written(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         mut written: AttachedTexture,
         region: CopyRegion,
         volume: bool,

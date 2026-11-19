@@ -1,5 +1,6 @@
 //! NVN palette lookup stays on the GPU; the guest image is not a KHR rate image.
-use super::{Error, Executor, Runtime, state::Snapshot};
+use super::{Error, Executor, state::Snapshot};
+use crate::native::DeviceSession;
 use crate::record::{AttachedTexture, BindShadingRateImage};
 use std::sync::{Arc, OnceLock};
 use vk::graphics::{self as g, api as v};
@@ -355,7 +356,7 @@ pub(super) fn selector_words(words: &[u32]) -> Selector {
 impl Executor {
     pub(super) fn graphics_shading_rate_selected(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         selected: Selected,
     ) -> Result<Option<g::ShadingRateImage>, Error> {

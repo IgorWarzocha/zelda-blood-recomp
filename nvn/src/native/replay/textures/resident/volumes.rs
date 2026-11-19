@@ -1,15 +1,20 @@
 //! Defer eligible volumes through the existing owner/consumer machinery.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay::textures) fn promote_volume_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(), Error> {
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         if texture.desc.target != 2
-            || !runtime.replay_recording
+            || !runtime.phase.recording()
             || self
                 .textures
                 .get(&serial)
@@ -25,8 +30,8 @@ impl Executor {
             return Ok(());
         }
         let layout = texture.layout;
-        let spans = runtime.gpu_spans(texture.storage, layout.size)?;
-        let [backing] = spans.as_slice() else {
+        let spans = texture.spans(runtime, layout.size)?;
+        let [backing] = &spans[..] else {
             eager(4096, "3D prefix deferral requires one contiguous backing");
             return Ok(());
         };
@@ -34,10 +39,14 @@ impl Executor {
             if other == serial {
                 continue;
             }
-            let other = runtime.textures.get(&other).ok_or(Error::Object(other))?;
+            let other = runtime
+                .shared
+                .textures
+                .get(&other)
+                .ok_or(Error::Object(other))?;
             let size = other.layout.size;
-            if runtime
-                .gpu_spans(other.storage, size)?
+            if other
+                .spans(runtime, size)?
                 .iter()
                 .any(|s| span_overlaps(s, backing))
             {
@@ -50,6 +59,7 @@ impl Executor {
         }
         let stamp = if let Some(address) = backing.cpu_address {
             let stamp = runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -75,6 +85,7 @@ impl Executor {
             if baseline.len() != current.len()
                 || !self.same_texture_texels(serial, &texture, &baseline, &current)?
                 || !runtime
+                    .shared
                     .memory
                     .lock()
                     .map_err(|_| Error::Argument)?

@@ -81,8 +81,12 @@ impl Runtime {
         object[8..8 + descriptors.len()].copy_from_slice(descriptors);
         object[0x68..0x70].copy_from_slice(&serial.to_le_bytes());
         self.write(address, &object)?;
-        self.programs.insert(serial, Program { stages });
-        let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
+        self.shared.programs.insert(serial, Program { stages });
+        let program = self
+            .shared
+            .programs
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         super::lifecycle::event(|| {
             format!(
                 "program=set address={address:#x} serial={serial} stages={:?}",

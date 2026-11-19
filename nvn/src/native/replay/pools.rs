@@ -1,5 +1,6 @@
 //! Private native GPU storage per physical backing; CPU arenas are not GPU lifetime.
-use super::{Error, Executor, Range, Runtime};
+use super::{Error, Executor, Range};
+use crate::native::DeviceSession;
 use std::sync::Arc;
 mod inputs;
 mod ownership;
@@ -23,7 +24,7 @@ pub(super) use storage::Pool;
 impl Executor {
     fn record_buffer_snapshot(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pending: Vec<(u64, Arc<Shadow>, std::ops::Range<usize>)>,
         bytes: u64,
     ) -> Result<(), Error> {
@@ -100,24 +101,24 @@ impl Executor {
 
     pub(super) fn buffer_alias_dependency(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[crate::native::virtual_pool::Span],
         same: Option<u64>,
     ) -> Result<(), Error> {
         self.pools.ensure_healthy(runtime)?;
         let dependency = self.pools.pending_epoch(spans, same)?;
         if let Some(epoch) = dependency {
-            if runtime.replay_recording {
+            if runtime.phase.recording() {
                 static REPORT: std::sync::Once = std::sync::Once::new();
                 REPORT.call_once(|| eprintln!("nvn: distinct canonical buffer wrappers require a consumer-prefix materialization bridge"));
                 return Err(Error::blocked_on_replay(epoch));
             }
-            if !runtime.canonical_completion {
+            if !runtime.phase.canonical() {
                 runtime.wait_previous_writers(spans)?;
             }
             // Lifecycle/host consumers run only after all canonical epochs.
             for pool in self.pools.overlapping(spans) {
-                if pool.shadow.pending_epoch(spans)?.is_some() {
+                if pool.shadow.owns_any(spans)? {
                     return Err(Error::Unsupported(
                         "unpublished shadow buffer at CPU boundary".into(),
                     ));
@@ -132,12 +133,12 @@ impl Executor {
     /// first; unrelated buffers continue without a device or canonical wait.
     pub(super) fn buffer_cpu_write_address(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
     ) -> Result<(), Error> {
         let spans = runtime.gpu_spans(address, size)?;
-        if runtime.replay_recording {
+        if runtime.phase.recording() {
             self.pools.ensure_healthy(runtime)?;
             for pool in self.pools.overlapping(&spans) {
                 if self.gpu.recording_uses_buffer(pool.id) && pool.shadow.input_overlaps(&spans)? {

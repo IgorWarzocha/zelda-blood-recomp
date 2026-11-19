@@ -1,5 +1,6 @@
 //! Exact physical/layout aliases retain one native image and its dirty owner.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -54,7 +55,7 @@ fn same_layout(a: &layout::TexDesc, b: &layout::TexDesc) -> Result<bool, Error> 
 impl Executor {
     pub(in crate::native::replay::textures) fn texture_definition(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Option<Arc<crate::native::texture::Texture>> {
         // Texture serials are never rebound. Semantic retirement removes its
@@ -62,7 +63,7 @@ impl Executor {
         self.textures
             .get(&serial)
             .map(|texture| texture.definition.clone())
-            .or_else(|| runtime.textures.get(&serial))
+            .or_else(|| runtime.shared.textures.get(&serial))
     }
 
     pub(in crate::native::replay::textures) fn track_exact_texture_source(
@@ -88,7 +89,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn texture_alias_blocked(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> bool {
         self.audit.enabled()
@@ -104,7 +105,7 @@ impl Executor {
     /// resident ownership still decide whether their contents may be shared.
     pub(in crate::native::replay::textures) fn shared_texture_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<Option<u64>, Error> {
         self.texture_owner_admission(runtime, serial)
@@ -115,7 +116,7 @@ impl Executor {
     /// Never retain it over allocation, a renderer loan or a guest operation.
     pub(in crate::native::replay::textures) fn texture_owner_admission(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<Admission, Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
@@ -135,14 +136,9 @@ impl Executor {
         let target = self
             .texture_definition(runtime, serial)
             .ok_or(Error::Object(serial))?;
-        let (geometry, spans) = self.texture_source_geometry(
-            runtime,
-            serial,
-            &target,
-            source_geometry::Consumer::AliasAdmission,
-        )?;
-        let size = geometry.size;
-        let spans = spans.as_slice();
+        let size = target.layout.size;
+        let spans = target.spans(runtime, size)?;
+        let spans = &spans[..];
         timing.resource(serial, size);
         runtime.counter_span_dependency(spans)?;
         self.pools.ensure_healthy(runtime)?;
@@ -167,7 +163,7 @@ impl Executor {
     /// candidates without remapping or revalidating the target a second time.
     pub(in crate::native::replay::textures) fn shared_texture_owner_after_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         target: &crate::native::texture::Texture,
         size: u64,
@@ -221,9 +217,9 @@ impl Executor {
             // Other addresses still resolve independently: view preparation
             // uses the owner's definition, not merely its historical proof.
             if source.storage != target.storage {
-                let current = runtime.gpu_spans(source.storage, size)?;
+                let current = source.spans(runtime, size)?;
                 runtime.counter_span_dependency(&current)?;
-                let [current] = current.as_slice() else {
+                let [current] = &current[..] else {
                     continue;
                 };
                 if (
@@ -251,7 +247,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn activate_shared_texture_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         owner: u64,
     ) -> Result<(), Error> {
@@ -282,7 +278,7 @@ impl Executor {
 
     pub(super) fn adopt_texture_alias(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         owner: u64,
         spans: &[Span],
@@ -332,7 +328,7 @@ impl Executor {
             return Ok(false);
         };
         let dirty = !resident.dirty.is_empty();
-        let lease = runtime.texture_owners.lease(dirty.then_some(serial));
+        let lease = runtime.shared.texture_owners.lease(dirty.then_some(serial));
         // Retire only the stale destination allocation; Vulkan defers actual
         // destruction through its recorded/submitted physical users.
         self.retire_texture(serial)?;

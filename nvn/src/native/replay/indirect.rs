@@ -1,5 +1,6 @@
 //! Direct hardware argument fetch. Incompatible mappings retain the old decode path.
-use super::{Error, Executor, Range, Runtime};
+use super::{Error, Executor, Range};
+use crate::native::DeviceSession;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vk::graphics::IndirectBuffer;
 
@@ -26,7 +27,7 @@ pub(super) fn report(kind: &'static str, native: bool, reason: &'static str) {
 impl Executor {
     pub(super) fn indirect_arguments(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
         size: u64,
     ) -> Result<Option<IndirectBuffer>, Error> {

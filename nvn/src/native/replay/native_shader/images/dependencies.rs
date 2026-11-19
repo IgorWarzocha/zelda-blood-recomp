@@ -1,5 +1,6 @@
 //! Descriptor definition reuse is not counter visibility or a null-byte proof.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::Span;
 
 #[derive(Default)]
@@ -27,7 +28,7 @@ impl Dependencies {
     }
     pub(super) fn changed(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         definitions: bool,
         mappings: bool,
     ) -> Result<Option<Changed>, Error> {
@@ -44,7 +45,7 @@ impl Dependencies {
     }
     pub(super) fn descriptor(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pool: DescriptorPoolRef,
         id: u32,
     ) -> Result<Option<Value>, Error> {
@@ -58,18 +59,23 @@ impl Dependencies {
         );
         self.spans.push(span);
         Ok(runtime
+            .shared
             .descriptors
             .get(&key)
             .map(|registration| registration.value))
     }
 
-    pub(super) fn null_empty(&mut self, runtime: &Runtime, address: u64) -> Result<bool, Error> {
+    pub(super) fn null_empty(
+        &mut self,
+        runtime: &DeviceSession,
+        address: u64,
+    ) -> Result<bool, Error> {
         let empty = runtime.gpu_read(address, 32)?.iter().all(|&byte| byte == 0);
         self.null_slot = Some((address, empty));
         Ok(empty)
     }
 
-    pub(super) fn validate(&self, runtime: &Runtime) -> Result<bool, Error> {
+    pub(super) fn validate(&self, runtime: &DeviceSession) -> Result<bool, Error> {
         runtime.counter_span_dependency(&self.spans)?;
         if let Some((address, empty)) = self.null_slot {
             // Both admission AND omission depend on this result. A formerly
@@ -82,7 +88,7 @@ impl Dependencies {
         Ok(true)
     }
 
-    pub(super) fn finish(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(super) fn finish(&mut self, runtime: &DeviceSession) -> Result<(), Error> {
         let cpu_base = |s: &Span| s.cpu_address.map(|a| i128::from(a) - i128::from(s.offset));
         self.spans
             .sort_unstable_by_key(|s| (s.serial, s.pool, s.storage_size, cpu_base(s), s.offset));

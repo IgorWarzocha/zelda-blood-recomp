@@ -1,5 +1,6 @@
 //! Bounded renderer loans retain each job's packet, epoch and physical receipt.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{ReplayProgress, replay::SubmittedReplayParts};
 mod admission;
 mod commit;
@@ -30,7 +31,7 @@ struct WriteAdmission {
 
 #[must_use = "execute and commit the owned renderer loan"]
 pub struct ReplayWork {
-    runtime: Runtime,
+    runtime: DeviceSession,
     first_epoch: ReplayEpoch,
     jobs: Vec<ReplayJob>,
     selection_end: &'static str,
@@ -50,15 +51,16 @@ pub struct ReplayCompletion {
     result: Result<Vec<Finished>, Error>,
 }
 
-impl Runtime {
+impl DeviceSession {
     pub fn replay_in_flight(&self) -> bool {
-        self.asynchronous.in_flight.is_some()
+        self.loan_epoch.is_some()
     }
-
+}
+impl Runtime {
     /// Frontend admission also waits for the named renderer owner to return.
     /// A deferred visibility follow-up can borrow an already-published epoch.
     pub fn replay_epoch_done(&self, epoch: ReplayEpoch) -> bool {
-        self.replay_publication_done(epoch) && self.asynchronous.in_flight != Some(epoch)
+        self.replay_publication_done(epoch) && self.loan_epoch != Some(epoch)
     }
 
     pub(super) fn replay_publication_done(&self, epoch: ReplayEpoch) -> bool {
@@ -119,7 +121,7 @@ impl Runtime {
         let latest = self.latest_replay_epoch()?;
         let needs_renderer = Self::needs_renderer_barrier(name) || unguarded_invalidate;
         if needs_renderer {
-            if let Some(owner) = self.asynchronous.in_flight {
+            if let Some(owner) = self.loan_epoch {
                 // Publication can precede deferred texture/PTE retirement. The
                 // frontend still needs the executor held by that real owner.
                 if self.replay_publication_done(latest) {

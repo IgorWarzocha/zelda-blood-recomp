@@ -1,5 +1,6 @@
 //! Registration leases retain definitions, not mappings of their storage.
 use super::*;
+use crate::native::DeviceSession;
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -8,7 +9,7 @@ pub(super) struct Mapped(HashMap<u64, bool>);
 impl Mapped {
     pub(super) fn available(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         texture: &crate::native::texture::Texture,
         dependencies: &mut dependencies::Dependencies,
@@ -23,7 +24,7 @@ impl Mapped {
 }
 
 pub(super) fn available(
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     texture: &crate::native::texture::Texture,
     dependencies: &mut dependencies::Dependencies,
 ) -> Result<bool, Error> {

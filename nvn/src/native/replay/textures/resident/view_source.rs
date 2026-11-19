@@ -1,5 +1,6 @@
 //! Bind an existing exact device image as the owner, not as a CPU replica.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct ViewOwner {
@@ -49,11 +50,11 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn admit_resident_view_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         definition: &crate::native::texture::Texture,
     ) -> Result<bool, Error> {
-        if !runtime.replay_recording
+        if !runtime.phase.recording()
             || self.audit.enabled()
             || runtime.frame_dump.is_some()
             || self.image_consumers.pinned(serial)

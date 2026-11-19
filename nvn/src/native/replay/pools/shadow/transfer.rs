@@ -1,5 +1,6 @@
 //! Transfer unpublished native bytes without acknowledging CPU stores.
 use super::*;
+use writer_ledger::Plane;
 
 pub(in crate::native::replay) enum OrderedTextureRead {
     NoWriter,
@@ -15,16 +16,11 @@ impl Shadow {
         &self,
         offset: u64,
         size: u64,
-        texels: &[Range<usize>],
+        texels: &crate::native::replay::textures::Texels,
         scope: &InputScope,
     ) -> Result<OrderedTextureRead, Error> {
         let range = self.range(offset, size)?;
-        if self.span.cpu_address.is_some()
-            || texels
-                .iter()
-                .any(|r| r.end > range.len() || r.start >= r.end)
-            || texels.windows(2).any(|r| r[0].end > r[1].start)
-        {
+        if self.span.cpu_address.is_some() || !texels.fits(range.len()) {
             return Err(Error::Argument.context("ordered device texture source footprint"));
         }
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
@@ -36,28 +32,23 @@ impl Shadow {
             queued_inputs,
             ..
         } = &mut *state;
-        let mut selected = false;
-        let mut frozen_writer = false;
-        let mut has_writer = false;
-        let mut protection = Vec::new();
-        writers.visit_overlapping(range.clone(), |writer| {
-            has_writer = true;
-            selected |= intersects_texels(&range, texels, &writer.range);
-            frozen_writer |= writer.publication.is_some();
-            if writer.sealed || writer.submitted {
-                protection
-                    .push(range.start.max(writer.range.start)..range.end.min(writer.range.end));
-            }
-        });
+        let owned = writers.authority.ranges(Plane::Owned).crossing(&range);
+        let selected = owned.iter().any(|r| intersects_texels(&range, texels, r));
         if !selected {
-            return Ok(if has_writer {
+            return Ok(if !owned.is_empty() {
                 OrderedTextureRead::PaddingOnly
             } else {
                 OrderedTextureRead::NoWriter
             });
         }
-        union(&mut protection);
-        queued_inputs.protect(scope, &protection)?;
+        let frozen_writer = writers.authority.ranges(Plane::Frozen).overlaps(&range);
+        let protection = writers.authority.ranges(Plane::Protected).crossing(&range);
+        queued_inputs.protect_ranges(
+            scope,
+            protection
+                .iter()
+                .map(|r| r.start.max(range.start)..r.end.min(range.end)),
+        )?;
         Ok(OrderedTextureRead::Native { frozen_writer })
     }
 
@@ -65,19 +56,15 @@ impl Shadow {
         &self,
         offset: u64,
         size: u64,
-        texels: &[Range<usize>],
+        texels: &crate::native::replay::textures::Texels,
     ) -> Result<bool, Error> {
         let range = self.range(offset, size)?;
         // Immutable texture coverage is relative to this admitted interval;
         // querying live writers needs no allocation of projected copies.
-        if texels
-            .iter()
-            .any(|r| r.end > range.len() || r.start >= r.end)
-            || texels.windows(2).any(|r| r[0].end > r[1].start)
-        {
+        if !texels.fits(range.len()) {
             return Err(Error::Argument);
         }
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
@@ -90,20 +77,18 @@ impl Shadow {
         }
         // A backing can retain many unrelated writers. Use its existing
         // geometry index, then inspect original publication and texel facts.
-        let State { writers, .. } = &mut *state;
-        let mut has_writer = false;
-        let mut selected = false;
-        writers.visit_overlapping(range.clone(), |writer| {
-            has_writer = true;
-            selected |= intersects_texels(&range, texels, &writer.range);
-        });
-        if !has_writer {
+        let owned = state
+            .writers
+            .authority
+            .ranges(Plane::Owned)
+            .crossing(&range);
+        if owned.is_empty() {
             return Ok(false);
         }
         // An allocation may retain GPU writers in padding after every texel
         // was transferred. Importing on those writers would dirty the image
         // again on each replay without consuming any new image bytes.
-        if !selected {
+        if !owned.iter().any(|r| intersects_texels(&range, texels, r)) {
             static PADDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = PADDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if count.is_power_of_two() {

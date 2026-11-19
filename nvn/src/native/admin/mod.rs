@@ -6,7 +6,7 @@ use super::{Error, Outcome, Runtime};
 impl Runtime {
     /// Use the exact counter used by the guest's system-tick callbacks.
     pub fn set_counter_clock(&mut self, counter: fn() -> u64, frequency: u64) -> Result<(), Error> {
-        self.cpu_api.set_clock(counter, frequency)
+        self.shared.cpu_api.set_clock(counter, frequency)
     }
 
     pub(super) fn admin(
@@ -19,11 +19,6 @@ impl Runtime {
             return Ok(Some(Outcome::Done));
         }
         match name {
-            "nvnDeviceGetSeparateTextureHandle" => cpu.x[0] = (x[1] as i32 as i64) as u64,
-            "nvnDeviceGetSeparateSamplerHandle" => cpu.x[0] = ((x[1] as i32 as i64) as u64) << 20,
-            "nvnDeviceGetCurrentTimestampInNanoseconds" | "nvnDeviceGetTimestampInNanoseconds" => {
-                self.cpu_api.invoke(name, cpu)?;
-            }
             // Registration failure requests the ordinary, already-backed clear
             // path. It must not claim a fast-clear index was allocated.
             "nvnDeviceRegisterFastClearColorIndex"

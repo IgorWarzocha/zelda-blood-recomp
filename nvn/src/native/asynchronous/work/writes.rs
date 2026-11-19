@@ -1,5 +1,6 @@
 //! Retain destination geometry, not writer admission or canonical authority.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::writers::{WriteIndex, WriteReservations};
 use crate::recording::Commands;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ pub(in crate::native::asynchronous) struct ReplayWrites {
 }
 
 impl ReplayWrites {
-    fn build(runtime: &Runtime, commands: &Commands, first: usize) -> Result<Self, Error> {
+    fn build(runtime: &DeviceSession, commands: &Commands, first: usize) -> Result<Self, Error> {
         let mut last_report = None;
         let mut cursors = Vec::new();
         let mut intervals = Vec::new();
@@ -78,7 +79,7 @@ impl ReplayWrites {
         })
     }
 
-    fn reusable(&self, runtime: &Runtime, first: usize) -> Result<bool, Error> {
+    fn reusable(&self, runtime: &DeviceSession, first: usize) -> Result<bool, Error> {
         if first < self.first {
             return Ok(false);
         }
@@ -164,7 +165,7 @@ impl ReplayWrites {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn admit_replay_writes(
         &self,
         queue: u64,
@@ -172,14 +173,12 @@ impl Runtime {
     ) -> Result<Option<WriteAdmission>, Error> {
         let present_interval;
         let (reservations, ranges, plan, ledger) = match &job.kind {
-            Kind::Commands {
-                sequence, commands, ..
-            } => {
+            Kind::Commands { commands, .. } => {
                 let first = self
                     .renderer
                     .as_ref()
                     .ok_or(Error::Argument)?
-                    .submission_cursor(queue, *sequence)?;
+                    .submission_cursor(queue, job.ticket)?;
                 let (plan, reused) = match &mut job.replay_writes {
                     Some(plan) if plan.reusable(self, first)? => (plan, true),
                     cache => (

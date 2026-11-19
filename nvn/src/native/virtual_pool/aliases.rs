@@ -1,5 +1,6 @@
 //! Catalogue-owned CPU intervals, rebuilt only when storage identities change.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::Runtime;
 
 impl Pools {
@@ -26,7 +27,7 @@ impl Pools {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     /// CPU imports may overlap even when they have distinct backing serials.
     /// Resolve the source and all wrappers under the same catalogue read lock.
     pub(in crate::native) fn gpu_write_alias_spans(
@@ -84,7 +85,8 @@ impl Runtime {
         }
         Ok(spans)
     }
-
+}
+impl Runtime {
     /// Classification includes CPU-only wrappers and partial overlap. A failed
     /// catalogue query conservatively retains the ordinary visibility boundary.
     pub(in crate::native) fn cpu_pool_overlap(&self, address: u64, size: u64) -> bool {

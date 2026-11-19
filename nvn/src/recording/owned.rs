@@ -1,7 +1,6 @@
 //! Retain a complete flat submission before any CPU visibility wait.
 use super::table::Recordings;
 use crate::record::{CommandHandle, Error};
-use std::sync::atomic::Ordering;
 
 impl Recordings {
     pub(crate) fn owned_submission(
@@ -10,7 +9,7 @@ impl Recordings {
     ) -> Result<super::Commands, Error> {
         let inner = self.lock();
         for handle in handles {
-            if !inner.is_live(*handle) {
+            if !inner.slots.contains_key(&handle.value()) {
                 return Err(Error::NotLive);
             }
         }
@@ -22,10 +21,5 @@ impl Recordings {
                 .map(|h| inner.slots[&h.value()].block.clone())
                 .collect(),
         ))
-    }
-    /// Called only after CPU visibility waits and final deferred capture, in
-    /// the same host runtime critical section as enqueue.
-    pub(crate) fn issue_owned(&self) -> u64 {
-        self.submits.fetch_add(1, Ordering::Relaxed) + 1
     }
 }

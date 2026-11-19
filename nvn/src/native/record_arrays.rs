@@ -14,7 +14,7 @@ impl Runtime {
         if first.checked_add(count).is_none_or(|end| end > 16) {
             return Err(Error::Argument);
         }
-        self.commands.with(x[0], |command| {
+        self.shared.commands.with(x[0], |command| {
             if !command.is_recording() {
                 return Err(Error::Recording(crate::RecordError::NotRecording));
             }
@@ -66,7 +66,7 @@ impl Runtime {
                 })
             }
         };
-        self.commands.with(x[0], |command| {
+        self.shared.commands.with(x[0], |command| {
             command.emit(body);
             Ok(true)
         })

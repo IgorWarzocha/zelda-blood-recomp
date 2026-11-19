@@ -1,12 +1,13 @@
 //! Actual recorded writers retain one exact mutation batch per native owner.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     /// Keep GPU output resident. A real CPU/guest-release boundary freezes one
     /// immutable snapshot of the coalesced final version, not one per operation.
     pub(in crate::native::replay) fn record_buffer_writes(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         ranges: &[(u64, u64, u64)],
     ) -> Result<(), Error> {
         self.pools.ensure_healthy(runtime)?;

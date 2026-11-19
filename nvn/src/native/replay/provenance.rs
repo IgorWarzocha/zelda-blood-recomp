@@ -1,4 +1,5 @@
 //! Actual recorded producer identity, not a later currently-bound guess.
+use crate::native::DeviceSession;
 pub(super) mod visual;
 use super::*;
 use std::sync::Arc;
@@ -23,12 +24,12 @@ impl Executor {
 
     pub(in crate::native::replay) fn capture_view_identity(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         view: u64,
     ) -> Option<crate::native::provenance::ImageIdentity> {
         self.textures.iter().find_map(|(&serial, gpu)| {
             let (key, view) = gpu.views.iter().find(|(_, native)| native.id == view)?;
-            let texture = runtime.textures.get(&serial)?;
+            let texture = runtime.shared.textures.get(&serial)?;
             let generation = self.gpu.texture_write_generation(gpu.id).ok();
             Some(crate::native::provenance::ImageIdentity {
                 serial,
@@ -54,7 +55,7 @@ impl Executor {
     /// operation, not from whatever happens to be bound when it later presents.
     pub(super) fn capture_native_pipeline(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pipeline: u64,
         stages: &[super::native_shader::Prepared],
         images: &[vk::graphics::ImageBinding],
@@ -117,7 +118,7 @@ impl Executor {
 
     pub(super) fn native_pipeline_snapshot(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pipeline: u64,
         stages: &[super::native_shader::Prepared],
         images: &[vk::graphics::ImageBinding],
@@ -215,14 +216,14 @@ impl Executor {
 
     pub(super) fn producer_fact(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Arc<crate::native::provenance::Producer> {
         Arc::new(crate::native::provenance::Producer {
             command: self.producer_command,
             compute_key: self.producer_compute_key,
             native_sources: self.producer_native_sources.clone(),
             native_pipeline: self.producer_native_pipeline.clone(),
-            bound_programs: self.graphics.bound_programs(),
+            bound_programs: self.active.graphics.bound_programs(),
             epoch: runtime.active_replay_epoch().ok(),
             recorded: self.gpu.recorded(),
         })

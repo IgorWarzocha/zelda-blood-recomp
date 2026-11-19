@@ -1,12 +1,13 @@
 //! Resolve exact handle words before admitting an entire opaque directory.
 use super::super::images::{HandleSelection, guest_constants};
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::image_receipt::Reason;
 use std::collections::BTreeMap;
 
 pub(in crate::native::replay::native_shader) fn resolve(
     executor: &mut Executor,
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     source: &n::Source,
     analysis: &n::Analysis,
     banks: &mut Banks,
@@ -41,7 +42,7 @@ pub(in crate::native::replay::native_shader) fn resolve(
 
 fn recover(
     executor: &mut Executor,
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     source: &n::Source,
     analysis: &n::Analysis,
     banks: &mut Banks,
@@ -147,7 +148,7 @@ fn recover(
 
 fn request_missing(
     executor: &mut Executor,
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     source: [u8; 32],
     missing: Vec<Range>,
 ) -> Result<(), Error> {

@@ -11,7 +11,7 @@ impl Runtime {
         name: &str,
         cpu: &mut cpu::Cpu,
     ) -> Result<Option<Outcome>, Error> {
-        if super::values::invoke(&CpuMemory(&self.memory), name, cpu)? {
+        if super::values::invoke(&CpuMemory(&self.shared.memory), name, cpu)? {
             return Ok(Some(Outcome::Done));
         }
         let x = cpu.x;
@@ -33,7 +33,7 @@ impl Runtime {
                     Err(error) => return Err(error),
                 };
                 if let Storage::Guest(base) = pool.storage {
-                    let memory = self.memory.lock().map_err(|_| missing(base, size))?;
+                    let memory = self.shared.memory.lock().map_err(|_| missing(base, size))?;
                     if !memory.readable(::memory::GuestAddr::new(base), size) {
                         return Err(missing(base, size));
                     }
@@ -51,8 +51,6 @@ impl Runtime {
                 }
                 self.write(object, &bytes)?;
                 self.pool_catalog_mut()?.install(object, pool)?;
-                self.objects
-                    .insert(object, super::super::objects::Object::Pool);
                 result = Some(1);
             }
             "nvnMemoryPoolFinalize" => {
@@ -74,7 +72,6 @@ impl Runtime {
                 bytes[40..48].fill(0);
                 self.write(object, &bytes)?;
                 self.pool_catalog_mut()?.remove_at(object, generation)?;
-                self.objects.remove(&object);
             }
             "nvnMemoryPoolMapVirtual" => {
                 if !self.native_gpu_guard_active() {
@@ -91,7 +88,11 @@ impl Runtime {
                     } else {
                         // Reject an unreadable request range before allocating
                         // its snapshot; count is an untrusted guest int.
-                        let memory = self.memory.lock().map_err(|_| missing(x[2], size as u64))?;
+                        let memory = self
+                            .shared
+                            .memory
+                            .lock()
+                            .map_err(|_| missing(x[2], size as u64))?;
                         if !memory.readable(::memory::GuestAddr::new(x[2]), size as u64) {
                             return Err(missing(x[2], size as u64));
                         }

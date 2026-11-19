@@ -1,7 +1,11 @@
 use super::{Error, Runtime};
 
 impl Runtime {
-    pub(super) fn query_view(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    pub(in crate::native) fn query_view(
+        &self,
+        name: &str,
+        cpu: &mut cpu::Cpu,
+    ) -> Result<bool, Error> {
         let Some(op) = name.strip_prefix("nvnTextureView") else {
             return Ok(false);
         };

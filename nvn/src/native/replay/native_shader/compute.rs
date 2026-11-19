@@ -1,4 +1,5 @@
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::compute::ComputeStep;
 mod output;
 
@@ -13,7 +14,7 @@ pub(in crate::native::replay) fn key(
 impl Executor {
     pub(super) fn prepare_native_shader(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         source: &n::Source,
         input: StageProduct,
@@ -41,7 +42,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn native_compute(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         source: &n::Source,
         groups: [u32; 3],
@@ -251,7 +252,7 @@ impl Executor {
 
     fn native_compute_pipeline(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         product: &Arc<metadata::Product>,
     ) -> Result<u64, Error> {
         let base = product.compute_key.as_ref().ok_or(Error::Argument)?;

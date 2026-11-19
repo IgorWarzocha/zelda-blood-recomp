@@ -11,10 +11,8 @@ pub(in crate::native::replay) struct Texture {
     pub(in crate::native::replay::textures) shadow:
         std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
     pub(in crate::native::replay::textures) progress: std::sync::Arc<readback::CanonicalProgress>,
-    pub(in crate::native::replay::textures) coverage:
-        HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
-    pub(in crate::native::replay::textures) full_coverage:
-        Option<std::sync::Arc<[std::ops::Range<usize>]>>,
+    pub(in crate::native::replay::textures) coverage: HashMap<(u32, u32, u32, u32), Texels>,
+    pub(in crate::native::replay::textures) full_coverage: Option<Texels>,
     pub(in crate::native::replay) views: HashMap<view::Key, view::View>,
     pub(in crate::native::replay) recorded_writer:
         Option<std::sync::Arc<crate::native::provenance::ImageProducer>>,

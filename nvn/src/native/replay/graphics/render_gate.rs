@@ -1,12 +1,13 @@
 //! Evaluate guest render eligibility before acquiring target write ownership.
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::RangeCursor;
 use crate::record::{CounterCompare, RenderCondition};
 
 impl Executor {
     fn read_mapped_render_predicate(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         first: u64,
         second: u64,
     ) -> Result<Option<[u64; 2]>, Error> {
@@ -57,7 +58,7 @@ impl Executor {
 
     pub(super) fn graphics_render_gate(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         enabled: bool,
         condition: Option<RenderCondition>,
     ) -> Result<bool, Error> {
@@ -111,8 +112,11 @@ impl Executor {
         Ok(enabled)
     }
 
-    pub(super) fn attachment_render_gate(&mut self, runtime: &Runtime) -> Result<bool, Error> {
-        let state = &self.graphics.snapshot;
+    pub(super) fn attachment_render_gate(
+        &mut self,
+        runtime: &DeviceSession,
+    ) -> Result<bool, Error> {
+        let state = &self.active.graphics.snapshot;
         self.graphics_render_gate(runtime, state.render, state.condition)
     }
 }

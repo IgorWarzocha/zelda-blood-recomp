@@ -1,5 +1,6 @@
 //! Immutable consumer membership, separate from fresh replay root proofs.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::prepare::CapturedRoots;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 mod operands;
@@ -20,7 +21,7 @@ pub(super) struct Roots {
 }
 
 impl Roots {
-    fn new(runtime: &Runtime, captured: CapturedRoots, failures: &StorageFailures) -> Self {
+    fn new(runtime: &DeviceSession, captured: CapturedRoots, failures: &StorageFailures) -> Self {
         // A captured leaf can be redirected by an earlier GPU operation.
         // Its recipe still needs the original generation of the new object.
         let (entries, deferred_targets, mut inputs) = captured.into_packet_parts();
@@ -114,7 +115,7 @@ impl Roots {
 impl Packet {
     pub(in crate::native::asynchronous) fn set_native_roots(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         roots: CapturedRoots,
     ) {
         self.native_roots = Roots::new(runtime, roots, &self.missing_storage);
@@ -172,7 +173,7 @@ impl NativeRoot {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn queued_native_roots(
         &self,
         program: u64,
@@ -200,7 +201,8 @@ impl Runtime {
     ) -> Result<Option<NativeRootSnapshot>, Error> {
         let selected = {
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;

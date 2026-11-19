@@ -1,5 +1,6 @@
 //! Cache immutable typed binding structure, never native resources or contents.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::phase_profile::Span;
 mod build;
 mod deferred;
@@ -32,8 +33,8 @@ impl Key {
             // Includes control, code and paired task source. Analysis is an
             // immutable property of this exact original source identity.
             source: source.identity(),
-            texture_pool: executor.images.texture_pool.map(pool),
-            sampler_pool: executor.images.sampler_pool.map(pool),
+            texture_pool: executor.active.images.texture_pool.map(pool),
+            sampler_pool: executor.active.images.sampler_pool.map(pool),
             words,
         }
     }
@@ -67,8 +68,8 @@ impl Validation {
     fn matches(&self, executor: &Executor, source: &n::Source) -> bool {
         let pool = |p: DescriptorPoolRef| (p.addr.value(), p.count);
         self.source == source.identity()
-            && self.texture_pool == executor.images.texture_pool.map(pool)
-            && self.sampler_pool == executor.images.sampler_pool.map(pool)
+            && self.texture_pool == executor.active.images.texture_pool.map(pool)
+            && self.sampler_pool == executor.active.images.sampler_pool.map(pool)
     }
 }
 
@@ -176,7 +177,7 @@ impl Plans {
 impl Executor {
     pub(in crate::native::replay) fn prepare_native_graphics_images<'a>(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         sources: impl IntoIterator<Item = &'a n::Source>,
         attachments: &[crate::record::AttachedTexture],
         timing: &mut Span,
@@ -224,7 +225,7 @@ impl Executor {
 
     pub(in crate::native::replay::native_shader) fn native_image_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         analysis: &n::Analysis,
         banks: &mut Banks,
@@ -234,7 +235,7 @@ impl Executor {
 
     pub(in crate::native::replay::native_shader) fn native_image_plan_for(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         analysis: &n::Analysis,
         banks: &mut Banks,
@@ -246,14 +247,14 @@ impl Executor {
 
     fn native_image_plan_validated(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         analysis: &n::Analysis,
         banks: &mut Banks,
         protect: bool,
         mut timing: Option<&mut Span>,
     ) -> Result<(Arc<Plan>, Option<Validation>), Error> {
-        if analysis.images.is_empty() || self.images.texture_pool.is_none() {
+        if analysis.images.is_empty() || self.active.images.texture_pool.is_none() {
             return Ok((self.native_image_plans.empty.clone(), None));
         }
         // Keyed diagnostics need the ordinary lookup's exact word sequence.
@@ -387,7 +388,7 @@ impl Executor {
     /// Counters, null bytes and descriptor/mapping generations remain live.
     pub(in crate::native::replay::native_shader) fn refresh_native_image_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         analysis: &n::Analysis,
         banks: &mut Banks,

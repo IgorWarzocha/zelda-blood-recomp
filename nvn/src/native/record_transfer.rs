@@ -49,6 +49,7 @@ impl Runtime {
                 let dst = TextureSerial::new(self.texture_serial(x[2])?);
                 let region = |serial: TextureSerial| -> Result<CopyRegion, Error> {
                     let desc = self
+                        .shared
                         .textures
                         .get(&serial.value())
                         .ok_or(Error::Object(serial.value()))?
@@ -120,7 +121,11 @@ impl Runtime {
         let serial = self.texture_serial(x[0])?;
         // Reads and partial writes both require the newest completed GPU bytes
         // before any CPU mutation, including bytes outside the written region.
-        let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let size = texture.layout.size;
         self.materialize_gpu_textures(texture.storage, size)?;
         let view = self.read_view(x[1])?;

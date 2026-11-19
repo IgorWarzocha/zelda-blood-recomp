@@ -1,5 +1,6 @@
 //! Separate the source's immutable ABI from one live sampled TIC/TSC pair.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(in crate::native::replay::native_shader) struct Shape {
     pub(super) images: [n::ImageBinding; 4],
@@ -162,7 +163,7 @@ impl Plan {
 impl Executor {
     pub(super) fn admit_sampled_shape(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         shape: &Arc<Shape>,
         analysis: &n::Analysis,
         words: &[handles::Word],
@@ -171,7 +172,10 @@ impl Executor {
             return Ok(None);
         };
         let (id, sampler) = (handle & 0xfffff, handle >> 20);
-        let (Some(tics), Some(tscs)) = (self.images.texture_pool, self.images.sampler_pool) else {
+        let (Some(tics), Some(tscs)) = (
+            self.active.images.texture_pool,
+            self.active.images.sampler_pool,
+        ) else {
             return Ok(None);
         };
         if id >= tics.count || sampler >= tscs.count {
@@ -183,7 +187,11 @@ impl Executor {
             return Ok(None);
         };
         let serial = attached.serial.value();
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         // Every certified operation is non-array sampled D2. Comparison
         // eligibility/access differ by the selected group, not guest handle.
         let Some(actual) = types::candidate(&analysis.images[0], &texture, attached)? else {

@@ -1,5 +1,6 @@
 //! Guest semantic references do not require permanent native image residency.
 use super::*;
+use crate::native::DeviceSession;
 mod index;
 mod shadows;
 
@@ -136,14 +137,14 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn trim_texture_cache(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         self.trim_texture_cache_projected(runtime, 0, 0)
     }
 
     pub(in crate::native::replay::textures) fn trim_texture_cache_projected(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         logical_bytes: u64,
         new_physical_bytes: u64,
     ) -> Result<(), Error> {
@@ -234,7 +235,7 @@ impl Executor {
                 }
                 let retiring = self.gpu.retiring_texture_bytes();
                 if retiring != 0 {
-                    if runtime.replay_recording {
+                    if runtime.phase.recording() {
                         static YIELDS: std::sync::atomic::AtomicU64 =
                             std::sync::atomic::AtomicU64::new(0);
                         let n = YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -316,7 +317,7 @@ impl Executor {
                 // All reclaimable images still have physical readback users.
                 // Submit this prefix and let completion release them; never
                 // reuse their allocations based on a recorded token alone.
-                if runtime.replay_recording {
+                if runtime.phase.recording() {
                     self.recording_budget_yield = Some("image-readback-retirement");
                     return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));
                 }

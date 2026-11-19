@@ -1,5 +1,6 @@
 //! Native typed descriptors retain the real image or same-owner texel buffer.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::image_receipt::{Reason, Scope};
 
 pub(in crate::native::replay) fn declarations(
@@ -47,7 +48,7 @@ pub(in crate::native::replay) fn declarations(
 impl Executor {
     pub(in crate::native::replay::native_shader) fn native_image_resources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stage: n::Stage,
         source: [u8; 32],
         recovery: Reason,
@@ -94,7 +95,7 @@ impl Executor {
 
     fn native_image_resources_inner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stage: n::Stage,
         plan: &Plan,
         uses: &mut Vec<vk::NativeBufferUse>,
@@ -280,7 +281,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     fn native_texel_view(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         attached: AttachedTexture,
         spec: &n::ImageBinding,
         entry_access: u32,
@@ -292,6 +293,7 @@ impl Executor {
         transients: &mut Vec<u64>,
     ) -> Result<u64, Error> {
         let texture = runtime
+            .shared
             .textures
             .get(&attached.serial.value())
             .ok_or(Error::Object(attached.serial.value()))?;

@@ -18,7 +18,9 @@ impl Runtime {
         timing.advance("retire-candidates");
         self.retire_texture_candidates()?;
         timing.advance("ready-head-selection");
-        for head in self.asynchronous.replay_heads() {
+        let mut after = 0;
+        while let Some(head) = self.asynchronous.next_head(after) {
+            after = head.ticket;
             if !self.replay_head_ready(head)? {
                 continue;
             }
@@ -61,7 +63,9 @@ impl Runtime {
                     break "batch-job-budget";
                 }
                 let mut next = None;
-                for head in self.asynchronous.replay_heads() {
+                let mut after = 0;
+                while let Some(head) = self.asynchronous.next_head(after) {
+                    after = head.ticket;
                     if self.replay_head_ready(head)? {
                         next = Some(head);
                         break;
@@ -82,10 +86,10 @@ impl Runtime {
                     job,
                 });
             };
-            timing.advance("facade-construction");
-            let mut runtime = self.replay_facade();
+            timing.advance("device-session");
+            let mut runtime = self.worker(crate::native::Phase::Recording);
             timing.advance("renderer-handoff");
-            runtime.replay_recording = true;
+
             runtime.present_hooks = self.present_hooks;
             runtime.window_extent = self.window_extent;
             runtime.replay_ns = self.replay_ns;
@@ -118,8 +122,7 @@ impl Runtime {
     }
 
     pub(super) fn mark_replay_loan(&mut self, work: &ReplayWork) {
-        self.asynchronous.in_flight = Some(work.first_epoch);
-        self.asynchronous.in_flight_present = matches!(work.jobs[0].job.kind, Kind::Present(_));
+        self.loan_epoch = Some(work.first_epoch);
         self.asynchronous.recording_packet_epoch =
             work.jobs.iter().map(|entry| entry.job.packet.epoch()).min();
     }

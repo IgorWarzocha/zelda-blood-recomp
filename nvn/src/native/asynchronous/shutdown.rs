@@ -1,9 +1,10 @@
 //! Final canonical drain of already executed GPU-only owners, never queued jobs.
 use super::*;
+use crate::native::DeviceSession;
 
 #[must_use]
 pub struct ShutdownWork {
-    runtime: Runtime,
+    runtime: DeviceSession,
 }
 #[must_use]
 pub struct ShutdownCompletion {
@@ -35,8 +36,8 @@ impl Runtime {
         if self.renderer.is_none() {
             return Ok(None);
         }
-        let mut runtime = self.replay_facade();
-        runtime.canonical_completion = true;
+        let mut runtime = self.worker(crate::native::Phase::Shutdown);
+
         runtime.renderer = self.renderer.take();
         Ok(Some(ShutdownWork { runtime }))
     }

@@ -1,6 +1,7 @@
 //! Reconstruct after the original in-place HDR effects, before tone/composite.
 use super::cone::Cone;
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::{
     graphics::Snapshot,
     native_shader::{Prepared, fork::Fork},
@@ -20,7 +21,7 @@ pub(in crate::native::replay) struct Composite {
 impl Executor {
     pub(in crate::native::replay) fn prepare_scene_composite(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         fragment: Option<&n::Source>,
         stages: &[Prepared],
@@ -85,7 +86,7 @@ impl Executor {
 
     fn scene_composite_resources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         stages: &[Prepared],
         packet: &g::DrawPacket<'_>,
@@ -245,7 +246,7 @@ impl Executor {
 
     fn native_scene_stage_source(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         stage: n::Stage,
     ) -> Result<std::sync::Arc<n::Source>, Error> {
@@ -253,7 +254,7 @@ impl Executor {
             .programs
             .iter()
             .flatten()
-            .filter_map(|serial| runtime.programs.get(serial))
+            .filter_map(|serial| runtime.shared.programs.get(serial))
             .find_map(|program| {
                 program
                     .stages
@@ -267,7 +268,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn record_scene_composite(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         composite: Composite,
         packet: &g::DrawPacket<'_>,
         fixed: Option<&g::NativeGraphicsState>,

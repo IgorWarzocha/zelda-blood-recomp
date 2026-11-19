@@ -1,10 +1,11 @@
 //! Borrow only already completed prefix tickets; preserve every ordered boundary.
 use super::*;
+use crate::native::DeviceSession;
 
 impl BufferWriteback {
     pub(in crate::native) fn apply_completed_prefix(
         writes: &[&Self],
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         completed: &vk::Completed,
     ) -> Result<(), Error> {
         let mut at = 0;

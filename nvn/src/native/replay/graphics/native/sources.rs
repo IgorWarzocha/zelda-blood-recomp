@@ -1,5 +1,6 @@
 //! Stage ownership follows immutable program serials, never a live source reread.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(super) struct BoundSource {
     pub(super) serial: u64,
@@ -26,7 +27,7 @@ impl std::ops::Deref for SourceSet {
 impl Executor {
     pub(super) fn native_graphics_sources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         mesh: bool,
     ) -> Result<Arc<SourceSet>, Error> {
@@ -43,7 +44,11 @@ impl Executor {
             let Some(serial) = state.programs[slot] else {
                 continue;
             };
-            let program = runtime.programs.get(&serial).ok_or(Error::Object(serial))?;
+            let program = runtime
+                .shared
+                .programs
+                .get(&serial)
+                .ok_or(Error::Object(serial))?;
             let stage = program
                 .stages
                 .iter()

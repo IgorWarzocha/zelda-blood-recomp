@@ -1,5 +1,6 @@
 //! Retained original root facts, independent of mutable replay verdicts.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(in crate::native) struct NativeRootSnapshot {
     pub roots: NativeRootSelection,
@@ -34,7 +35,7 @@ impl Membership {
 
     pub(super) fn prepare(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         entries: &[NativeRoot],
         source: [u8; 32],
         analysis: &shader::native::Analysis,

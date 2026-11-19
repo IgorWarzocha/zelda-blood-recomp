@@ -19,7 +19,7 @@ pub(super) use native::{
 };
 pub(super) use scalars::capture_source_from_env;
 
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
 use shader::{CacheKey, Stage};
 use std::sync::Arc;
 

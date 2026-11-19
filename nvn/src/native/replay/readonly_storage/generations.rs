@@ -1,10 +1,11 @@
 //! Historical object inputs are independent of compiler-derived access windows.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay) fn materialize_queued_cpu_generation(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<bool, Error> {
         // This path never falls back to a current-RAM observation. CPU

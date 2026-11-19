@@ -1,9 +1,10 @@
 //! Selected-source producer evidence; optional exact-input readback is explicit.
+use crate::native::DeviceSession;
 mod chain;
 mod inputs;
 mod operation;
 use super::*;
-use crate::native::{Runtime, replay::Executor};
+use crate::native::replay::Executor;
 use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};
 
 pub(in crate::native) struct CaptureProducer {
@@ -73,16 +74,17 @@ impl CaptureInput {
 impl Executor {
     pub(in crate::native) fn capture_source_provenance(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &Source,
         inputs: bool,
     ) -> Result<CaptureProducer, Error> {
         let texture = runtime
+            .shared
             .textures
             .get(&source.serial)
             .ok_or(Error::Object(source.serial))?;
         let size = texture.layout.size;
-        let spans = runtime.gpu_spans(texture.storage, size)?;
+        let spans = texture.spans(runtime, size)?;
         let mut result = CaptureProducer {
             text: format!(
                 "schema=2 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_pipeline\ninput_contents=optional_selected_producer_chain enabled={inputs} max_image_generations=8 max_planes=256 max_total_raw_bytes=67108864\nomitted_source_spans={}\n",
@@ -108,7 +110,7 @@ impl Executor {
         let mut artifacts = HashSet::new();
         let mut selected_inputs = false;
         const TEXT_BUDGET: usize = 4 * 1024 * 1024;
-        for span in spans.into_iter().take(16) {
+        for span in spans.iter().copied().take(16) {
             let facts = runtime.resource_provenance(span)?;
             let _ = writeln!(
                 result.text,

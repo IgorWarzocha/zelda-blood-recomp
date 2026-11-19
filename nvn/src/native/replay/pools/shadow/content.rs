@@ -1,5 +1,6 @@
 //! Physical input-copy revisions are not guest GPU writes or canonical releases.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::range_versions::{LiveVersions, Versions};
 
 pub(super) struct NativeObservation {
@@ -8,7 +9,7 @@ pub(super) struct NativeObservation {
 }
 
 impl NativeObservation {
-    pub(super) fn new(runtime: &Runtime, serial: u64) -> Result<Self, Error> {
+    pub(super) fn new(runtime: &DeviceSession, serial: u64) -> Result<Self, Error> {
         Ok(Self {
             serial,
             original: runtime.native_content_snapshot(serial)?,
@@ -25,7 +26,7 @@ impl NativeObservation {
 
     pub(super) fn recheck<T>(
         self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         parts: &mut Vec<T>,
         range_version: impl Fn(&T) -> (u64, u64, u64),
     ) -> Result<(), Error> {
@@ -297,26 +298,9 @@ pub(super) fn sealed_input_ranges(state: &mut State, range: Range<usize>) -> Vec
     // A new body's own producer still needs its initial CPU prologue.
     // Preserve older sealed bytes even if their writer retires before
     // this read's prologue is recorded; do not claim guest writer ownership.
-    let State { writers, .. } = state;
-    let sealed = |w: &Writer| {
-        if !(w.sealed || w.submitted) {
-            return None;
-        }
-        let lo = range.start.max(w.range.start);
-        let hi = range.end.min(w.range.end);
-        (lo < hi).then_some(lo..hi)
-    };
-    let mut cuts = if writers.len() > 8 {
-        let mut cuts = Vec::new();
-        writers.visit_overlapping(range.clone(), |writer| {
-            if let Some(range) = sealed(writer) {
-                cuts.push(range);
-            }
-        });
-        cuts
-    } else {
-        writers.iter().filter_map(sealed).collect()
-    };
-    union(&mut cuts);
-    cuts
+    state
+        .writers
+        .authority
+        .ranges(writer_ledger::Plane::Protected)
+        .intersections(&range)
 }

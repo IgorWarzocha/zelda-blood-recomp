@@ -1,4 +1,5 @@
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 
 #[must_use]
 pub(super) enum ComputeStep {
@@ -8,7 +9,7 @@ pub(super) enum ComputeStep {
 impl Executor {
     pub(super) fn compute(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         groups: [u32; 3],
     ) -> Result<ComputeStep, Error> {
         self.compute_arguments(runtime, groups, None, None)
@@ -16,7 +17,7 @@ impl Executor {
 
     pub(super) fn compute_indirect(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         address: u64,
     ) -> Result<ComputeStep, Error> {
         if let Some(args) = self.indirect_arguments(runtime, address, 12)? {
@@ -35,15 +36,20 @@ impl Executor {
 
     fn compute_arguments(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         groups: [u32; 3],
         indirect: Option<vk::graphics::IndirectBuffer>,
         indirect_guest: Option<u64>,
     ) -> Result<ComputeStep, Error> {
         let serial = self
+            .active
             .program
             .ok_or_else(|| Error::Unsupported("dispatch without compute program".into()))?;
-        let program = runtime.programs.get(&serial).ok_or(Error::Object(serial))?;
+        let program = runtime
+            .shared
+            .programs
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let stage = program
             .stages
             .iter()

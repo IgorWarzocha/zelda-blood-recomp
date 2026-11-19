@@ -1,6 +1,7 @@
 //! Pending canonical writers are not completed write/version history. Each
 //! recording loan publishes destinations before GPU use; independent physical
 //! and canonical completion releases only that epoch's ownership.
+use crate::native::DeviceSession;
 mod aliases;
 mod buffer_owners;
 mod capture;
@@ -185,13 +186,14 @@ impl Writers {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     /// Cached diagnostics only. Contention is unknown, not a reason to block
     /// replay or a substitute for canonical/fault admission.
     pub(in crate::native) fn observed_canonical_progress(
         &self,
     ) -> Option<(u64, Option<ReplayEpoch>, bool)> {
-        self.asynchronous
+        self.shared
+            .sync
             .writers
             .state
             .try_lock()
@@ -199,7 +201,7 @@ impl Runtime {
             .map(|state| (state.completed, state.active, state.failure.get().is_some()))
     }
     pub(in crate::native) fn record_fault_checks(&self, count: u64) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         let epoch = writers.active.ok_or(Error::Argument)?;
         let pending = writers.fault_checks.entry(epoch.0).or_default();
@@ -215,7 +217,7 @@ impl Runtime {
         if count == 0 {
             return self.ensure_replay_healthy();
         }
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         let pending = writers
             .fault_checks
@@ -225,12 +227,12 @@ impl Runtime {
         if *pending == 0 {
             writers.fault_checks.remove(&epoch.0);
         }
-        self.asynchronous.writers.released.notify_all();
+        self.shared.sync.writers.released.notify_all();
         Ok(())
     }
 
     pub(in crate::native) fn pending_fault_epoch(&self) -> Result<Option<ReplayEpoch>, Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        let writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         Ok(writers
             .fault_checks
@@ -242,7 +244,7 @@ impl Runtime {
         &self,
         epoch: Option<ReplayEpoch>,
     ) -> Result<bool, Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        let writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         Ok(epoch.is_none_or(|epoch| writers.fault_checks.range(..=epoch.0).next().is_none()))
     }
@@ -251,7 +253,7 @@ impl Runtime {
     /// waits only for older fault verdicts. Waiting for canonical epochs here
     /// would deadlock on internal prefixes that this loan still needs to seal.
     pub(in crate::native) fn wait_previous_fault_checks(&self) -> Result<(), Error> {
-        let coordinator = &self.asynchronous.writers;
+        let coordinator = &self.shared.sync.writers;
         let mut writers = coordinator.lock()?;
         loop {
             writers.healthy()?;
@@ -271,13 +273,14 @@ impl Runtime {
         &self,
         epoch: ReplayEpoch,
     ) -> Result<bool, Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        let writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         Ok(writers.completed >= epoch.0)
     }
 
     pub(in crate::native) fn active_replay_epoch(&self) -> Result<ReplayEpoch, Error> {
-        self.asynchronous
+        self.shared
+            .sync
             .writers
             .lock()?
             .active
@@ -287,20 +290,21 @@ impl Runtime {
     pub(in crate::native) fn ensure_replay_healthy(&self) -> Result<(), Error> {
         // This gate observes only poison and the shared first-failure latch.
         // Ownership and completion queries acquire their own metadata loans.
-        self.asynchronous.writers.healthy()
+        self.shared.sync.writers.healthy()
     }
 
     pub(in crate::native) fn compiler_cancellation(&self) -> Arc<std::sync::atomic::AtomicBool> {
-        self.asynchronous.writers.compiler_cancel.clone()
+        self.shared.sync.writers.compiler_cancel.clone()
     }
 
     pub(super) fn cancel_compilation(&self) {
         self.compiler_cancellation()
             .store(true, std::sync::atomic::Ordering::Release);
     }
-
+}
+impl Runtime {
     pub(super) fn latest_replay_epoch(&self) -> Result<ReplayEpoch, Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        let writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         Ok(ReplayEpoch(writers.next_epoch))
     }
@@ -311,12 +315,13 @@ impl Runtime {
     ) -> Result<Option<ReplayEpoch>, Error> {
         self.begin_replay_pending_writes(WriteReservations::Direct(intervals))
     }
-
+}
+impl DeviceSession {
     pub(super) fn begin_replay_pending_writes(
         &self,
         reservations: WriteReservations<'_>,
     ) -> Result<Option<ReplayEpoch>, Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if writers.active.is_some() {
             return Err(Error::Unsupported(
@@ -360,12 +365,13 @@ impl Runtime {
         }
         Ok(Some(epoch))
     }
-
+}
+impl Runtime {
     /// Retire checked epoch operations, not native CPU page guards. Guarded
     /// resident bytes can outlive this frontier; their actual CPU consumer
     /// must still publish every overlapping owner before releasing its PTE.
     pub(super) fn complete_pending_writes_through(&self, epoch: ReplayEpoch) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if writers.active.is_some_and(|active| active.0 <= epoch.0) {
             return Err(Error::Argument);
@@ -396,7 +402,8 @@ impl Runtime {
             }
         }
         if retired != 0 && counter_producers.is_empty() {
-            self.asynchronous
+            self.shared
+                .sync
                 .writers
                 .has_counter_producers
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -418,14 +425,15 @@ impl Runtime {
                 access.after = None;
             }
         }
-        self.asynchronous.writers.released.notify_all();
+        self.shared.sync.writers.released.notify_all();
         Ok(())
     }
-
+}
+impl DeviceSession {
     /// Returning the renderer is not physical completion. Keep the published
     /// intervals until the independent completion worker has canonical proof.
     pub(super) fn finish_recording_writes(&self, epoch: ReplayEpoch) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if writers.active != Some(epoch) {
             return Err(Error::Argument);
@@ -437,12 +445,12 @@ impl Runtime {
     }
 
     pub(super) fn fault_pending_writes(&self, error: Error) {
-        if let Ok(writers) = self.asynchronous.writers.state.lock() {
+        if let Ok(writers) = self.shared.sync.writers.state.lock() {
             // Publish the original typed cause BEFORE waking another worker.
             // A later observer must not relabel a guest guard miss as device loss.
             let _ = writers.failure.set(error);
         }
         self.cancel_compilation();
-        self.asynchronous.writers.released.notify_all();
+        self.shared.sync.writers.released.notify_all();
     }
 }

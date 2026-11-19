@@ -2,15 +2,15 @@
 use super::{Executor, Range, binding_arrays, graphics, images};
 
 pub(super) struct QueueState {
-    program: Option<u64>,
-    ubos: Box<[[Range; 18]; 8]>,
-    ssbos: Box<[[Range; 16]; 8]>,
-    roots: Box<[[[u32; 64]; 8]; 8]>,
-    native_bank_bytes: super::native_shader::BankBytes,
-    graphics: graphics::State,
-    images: images::Images,
-    copy_strides: [u64; 2],
-    recording_mode: u32,
+    pub(super) program: Option<u64>,
+    pub(super) ubos: Box<[[Range; 18]; 8]>,
+    pub(super) ssbos: Box<[[Range; 16]; 8]>,
+    pub(super) roots: Box<[[[u32; 64]; 8]; 8]>,
+    pub(super) native_bank_bytes: super::native_shader::BankBytes,
+    pub(super) graphics: graphics::State,
+    pub(super) images: images::Images,
+    pub(super) copy_strides: [u64; 2],
+    pub(super) recording_mode: u32,
     pub(super) release_epoch: Option<crate::native::ReplayEpoch>,
 }
 
@@ -33,33 +33,19 @@ impl Default for QueueState {
 
 impl QueueState {
     /// Lookahead owns an independent binding version, unlike a queue handoff.
-    pub(super) fn bindings(executor: &Executor) -> Self {
+    pub(super) fn fork(&self) -> Self {
         Self {
-            program: executor.program,
-            ubos: executor.ubos.clone(),
-            ssbos: executor.ssbos.clone(),
-            roots: executor.roots.clone(),
-            native_bank_bytes: executor.native_bank_bytes.clone(),
-            graphics: executor.graphics.clone(),
-            images: executor.images.bindings(),
-            copy_strides: executor.copy_strides,
-            recording_mode: executor.recording_mode,
-            release_epoch: executor.release_epoch,
+            program: self.program,
+            ubos: self.ubos.clone(),
+            ssbos: self.ssbos.clone(),
+            roots: self.roots.clone(),
+            native_bank_bytes: self.native_bank_bytes.clone(),
+            graphics: self.graphics.clone(),
+            images: self.images.bindings(),
+            copy_strides: self.copy_strides,
+            recording_mode: self.recording_mode,
+            release_epoch: self.release_epoch,
         }
-    }
-
-    pub(super) fn swap(&mut self, executor: &mut Executor) {
-        use std::mem::swap;
-        swap(&mut self.program, &mut executor.program);
-        swap(&mut self.ubos, &mut executor.ubos);
-        swap(&mut self.ssbos, &mut executor.ssbos);
-        swap(&mut self.roots, &mut executor.roots);
-        swap(&mut self.native_bank_bytes, &mut executor.native_bank_bytes);
-        swap(&mut self.graphics, &mut executor.graphics);
-        swap(&mut self.images, &mut executor.images);
-        swap(&mut self.copy_strides, &mut executor.copy_strides);
-        swap(&mut self.recording_mode, &mut executor.recording_mode);
-        swap(&mut self.release_epoch, &mut executor.release_epoch);
     }
 }
 

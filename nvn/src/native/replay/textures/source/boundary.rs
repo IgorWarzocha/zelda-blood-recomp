@@ -1,5 +1,6 @@
 //! Physical gates shared only by one uninterrupted source preflight traversal.
 use super::*;
+use crate::native::DeviceSession;
 use std::{collections::HashMap, sync::Arc};
 
 type Physical = (u64, u64, u64, u64, Option<u64>);
@@ -29,7 +30,7 @@ impl Cohort {
 
     pub(super) fn source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         revision: u64,
         backing: Span,
     ) -> &mut PhysicalSource {

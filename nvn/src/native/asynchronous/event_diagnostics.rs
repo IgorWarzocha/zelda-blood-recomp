@@ -112,7 +112,8 @@ impl Runtime {
         }
         state.omitted_signals += events.len().saturating_sub(OPERATIONS) as u64;
     }
-
+}
+impl Runtime {
     pub(in crate::native) fn observe_pending_event(
         &self,
         queue: u64,
@@ -166,12 +167,8 @@ impl Runtime {
             .map(|signal| signal.receipt.as_str())
             .collect();
         let next = jobs.get(1).map(|job| match &job.kind {
-            Kind::Commands {
-                sequence,
-                commands,
-                waits,
-            } => format!(
-                "ticket={} sequence={sequence} operations={:?} sync_waits={waits:?}",
+            Kind::Commands { commands, waits } => format!(
+                "ticket={} operations={:?} sync_waits={waits:?}",
                 job.ticket,
                 operations(commands, 0),
             ),

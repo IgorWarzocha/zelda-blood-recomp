@@ -1,5 +1,6 @@
 //! Shared live validation for keyed, queue-local and operation-local plans.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Generation {
@@ -8,16 +9,16 @@ pub(super) struct Generation {
 }
 
 impl Generation {
-    pub(super) fn read(runtime: &Runtime) -> Result<Self, Error> {
+    pub(super) fn read(runtime: &DeviceSession) -> Result<Self, Error> {
         Ok(Self {
-            definitions: runtime.descriptors.generation(),
+            definitions: runtime.shared.descriptors.generation(),
             mappings: runtime.pool_catalog()?.mapping_generation(),
         })
     }
 
     pub(super) fn rejection(
         self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         plan: &Plan,
         original: Self,
     ) -> Result<Option<Miss>, Error> {

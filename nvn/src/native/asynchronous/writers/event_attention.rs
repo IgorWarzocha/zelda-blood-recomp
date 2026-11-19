@@ -1,12 +1,14 @@
 //! A committed event can make a parked queue worth returning the renderer for.
 //! Attention grants no event value, acquire, byte visibility or completion proof.
 use super::*;
+use crate::native::DeviceSession;
 use crate::record::{EventSignalMode, SignalEvent, WaitEvent};
 use std::sync::atomic::Ordering;
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn event_attention_generation(&self) -> u64 {
-        self.asynchronous
+        self.shared
+            .sync
             .writers
             .event_attention
             .load(Ordering::Acquire)
@@ -17,7 +19,7 @@ impl Runtime {
         queue: u64,
         wait: Option<WaitEvent>,
     ) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         if let Some(wait) = wait {
             writers.parked_event_waits.insert(queue, wait);
@@ -26,7 +28,8 @@ impl Runtime {
         }
         Ok(())
     }
-
+}
+impl Runtime {
     pub(in crate::native::asynchronous) fn committed_event_attention(
         &self,
         events: &[SignalEvent],
@@ -34,7 +37,7 @@ impl Runtime {
         if events.is_empty() {
             return Ok(());
         }
-        let coordinator = &self.asynchronous.writers;
+        let coordinator = &self.shared.sync.writers;
         let writers = coordinator.lock()?;
         writers.healthy()?;
         let matched = writers.parked_event_waits.values().any(|wait| {
@@ -57,7 +60,7 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn discard_event_waits(&self, queue: Option<u64>) {
         // Teardown discards scheduling hints only. Poison remains observable
         // through ordinary admission and the shared failure latch.
-        if let Ok(mut writers) = self.asynchronous.writers.state.lock() {
+        if let Ok(mut writers) = self.shared.sync.writers.state.lock() {
             if let Some(queue) = queue {
                 writers.parked_event_waits.remove(&queue);
             } else {

@@ -1,6 +1,7 @@
 //! Packet-owned GPU generations outlive current CPU source-proof validity.
 use super::super::ownership::GenerationCut;
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{asynchronous::CapturedInputPart, replay::coverage::Coverage};
 use std::sync::Weak;
 
@@ -166,7 +167,7 @@ impl GpuGeneration {
 
     pub(in crate::native) fn inputs(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         spans: &[Span],
     ) -> Result<Vec<CapturedInputPart>, Error> {
         // Carry one immutable publication root across the version check.
@@ -216,7 +217,7 @@ impl GpuGeneration {
 impl Shadow {
     pub(in crate::native::replay::pools) fn capture_generation(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<GenerationCut, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         // Freeze CPU exclusions with the SAME pending/completed source cut.

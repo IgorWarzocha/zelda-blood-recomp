@@ -1,5 +1,6 @@
 //! Event acquire renews CPU generations, not necessarily their immutable payloads.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone)]
@@ -51,7 +52,7 @@ impl CpuProof {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn renew_cpu_sources(&self, ranges: &mut Vec<Snapshot>) -> Result<bool, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("cpu-input-acquire", "source-proof");
@@ -73,7 +74,8 @@ impl Runtime {
             // canonical publication proceed while these interval queries run.
             let roots: Vec<_> = {
                 let visibility = self
-                    .asynchronous
+                    .shared
+                    .sync
                     .visibility
                     .lock()
                     .map_err(|_| Error::Argument)?;
@@ -94,7 +96,7 @@ impl Runtime {
         };
         let before = versions(ranges)?;
         let observed = {
-            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
             ranges
                 .iter()
                 .zip(&spans)

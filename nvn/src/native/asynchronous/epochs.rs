@@ -1,5 +1,6 @@
 //! Visibility may finish out of order; the public replay frontier may not.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Scheduler {
     pub(super) fn complete_replay_through(&mut self, epoch: ReplayEpoch) {
@@ -24,9 +25,9 @@ impl Scheduler {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     /// Reclamation attention only: this serial grants no byte or GPU authority.
     pub(in crate::native) fn reclamation_generation(&self) -> u64 {
-        self.asynchronous.reclamation_generation
+        self.reclamation_generation
     }
 }

@@ -11,7 +11,7 @@ impl Runtime {
             crate::native::replay::phase_profile::Span::begin("replay-commit", "return-renderer");
         let ReplayCompletion { work, result } = completion;
         let mut work = work;
-        if self.asynchronous.in_flight != Some(work.first_epoch) {
+        if self.loan_epoch != Some(work.first_epoch) {
             self.fault_pending_writes(Error::Argument);
             return Err(Error::Argument);
         }
@@ -20,8 +20,7 @@ impl Runtime {
         self.renderer = work.runtime.renderer.take();
         self.frame_dump = work.runtime.frame_dump.take();
         self.replay_ns = work.runtime.replay_ns;
-        self.asynchronous.in_flight = None;
-        self.asynchronous.in_flight_present = false;
+        self.loan_epoch = None;
         self.asynchronous.recording_packet_epoch = None;
         timing.advance("validate-finished");
         let finished = match result {

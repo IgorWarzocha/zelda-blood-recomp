@@ -1,12 +1,13 @@
 //! Bounded immutable queued CPU inputs, never live RAM or GPU-observed uniforms.
 use super::*;
+use crate::native::DeviceSession;
 
 const UNIFORM_PREFIX: u64 = 4096;
 
 impl Executor {
     pub(super) fn audit_world_uniforms(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pipeline: u64,
         source: &shader::native::Source,
     ) -> Result<(), Error> {
@@ -21,7 +22,7 @@ impl Executor {
         self.audit.world.as_mut().unwrap().note(format!(
             "material-input native_source={key:?} pipeline={pipeline} stage={stage} source=immutable_queued_CPU_prefixes not_GPU_observed=true uniform_prefix_limit={UNIFORM_PREFIX}"
         ))?;
-        for (index, range) in self.ubos[stage].into_iter().enumerate() {
+        for (index, range) in self.active.ubos[stage].into_iter().enumerate() {
             if range.address == 0 || range.size == 0 {
                 continue;
             }

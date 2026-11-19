@@ -1,16 +1,18 @@
 //! Command clears share exact overwrite ownership with attachment clears.
 use super::super::textures::{ClearPreparation, observe_command_clear};
 use super::*;
+use crate::native::DeviceSession;
 use vk::graphics::api as v;
 mod dependency;
 
 impl Executor {
     pub(super) fn clear_texture_region(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         clear: &ClearTexture,
     ) -> Result<(), Error> {
         let texture = runtime
+            .shared
             .textures
             .get(&clear.texture.value())
             .ok_or(Error::Object(clear.texture.value()))?;

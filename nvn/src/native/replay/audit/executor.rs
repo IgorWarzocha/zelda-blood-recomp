@@ -1,11 +1,11 @@
 //! Prefix observations of existing CPU-visible replay inputs/writebacks.
-use crate::native::Runtime;
+use crate::native::DeviceSession;
 use crate::native::replay::Executor;
 
 impl Executor {
     pub(in crate::native::replay) fn audit_images(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         images: &[vk::graphics::ImageBinding],
     ) {
         if !self.audit.enabled() {
@@ -20,7 +20,7 @@ impl Executor {
             }
             for (&serial, gpu) in &self.textures {
                 if let Some(view) = gpu.views.values().find(|view| view.id == view_id) {
-                    if let Some(texture) = runtime.textures.get(&serial) {
+                    if let Some(texture) = runtime.shared.textures.get(&serial) {
                         let native_view =
                             crate::native::provenance::ImageView::from(&view.specification);
                         self.audit.line(format!("image-view view={view_id} serial={serial} gpu={} guest_storage={:#x} desc={:?} native_view={native_view:?}", gpu.id, texture.storage, texture.desc));

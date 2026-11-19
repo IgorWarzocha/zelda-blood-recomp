@@ -1,5 +1,6 @@
 //! Resolve handles from immutable source/queue values, never later CPU arenas.
 use super::*;
+use crate::native::DeviceSession;
 use std::collections::HashMap;
 
 pub(in crate::native::replay::native_shader) const MAX_HANDLES: usize = 64;
@@ -120,7 +121,7 @@ pub(in crate::native::replay::native_shader) fn immutable_inputs(analysis: &n::A
 impl Executor {
     pub(in crate::native::replay) fn known_native_image_handles(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         analysis: &n::Analysis,
     ) -> Result<Vec<Option<u32>>, Error> {
@@ -137,7 +138,7 @@ impl Executor {
 
     pub(super) fn native_image_handle_words(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         analysis: &n::Analysis,
         banks: &mut Banks,
@@ -193,7 +194,7 @@ impl Executor {
 
     pub(super) fn native_image_handle_word(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         info: n::ProgramInfo,
         handle: n::ImageHandle,
@@ -212,7 +213,7 @@ impl Executor {
         if !(3..=17).contains(&bank) {
             return Ok(Word::Opaque);
         }
-        let range = self.ubos[info.stage.nvn_index()][usize::from(bank) - 3];
+        let range = self.active.ubos[info.stage.nvn_index()][usize::from(bank) - 3];
         if range.address == 0
             || u64::from(byte)
                 .checked_add(4)

@@ -1,5 +1,6 @@
 //! Coverage retained after actual input admission, never a new source grant.
-use super::{CapturedInputPart, Error, Revision, Runtime, Span};
+use super::{CapturedInputPart, Error, Revision, Span};
+use crate::native::DeviceSession;
 use std::ops::Range;
 
 const MAX_COPY_INTERVALS: usize = 128;
@@ -72,7 +73,7 @@ impl Inputs {
 
     pub(super) fn observe(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: Span,
         original: Option<(Revision, u64)>,
     ) -> Result<Option<(Revision, u64)>, Error> {

@@ -1,9 +1,10 @@
 //! Construct a fully owned canonical read without clearing overwritten bytes.
 use super::super::physical::Physical;
-use super::{Error, Runtime, Span, missing};
+use super::{Error, Span, missing};
+use crate::native::DeviceSession;
 use std::{collections::BTreeMap, sync::MutexGuard};
 
-impl Runtime {
+impl DeviceSession {
     /// Internal stack read only. The caller admits the actual producers and
     /// validates its original catalogue generation before consuming the value.
     pub(in crate::native) fn canonical_read_mapped_word(
@@ -16,7 +17,7 @@ impl Runtime {
             .filter(|_| span.size == 8)
             .ok_or(Error::Argument)?;
         let address = ::memory::GuestAddr::new(base);
-        let space = self.memory.lock().map_err(|_| missing(base, 8))?;
+        let space = self.shared.memory.lock().map_err(|_| missing(base, 8))?;
         if !space.readable(address, 8) {
             return Err(missing(base, 8));
         }

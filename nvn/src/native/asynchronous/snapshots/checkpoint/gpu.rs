@@ -1,5 +1,6 @@
 //! Original pending GPU generations bridge CPU-history exclusions and retirement.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{
     asynchronous::{CapturedInputPart, InputGeometry},
     replay::pools::GpuGeneration,
@@ -21,7 +22,7 @@ pub(in crate::native) struct TargetFacts {
     gpu: Vec<crate::native::replay::pools::GpuGenerationFacts>,
 }
 
-impl Runtime {
+impl DeviceSession {
     /// Called only for an unavailable scalar. No guest bytes, waits or new proof.
     pub(in crate::native) fn queued_native_target_facts(
         &self,
@@ -30,7 +31,8 @@ impl Runtime {
         let pool = self.gpu_pool(range.address)?;
         let spans = self.gpu_spans(range.address, range.size)?;
         let checkpoint = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
@@ -76,7 +78,7 @@ impl Runtime {
 
     pub(super) fn capture_packet_gpu_generations(&self, pools: &[PoolInfo]) -> Result<Cut, Error> {
         let mut cpu_owned = self.captured_gpu_metadata_ownership()?;
-        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
+        let owners = self.shared.sync.writers.buffer_owner_snapshot()?;
         let mut generations = Generations::new();
         for owner in owners {
             if let Some(cut) = owner.capture_generation(self, pools)? {
@@ -100,7 +102,8 @@ impl Runtime {
     ) -> Result<PacketGpuInputs, Error> {
         let checkpoint = {
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;

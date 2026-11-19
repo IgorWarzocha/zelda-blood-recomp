@@ -1,5 +1,6 @@
 //! One operation may read complete CPU snapshots without seeding a mutable pool.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{
     asynchronous::CapturedInputPart, replay::readonly_storage::InputPlan, virtual_pool::Span,
 };
@@ -23,7 +24,7 @@ pub(in crate::native::replay) struct ReadOnlyInputs {
 impl ReadOnlyInputs {
     pub(in crate::native::replay) fn new(
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         products: &[StageProduct],
         attachments: &[AttachedTexture],
         attachment_mapping: Option<u64>,
@@ -55,12 +56,13 @@ impl ReadOnlyInputs {
         let mut backing = Vec::new();
         for attached in attachments {
             let texture = runtime
+                .shared
                 .textures
                 .get(&attached.serial.value())
                 .ok_or(Error::Object(attached.serial.value()))?;
             let layout = texture.layout;
-            match runtime.gpu_spans(texture.storage, layout.size) {
-                Ok(spans) => backing.extend(spans),
+            match texture.spans(runtime, layout.size) {
+                Ok(spans) => backing.extend_from_slice(&spans),
                 // A partial attachment view does not prove its entire envelope.
                 Err(error) if unavailable_memory(&error) => return Ok(None),
                 Err(error) => return Err(error),
@@ -82,7 +84,7 @@ impl ReadOnlyInputs {
     pub(in crate::native::replay) fn binding(
         &self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         kind: InputKind,
         original: (u64, u64, u64),
         plan: &InputPlan,
@@ -103,7 +105,7 @@ impl ReadOnlyInputs {
     pub(super) fn selected_binding(
         &self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         kind: InputKind,
         original: (u64, u64, u64),
         part: &CapturedInputPart,
@@ -115,7 +117,7 @@ impl ReadOnlyInputs {
     fn binding_selected(
         &self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         kind: InputKind,
         original: (u64, u64, u64),
         part: Option<&CapturedInputPart>,

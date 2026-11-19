@@ -1,11 +1,12 @@
 //! Apply ordered preparation recipes to the queue's current inherited inputs.
 use super::*;
+use crate::native::DeviceSession;
 use crate::{
     native::replay::Range,
     recording::{Commands, PreparationAction as Action},
 };
 mod queue;
-pub(super) use queue::QueueState;
+pub(in crate::native::asynchronous) use queue::QueueState;
 
 pub(super) struct Inputs {
     pub(super) uniforms: Vec<crate::native::constant_window::Capture>,
@@ -15,49 +16,21 @@ pub(super) struct Inputs {
     pub(super) roots: CapturedRoots,
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn prepare_inputs(
         &mut self,
-        queue: u64,
+        version: &mut QueueState,
         commands: &Commands,
     ) -> Result<Inputs, Error> {
-        let mut bindings = self
-            .asynchronous
-            .bindings
-            .get(&queue)
-            .copied()
-            .unwrap_or([[Default::default(); 18]; 8]);
-        let mut storage = self
-            .asynchronous
-            .storage_bindings
-            .get(&queue)
-            .copied()
-            .unwrap_or([[Default::default(); 16]; 8]);
-        let mut programs = self
-            .asynchronous
-            .program_bindings
-            .get(&queue)
-            .copied()
-            .unwrap_or([None; 8]);
-        let mut transfers = self
-            .asynchronous
-            .transfer_inputs
-            .get(&queue)
-            .cloned()
-            .unwrap_or_default();
-        let mut vertices = self
-            .asynchronous
-            .vertex_inputs
-            .get(&queue)
-            .cloned()
-            .unwrap_or_default();
-        let mut native = self
-            .asynchronous
-            .native_roots
-            .get(&queue)
-            .cloned()
-            .unwrap_or_default();
-        let mut uniforms = super::uniforms::Uniforms::new(&bindings);
+        let QueueState {
+            uniforms: bindings,
+            storage,
+            programs,
+            transfers,
+            vertices,
+            roots: native,
+        } = version;
+        let mut uniforms = super::uniforms::Uniforms::new(bindings);
         let mut storage_ranges = Vec::new();
         let mut root_ranges = Vec::new();
         let mut storage_selection = super::storage::Selection::default();
@@ -66,11 +39,9 @@ impl Runtime {
         let mut recipes = super::native_roots::Recipes::default();
         for (start, action) in commands.actions() {
             match action {
-                Action::Program { serial, stages } => self.capture_program_binding(
-                    &mut programs,
-                    *serial,
-                    stages.ok_or(Error::Argument)?,
-                )?,
+                Action::Program { serial, stages } => {
+                    self.capture_program_binding(programs, *serial, stages.ok_or(Error::Argument)?)?
+                }
                 Action::Buffer(binding) => {
                     let binding = binding.ok_or(Error::Argument)?;
                     let range = Range {
@@ -139,8 +110,8 @@ impl Runtime {
                     if let Some(compute) = compute {
                         self.capture_storage_consumers(
                             *compute,
-                            &programs,
-                            &storage,
+                            programs,
+                            storage,
                             &mut storage_selection,
                             &mut storage_ranges,
                         )?;
@@ -150,10 +121,10 @@ impl Runtime {
                         start + cursor,
                         *groups,
                         stages,
-                        &programs,
-                        &bindings,
-                        &storage,
-                        &native,
+                        programs,
+                        bindings,
+                        storage,
+                        native,
                         &mut uniforms,
                         &mut roots,
                         &mut root_ranges,
@@ -164,12 +135,6 @@ impl Runtime {
         storage_selection.record();
         fixed.sort_unstable_by_key(|r| (r.address, r.size));
         fixed.dedup_by_key(|r| (r.address, r.size));
-        self.asynchronous.bindings.insert(queue, bindings);
-        self.asynchronous.storage_bindings.insert(queue, storage);
-        self.asynchronous.program_bindings.insert(queue, programs);
-        self.asynchronous.vertex_inputs.insert(queue, vertices);
-        self.asynchronous.transfer_inputs.insert(queue, transfers);
-        self.asynchronous.native_roots.insert(queue, native);
         Ok(Inputs {
             uniforms: uniforms.into_ranges(),
             storage: storage_ranges,

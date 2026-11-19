@@ -1,4 +1,5 @@
-use super::{Error, Runtime};
+use super::Error;
+use crate::native::DeviceSession;
 use std::sync::Mutex;
 
 pub(super) struct CpuMemory<'a>(pub &'a Mutex<::memory::AddressSpace>);
@@ -140,13 +141,13 @@ impl Drop for LockTrace {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn read(&self, address: u64, size: usize) -> Result<Vec<u8>, Error> {
-        CpuMemory(&self.memory).read(address, size)
+        CpuMemory(&self.shared.memory).read(address, size)
     }
 
     pub(super) fn write(&self, address: u64, bytes: &[u8]) -> Result<(), Error> {
-        CpuMemory(&self.memory).write(address, bytes)
+        CpuMemory(&self.shared.memory).write(address, bytes)
     }
 }
 

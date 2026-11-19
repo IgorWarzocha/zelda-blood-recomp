@@ -1,5 +1,6 @@
 //! Read-only detiled images cache a native producer, never acquire its dirtiness.
 use super::*;
+use crate::native::DeviceSession;
 
 pub(super) struct Boundary {
     buffer: Option<u64>,
@@ -28,7 +29,11 @@ impl Proof {
             && copies == self.input_copies
     }
 
-    fn matches_observation(&self, runtime: &Runtime, native_version: u64) -> Result<bool, Error> {
+    fn matches_observation(
+        &self,
+        runtime: &DeviceSession,
+        native_version: u64,
+    ) -> Result<bool, Error> {
         if self.native_version != native_version {
             return Ok(false);
         }
@@ -37,6 +42,7 @@ impl Proof {
                 return Ok(false);
             };
             if !runtime
+                .shared
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
@@ -129,7 +135,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn reuse_gpu_texture_source(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         size: u64,
     ) -> Result<bool, Error> {
@@ -144,15 +150,19 @@ impl Executor {
             return Ok(false);
         }
         self.pools.ensure_healthy(runtime)?;
-        let definition = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let spans = runtime.gpu_spans(definition.storage, size)?;
+        let definition = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
+        let spans = definition.spans(runtime, size)?;
         runtime.counter_span_dependency(&spans)?;
         self.reuse_gpu_texture_source_spans(runtime, serial, &spans)
     }
 
     pub(in crate::native::replay::textures) fn reuse_gpu_texture_source_spans(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         spans: &[Span],
     ) -> Result<bool, Error> {
@@ -161,7 +171,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn reuse_gpu_texture_source_search(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         search: &mut AliasSource<'_>,
     ) -> Result<bool, Error> {
@@ -222,7 +232,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn refresh_gpu_texture_sources(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.refresh_gpu_texture_sources_inner(runtime);
@@ -230,7 +240,7 @@ impl Executor {
         result
     }
 
-    fn refresh_gpu_texture_sources_inner(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    fn refresh_gpu_texture_sources_inner(&mut self, runtime: &DeviceSession) -> Result<(), Error> {
         if self.texture_cache.source_revision == self.pools.source_revision() {
             return Ok(());
         }
@@ -335,7 +345,7 @@ impl Executor {
     /// ordered buffer producer, including its live/frozen dependencies.
     pub(in crate::native::replay::textures) fn admit_buffer_texture_replica(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         backing: Span,
         geometry: layout::Layout,
@@ -379,6 +389,7 @@ impl Executor {
             stamp,
         };
         let desc = runtime
+            .shared
             .textures
             .get(&serial)
             .ok_or(Error::Object(serial))?

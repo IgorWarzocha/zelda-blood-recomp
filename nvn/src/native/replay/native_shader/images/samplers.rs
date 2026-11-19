@@ -1,11 +1,12 @@
 //! Sampler directories remain independent of typed texture cardinality.
 use super::*;
+use crate::native::DeviceSession;
 use std::collections::BTreeSet;
 
 impl Executor {
     pub(super) fn native_sampler_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stage: n::Stage,
         plan: &mut Plan,
         sampler_ids: BTreeSet<u32>,
@@ -13,7 +14,7 @@ impl Executor {
         null_sampler: bool,
     ) -> Result<(), Error> {
         if dynamic_sampler || !sampler_ids.is_empty() {
-            if let Some(pool) = self.images.sampler_pool {
+            if let Some(pool) = self.active.images.sampler_pool {
                 let candidates: Vec<_> = if dynamic_sampler {
                     self.native_directories
                         .resolve(runtime, pool, &mut plan.dependencies)?

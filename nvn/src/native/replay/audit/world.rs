@@ -1,9 +1,10 @@
 //! One selected forward HDR/depth pair, immediately before its first sampled
 //! consumer. This is an explicit physical readback, not timing acceptance.
+use crate::native::DeviceSession;
 mod canonical;
 mod uniforms;
 use super::*;
-use crate::native::{Runtime, replay::Executor, texture_layout};
+use crate::native::{replay::Executor, texture_layout};
 pub(in crate::native) use canonical::WorldReadback;
 use std::os::unix::fs::DirBuilderExt;
 use vk::graphics::{self as g, api as v};
@@ -124,7 +125,12 @@ impl Audit {
 }
 
 impl Executor {
-    fn world_image(&self, runtime: &Runtime, view: u64, format: v::Format) -> Result<Image, Error> {
+    fn world_image(
+        &self,
+        runtime: &DeviceSession,
+        view: u64,
+        format: v::Format,
+    ) -> Result<Image, Error> {
         let (&serial, texture) = self
             .textures
             .iter()
@@ -133,6 +139,7 @@ impl Executor {
                 Error::Unsupported("world boundary target has no registered image owner".into())
             })?;
         let desc = runtime
+            .shared
             .textures
             .get(&serial)
             .ok_or(Error::Object(serial))?
@@ -162,7 +169,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn audit_world_prepare_draw(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pipeline: u64,
         source: &shader::native::Source,
         color: Option<(u64, v::Format)>,
@@ -246,7 +253,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn audit_world_consumer<'a>(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         sampled: impl Iterator<Item = &'a g::ImageBinding>,
         mut written_views: impl Iterator<Item = u64>,
         consumer: impl FnOnce() -> String,

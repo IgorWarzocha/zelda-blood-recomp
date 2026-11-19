@@ -1,5 +1,6 @@
 //! Borrow the actual ordered device version, independently of CPU publication.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::pools::OrderedTextureRead;
 
 impl Executor {
@@ -16,14 +17,14 @@ impl Executor {
 
     fn ordered_texture_backing(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         desc: layout::TexDesc,
         geometry: layout::Layout,
         spans: &[Span],
     ) -> Option<Span> {
         let [backing] = spans else { return None };
-        (runtime.replay_recording
+        (runtime.phase.recording()
             && !self.audit.enabled()
             && runtime.frame_dump.is_none()
             && !self
@@ -43,7 +44,7 @@ impl Executor {
     /// preemptively forcing its enclosing buffer through host publication.
     pub(in crate::native::replay::textures) fn ordered_texture_source_candidate(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         desc: layout::TexDesc,
         geometry: layout::Layout,
@@ -63,7 +64,7 @@ impl Executor {
     /// canonical texels after the exact prerequisites, without writer authority.
     pub(in crate::native::replay::textures) fn prepare_view_texture_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         geometry: layout::Layout,
         extent: v::Extent3D,
@@ -71,11 +72,15 @@ impl Executor {
         astc: bool,
         write: bool,
     ) -> Result<Option<source::Prepared>, Error> {
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let storage = texture.storage;
         if !write {
             let desc = texture.desc;
-            let spans = runtime.gpu_spans(storage, geometry.size)?;
+            let spans = texture.spans(runtime, geometry.size)?;
             if let Some(backing) =
                 self.ordered_texture_backing(runtime, serial, desc, geometry, &spans)
             {
@@ -105,7 +110,7 @@ impl Executor {
                         let boundary = {
                             let catalog = runtime.pool_catalog()?;
                             let current = catalog.spans(storage, geometry.size)?;
-                            let [current] = current.as_slice() else {
+                            let [current] = &current[..] else {
                                 return Err(Error::Argument
                                     .context("texture padding route lost contiguous backing"));
                             };

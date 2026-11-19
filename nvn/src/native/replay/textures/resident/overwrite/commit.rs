@@ -1,5 +1,6 @@
 //! Commit exact clear ownership, then retire superseded native allocations.
 use super::*;
+use crate::native::DeviceSession;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 impl Executor {
@@ -7,7 +8,7 @@ impl Executor {
     /// Ownership transfer is not hardware/canonical completion or an event.
     pub(in crate::native::replay) fn commit_clear_overwrite(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         clear: ClearOverwrite,
     ) -> Result<(), Error> {
         let owner_count = clear.owners.len();

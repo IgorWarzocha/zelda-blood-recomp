@@ -1,7 +1,11 @@
 use super::{Error, Runtime, at, wide, word};
 
 impl Runtime {
-    pub(super) fn query_sampler(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    pub(in crate::native) fn query_sampler(
+        &self,
+        name: &str,
+        cpu: &mut cpu::Cpu,
+    ) -> Result<bool, Error> {
         let (builder, op) = if let Some(op) = name.strip_prefix("nvnSamplerBuilder") {
             (true, op)
         } else if let Some(op) = name.strip_prefix("nvnSampler") {

@@ -1,5 +1,6 @@
 //! Immutable queued CPU bytes feed a disjoint image without a mutable pool seed.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::CapturedInputPart;
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ pub(super) struct Input {
 impl Executor {
     pub(super) fn immutable_texture_source(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         image: u64,
         copy: v::BufferImageCopy,
         ranges: &[(u64, u64)],

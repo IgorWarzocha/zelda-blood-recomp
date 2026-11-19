@@ -1,11 +1,12 @@
 //! Renderer-side ownership halves of a scheduler image dependency.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::image_consumer::Owner;
 
 impl Executor {
     pub(in crate::native::replay) fn record_image_consumer_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(Owner, Option<RecordedImageWriteback>), Error> {
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
@@ -61,7 +62,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn complete_image_consumer_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         owner: Owner,
     ) -> Result<(), Error> {
         let texture = self
@@ -72,7 +73,7 @@ impl Executor {
                     "image consumer native owner missing: serial={} image={} image_generation={} canonical_generation={} epoch={} logical_definition_present={}",
                     owner.serial, owner.image, owner.image_generation,
                     owner.canonical_generation, owner.epoch.0,
-                    runtime.textures.contains_key(&owner.serial),
+                    runtime.shared.textures.contains_key(&owner.serial),
                 ))
             })?;
         if texture.id != owner.image || !texture.progress.published(owner.canonical_generation) {

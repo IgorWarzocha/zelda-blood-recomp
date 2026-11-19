@@ -76,11 +76,9 @@ impl ReplayWork {
                 self.runtime.begin_replay_counter_scope(entry.queue)?;
                 timing.advance("execute-job");
                 let progress = match &mut entry.job.kind {
-                    Kind::Commands {
-                        sequence, commands, ..
-                    } => self.runtime.execute_replay(
+                    Kind::Commands { commands, .. } => self.runtime.execute_replay(
                         entry.queue,
-                        *sequence,
+                        entry.job.ticket,
                         commands,
                         entry.job.modes,
                     ),
@@ -94,7 +92,7 @@ impl ReplayWork {
                 let prefix = self.runtime.stage_replay_prefix(&progress)?;
                 timing.advance("finish-write-ownership");
                 self.runtime.finish_recording_writes(epoch)?;
-                let presentation = self.runtime.asynchronous.present_result.take();
+                let presentation = self.runtime.present_result.take();
                 Ok((progress, prefix, presentation))
             })();
             timing.advance("packet-release");
@@ -174,7 +172,7 @@ impl ReplayWork {
             });
         }
         timing.advance("completion-metadata");
-        self.runtime.asynchronous.recorded_faults.clear();
+        self.runtime.recorded_faults.clear();
         report_batch(finished.len());
         Ok(finished)
     }

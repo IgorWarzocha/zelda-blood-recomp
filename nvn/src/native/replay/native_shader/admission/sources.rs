@@ -1,5 +1,6 @@
 //! Reuse complete CPU observations at their existing mutation owner.
 use super::*;
+use crate::native::DeviceSession;
 pub(super) use crate::native::asynchronous::SourceReceipt;
 
 #[derive(Default)]
@@ -11,7 +12,7 @@ pub(super) struct Sources {
 impl Sources {
     pub(super) fn revision(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: Span,
         receipt: &mut Option<SourceReceipt>,
     ) -> Result<Option<Revision>, Error> {

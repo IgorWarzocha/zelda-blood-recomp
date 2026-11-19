@@ -1,5 +1,6 @@
 //! Canonical GPU destinations and their exact dependency/admission boundaries.
 use super::*;
+use crate::native::DeviceSession;
 
 fn aliases_overlap(a: &Span, b: &Span) -> bool {
     (a.serial == b.serial
@@ -15,7 +16,7 @@ fn aliases_overlap(a: &Span, b: &Span) -> bool {
         })
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn record_counter_producer(
         &self,
         address: u64,
@@ -28,11 +29,12 @@ impl Runtime {
                 .map_err(|error| error.context(format!("resolve GPU range {address:#x}+0x10")))?;
             (spans, catalog.mapping_generation())
         };
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         let epoch = writers.active.ok_or(Error::Argument)?;
         if writers.counter_producers.is_empty() {
-            self.asynchronous
+            self.shared
+                .sync
                 .writers
                 .has_counter_producers
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -53,7 +55,7 @@ impl Runtime {
     /// CPU-admission reservations. Current-loan conflicts cut and submit; they
     /// must never wait on their own as-yet-unpublished renderer prefix.
     pub(in crate::native) fn counter_span_dependency(&self, spans: &[Span]) -> Result<(), Error> {
-        if !self.replay_recording {
+        if !self.phase.recording() {
             return Ok(());
         }
         if let Some(epoch) = self.pending_counter_epoch(spans)? {
@@ -66,11 +68,11 @@ impl Runtime {
         &self,
         spans: &[Span],
     ) -> Result<Option<ReplayEpoch>, Error> {
-        let coordinator = &self.asynchronous.writers;
+        let coordinator = &self.shared.sync.writers;
         // The recording owner is also the only counter producer. Another
         // thread may retire reports, never record a new one during this loan.
         // An empty observation needs no lock; a positive one proves nothing.
-        if self.replay_recording
+        if self.phase.recording()
             && !coordinator
                 .has_counter_producers
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -90,7 +92,7 @@ impl Runtime {
         &self,
         spans: &[Span],
     ) -> Result<(usize, Vec<(ReplayEpoch, usize, Vec<Span>)>), Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        let writers = self.shared.sync.writers.lock()?;
         let mut count = 0;
         let mut receipts = Vec::new();
         for (epoch, producers) in writers.counter_producers.iter().rev() {
@@ -124,7 +126,7 @@ impl Runtime {
         &self,
         spans: &[Span],
     ) -> Result<Option<ReplayEpoch>, Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        let writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         Ok(writers
             .intervals
@@ -147,12 +149,13 @@ impl Runtime {
         spans: &[Span],
         can_suspend: bool,
     ) -> Result<(), Error> {
-        let coordinator = &self.asynchronous.writers;
+        let coordinator = &self.shared.sync.writers;
         let mut writers = coordinator.lock()?;
         loop {
             writers.healthy()?;
             let excluded = self
-                .replay_recording
+                .phase
+                .recording()
                 .then_some(writers.active)
                 .flatten()
                 .map(|e| e.0);
@@ -189,7 +192,7 @@ impl Runtime {
     }
 
     fn wait_writer_epochs(&self, ranges: Option<&[(u64, u64)]>) -> Result<(), Error> {
-        let coordinator = &self.asynchronous.writers;
+        let coordinator = &self.shared.sync.writers;
         let mut writers = coordinator.lock()?;
         loop {
             writers.healthy()?;
@@ -215,7 +218,7 @@ impl Runtime {
             // No CPU coordinate can intersect a page guard, access reservation
             // or canonical CPU read. Preserve poison and coordinator failures;
             // GPU recording, writer epochs and completion remain with callers.
-            assert!(!self.memory.is_poisoned(), "guest memory poisoned");
+            assert!(!self.shared.memory.is_poisoned(), "guest memory poisoned");
             self.ensure_replay_healthy()?;
             observe_device_only_admission(spans.len());
             return Ok(());
@@ -279,7 +282,7 @@ impl Runtime {
                     .collect::<Result<Vec<_>, Error>>()?,
             );
         }
-        let coordinator = &self.asynchronous.writers;
+        let coordinator = &self.shared.sync.writers;
         let mut writers = coordinator.lock()?;
         writers.healthy()?;
         if let Some((calls, singles, mapped)) = &mut writers.mapped_admission_observation {
@@ -299,13 +302,13 @@ impl Runtime {
         // retained images even after its writer epoch was released. Yield the
         // loan before a conflicting new destination, rather than waiting for
         // a reservation whose owner is itself waiting for this loan.
-        if self.replay_recording
+        if self.phase.recording()
             && ((guarded && writers.cpu_conflict(epoch, &ranges))
                 || writers.canonical_read_conflict(&destinations))
         {
             return Err(Error::blocked_on_replay(epoch));
         }
-        if self.replay_recording
+        if self.phase.recording()
             && writers.accesses.values().any(|access| {
                 access.after.is_some()
                     && access.after != Some(epoch)
@@ -345,12 +348,16 @@ impl Runtime {
     }
 
     pub(in crate::native) fn pending_texture_write(&self, serial: u64) -> Result<(), Error> {
-        let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let texture = self
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let size = texture.layout.size;
         // Admission remains allocation-scoped, including aliases. Canonical
         // completion writes only declared texel ranges; that does not silently
         // weaken reservations published before attachment/view resolution.
-        let spans = self.gpu_spans(texture.storage, size)?;
+        let spans = texture.spans(self, size)?;
         self.pending_gpu_spans(&spans)
     }
 }

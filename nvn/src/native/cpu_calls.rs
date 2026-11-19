@@ -5,8 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 pub(super) type CounterClock = (fn() -> u64, u64);
 
-/// CPU-only ABI access shares its installed counter clock with every runtime
-/// facade, without acquiring the renderer/frontend admission lock.
+/// CPU-only ABI access uses the device clock without taking the frontend lock.
 #[derive(Clone)]
 pub struct CpuApi {
     memory: Arc<Mutex<::memory::AddressSpace>>,
@@ -56,7 +55,7 @@ impl CpuApi {
 
     /// The caller retains `cpu_operand_ranges` admission through this operation.
     /// CPU dispatch itself establishes neither visibility nor GPU completion.
-    pub fn invoke(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    pub fn invoke(&self, route: super::Route, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Error> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_cpu_api",
             format_args!(
@@ -65,8 +64,14 @@ impl CpuApi {
                 Arc::as_ptr(&self.memory)
             ),
         );
-        if self.record(name, cpu)? || invoke_handle(name, cpu)? {
-            return Ok(true);
+        if route == super::Route::CpuRecord {
+            return self
+                .record(name, cpu)?
+                .then_some(())
+                .ok_or_else(|| Error::Unsupported(name.into()));
+        }
+        if invoke_handle(name, cpu)? {
+            return Ok(());
         }
         if matches!(
             name,
@@ -80,9 +85,11 @@ impl CpuApi {
                 super::memory::u64_at(&CpuMemory(&self.memory).read(cpu.x[1], 16)?, 8)
             };
             cpu.x[0] = counter_ns(ticks, frequency);
-            return Ok(true);
+            return Ok(());
         }
-        invoke_cpu(&self.memory, name, cpu)
+        invoke_cpu(&self.memory, name, cpu)?
+            .then_some(())
+            .ok_or_else(|| Error::Unsupported(name.into()))
     }
 
     /// If a typed record reads clean bytes on a page guarded for a disjoint
@@ -90,19 +97,17 @@ impl CpuApi {
     /// Misses retain the identical original reservation for normal admission.
     pub fn try_record_canonical(
         &self,
-        name: &str,
-        cpu: &cpu::Cpu,
+        call: &RecordCall,
         access: super::CpuAccess,
     ) -> Result<Option<super::CpuAccess>, Error> {
-        let Ok(Some(plan)) = super::record_operands::prepare(name, &cpu.x) else {
-            return Ok(Some(access));
-        };
+        let plan = call.plan;
+        let name = call.name;
         let Some((address, size)) = plan.source.filter(|&(_, size)| (1..=4096).contains(&size))
         else {
             return Ok(Some(access));
         };
         let result = access.try_read_operand(address, size as u64, || {
-            super::record_memory::capture_from(&self.commands, name, &cpu.x, plan, |_| {
+            super::record_memory::capture_from(&self.commands, name, &call.x, plan, |_| {
                 CpuMemory(&self.memory).try_canonical_read(address, size)
             })
         });
@@ -119,33 +124,28 @@ impl CpuApi {
     }
 
     /// Consume an admitted operand through the typed read-only recorder.
-    /// `Some` returns the unchanged reservation for the ordinary API path.
     /// Recording captures bytes but publishes no new CPU value. Submission,
     /// event release and mapped flush still start fresh source observations.
     pub fn record_admitted(
         &self,
-        name: &str,
-        cpu: &cpu::Cpu,
+        call: &RecordCall,
         access: super::CpuAccess,
-    ) -> Result<Option<super::CpuAccess>, Error> {
-        let Ok(Some(plan)) = super::record_operands::prepare(name, &cpu.x) else {
-            return Ok(Some(access));
-        };
+    ) -> Result<(), Error> {
+        let plan = call.plan;
+        let name = call.name;
         access.recording_read().run(|| {
             super::record_memory::capture(
                 &self.commands,
                 &CpuMemory(&self.memory),
                 name,
-                &cpu.x,
+                &call.x,
                 plan,
             )
         })??;
-        Ok(None)
+        Ok(())
     }
 
-    /// Register operands and bounded CPU captures share the command-buffer
-    /// owner used by lifecycle operations. Pointer captures require the caller's
-    /// complete `cpu_operand_ranges` admission before taking that owner.
+    /// Register-only bodies use the same command owner as pointer captures.
     pub(super) fn record(&self, name: &str, cpu: &cpu::Cpu) -> Result<bool, Error> {
         if !name.starts_with("nvnCommandBuffer") {
             return Ok(false);
@@ -155,14 +155,7 @@ impl CpuApi {
             Some(decoded) => decoded,
             None => match super::record_float::decode(name, cpu)? {
                 Some(body) => Decoded::Body(body),
-                None => {
-                    return super::record_memory::record(
-                        &self.commands,
-                        &CpuMemory(&self.memory),
-                        name,
-                        &cpu.x,
-                    );
-                }
+                None => return Ok(false),
             },
         };
         // Zero-instance draws have always been ignored before object validation.
@@ -181,6 +174,8 @@ impl CpuApi {
 
 pub(super) fn invoke_handle(name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
     match name {
+        "nvnDeviceGetSeparateTextureHandle" => cpu.x[0] = (cpu.x[1] as i32 as i64) as u64,
+        "nvnDeviceGetSeparateSamplerHandle" => cpu.x[0] = ((cpu.x[1] as i32 as i64) as u64) << 20,
         "nvnDeviceGetTextureHandle" => {
             if cpu.x[1] >= 1 << 20 || cpu.x[2] >= 1 << 12 {
                 return Err(Error::Argument);
@@ -208,16 +203,38 @@ fn clock_poisoned() -> Error {
 
 /// Direct CPU operands shared by host admission and dispatch outside frontend
 /// State. These are validated ABI spans, not pointer guesses from registers.
-pub fn cpu_operand_ranges(name: &str, cpu: &cpu::Cpu) -> Vec<(u64, u64)> {
-    if let Ok(Some(plan)) = super::record_operands::prepare(name, &cpu.x) {
-        // Invalid scalar plans stay on the decoder's original rejection path.
-        // Zero reads and address overflow are checked by the actual memory
-        // operation, never widened into a different visibility dependency.
-        return plan
+pub struct RecordCall<'a> {
+    name: &'a str,
+    x: [u64; 32],
+    plan: super::record_operands::Plan,
+}
+impl<'a> RecordCall<'a> {
+    pub fn decode(name: &'a str, cpu: &cpu::Cpu) -> Result<Option<Self>, Error> {
+        Ok(
+            super::record_operands::prepare(name, &cpu.x)?.map(|plan| Self {
+                name,
+                x: cpu.x,
+                plan,
+            }),
+        )
+    }
+    pub fn range(&self) -> Option<(u64, u64)> {
+        self.plan
             .source
             .filter(|&(address, size)| size != 0 && address.checked_add(size as u64).is_some())
-            .map_or_else(Vec::new, |(address, size)| vec![(address, size as u64)]);
+            .map(|(a, n)| (a, n as u64))
     }
+    pub fn record(&self, api: &CpuApi) -> Result<(), Error> {
+        super::record_memory::capture(
+            &api.commands,
+            &CpuMemory(&api.memory),
+            self.name,
+            &self.x,
+            self.plan,
+        )
+    }
+}
+pub fn cpu_value_ranges(name: &str, cpu: &cpu::Cpu) -> Vec<(u64, u64)> {
     if let Some((offset, size)) = super::virtual_pool::cpu_operand(name) {
         // Overflow is rejected by the shared implementation before any access.
         return cpu.x[0]

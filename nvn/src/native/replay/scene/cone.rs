@@ -1,5 +1,6 @@
 //! A private full-canvas postprocess lineage, ordered beside the guest lineage.
 use super::*;
+use crate::native::DeviceSession;
 use shader::native::{self as n, ScenePostprocessStage as Stage};
 
 pub(super) struct Cone {
@@ -96,7 +97,7 @@ impl Executor {
 
     pub(super) fn scene_known_bindings(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
     ) -> Result<(), Error> {
         let analysis = source.analysis().map_err(admission::scene_shader_error)?;

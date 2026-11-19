@@ -228,7 +228,6 @@ impl Drop for Span {
                 | "image-device-batch"
                 | "completion-prefix"
                 | "completion-admission"
-                | "runtime-facade"
                 | "replay-admission"
                 | "replay-job"
                 | "replay-loan"

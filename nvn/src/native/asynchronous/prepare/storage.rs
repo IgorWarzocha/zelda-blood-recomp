@@ -1,5 +1,6 @@
 //! A binding is not a consumer: overwritten/inactive slots can already be dead.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::Range;
 mod selection;
 pub(super) use selection::Selection;
@@ -17,14 +18,18 @@ fn stage_index(stage: shader::Stage) -> usize {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn capture_program_binding(
         &self,
         programs: &mut [Option<u64>; 8],
         serial: u64,
         stages: u8,
     ) -> Result<(), Error> {
-        let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
+        let program = self
+            .shared
+            .programs
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         for (index, slot) in programs.iter_mut().enumerate() {
             if stages & (1 << index) != 0 {
                 *slot = program
@@ -52,7 +57,11 @@ impl Runtime {
             let Some(serial) = serial else {
                 continue;
             };
-            let program = self.programs.get(serial).ok_or(Error::Object(*serial))?;
+            let program = self
+                .shared
+                .programs
+                .get(serial)
+                .ok_or(Error::Object(*serial))?;
             let stage = program
                 .stages
                 .iter()

@@ -1,5 +1,6 @@
 //! Call-local mapping geometry; every source and ownership observation stays fresh.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::{PoolInfo, ResolvedRange, Span};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -40,7 +41,7 @@ impl InputGeometry {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn probe_input_geometry(
         &self,
         address: u64,

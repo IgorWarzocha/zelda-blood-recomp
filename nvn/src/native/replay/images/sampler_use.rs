@@ -12,7 +12,7 @@ impl Executor {
         comparison: bool,
     ) -> Result<u64, Error> {
         let index = usize::from(comparison);
-        if let Some(id) = self.images.sampler_use.sampler[index] {
+        if let Some(id) = self.samplers.sampler_use.sampler[index] {
             return Ok(id);
         }
         let id = self.id()?;
@@ -26,7 +26,7 @@ impl Executor {
         self.gpu
             .create_sampler(id, &spec)
             .map_err(Error::Renderer)?;
-        self.images.sampler_use.sampler[index] = Some(id);
+        self.samplers.sampler_use.sampler[index] = Some(id);
         Ok(id)
     }
 }

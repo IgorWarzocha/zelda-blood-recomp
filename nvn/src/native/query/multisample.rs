@@ -2,7 +2,11 @@
 use super::{Error, Runtime, at};
 
 impl Runtime {
-    pub(super) fn query_multisample(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    pub(in crate::native) fn query_multisample(
+        &self,
+        name: &str,
+        cpu: &mut cpu::Cpu,
+    ) -> Result<bool, Error> {
         let x = cpu.x;
         if name == "nvnMultisampleStateSetDefaults" {
             self.write(x[0], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0])?;

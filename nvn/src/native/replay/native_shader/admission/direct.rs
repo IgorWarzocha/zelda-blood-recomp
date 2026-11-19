@@ -1,5 +1,6 @@
 //! Retained complete CPU selection, never a pool copy or operation permission.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::readonly_storage::InputPlan;
 use std::sync::{Arc, Weak};
 
@@ -40,7 +41,7 @@ impl Selections {
     pub(super) fn reuse(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         key: Span,
         readonly: &ReadOnlyInputs,
         kind: InputKind,
@@ -88,7 +89,7 @@ impl Selections {
 
     pub(super) fn retain(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         span: Span,
         mapping: u64,
         revision: Option<Revision>,
@@ -134,7 +135,7 @@ impl Selection {
     fn binding(
         &mut self,
         executor: &mut Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         readonly: &ReadOnlyInputs,
         kind: InputKind,
         transients: &mut Vec<u64>,

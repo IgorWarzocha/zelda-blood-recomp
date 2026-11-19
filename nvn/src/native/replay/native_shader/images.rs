@@ -1,5 +1,6 @@
 //! Select eligible typed image resources from exact handles or actual directories.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::descriptor_slot::Value;
 use crate::record::{AttachedTexture, DescriptorPoolRef};
 
@@ -52,7 +53,7 @@ enum Candidate {
 impl Executor {
     fn build_native_image_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         analysis: &n::Analysis,
         words: &[handles::Word],
     ) -> Result<(Plan, Vec<diagnostics::Admission>), Error> {
@@ -62,7 +63,7 @@ impl Executor {
         if analysis.images.is_empty() {
             return Ok((plan, admissions));
         }
-        let Some(pool) = self.images.texture_pool else {
+        let Some(pool) = self.active.images.texture_pool else {
             return Ok((plan, admissions));
         };
         let mut sampler_ids = std::collections::BTreeSet::new();
@@ -138,7 +139,7 @@ impl Executor {
                         continue;
                     }
                     let key = runtime.descriptor_key(pool, 0)?;
-                    if runtime.descriptors.contains_key(&key)
+                    if runtime.shared.descriptors.contains_key(&key)
                         || !plan.dependencies.null_empty(runtime, pool.addr.value())?
                         || !self.gpu.null_image_descriptor_supported()
                     {
@@ -180,6 +181,7 @@ impl Executor {
                     continue;
                 };
                 let texture = runtime
+                    .shared
                     .textures
                     .get(&attached.serial.value())
                     .ok_or(Error::Object(attached.serial.value()))?;

@@ -1,5 +1,6 @@
 //! Bound host expansion only when this command cannot change its count word.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{
     replay::{Range, native_shader::PointerReadCaller},
     virtual_pool::Span,
@@ -18,7 +19,7 @@ pub(in crate::native::replay::graphics) struct Bound {
     copies: u64,
 }
 
-fn revision(runtime: &Runtime) -> Result<Option<(u64, u64, u64)>, Error> {
+fn revision(runtime: &DeviceSession) -> Result<Option<(u64, u64, u64)>, Error> {
     Ok(runtime
         .queued_input_revision()?
         .map(|(ticket, cpu, writes, _)| (ticket, cpu, writes)))
@@ -28,7 +29,7 @@ impl Bound {
     fn current(
         &self,
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         count: g::IndirectBuffer,
     ) -> Result<bool, Error> {
         if executor.command_cursor != Some(self.command)
@@ -60,7 +61,7 @@ fn overlaps(a: &Span, b: &Span) -> bool {
 impl Executor {
     pub(super) fn native_mesh_count_bound(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         draw: &DrawMeshIndirect,
         state: &Snapshot,
         count: g::IndirectBuffer,
@@ -125,6 +126,7 @@ impl Executor {
             .flatten()
         {
             let texture = runtime
+                .shared
                 .textures
                 .get(&attached.serial.value())
                 .ok_or(Error::Object(attached.serial.value()))?;

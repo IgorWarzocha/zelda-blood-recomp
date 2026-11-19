@@ -24,7 +24,7 @@ impl Runtime {
             "nvnCommandBufferSetDepthBounds" if x[1]&255==0=>{},
             _=>return Ok(false),
         }
-        self.commands.with(x[0], |command| {
+        self.shared.commands.with(x[0], |command| {
             if !command.is_recording() {
                 return Err(Error::Recording(crate::RecordError::NotRecording));
             }

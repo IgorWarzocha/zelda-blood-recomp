@@ -1,14 +1,15 @@
 //! Scene GPU validation joins the same physical and guest-publication frontier.
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay) fn record_scene_status(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         ticket: vk::RecordedBufferReadback,
         receipt: vk::SealedBatch,
     ) -> Result<(), Error> {
-        if !runtime.replay_recording {
+        if !runtime.phase.recording() {
             return Err(Error::Unsupported(
                 "scene validation requires an owned recorded replay epoch".into(),
             ));

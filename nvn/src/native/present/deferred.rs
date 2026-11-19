@@ -1,5 +1,6 @@
 //! Immutable present copies let recording continue while verdicts are checked.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Clone, Copy)]
 pub(in crate::native) struct Retained {
@@ -9,7 +10,7 @@ pub(in crate::native) struct Retained {
     pub timing_valid: bool,
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn prepare_queued_present(
         &mut self,
         queue: u64,

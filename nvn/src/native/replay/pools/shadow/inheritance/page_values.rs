@@ -62,7 +62,9 @@ pub(super) fn select<'a>(
         for missing in state.page_index.complete.gaps(part.clone()) {
             if state
                 .writers
-                .any_overlapping(missing, |writer| writer.sealed || writer.submitted)
+                .authority
+                .ranges(super::writer_ledger::Plane::Protected)
+                .overlaps(&missing)
             {
                 return Err(Error::Argument.context("sealed producer lost its baseline"));
             }

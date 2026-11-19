@@ -1,5 +1,6 @@
 //! SDK visibility is an owned renderer loan, never a device wait under State.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{memory::u64_at, texture, texture_layout};
 mod deferred;
 mod native_guard;
@@ -44,7 +45,7 @@ fn release_guards(guards: &[(::memory::CpuGuard, u64, u64)]) -> Result<(), Error
 }
 #[must_use]
 pub struct VisibilityWork {
-    runtime: Runtime,
+    runtime: DeviceSession,
     epoch: ReplayEpoch,
     scope: Scope,
     access: Option<CpuAccess>,
@@ -298,10 +299,10 @@ impl Runtime {
             ));
         }
         let epoch = self.begin_pending_writes(&[])?.ok_or(Error::Argument)?;
-        let mut runtime = self.replay_facade();
-        runtime.canonical_completion = true;
+        let mut runtime = self.worker(crate::native::Phase::Visibility { deferred: false });
+
         runtime.renderer = self.renderer.take();
-        self.asynchronous.in_flight = Some(epoch);
+        self.loan_epoch = Some(epoch);
         Ok(VisibilityWork {
             runtime,
             epoch,
@@ -337,6 +338,7 @@ impl Runtime {
                 }
                 let size = (count as usize).checked_mul(40).ok_or(Error::Argument)?;
                 if !self
+                    .shared
                     .memory
                     .lock()
                     .map_err(|_| Error::Argument)?
@@ -393,6 +395,7 @@ impl Runtime {
             | "nvnTextureInvalidateTexels" => {
                 let object = self.read(cpu.x[0], 128)?;
                 let texture = self
+                    .shared
                     .textures
                     .get(&u64_at(&object, 120))
                     .ok_or(Error::Object(cpu.x[0]))?;
@@ -416,20 +419,19 @@ impl Runtime {
         completion: VisibilityCompletion,
     ) -> Result<(), Error> {
         let VisibilityCompletion { mut work, result } = completion;
-        if self.asynchronous.in_flight != Some(work.epoch) {
+        if self.loan_epoch != Some(work.epoch) {
             self.fault_replay_with(&Error::Argument);
             return Err(Error::Argument);
         }
         self.renderer = work.runtime.renderer.take();
-        self.asynchronous.in_flight = None;
+        self.loan_epoch = None;
         if let Err(error) = result {
             self.fault_replay_with(&error);
             return Err(error);
         }
         if work.release_only {
             drop(work.access.take());
-            self.asynchronous.reclamation_generation =
-                self.asynchronous.reclamation_generation.wrapping_add(1);
+            self.reclamation_generation = self.reclamation_generation.wrapping_add(1);
             return Ok(());
         }
         if let Some(parts) = work.deferred.take() {
@@ -455,8 +457,7 @@ impl Runtime {
             self.asynchronous.complete_replay_through(work.epoch);
         }
         drop(work.access.take());
-        self.asynchronous.reclamation_generation =
-            self.asynchronous.reclamation_generation.wrapping_add(1);
+        self.reclamation_generation = self.reclamation_generation.wrapping_add(1);
         Ok(())
     }
 }

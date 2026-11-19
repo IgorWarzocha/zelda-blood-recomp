@@ -1,5 +1,6 @@
 //! Resolve exact compiler products before allocating per-operation resources.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::world_preparation;
 use std::borrow::Cow;
 
@@ -94,7 +95,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn native_shader_product(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
@@ -110,7 +111,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn native_shader_product_with_images(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         specialization: &QualifiedSpecialization,
         images: StageImages,
@@ -128,7 +129,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn anticipate_native_shader_product(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         specialization: n::Specialization,
     ) -> Result<StageProduct, Error> {
@@ -144,7 +145,7 @@ impl Executor {
 
     pub(super) fn refresh_native_shader_product(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         mut prepared: StageProduct,
     ) -> Result<StageProduct, Error> {
@@ -196,7 +197,7 @@ impl Executor {
 
     fn native_shader_product_with_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         geometry: Geometry<'_>,
         prepared: Option<ProductImages>,

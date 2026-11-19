@@ -1,11 +1,12 @@
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 use crate::record::*;
 use vk::graphics::api as v;
 
 impl Executor {
     pub(super) fn blit_texture_region(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         copy: &CopyTexture,
     ) -> Result<(), Error> {
         if copy.flags & !31 != 0 {
@@ -28,6 +29,7 @@ impl Executor {
         }
         if copy.flags & 16 != 0 {
             let texture = runtime
+                .shared
                 .textures
                 .get(&copy.dst.value())
                 .ok_or(Error::Object(copy.dst.value()))?;
@@ -42,6 +44,7 @@ impl Executor {
         let (destination, _, _) = self.resolve_texture_view(runtime, dst, false, true)?;
         let mut written = dst;
         if runtime
+            .shared
             .textures
             .get(&dst.serial.value())
             .ok_or(Error::Object(dst.serial.value()))?
@@ -68,12 +71,13 @@ impl Executor {
 
     fn blit_view(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: TextureSerial,
         view: Option<TextureView>,
         r: CopyRegion,
     ) -> Result<(AttachedTexture, [v::Offset3D; 2]), Error> {
         let texture = runtime
+            .shared
             .textures
             .get(&serial.value())
             .ok_or(Error::Object(serial.value()))?;

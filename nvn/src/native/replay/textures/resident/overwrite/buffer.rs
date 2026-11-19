@@ -1,5 +1,6 @@
 //! A full clear replaces exact buffer texels without consuming their old output.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::replay::pools::Shadow;
 use std::ops::Range;
 use std::sync::{
@@ -10,16 +11,16 @@ use std::sync::{
 pub(super) struct BufferOverwrite {
     shadow: Arc<Shadow>,
     backing: Span,
-    coverage: Arc<[Range<usize>]>,
+    coverage: Texels,
     cuts: Vec<Range<usize>>,
 }
 
 impl Executor {
     pub(super) fn prepare_clear_buffer_overwrite(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         backing: Span,
-        coverage: &Arc<[Range<usize>]>,
+        coverage: &Texels,
     ) -> Result<Option<BufferOverwrite>, Error> {
         if backing.cpu_address.is_some() && !runtime.native_gpu_guard_active() {
             observe(Decision::Unguarded, backing, coverage);

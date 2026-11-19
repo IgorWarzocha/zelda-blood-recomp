@@ -1,5 +1,6 @@
 //! Backing admission, alias transitions and native CPU source observation.
 use super::*;
+use crate::native::DeviceSession;
 
 fn absent_mapping(error: &Error) -> bool {
     match error {
@@ -35,7 +36,7 @@ fn observe_cut_route(fallback: Option<&'static str>) {
 impl Executor {
     pub(in crate::native::replay::textures) fn prepare_texture_residency(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         size: u64,
         allow_read_replica: bool,
@@ -48,7 +49,7 @@ impl Executor {
             .ok_or(Error::Object(serial))?;
         // Exact aliases retain one image owner. Other layouts merge through
         // the actual native pool writer or an explicit canonical fallback.
-        let spans = runtime.gpu_spans(texture.storage, size)?;
+        let spans = texture.spans(runtime, size)?;
         timing.advance("counter-dependency");
         runtime.counter_span_dependency(&spans)?;
         timing.advance("owner-selection");
@@ -142,7 +143,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn refresh_mapped_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<(), Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
@@ -160,7 +161,7 @@ impl Executor {
         let size = resident.backing.size;
         timing.resource(serial, size);
         timing.advance("cpu-write-watch");
-        let mut memory = runtime.memory.lock().map_err(|_| Error::Argument)?;
+        let mut memory = runtime.shared.memory.lock().map_err(|_| Error::Argument)?;
         if let Some(source) = &resident.cpu_source_stamp
             && memory
                 .cpu_source_unchanged_observed(source, &mut self.source_observation)
@@ -312,7 +313,7 @@ impl Executor {
     /// proof. Dirty/unpublished owners must keep their conflict baseline.
     pub(in crate::native::replay::textures) fn release_published_texture_owner(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
     ) -> Result<bool, Error> {
         let texture = &self.textures[&serial];
@@ -322,6 +323,7 @@ impl Executor {
         }
         if let Some(resident) = texture.resident.as_ref() {
             let storage = runtime
+                .shared
                 .textures
                 .get(&serial)
                 .ok_or(Error::Object(serial))?
@@ -332,7 +334,7 @@ impl Executor {
             // In particular, never refresh/watch/read an inactive retired source
             // merely to release an already-published CPU duplicate.
             let same_backing = match runtime.pool_catalog()?.spans(storage, expected.size) {
-                Ok(spans) => matches!(spans.as_slice(), [span]
+                Ok(spans) => matches!(&spans[..], [span]
                     if (span.serial, span.offset, span.size, span.storage_size, span.cpu_address)
                         == (expected.serial, expected.offset, expected.size, expected.storage_size, expected.cpu_address)),
                 Err(error) if absent_mapping(&error) => false,
@@ -359,7 +361,11 @@ impl Executor {
         self.begin_source_observation(runtime);
         self.refresh_mapped_owner(runtime, serial)?;
         if let Some(resident) = self.textures[&serial].resident.as_ref() {
-            let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let texture = runtime
+                .shared
+                .textures
+                .get(&serial)
+                .ok_or(Error::Object(serial))?;
             let version = runtime.texture_source_version(
                 resident.backing.serial,
                 resident.backing.offset,
@@ -378,6 +384,7 @@ impl Executor {
                 .bytes;
             let unchanged = match proof.as_ref().and_then(|p| p.stamp.as_ref()) {
                 Some(stamp) => runtime
+                    .shared
                     .memory
                     .lock()
                     .map_err(|_| Error::Argument)?
@@ -414,7 +421,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn stage_texture_residency(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         size: u64,
     ) -> Result<(), Error> {
@@ -424,8 +431,8 @@ impl Executor {
         let texture = self
             .texture_definition(runtime, serial)
             .ok_or(Error::Object(serial))?;
-        let spans = runtime.gpu_spans(texture.storage, size)?;
-        let [span] = spans.as_slice() else {
+        let spans = texture.spans(runtime, size)?;
+        let [span] = &spans[..] else {
             eager(1, "noncontiguous backing");
             return Ok(());
         };
@@ -455,16 +462,15 @@ impl Executor {
             {
                 continue;
             }
-            let Some(other_texture) = runtime.textures.get(&other) else {
+            let Some(other_texture) = runtime.shared.textures.get(&other) else {
                 continue;
             };
             let other_layout = other_texture.layout;
-            let Ok(other_spans) = runtime.gpu_spans(other_texture.storage, other_layout.size)
-            else {
+            let Ok(other_spans) = other_texture.spans(runtime, other_layout.size) else {
                 continue;
             };
             if other_spans.iter().any(|s| span_overlaps(s, span)) {
-                if let [other_span] = other_spans.as_slice()
+                if let [other_span] = &other_spans[..]
                     && !self.texture_texels_overlap(runtime, serial, *span, other, *other_span)?
                 {
                     continue;

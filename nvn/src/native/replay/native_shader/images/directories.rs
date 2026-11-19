@@ -1,5 +1,6 @@
 //! Cache immutable definitions. A live counter dependency is never a cache hit.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::Span as PoolSpan;
 
 struct Directory {
@@ -22,7 +23,7 @@ pub(in crate::native::replay) struct Directories {
 impl Directories {
     pub(super) fn resolve(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         pool: DescriptorPoolRef,
         dependencies: &mut dependencies::Dependencies,
     ) -> Result<Arc<Vec<(u32, Value)>>, Error> {
@@ -52,6 +53,7 @@ impl Directories {
         dependencies.spans.extend_from_slice(&spans);
         dependencies.mapping(address, size);
         let (definitions, version, built) = runtime
+            .shared
             .descriptors
             .directory(&spans, old.as_ref().map(|d| d.definitions))?;
         self.uses += 1;

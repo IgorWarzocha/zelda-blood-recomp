@@ -1,5 +1,6 @@
 //! Scalar metadata comes only from complete, CPU-authoritative queued coverage.
 use super::*;
+use crate::native::DeviceSession;
 
 impl plan::Plan {
     pub(in crate::native::replay) fn cpu_bytes<const N: usize>(
@@ -42,7 +43,7 @@ impl plan::Plan {
 impl Executor {
     pub(in crate::native::replay) fn queued_cpu_bytes<const N: usize>(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<Option<[u8; N]>, Error> {
         if N == 0 || range.size != N as u64 {

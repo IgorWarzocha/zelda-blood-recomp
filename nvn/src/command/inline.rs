@@ -35,7 +35,8 @@ impl CommandBuffer {
         call: bool,
     ) -> Result<(), Error> {
         for handle in handles {
-            let (body, hardware) = recordings.inline_body(*handle)?;
+            let (block, hardware) = recordings.inline_body(*handle)?;
+            let body = block.body();
             if !call {
                 self.charge_hardware(hardware);
             }
@@ -44,8 +45,8 @@ impl CommandBuffer {
             }
             let bytes: u64 = body.iter().map(encoded_len).sum();
             self.texture_leases
-                .extend_records(&self.texture_owners, &body);
-            self.records.extend(body);
+                .extend_records(&self.texture_owners, body);
+            self.records.extend_from_slice(body);
             self.buffer_bytes += bytes;
             self.buffer_open = true;
         }

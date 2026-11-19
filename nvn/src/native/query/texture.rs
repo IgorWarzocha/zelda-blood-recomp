@@ -2,7 +2,11 @@ use super::super::{texture, texture_layout};
 use super::{Error, Runtime, wide, word};
 
 impl Runtime {
-    pub(super) fn query_texture(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    pub(in crate::native) fn query_texture(
+        &self,
+        name: &str,
+        cpu: &mut cpu::Cpu,
+    ) -> Result<bool, Error> {
         let (builder, op) = if let Some(op) = name.strip_prefix("nvnTextureBuilder") {
             (true, op)
         } else if let Some(op) = name.strip_prefix("nvnTexture") {

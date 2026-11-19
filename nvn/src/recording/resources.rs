@@ -32,19 +32,17 @@ pub fn texture_references(records: &[Body], retained: &mut HashSet<u64>) {
 }
 
 impl Recordings {
-    /// Retire the guest handle now, retaining a submitted private copy until
-    /// its actual replay frontier has passed. CallCommands is already flat.
     pub fn retire(&self, handle: CommandHandle) -> Result<(), Error> {
+        let id = handle.value();
         let mut inner = self.lock();
-        let slot = inner.slots.get_mut(&handle.value()).ok_or(Error::NotLive)?;
-        if !slot.live {
-            return Err(Error::NotLive);
-        }
-        slot.live = false;
-        if slot.used_at > self.replayed() {
-            inner.zombies.push(handle.value());
-        } else {
-            inner.slots.remove(&handle.value());
+        let slot = inner.slots.remove(&id).ok_or(Error::NotLive)?;
+        if let Some(byte) = slot.control {
+            let page = byte >> super::table::COPY_PAGE_SHIFT;
+            let ids = inner.pages.get_mut(&page).expect("registered control byte");
+            ids.retain(|&other| other != id);
+            if ids.is_empty() {
+                inner.pages.remove(&page);
+            }
         }
         Ok(())
     }

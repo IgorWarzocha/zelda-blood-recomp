@@ -1,5 +1,6 @@
 //! Original queued input authority and immutable physical source chunks.
-use super::{Error, Executor, Range, Runtime};
+use super::{Error, Executor, Range};
+use crate::native::DeviceSession;
 use crate::native::asynchronous::CapturedInputPart;
 use std::collections::HashSet;
 mod chunks;
@@ -96,7 +97,7 @@ impl Executor {
 
     pub(super) fn queued_pool_inputs(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<Vec<CapturedInputPart>, Error> {
         Ok(self.queued_input_plan(runtime, range)?.copies)
@@ -104,7 +105,7 @@ impl Executor {
 
     pub(super) fn queued_candidate_available(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
     ) -> Result<bool, Error> {
         Ok(self.queued_input_plan(runtime, range)?.gpu_fully_owned())
@@ -112,7 +113,7 @@ impl Executor {
 
     pub(super) fn queued_candidate_coverage(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         mapped: Option<(u64, crate::native::virtual_pool::Span)>,
     ) -> Result<(bool, [u64; 3], Vec<CapturedInputPart>), Error> {

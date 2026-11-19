@@ -1,10 +1,11 @@
-use super::{Error, Executor, Runtime};
+use super::{Error, Executor};
+use crate::native::DeviceSession;
 use crate::record::WaitEvent;
 
 impl Executor {
     pub(super) fn acquire_event(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         wait: &WaitEvent,
     ) -> Result<bool, Error> {
         // Inspect the canonical word after its actual byte producers,

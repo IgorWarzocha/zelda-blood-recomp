@@ -13,6 +13,7 @@ impl Executor {
                     return Err(Error::Argument);
                 }
                 if self
+                    .active
                     .graphics
                     .snapshot
                     .targets
@@ -21,16 +22,16 @@ impl Executor {
                 {
                     return Ok(true);
                 }
-                self.graphics._texture_leases =
+                self.active.graphics._texture_leases =
                     self.texture_owners.records(std::slice::from_ref(body));
-                self.graphics.snapshot.targets =
+                self.active.graphics.snapshot.targets =
                     Some(std::sync::Arc::new(super::state::TargetSet::new(*targets)));
                 return Ok(true);
             }
             Body::BindVrsImage(bind) => {
-                self.graphics._shading_rate_leases =
+                self.active.graphics._shading_rate_leases =
                     self.texture_owners.records(std::slice::from_ref(body));
-                let state = &mut self.graphics.snapshot.shading_rate;
+                let state = &mut self.active.graphics.snapshot.shading_rate;
                 state.image = (bind.texture.value() != 0).then_some(*bind);
                 state.bound = state.image.is_some();
                 return Ok(true);
@@ -44,7 +45,7 @@ impl Executor {
                 if !(1..=32).contains(&size) {
                     // Preserve the ordinary failing command's partial state.
                     // Invalid records never enter an immutable register run.
-                    self.graphics.snapshot.patch_size = size;
+                    self.active.graphics.snapshot.patch_size = size;
                     return Err(Error::Argument);
                 }
             }

@@ -1,5 +1,6 @@
 //! Bounded admission and compile-failure facts.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Clone)]
 pub(super) struct Admission {
@@ -180,7 +181,7 @@ pub(super) fn record(source: [u8; 32], admissions: &[Admission]) {
 }
 
 pub(super) fn opaque_uniform(
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     source: [u8; 32],
     instruction: u32,
     bank: u8,

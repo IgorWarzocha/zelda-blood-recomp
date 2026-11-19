@@ -1,10 +1,11 @@
 //! Cut before aliases consume or overwrite an unpublished canonical report.
-use super::{Body, Error, Executor, Runtime};
+use super::{Body, Error, Executor};
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(in crate::native::replay) fn counter_command_boundary(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         body: &Body,
     ) -> Result<(), Error> {
         // Canonical transfers preflight their complete source/destination
@@ -32,8 +33,8 @@ impl Executor {
                     copy.view,
                     copy.region,
                     copy.source.value(),
-                    self.copy_strides[0],
-                    self.copy_strides[1],
+                    self.active.copy_strides[0],
+                    self.active.copy_strides[1],
                 )? {
                     runtime.counter_address_dependency(address, size)?;
                 }
@@ -45,8 +46,8 @@ impl Executor {
                     copy.view,
                     copy.region,
                     copy.destination.value(),
-                    self.copy_strides[0],
-                    self.copy_strides[1],
+                    self.active.copy_strides[0],
+                    self.active.copy_strides[1],
                 )? {
                     runtime.counter_address_dependency(address, size)?;
                 }
@@ -63,8 +64,16 @@ impl Executor {
         Ok(())
     }
 
-    fn counter_texture_dependency(&self, runtime: &Runtime, serial: u64) -> Result<(), Error> {
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+    fn counter_texture_dependency(
+        &self,
+        runtime: &DeviceSession,
+        serial: u64,
+    ) -> Result<(), Error> {
+        let texture = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let size = texture.layout.size;
         runtime.counter_address_dependency(texture.storage, size)
     }

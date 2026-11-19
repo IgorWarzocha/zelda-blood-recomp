@@ -2,6 +2,7 @@
 //! earlier view needs the actual producer to remain fixed for this operation.
 use super::buffer_bridge::{RawSource, raw_source};
 use super::*;
+use crate::native::DeviceSession;
 
 pub(in crate::native::replay::textures) struct ImageRead {
     owner: u64,
@@ -19,13 +20,13 @@ impl Executor {
     /// The caller still decides the real view's read/write intent.
     pub(super) fn plan_prepared_image_read(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         owner: u64,
         spans: &[Span],
     ) -> Result<Option<ImageRead>, Error> {
         let [requested] = spans else { return Ok(None) };
-        if !runtime.replay_recording
+        if !runtime.phase.recording()
             || self.audit.enabled()
             || runtime.frame_dump.is_some()
             || requested.cpu_address.is_some()
@@ -63,18 +64,26 @@ impl Executor {
         {
             return Ok(None);
         }
-        let definition = runtime.textures.get(&owner).ok_or(Error::Object(owner))?;
+        let definition = runtime
+            .shared
+            .textures
+            .get(&owner)
+            .ok_or(Error::Object(owner))?;
         let Some(producer) = raw_source(&definition)? else {
             return Ok(None);
         };
-        let current = runtime.gpu_spans(definition.storage, producer.allocation.size)?;
-        if !matches!(current.as_slice(), [s]
+        let current = definition.spans(runtime, producer.allocation.size)?;
+        if !matches!(&current[..], [s]
             if (s.serial, s.offset, s.size, s.cpu_address)
                 == (backing.serial, backing.offset, backing.size, None))
         {
             return Ok(None);
         }
-        let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let target = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let desc = target.desc;
         if desc.samples > 1 {
             return Ok(None);
@@ -108,7 +117,7 @@ impl Executor {
                     ..*requested
                 })
                 .collect::<Vec<_>>();
-            if pool.shadow.pending_epoch(&selected)?.is_some() {
+            if pool.shadow.owns_any(&selected)? {
                 return Ok(None);
             }
         }
@@ -136,7 +145,7 @@ impl Executor {
 
     pub(in crate::native::replay::textures) fn record_prepared_image_read(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         geometry: layout::Layout,
         extent: v::Extent3D,
@@ -144,7 +153,11 @@ impl Executor {
         astc: bool,
         read: ImageRead,
     ) -> Result<(), Error> {
-        let definition = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let definition = runtime
+            .shared
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         let desc = definition.desc;
         let id = self.textures[&serial].id;
         let original = self

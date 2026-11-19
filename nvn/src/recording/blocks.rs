@@ -14,23 +14,34 @@ pub(crate) enum Launch {
     DispatchIndirect(u64),
 }
 
-pub(super) struct Block {
-    records: Arc<[Body]>,
+pub(crate) struct Block {
+    records: Vec<Body>,
     waits: Vec<usize>,
     deferred: Vec<usize>,
     actions: Vec<super::PreparationAction>,
     tape: draw_stream::Tape<Launch>,
     registers: Vec<OnceLock<Option<Box<super::registers::Run>>>>,
     cpu_writes: Vec<usize>,
-    leases: crate::texture_lifetime::Leases,
+    _leases: crate::texture_lifetime::Leases,
     trace_id: OnceLock<u64>,
 }
 
 impl Block {
-    pub(super) fn new(records: Arc<[Body]>, leases: crate::texture_lifetime::Leases) -> Self {
+    pub(crate) fn body(&self) -> &[Body] {
+        &self.records[1..self.records.len() - 1]
+    }
+    pub(super) fn new(
+        records: Vec<Body>,
+        leases: crate::texture_lifetime::Leases,
+    ) -> Result<Self, crate::RecordError> {
+        if !matches!(records.first(), Some(Body::Begin))
+            || !matches!(records.last(), Some(Body::End))
+        {
+            return Err(crate::RecordError::Corrupt);
+        }
         let mut block = Self {
             records,
-            leases,
+            _leases: leases,
             waits: Vec::new(),
             deferred: Vec::new(),
             actions: Vec::new(),
@@ -40,6 +51,11 @@ impl Block {
             trace_id: OnceLock::new(),
         };
         for (index, body) in block.records.iter().enumerate() {
+            if matches!(body, Body::Call(_) | Body::Jump(_))
+                || (matches!(body, Body::End) && index + 1 != block.records.len())
+            {
+                return Err(crate::RecordError::Corrupt);
+            }
             if matches!(body, Body::Begin | Body::End) {
                 continue;
             }
@@ -94,7 +110,7 @@ impl Block {
         block.registers = std::iter::repeat_with(OnceLock::new)
             .take(block.tape.len())
             .collect();
-        block
+        Ok(block)
     }
 }
 
@@ -253,15 +269,5 @@ impl Commands {
     }
     pub(crate) fn patch(&mut self, cursor: usize, body: Body) {
         Arc::make_mut(&mut self.patches).insert(cursor, body);
-    }
-    pub(crate) fn leases(
-        &self,
-        owners: &crate::texture_lifetime::Owners,
-    ) -> crate::texture_lifetime::Leases {
-        owners.lease(
-            self.segments
-                .iter()
-                .flat_map(|s| s.block.leases.ids().iter().copied()),
-        )
     }
 }

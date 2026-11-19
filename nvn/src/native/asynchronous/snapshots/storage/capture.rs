@@ -1,5 +1,6 @@
 //! One span checks immutable source proofs and transfers its missing parts as a batch.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::range_versions::Versions;
 use std::sync::Arc;
 mod payload;
@@ -40,13 +41,14 @@ fn gap(pieces: &mut Vec<Piece>, span: Span, mut start: u64, end: u64) -> Result<
     Ok(())
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native::asynchronous::snapshots) fn canonical_source_snapshot(
         &self,
         serial: u64,
     ) -> Result<(u64, Versions), Error> {
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -82,7 +84,8 @@ impl Runtime {
         self.counter_span_dependency(&[span])?;
         let end = span.offset.checked_add(span.size).ok_or(Error::Argument)?;
         let old = self
-            .asynchronous
+            .shared
+            .sync
             .storage_sources
             .lock()
             .map_err(|_| Error::Argument)?
@@ -110,7 +113,7 @@ impl Runtime {
             .collect::<Result<Vec<_>, _>>()?;
         let mut reused = Vec::with_capacity(pieces.len());
         {
-            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
             for (piece, &version) in pieces.iter().zip(&versions) {
                 let valid = match &piece.old {
                     Some(old)
@@ -152,7 +155,7 @@ impl Runtime {
         let mut comparable = Vec::with_capacity(captured.len());
         if !captured.is_empty() {
             let mut closing = ::memory::CpuWriteObservation::default();
-            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
             for (piece, (_, version, proof)) in pieces
                 .iter()
                 .zip(&reused)
@@ -221,7 +224,8 @@ impl Runtime {
             });
         }
         let mut sources = self
-            .asynchronous
+            .shared
+            .sync
             .storage_sources
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -249,7 +253,7 @@ impl Runtime {
             .map(|span| before.version(span.offset, span.size))
             .collect::<Result<Vec<_>, _>>()?;
         let stamps = {
-            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
             spans
                 .iter()
                 .map(|span| {
@@ -268,7 +272,7 @@ impl Runtime {
             // A new observation closes every copied part. The pre-copy harvest
             // must never acknowledge stores made during this canonical read.
             let mut closing = ::memory::CpuWriteObservation::default();
-            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let mut memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
             stamps
                 .iter()
                 .map(|stamp| match stamp {

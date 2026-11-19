@@ -1,5 +1,6 @@
 //! One GPU-ordered canonical publication stream for every resource producer.
-use super::{Error, Runtime, audit::Audit, pools, textures};
+use super::{Error, audit::Audit, pools, textures};
+use crate::native::DeviceSession;
 use crate::native::virtual_pool::Span;
 
 enum Producer<B, I> {
@@ -177,7 +178,7 @@ fn validate_order(writes: &[Publication]) -> Result<(), Error> {
 
 pub(in crate::native) fn apply_prefix(
     writes: &[Publication],
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     completed: &vk::Completed,
 ) -> Result<(), Error> {
     apply(writes, runtime, completed, None)
@@ -185,7 +186,7 @@ pub(in crate::native) fn apply_prefix(
 
 pub(super) fn apply_audited_prefix(
     writes: &[Publication],
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     completed: &vk::Completed,
     audit: &mut Audit,
 ) -> Result<(), Error> {
@@ -194,7 +195,7 @@ pub(super) fn apply_audited_prefix(
 
 fn apply(
     writes: &[Publication],
-    runtime: &Runtime,
+    runtime: &DeviceSession,
     completed: &vk::Completed,
     mut audit: Option<&mut Audit>,
 ) -> Result<(), Error> {

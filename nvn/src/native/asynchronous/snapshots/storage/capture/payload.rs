@@ -1,9 +1,10 @@
 //! Keep captured bytes independent of the batch that validated their proof.
 use super::*;
+use crate::native::DeviceSession;
 
 const SLAB: u64 = 8 * 1024 * 1024;
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn capture_cpu_payloads(
         &self,
         serial: u64,
@@ -19,7 +20,7 @@ impl Runtime {
             }
         }
         self.counter_span_dependency(spans)?;
-        let memory = self.memory.lock().map_err(|_| Error::Argument)?;
+        let memory = self.shared.memory.lock().map_err(|_| Error::Argument)?;
         for span in spans {
             let address = span.cpu_address.ok_or(Error::Argument)?;
             if !memory.readable(::memory::GuestAddr::new(address), span.size) {

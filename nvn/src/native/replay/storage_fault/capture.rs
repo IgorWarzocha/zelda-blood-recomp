@@ -2,7 +2,8 @@
 //! ZELDA_GPU_STORAGE_FAULT_CAPTURE=<native source identity>@<private directory> captures
 //! SSBO slot 0, prepared UBO slot 3 and any indirect launch arguments. Every
 //! matching dispatch gets its own immutable ticket; only a fault saves files.
-use super::{Check, Error, Executor, Runtime};
+use super::{Check, Error, Executor};
+use crate::native::DeviceSession;
 use std::path::PathBuf;
 use std::sync::{
     Arc, OnceLock,
@@ -112,7 +113,7 @@ impl Inputs {
 impl Executor {
     pub(in crate::native::replay) fn snapshot_storage_fault_inputs(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         identity: [u8; 32],
         uses: &[vk::NativeBufferUse],
         check: &mut Check,
@@ -128,7 +129,7 @@ impl Executor {
         if !config.matches(identity) {
             return Ok(());
         }
-        if !runtime.replay_recording {
+        if !runtime.phase.recording() {
             return Err(Error::Unsupported("storage fault input capture requires queued replay; no diagnostic synchronous fallback".into()));
         }
         let context = check.native_context.as_ref().ok_or(Error::Argument)?;

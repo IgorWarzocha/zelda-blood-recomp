@@ -3,11 +3,6 @@
 use super::memory::u64_at;
 use super::{Error, Outcome, Runtime};
 
-#[derive(Debug)]
-pub(super) enum Object {
-    Pool,
-}
-
 impl Runtime {
     pub(super) fn object(&mut self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
         let x = cpu.x;
@@ -29,7 +24,6 @@ impl Runtime {
             }
             "nvnDeviceFinalize" | "nvnBufferFinalize" => {
                 self.write(address, &[0; 4])?;
-                self.objects.remove(&address);
             }
             "nvnBufferBuilderSetDefaults" => self.write(address, &[0; 32])?,
             "nvnBufferBuilderSetDevice" => self.write(address, &x[1].to_le_bytes())?,

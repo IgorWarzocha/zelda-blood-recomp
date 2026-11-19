@@ -1,5 +1,6 @@
 //! Ordered scalar discovery parks the consumer before its guest GPU operation.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{ReplayEpoch, virtual_pool::Span};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -205,7 +206,7 @@ impl Executor {
 
     fn native_pointer_read_current(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         read: &Read,
         cut: Option<Cut>,
     ) -> Result<bool, Error> {
@@ -229,7 +230,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn native_pointer_bytes<const N: usize>(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         caller: Caller,
     ) -> Result<Option<[u8; N]>, Error> {

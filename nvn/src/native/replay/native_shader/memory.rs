@@ -1,5 +1,6 @@
 //! Source-proven global consumers and exact per-interval native permissions.
 use super::*;
+use crate::native::DeviceSession;
 mod bindings;
 mod bounds;
 mod capability;
@@ -20,7 +21,7 @@ mod window;
 impl Executor {
     pub(super) fn native_global_spans<'a>(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         source: &n::Source,
         source_plan: &'a metadata::SourcePlan,
@@ -152,9 +153,9 @@ impl Executor {
         info: n::ProgramInfo,
     ) -> impl Iterator<Item = Range> + Clone + '_ {
         let stage = info.stage.nvn_index();
-        self.ssbos[stage][..usize::from(info.driver.storage_buffers)]
+        self.active.ssbos[stage][..usize::from(info.driver.storage_buffers)]
             .iter()
-            .chain(&self.ubos[stage][..usize::from(info.driver.uniform_buffers)])
+            .chain(&self.active.ubos[stage][..usize::from(info.driver.uniform_buffers)])
             .copied()
     }
 }

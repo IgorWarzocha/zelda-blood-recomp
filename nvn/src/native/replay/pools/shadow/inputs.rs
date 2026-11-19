@@ -28,12 +28,11 @@ impl Shadow {
             let hi = range.end.min(extent.end);
             (lo < hi).then_some(lo..hi)
         };
-        let mut occupied = Vec::new();
-        state.writers.visit_overlapping(extent.clone(), |writer| {
-            if let Some(range) = clip(&writer.range) {
-                occupied.push(range);
-            }
-        });
+        let mut occupied = state
+            .writers
+            .authority
+            .ranges(writer_ledger::Plane::Owned)
+            .intersections(&extent);
         occupied.extend(
             state
                 .publications

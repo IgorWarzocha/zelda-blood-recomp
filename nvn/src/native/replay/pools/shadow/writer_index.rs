@@ -1,8 +1,9 @@
 //! Project backing and CPU alias ranges onto maintained writer membership.
 use super::*;
+use writer_ledger::Plane;
 
 impl Shadow {
-    fn writer_range(&self, span: &Span) -> Option<Range<usize>> {
+    pub(super) fn writer_range(&self, span: &Span) -> Option<Range<usize>> {
         let (lo, hi) = if span.serial == self.span.serial {
             (span.offset, span.offset + span.size)
         } else {
@@ -39,11 +40,11 @@ impl Shadow {
                         .zip(span.cpu_address)
                         .ok_or(Error::Argument)?
                 };
-                writers.visit_overlapping(range.clone(), |writer| {
-                    let start = writer.range.start.max(range.start) as u64 + source_base;
-                    let end = writer.range.end.min(range.end) as u64 + source_base;
+                for owned in writers.authority.ranges(Plane::Owned).crossing(&range) {
+                    let start = owned.start.max(range.start) as u64 + source_base;
+                    let end = owned.end.min(range.end) as u64 + source_base;
                     covered.push(base + (start - span_start)..base + (end - span_start));
-                });
+                }
             }
             base += span.size;
         }
@@ -70,9 +71,14 @@ impl Shadow {
         Ok(latest)
     }
 
-    pub(super) fn matching_writers(&self, state: &State, spans: &[Span]) -> Vec<u64> {
-        state
-            .writers
-            .matching(spans.iter().filter_map(|span| self.writer_range(span)))
+    pub(in crate::native::replay) fn owns_any(&self, spans: &[Span]) -> Result<bool, Error> {
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        Ok(spans
+            .iter()
+            .filter_map(|s| self.writer_range(s))
+            .any(|r| state.writers.overlaps(&r)))
     }
 }

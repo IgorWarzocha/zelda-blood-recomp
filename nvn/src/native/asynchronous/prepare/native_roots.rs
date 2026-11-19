@@ -1,6 +1,7 @@
 //! Resolve proven CB64 candidates while their CPU generation is still queued.
 //! Candidates do not prove execution, and GPU-only opaque pointers stay opaque.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::{
     asynchronous::snapshots::{NativeRoot, NativeRootProof},
     replay::Range,
@@ -93,13 +94,17 @@ impl NativeRootInputs {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(super) fn native_preparation_source(
         &self,
         serial: u64,
         stage: usize,
     ) -> Result<Option<std::sync::Arc<n::Source>>, Error> {
-        let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
+        let program = self
+            .shared
+            .programs
+            .get(&serial)
+            .ok_or(Error::Object(serial))?;
         Ok(program
             .stages
             .iter()

@@ -1,9 +1,10 @@
 use super::*;
+use crate::native::DeviceSession;
 
 impl Executor {
     pub(super) fn construct_native_image_plan(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         analysis: &n::Analysis,
         words: &[handles::Word],

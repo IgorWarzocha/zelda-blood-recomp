@@ -1,5 +1,6 @@
 //! One canonical predecessor registry, indexed by CPU aliases and backing bytes.
 use super::*;
+use crate::native::DeviceSession;
 
 #[derive(Default)]
 pub(super) struct Publications {
@@ -89,7 +90,7 @@ impl AliasIntervals {
     }
 }
 
-impl Runtime {
+impl DeviceSession {
     /// Only an absent counter AND image publication grants the linked native
     /// path. Check and subscribe under the same producer lock.
     pub(in crate::native) fn link_buffer_publications(
@@ -97,7 +98,7 @@ impl Runtime {
         span: Span,
         receipt: &crate::native::source_receipt::Receipt,
     ) -> Result<bool, Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         let spans = std::slice::from_ref(&span);
         let clear = (writers.counter_index.is_empty()
@@ -120,7 +121,7 @@ impl Runtime {
         spans: &[Span],
         images: &[Span],
     ) -> Result<(), Error> {
-        let mut writers = self.asynchronous.writers.lock()?;
+        let mut writers = self.shared.sync.writers.lock()?;
         writers.healthy()?;
         for &span in images {
             writers.buffer_readers.invalidate(span);
@@ -152,14 +153,15 @@ impl Runtime {
         can_suspend: bool,
         images_only: bool,
     ) -> Result<(), Error> {
-        let coordinator = &self.asynchronous.writers;
+        let coordinator = &self.shared.sync.writers;
         let mut writers = coordinator.lock()?;
         loop {
             writers.healthy()?;
             // A CPU visibility loan can borrow its prerequisite's renderer;
             // that does not make the producer's immutable publication its own.
             let excluded = self
-                .replay_recording
+                .phase
+                .recording()
                 .then_some(writers.active)
                 .flatten()
                 .map(|epoch| epoch.0);

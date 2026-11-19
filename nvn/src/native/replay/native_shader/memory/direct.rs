@@ -1,6 +1,7 @@
 //! Fixed-displacement source consumers with fresh CPU-owned bank parameters.
 use super::plan::{Facts, Plan};
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::{NativeRootSnapshot, StorageFailures};
 mod diagnostics;
 mod logical;
@@ -25,7 +26,7 @@ pub(super) enum Fallback {
 impl Executor {
     pub(super) fn direct_global_plan<'a>(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         source_plan: &metadata::SourcePlan,
         banks: &mut Banks,
@@ -66,9 +67,9 @@ impl Executor {
         // The rejected-extent diagnostic mutates only its own owner. Borrow
         // bound alternatives directly instead of copying the binding tables.
         let stage = info.stage.nvn_index();
-        let bounds = self.ssbos[stage][..usize::from(info.driver.storage_buffers)]
+        let bounds = self.active.ssbos[stage][..usize::from(info.driver.storage_buffers)]
             .iter()
-            .chain(&self.ubos[stage][..usize::from(info.driver.uniform_buffers)])
+            .chain(&self.active.ubos[stage][..usize::from(info.driver.uniform_buffers)])
             .copied();
         let logical = match logical::build(
             analysis,

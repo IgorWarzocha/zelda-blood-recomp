@@ -1,5 +1,6 @@
 //! Exact native source specialisations share the real fixed-function recipe.
 use super::*;
+use crate::native::DeviceSession;
 use std::borrow::Cow;
 #[path = "capture_spirv.rs"]
 mod capture_spirv;
@@ -47,7 +48,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn native_graphics_pipeline(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         primitive: i32,
         plan: &preflight::Plan,

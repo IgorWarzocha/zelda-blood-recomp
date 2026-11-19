@@ -1,7 +1,8 @@
 //! Unknown GPU-selected CPU targets consume their retained page generation.
 use super::*;
+use crate::native::DeviceSession;
 
-impl Runtime {
+impl DeviceSession {
     fn historical_cpu_intersections(&self, spans: &[Span]) -> Result<Vec<Span>, Error> {
         if spans.is_empty() {
             return Ok(Vec::new());
@@ -21,7 +22,7 @@ impl Runtime {
             }
             base += span.size;
         }
-        for owner in self.asynchronous.writers.buffer_owner_snapshot()? {
+        for owner in self.shared.sync.writers.buffer_owner_snapshot()? {
             excluded.extend(owner.cpu_generation_exclusions(spans)?);
         }
         excluded.sort_unstable_by_key(|range| range.start);
@@ -69,7 +70,8 @@ impl Runtime {
             return Ok(None);
         };
         let visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
@@ -96,7 +98,8 @@ impl Runtime {
         self.capture_historical_queued_target(range)
             .map(|available| available.unwrap_or(false))
     }
-
+}
+impl Runtime {
     pub(in crate::native) fn prepare_native_pool_generations(
         &self,
         pool: PoolInfo,
@@ -108,6 +111,7 @@ impl Runtime {
             return Ok(());
         };
         if let Err(error) = self
+            .shared
             .memory
             .lock()
             .map_err(|_| Error::Argument)?
@@ -120,7 +124,8 @@ impl Runtime {
         }
         Ok(())
     }
-
+}
+impl DeviceSession {
     pub(super) fn cpu_generation_scopes(
         &self,
         imported: &[(u64, u64)],
@@ -167,7 +172,8 @@ impl Runtime {
         let spans = self.gpu_spans(range.address, range.size)?;
         let (ticket, cpu_epoch, layout, checkpoint, gaps) = {
             let visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;
@@ -272,7 +278,8 @@ impl Runtime {
             return Ok(Some(false));
         }
         let mut visibility = self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;

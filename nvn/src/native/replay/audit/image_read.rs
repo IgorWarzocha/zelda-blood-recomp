@@ -1,7 +1,8 @@
 //! Explicitly requested GPU input observations, immediately before dispatch.
 use super::{SAMPLE, hex};
+use crate::native::DeviceSession;
 use crate::native::replay::Executor;
-use crate::native::{Error, Runtime, texture_layout as layout};
+use crate::native::{Error, texture_layout as layout};
 use vk::graphics::{ImageBinding, api as v};
 
 struct Input {
@@ -18,7 +19,7 @@ struct Input {
 impl Executor {
     /// This does not resolve/upload a texture again. The immutable typed view
     /// and the actual bound view ID must identify the same existing GPU image.
-    fn audit_input(&self, runtime: &Runtime, binding: &ImageBinding) -> Result<Input, Error> {
+    fn audit_input(&self, runtime: &DeviceSession, binding: &ImageBinding) -> Result<Input, Error> {
         let (serial, gpu, view) = self
             .textures
             .iter()
@@ -32,6 +33,7 @@ impl Executor {
                 Error::Unsupported("GPU audit native view has no registered image owner".into())
             })?;
         let desc = runtime
+            .shared
             .textures
             .get(&serial)
             .ok_or(Error::Object(serial))?
@@ -98,7 +100,7 @@ impl Executor {
 
     pub(in crate::native::replay) fn audit_compute_image_inputs(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         program: u64,
         bindings: &[ImageBinding],
     ) -> Result<(), Error> {

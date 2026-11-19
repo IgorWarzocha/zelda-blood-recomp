@@ -1,6 +1,7 @@
 //! Immutable CPU layouts retained with the queue bindings that define them.
 use super::banks::ImageBanks;
-use super::{Error, Executor, Range, Runtime, bytes, n, storage_fault};
+use super::{Error, Executor, Range, bytes, n, storage_fault};
+use crate::native::DeviceSession;
 use std::{cell::RefCell, sync::Arc};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -16,6 +17,7 @@ impl DriverKey {
         } else {
             Self::Graphics(
                 executor
+                    .active
                     .graphics
                     .native_driver_words(info.stage.nvn_index()),
             )
@@ -153,7 +155,7 @@ impl BankBytes {
 
     pub(in crate::native::replay) fn fault_geometry(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         mappings: &mut storage_fault::NativeMappings,
         info: n::ProgramInfo,
         uniforms: &[Range],
@@ -329,7 +331,7 @@ impl BankBytes {
         let mut state = self.state.borrow_mut();
         let reused = state.stages[stage].roots.is_some();
         if !reused {
-            let data: Arc<[u8]> = bytes(executor.roots[stage][0]).into();
+            let data: Arc<[u8]> = bytes(executor.active.roots[stage][0]).into();
             state.counts.builds[2] += 1;
             state.counts.bytes_created += data.len() as u64;
             state.stages[stage].roots = Some(data);

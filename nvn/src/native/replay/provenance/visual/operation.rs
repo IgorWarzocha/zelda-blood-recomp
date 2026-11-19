@@ -1,5 +1,6 @@
 //! Explicit operation evidence, independent of unchanged present ancestry.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::frame_dump::{CaptureProducer, SelectedTarget, input};
 use vk::graphics::{RecordedTextureReadback, TextureReadback, api as v};
 
@@ -15,7 +16,7 @@ pub(super) struct Operation {
 impl Executor {
     pub(super) fn prepare_operation_capture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         stages: &[super::super::super::native_shader::Prepared],
         packet: &vk::graphics::DrawPacket<'_>,
         outputs: &[crate::record::AttachedTexture],
@@ -73,7 +74,7 @@ impl Executor {
                     "bound_sampler binding={} element={} gpu_sampler={sampler} host_parameters={:x?} guest_GL_wrap_modes_may_be_lowered_in_shader=true",
                     binding.binding,
                     binding.element,
-                    self.images.capture_sampler_parameters(sampler)
+                    self.samplers.capture_sampler_parameters(sampler)
                 );
             }
         }
@@ -112,7 +113,7 @@ impl Executor {
     /// Called only after this draw's storage verdicts and write ownership exist.
     pub(in crate::native::replay) fn finish_visual_operation_capture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
     ) -> Result<(), Error> {
         if !self
             .visual_capture

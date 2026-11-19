@@ -16,7 +16,13 @@ impl Runtime {
         if ranges.len() > 2 || self.replay_in_flight() {
             return Ok(None);
         }
-        let Some(guard) = self.memory.lock().map_err(|_| Error::Argument)?.cpu_guard() else {
+        let Some(guard) = self
+            .shared
+            .memory
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .cpu_guard()
+        else {
             return Ok(None);
         };
         let candidates = ranges

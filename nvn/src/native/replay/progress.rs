@@ -1,5 +1,6 @@
 //! Suspend at the unsatisfied event, never replaying already recorded work.
 use super::{Body, Error, Executor, Runtime};
+use crate::native::DeviceSession;
 use crate::record::WaitEvent;
 mod lookahead;
 mod profile;
@@ -36,7 +37,7 @@ pub(super) struct Pending {
     lookahead: Option<lookahead::Window>,
 }
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn execute_replay(
         &mut self,
         queue: u64,
@@ -64,17 +65,6 @@ impl Runtime {
         }
         self.renderer = Some(executor);
         result
-    }
-
-    pub(in crate::native) fn commit_recording_progress(&mut self, sequence: u64) {
-        self.replayed_submissions.insert(sequence);
-        while self
-            .replayed_submissions
-            .remove(&(self.replay_frontier + 1))
-        {
-            self.replay_frontier += 1;
-        }
-        self.recordings.note_replayed(self.replay_frontier);
     }
 }
 
@@ -158,7 +148,7 @@ impl Executor {
     }
     fn resume_submission(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         queue: u64,
         sequence: u64,
         commands: &crate::recording::Commands,
@@ -186,7 +176,7 @@ impl Executor {
             },
         };
         let mut state = self.queues.remove(&queue).unwrap_or_default();
-        state.swap(self);
+        std::mem::swap(&mut state, &mut self.active);
         pending.blocked = None;
         let result = (|| {
             self.poll_image_consumers(runtime)?;
@@ -329,7 +319,7 @@ impl Executor {
                 self.producer_native_pipeline = None;
                 let release = matches!(command, Body::SignalEvent(_));
                 if matches!(command, Body::WaitEvent(_)) {
-                    if let Some(epoch) = self.release_epoch {
+                    if let Some(epoch) = self.active.release_epoch {
                         if !runtime.canonical_epoch_done(epoch)? {
                             return Err(Error::blocked_on_replay(epoch));
                         }
@@ -374,7 +364,7 @@ impl Executor {
                 self.finish_texture_command((queue, sequence, pending.cursor));
                 pending.cursor += 1;
                 if release {
-                    self.release_epoch = Some(runtime.active_replay_epoch()?);
+                    self.active.release_epoch = Some(runtime.active_replay_epoch()?);
                 }
                 if let Some(epoch) = self.canonical_pause.take() {
                     pending.blocked = Some(epoch);
@@ -438,7 +428,7 @@ impl Executor {
             ),
         );
         self.command_cursor = None;
-        state.swap(self);
+        std::mem::swap(&mut state, &mut self.active);
         self.queues.insert(queue, state);
         if !matches!(result, Ok(ReplayProgress::Complete)) {
             self.pending.insert(queue, pending);

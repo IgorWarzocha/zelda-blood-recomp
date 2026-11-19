@@ -23,7 +23,7 @@ pub(in crate::native) fn subresource_range(
 
 impl Runtime {
     pub(super) fn texture_view(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
-        set_view(&CpuMemory(&self.memory), name, cpu).map(|()| Outcome::Done)
+        set_view(&CpuMemory(&self.shared.memory), name, cpu).map(|()| Outcome::Done)
     }
 
     pub(super) fn read_view(&self, address: u64) -> Result<Option<TextureView>, Error> {
@@ -52,7 +52,7 @@ impl Runtime {
     pub(super) fn texture_serial(&self, address: u64) -> Result<u64, Error> {
         let bytes = self.read(address, 128)?;
         let serial = super::memory::u64_at(&bytes, 120);
-        if &bytes[..4] != b"TEX\0" || !self.textures.contains_key(&serial) {
+        if &bytes[..4] != b"TEX\0" || !self.shared.textures.contains_key(&serial) {
             return Err(Error::Object(address));
         }
         Ok(serial)

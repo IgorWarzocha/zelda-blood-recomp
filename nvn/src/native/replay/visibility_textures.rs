@@ -1,5 +1,6 @@
 //! CPU visibility retains exact image generations across renderer reuse.
-use super::{Error, Executor, Runtime, image_consumer::Owner};
+use super::{Error, Executor, image_consumer::Owner};
+use crate::native::DeviceSession;
 
 #[derive(Default)]
 pub(in crate::native) struct VisibilityTextures {
@@ -20,7 +21,7 @@ impl VisibilityTextures {
 impl Executor {
     pub(super) fn retain_visibility_texture(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         serial: u64,
         canonical_generation: u64,
     ) -> Result<(), Error> {
@@ -35,7 +36,7 @@ impl Executor {
         });
         self.deferred_textures
             .leases
-            .push(runtime.texture_owners.lease([serial]));
+            .push(runtime.shared.texture_owners.lease([serial]));
         self.image_consumers.pin_visibility(serial);
         self.texture_cache.inactive.pin(serial);
         Ok(())
@@ -43,7 +44,7 @@ impl Executor {
 
     pub(in crate::native) fn retire_visibility_textures(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         textures: &mut VisibilityTextures,
     ) -> Result<(), Error> {
         for &owner in &textures.owners {

@@ -1,11 +1,12 @@
 //! Source demand flows downward through the historical tiers, never upward.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::PacketGpuInputs;
 
 impl Executor {
     pub(super) fn select_retired_inputs(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         geometry: &InputGeometry,
         mut covered: Vec<Interval<u64>>,

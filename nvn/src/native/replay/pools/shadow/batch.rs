@@ -1,6 +1,7 @@
 //! Independent completed publications share one canonical observation/store pass.
 use super::baseline::{Cause, Traffic};
 use super::*;
+use crate::native::DeviceSession;
 
 struct Merge<'a> {
     writer: u64,
@@ -12,7 +13,7 @@ struct Merge<'a> {
 impl Shadow {
     pub(in crate::native::replay::pools) fn apply_batch(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         inputs: &[(u64, &[u8])],
     ) -> Result<(), Error> {
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
@@ -80,7 +81,7 @@ impl Shadow {
 
     fn publish_group(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &mut State,
         group: &[Merge<'_>],
         ordered_boundary: bool,

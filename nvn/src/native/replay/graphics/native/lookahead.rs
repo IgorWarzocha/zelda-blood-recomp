@@ -1,37 +1,38 @@
 //! Compile-only interpretation of a future immutable graphics recipe.
 use super::*;
+use crate::native::DeviceSession;
 use crate::record::Body;
 
 impl Executor {
     pub(in crate::native::replay) fn anticipate_graphics(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         command: &Body,
     ) -> Result<(), Error> {
         let mesh = matches!(command, Body::DrawMesh(_) | Body::DrawMeshInd(_));
         let primitive = match command {
             Body::Draw(draw) => {
-                self.graphics.base_instance =
+                self.active.graphics.base_instance =
                     u32::try_from(draw.base_instance).map_err(|_| Error::Argument)?;
                 draw.primitive
             }
             Body::DrawIdx(draw) => {
-                self.graphics.base_instance =
+                self.active.graphics.base_instance =
                     u32::try_from(draw.base_instance).map_err(|_| Error::Argument)?;
                 draw.primitive
             }
             Body::DrawIdxInd(draw) => draw.primitive,
             Body::DrawMesh(draw) => {
-                self.graphics.mesh_first = draw.first;
+                self.active.graphics.mesh_first = draw.first;
                 if draw.is_3d {
-                    self.graphics.mesh_dim = draw.count;
+                    self.active.graphics.mesh_dim = draw.count;
                 }
                 4
             }
             Body::DrawMeshInd(_) => 4,
             _ => return Err(Error::Argument),
         };
-        let state = self.graphics.snapshot.clone();
+        let state = self.active.graphics.snapshot.clone();
         if !state.render {
             return Ok(());
         }
@@ -70,7 +71,7 @@ impl Executor {
             instances: 1,
             first: 0,
             base_vertex: 0,
-            first_instance: self.graphics.base_instance,
+            first_instance: self.active.graphics.base_instance,
             index: None,
         };
         let products =

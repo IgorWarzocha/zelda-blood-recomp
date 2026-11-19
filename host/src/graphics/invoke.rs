@@ -1,6 +1,10 @@
 use super::*;
 
-pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+pub(super) fn invoke(
+    route: nvn::native::Route,
+    name: &str,
+    cpu: &mut cpu::Cpu,
+) -> Result<(), BootFault> {
     if name == "nvnDeviceGetTimestampInNanoseconds" {
         // Only the returned scalar consumes this checked canonical copy. It
         // neither admits guest PTEs nor weakens the ordinary operand path.
@@ -15,9 +19,29 @@ pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
             return Ok(());
         }
     }
-    let ranges = nvn::native::cpu_operand_ranges(name, cpu);
+    let record = if route == nvn::native::Route::Operands {
+        Some(
+            nvn::native::RecordCall::decode(name, cpu)
+                .map_err(|e| invocation_error(name, &cpu.x, e))?
+                .ok_or_else(|| fault("invalid SDK operand route"))?,
+        )
+    } else {
+        None
+    };
+    let ranges = if let Some(call) = &record {
+        if let Some(range) = call.range() {
+            vec![range]
+        } else {
+            return active::with_rest(|rest| call.record(&rest.cpu_graphics))
+                .map_err(|e| invocation_error(name, &cpu.x, e));
+        }
+    } else if route == nvn::native::Route::CpuValue {
+        nvn::native::cpu_value_ranges(name, cpu)
+    } else {
+        Vec::new()
+    };
     if ranges.is_empty() {
-        return invoke_inner(name, cpu);
+        return invoke_inner(route, name, cpu);
     }
     // ABI value structs can share a guarded page with a GPU-produced value.
     // Admit the actual CPU operands before either dispatch path, retaining
@@ -28,21 +52,24 @@ pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
         .cpu_access_needs_visibility(&access)
         .map_err(fault)?
     {
-        let admitted =
-            active::with_rest(|rest| rest.cpu_graphics.try_record_canonical(name, cpu, access))
-                .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
-        let Some(original) = admitted else {
-            return Ok(());
-        };
-        access = original;
+        if let Some(call) = &record {
+            let admitted =
+                active::with_rest(|rest| rest.cpu_graphics.try_record_canonical(call, access))
+                    .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
+            let Some(original) = admitted else {
+                return Ok(());
+            };
+            access = original;
+        }
         drive_cpu_access(cpu, name, &access)?;
     }
-    let access = active::with_rest(|rest| rest.cpu_graphics.record_admitted(name, cpu, access))
-        .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
-    let Some(access) = access else {
-        return Ok(());
-    };
-    access.run(|| invoke_inner(name, cpu)).map_err(fault)?
+    if let Some(call) = &record {
+        return active::with_rest(|rest| rest.cpu_graphics.record_admitted(call, access))
+            .map_err(|detail| invocation_error(name, &cpu.x, detail));
+    }
+    access
+        .run(|| invoke_inner(route, name, cpu))
+        .map_err(fault)?
 }
 
 fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn::native::Error) -> BootFault {
@@ -59,7 +86,11 @@ fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn::native::Erro
     }
 }
 
-fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+fn invoke_inner(
+    route: nvn::native::Route,
+    name: &str,
+    cpu: &mut cpu::Cpu,
+) -> Result<(), BootFault> {
     if name == "nvnQueuePresentTexture" {
         let size = input::window::GameWindow::attached().client_size();
         let width = u32::try_from(size.width).map_err(fault)?;
@@ -77,11 +108,15 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     // emits typed bodies under Runtime's shared command-store lock without
     // frontend/capture admission. Resource lifecycle, callbacks and completion
     // remain with their ordinary owners.
-    if active::with_rest(|rest| rest.cpu_graphics.invoke(name, cpu)).map_err(&call_error)? {
-        return Ok(());
+    if matches!(
+        route,
+        nvn::native::Route::CpuValue | nvn::native::Route::CpuRecord
+    ) {
+        return active::with_rest(|rest| rest.cpu_graphics.invoke(route, name, cpu))
+            .map_err(&call_error);
     }
     let mut outcome = frontend_state(cpu, name, &call_error, |state, cpu| {
-        state.runtime.invoke(name, cpu).map_err(&call_error)
+        state.runtime.invoke(route, name, cpu).map_err(&call_error)
     })?;
     loop {
         match outcome {

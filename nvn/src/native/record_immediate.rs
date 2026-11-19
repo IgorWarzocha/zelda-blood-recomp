@@ -1,4 +1,4 @@
-//! Register-only decoding shared by frontend and CPU recording facades.
+//! Register-only SDK commands do not borrow renderer or scheduler state.
 use super::Error;
 use crate::record::*;
 

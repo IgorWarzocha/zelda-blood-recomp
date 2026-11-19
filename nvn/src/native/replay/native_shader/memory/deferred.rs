@@ -1,11 +1,12 @@
 //! GPU-derived pointer selection is discovered at its actual consumer boundary.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::asynchronous::NativeRoot;
 
 impl Executor {
     pub(super) fn resolve_deferred_native_roots(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         source: &n::Source,
         source_plan: &metadata::SourcePlan,
         banks: &mut Banks,

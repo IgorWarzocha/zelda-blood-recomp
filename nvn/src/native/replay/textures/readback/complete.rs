@@ -1,5 +1,6 @@
 //! Bind immutable readback tickets and publish physically completed bytes.
 use super::*;
+use crate::native::DeviceSession;
 use std::borrow::Cow;
 impl RecordedImageWriteback {
     pub(in crate::native::replay) fn recorded(&self) -> vk::Recorded {
@@ -70,7 +71,7 @@ impl ImageWriteback {
     }
     pub(in crate::native::replay) fn apply_audited(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         completed: &vk::Completed,
         audit: Option<&mut crate::native::replay::audit::Audit>,
     ) -> Result<(), Error> {
@@ -257,7 +258,7 @@ impl ImageWriteback {
 
     fn publish(
         &self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         expected: &Comparison,
         storage: Vec<u8>,
     ) -> Result<(), Error> {

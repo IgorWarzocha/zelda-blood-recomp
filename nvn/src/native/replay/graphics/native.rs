@@ -1,7 +1,8 @@
 //! Direct original-Ampere graphics with original compiler resource ownership.
 use super::super::native_shader::{self, Prepared};
 use super::super::phase_profile::Span;
-use super::{Error, Executor, Runtime, draw::Draw, shading_rate, state::Snapshot, vertex};
+use super::{Error, Executor, draw::Draw, shading_rate, state::Snapshot, vertex};
+use crate::native::DeviceSession;
 use shader::native as n;
 use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
@@ -22,7 +23,7 @@ mod stages;
 impl Executor {
     pub(super) fn graphics_draw_native(
         &mut self,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         state: &Snapshot,
         draw: &Draw,
         indirect: Option<g::IndirectBuffer>,
@@ -63,7 +64,7 @@ impl Executor {
                 near: state.depth_range[0],
                 far: state.depth_range[1],
             });
-            self.graphics.mesh_initial_stage = if sources.task { 6 } else { 7 };
+            self.active.graphics.mesh_initial_stage = if sources.task { 6 } else { 7 };
             timing.advance("prepare-stages");
             let mut preparation = Span::begin("native-graphics-preparation", "compiler-products");
             let products = self.native_graphics_products(
@@ -239,7 +240,9 @@ impl Executor {
                                 12,
                             )
                             .map_err(Error::Renderer)?;
-                        if stage.artifact.stage.nvn_index() == self.graphics.mesh_initial_stage {
+                        if stage.artifact.stage.nvn_index()
+                            == self.active.graphics.mesh_initial_stage
+                        {
                             self.gpu
                                 .copy_buffer(
                                     parameters.buffer,

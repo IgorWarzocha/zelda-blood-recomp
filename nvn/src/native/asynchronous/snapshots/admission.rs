@@ -1,12 +1,13 @@
 //! Exact queued-input invalidation, independent of unrelated resource writes.
 use super::*;
+use crate::native::DeviceSession;
 mod receipt;
 pub(super) use receipt::ActiveInputs;
 pub(in crate::native) use receipt::SourceReceipt;
 
 type Revision = (u64, u64, u64, usize);
 
-impl Runtime {
+impl DeviceSession {
     pub(in crate::native) fn queued_input_range_revision(
         &self,
         span: crate::native::virtual_pool::Span,
@@ -36,7 +37,8 @@ impl Runtime {
     ) -> Result<Option<(Revision, u64)>, Error> {
         let (revision, versions) = {
             let mut visibility = self
-                .asynchronous
+                .shared
+                .sync
                 .visibility
                 .lock()
                 .map_err(|_| Error::Argument)?;

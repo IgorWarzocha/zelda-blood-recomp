@@ -1,5 +1,6 @@
 //! Completed scalar receipts can outlive a command, never their original cut.
 use super::*;
+use crate::native::DeviceSession;
 use crate::native::range_versions::Versions;
 use std::collections::{BTreeMap, VecDeque};
 use trace::Event;
@@ -8,7 +9,7 @@ type Key = (Cut, u64, u64);
 const LIMIT: usize = 1024;
 const MAX_BYTES: u64 = 8;
 
-fn queued_cut(runtime: &Runtime) -> Result<Option<Cut>, Error> {
+fn queued_cut(runtime: &DeviceSession) -> Result<Option<Cut>, Error> {
     Ok(runtime
         .queued_input_revision()?
         .map(|(ticket, cpu, _, _)| (ticket, cpu)))
@@ -192,7 +193,7 @@ impl Reads {
     pub(super) fn bytes<const N: usize>(
         &self,
         executor: &Executor,
-        runtime: &Runtime,
+        runtime: &DeviceSession,
         range: Range,
         caller: Caller,
     ) -> Result<Option<[u8; N]>, Error> {

@@ -1,7 +1,8 @@
 //! Native output lineage is independent of its later CPU visibility release.
 use super::*;
+use crate::native::DeviceSession;
 
-impl Runtime {
+impl DeviceSession {
     // Immutable version metadata only. A consumer retaining this observation
     // must keep its original source authority and validate later mutations.
     pub(in crate::native) fn native_content_snapshot(
@@ -9,7 +10,8 @@ impl Runtime {
         serial: u64,
     ) -> Result<Option<crate::native::range_versions::Versions>, Error> {
         Ok(self
-            .asynchronous
+            .shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
@@ -50,7 +52,8 @@ impl Runtime {
         offset: u64,
         size: u64,
     ) -> Result<u64, Error> {
-        self.asynchronous
+        self.shared
+            .sync
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
