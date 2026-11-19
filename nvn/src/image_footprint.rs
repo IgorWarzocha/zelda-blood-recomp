@@ -26,6 +26,11 @@ pub(crate) struct ImageFootprint {
     index: HashMap<(u64, u32, u32, u32, [u32; 3], [u32; 3]), usize>,
 }
 impl ImageFootprint {
+    pub fn take(&mut self) -> Vec<TextureAccess> {
+        self.index.clear();
+        std::mem::take(&mut self.rows)
+    }
+
     pub fn finish(self) -> Vec<TextureAccess> {
         self.rows
     }

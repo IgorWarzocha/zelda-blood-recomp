@@ -38,6 +38,7 @@ pub struct Recording {
     pub(crate) ops: Vec<Op>,
     pub(crate) poisoned: bool,
     pub(crate) footprint: crate::footprint::Footprint,
+    pub(crate) physical: Vec<crate::program::Positioned>,
 }
 impl Recording {
     pub(crate) fn validate(&mut self, ctx: &Arc<Context>, maps: &Maps) -> Result<(), Error> {
@@ -67,6 +68,7 @@ pub struct Recorder<'a> {
     pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
     pub(crate) ops: &'a mut Vec<Op>,
     pub(crate) footprint: &'a mut crate::footprint::Footprint,
+    pub(crate) physical: &'a mut Vec<crate::program::Positioned>,
 }
 impl Recorder<'_> {
     fn resolve_access(
@@ -79,6 +81,9 @@ impl Recorder<'_> {
     ) -> Result<Vec<Span>, Error> {
         let spans = self.maps.resolve(va, n, self.used)?;
         self.footprint.use_bytes(va, va + n, read, write, overwrite);
+        for span in &spans {
+            crate::program::note(self.physical, self.ops.len(), span, read, write, overwrite);
+        }
         Ok(spans)
     }
 
@@ -151,7 +156,9 @@ impl Recorder<'_> {
             ));
         }
         let overwrite = transfer == Transfer::Read;
-        let spans = self.resolve_access(base, size, !overwrite, overwrite, overwrite)?;
+        let spans = self.maps.resolve(base, size, self.used)?;
+        self.footprint
+            .use_bytes(base, base + size, !overwrite, overwrite, overwrite);
         let direct = spans.len() == 1 && spans[0].offset % 4 == 0;
         let linear = if direct {
             spans[0].clone()
@@ -162,6 +169,9 @@ impl Recorder<'_> {
                 len: size,
             }
         };
+        if direct || !overwrite {
+            self.note_image_copy(&spans, overwrite);
+        }
         if !direct && transfer != Transfer::Read {
             self.copy_spans(&spans, std::slice::from_ref(&linear))
         }
@@ -171,9 +181,22 @@ impl Recorder<'_> {
             transfer,
         }));
         if !direct && transfer == Transfer::Read {
+            self.note_image_copy(&spans, true);
             self.copy_spans(&[linear], &spans)
         }
         Ok(())
+    }
+    fn note_image_copy(&mut self, spans: &[Span], overwrite: bool) {
+        for span in spans {
+            crate::program::note(
+                self.physical,
+                self.ops.len(),
+                span,
+                !overwrite,
+                overwrite,
+                overwrite,
+            );
+        }
     }
     pub(crate) fn download(&mut self, source: u64, target: Span) -> Result<(), Error> {
         let src = self.resolve_access(source, target.len, true, false, false)?;

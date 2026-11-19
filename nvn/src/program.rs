@@ -1,4 +1,5 @@
 mod encode;
+mod ordered;
 use crate::surface::{Surface, Transfer};
 use crate::{
     Error,
@@ -10,6 +11,8 @@ use crate::{
 };
 use ash::vk;
 use encode::record_op;
+pub use ordered::{AccessPoint, AliasTransfer, PhysicalAccess};
+pub(crate) use ordered::{Positioned, note};
 use std::{
     collections::HashMap,
     sync::{
@@ -22,7 +25,10 @@ use std::{
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
     pub fn texture_accesses(&self) -> &[crate::TextureAccess] {
-        &self.0.texture_accesses
+        &self.0.source.texture_accesses
+    }
+    pub fn access_points(&self) -> &[AccessPoint] {
+        &self.0.source.points
     }
     /// Retaining the weak owner prevents identity reuse without retaining the GPU resources.
     pub fn lifetime_key(&self) -> (u64, std::sync::Weak<dyn Send + Sync>) {
@@ -32,31 +38,33 @@ impl Program {
         )
     }
     pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
-        &self.0.accesses
+        &self.0.source.accesses
     }
     pub fn native_commands(&self) -> usize {
-        self.0.commands
+        self.0.source.ops.len()
     }
 }
-pub(crate) struct Compiled {
+
+struct Source {
+    ops: Vec<Op>,
     texture_accesses: Vec<crate::TextureAccess>,
+    points: Vec<AccessPoint>,
+    accesses: Vec<crate::BufferAccess>,
+    mappings: Vec<Arc<Mapping>>,
+    timestamp_count: u32,
+}
+
+pub(crate) struct Compiled {
+    source: Arc<Source>,
+    _bridges: Vec<(usize, Vec<Op>)>,
     pub has_shaders: bool,
-    _launches: Vec<Arc<crate::execute::Launch>>,
-    _clears: Vec<Arc<crate::clear::Clear>>,
-    _decodes: Vec<Arc<crate::astc::Decode>>,
-    _tiles: Vec<Arc<crate::tiling::Transfer>>,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: Option<crate::timestamp::Batch>,
     pub ctx: Arc<Context>,
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
-    _buffers: Vec<Arc<Buffer>>,
-    _surfaces: Vec<Surface>,
     writes: Vec<Surface>,
-    mappings: Vec<Arc<Mapping>>,
     checked: AtomicU64,
-    commands: usize,
-    accesses: Vec<crate::BufferAccess>,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
@@ -94,7 +102,7 @@ impl Compiled {
     }
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
         if self.checked.load(Ordering::Relaxed) != maps.revision {
-            if self.mappings.iter().any(|m| !maps.current(m)) {
+            if self.source.mappings.iter().any(|m| !maps.current(m)) {
                 return Err(Error::StaleMapping);
             }
             self.checked.store(maps.revision, Ordering::Relaxed);
@@ -102,14 +110,32 @@ impl Compiled {
         Ok(())
     }
     pub fn finish(r: Recording, clock: Option<&crate::timestamp::Clock>) -> Result<Program, Error> {
-        let ctx = &r.ctx;
-        let timestamps = if r.timestamp_count == 0 {
+        let (points, texture_accesses) = ordered::collect(&r.ops, r.physical);
+        let source = Arc::new(Source {
+            ops: r.ops,
+            texture_accesses,
+            points,
+            accesses: r.footprint.seal(),
+            mappings: r.used.into_values().collect(),
+            timestamp_count: r.timestamp_count,
+        });
+        Self::build(&r.ctx, source, Vec::new(), r.revision, clock)
+    }
+
+    fn build(
+        ctx: &Arc<Context>,
+        source: Arc<Source>,
+        bridges: Vec<(usize, Vec<Op>)>,
+        revision: u64,
+        clock: Option<&crate::timestamp::Clock>,
+    ) -> Result<Program, Error> {
+        let timestamps = if source.timestamp_count == 0 {
             None
         } else {
             let clock = clock.ok_or(Error::Invalid("NVN timestamp clock not installed"))?;
             Some(crate::timestamp::Batch::new(
                 &clock.engine,
-                r.timestamp_count,
+                source.timestamp_count,
             )?)
         };
         let pool = unsafe {
@@ -128,16 +154,10 @@ impl Compiled {
                 )
             }?[0];
             let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
-            let mut surfaces = HashMap::new();
             let mut writes = HashMap::new();
-            let mut footprint = crate::image_footprint::ImageFootprint::default();
-            let mut launches = Vec::new();
-            let mut clears = Vec::new();
-            let mut decodes = Vec::new();
-            let mut tiles = Vec::new();
+            let mut launches = false;
             let mut scene_ops = Vec::new();
-            for op in &r.ops {
-                footprint.op(op);
+            for op in ordered::interleaved(&source.ops, &bridges) {
                 let mut add = |s: &Span| {
                     buffers
                         .entry(s.buffer.handle)
@@ -150,9 +170,9 @@ impl Compiled {
                     Op::Scene(scene) => {
                         scene.spans(add);
                         scene.images(|s, _, write| {
-                            (if write { &mut writes } else { &mut surfaces })
-                                .entry(s.0.handle)
-                                .or_insert_with(|| s.clone());
+                            if write {
+                                writes.entry(s.0.handle).or_insert_with(|| s.clone());
+                            }
                         });
                         scene_ops.push(scene.clone());
                     }
@@ -161,53 +181,45 @@ impl Compiled {
                         if t.to_image() {
                             writes.entry(s.0.handle).or_insert_with(|| s.clone());
                         }
-                        tiles.push(t.clone());
                     }
                     Op::Astc(d) => {
                         d.spans(add);
                         writes
                             .entry(d.image().0.handle)
                             .or_insert_with(|| d.image().clone());
-                        decodes.push(d.clone());
                     }
                     Op::CopyImage(c) => {
-                        surfaces
-                            .entry(c.src.0.handle)
-                            .or_insert_with(|| c.src.clone());
                         writes
                             .entry(c.dst.0.handle)
                             .or_insert_with(|| c.dst.clone());
                     }
                     Op::Regions(r) => {
                         add(&r.buffer);
-                        (if r.read { &mut surfaces } else { &mut writes })
-                            .entry(r.image.0.handle)
-                            .or_insert_with(|| r.image.clone());
+                        if !r.read {
+                            writes
+                                .entry(r.image.0.handle)
+                                .or_insert_with(|| r.image.clone());
+                        }
                     }
                     Op::Clear(c) => {
                         let s = c.view.surface();
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
-                        clears.push(c.clone());
                     }
                     Op::Launch(l) => {
                         l.spans(|s, _| add(s));
                         l.images(|s, w| {
-                            (if w { &mut writes } else { &mut surfaces })
-                                .entry(s.0.handle)
-                                .or_insert_with(|| s.clone());
+                            if w {
+                                writes.entry(s.0.handle).or_insert_with(|| s.clone());
+                            }
                         });
-                        launches.push(l.clone());
+                        launches = true;
                     }
                     Op::Copy { src, dst } => {
                         add(src);
                         add(dst)
                     }
                     Op::Fill { dst, .. } | Op::HostRead(dst) => add(dst),
-                    Op::InitializeImage(surface) => {
-                        surfaces
-                            .entry(surface.0.handle)
-                            .or_insert_with(|| surface.clone());
-                    }
+                    Op::InitializeImage(_) => {}
                     Op::UploadImage(up) => {
                         add(&up.source);
                         writes
@@ -216,18 +228,15 @@ impl Compiled {
                     }
                     Op::Image(copy) => {
                         add(&copy.buffer);
-                        (if copy.transfer == Transfer::Read {
-                            &mut surfaces
-                        } else {
-                            &mut writes
-                        })
-                        .entry(copy.surface.0.handle)
-                        .or_insert_with(|| copy.surface.clone());
+                        if copy.transfer != Transfer::Read {
+                            writes
+                                .entry(copy.surface.0.handle)
+                                .or_insert_with(|| copy.surface.clone());
+                        }
                     }
                     Op::Barrier => {}
                 }
             }
-            let mut keep = Vec::with_capacity(buffers.len());
             let mut entry = Vec::new();
             for (_, (buffer, ranges)) in buffers {
                 for (a, b) in ranges.into_iter() {
@@ -242,19 +251,18 @@ impl Compiled {
                             .src_access_mask(
                                 vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
                             )
-                            .dst_stage_mask(if launches.is_empty() {
+                            .dst_stage_mask(if !launches {
                                 TRANSFER
                             } else {
                                 vk::PipelineStageFlags2::ALL_COMMANDS
                             })
-                            .dst_access_mask(if launches.is_empty() {
+                            .dst_access_mask(if !launches {
                                 rw()
                             } else {
                                 vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
                             }),
                     );
                 }
-                keep.push(buffer);
             }
             unsafe {
                 ctx.vk.begin_command_buffer(
@@ -277,35 +285,13 @@ impl Compiled {
             if let Some(batch) = &timestamps {
                 batch.begin(cmd);
             }
-            for op in &r.ops {
+            for op in ordered::interleaved(&source.ops, &bridges) {
                 record_op(ctx, cmd, op, &mut seen, &mut images, timestamps.as_ref())?;
             }
             unsafe { ctx.vk.end_command_buffer(cmd) }?;
-            Ok((
-                cmd,
-                keep,
-                surfaces.into_values().collect(),
-                writes.into_values().collect(),
-                launches,
-                clears,
-                decodes,
-                tiles,
-                scene_ops,
-                footprint.finish(),
-            ))
+            Ok((cmd, writes.into_values().collect(), launches, scene_ops))
         };
-        let (
-            cmd,
-            keep,
-            surfaces,
-            writes,
-            launches,
-            clears,
-            decodes,
-            tiles,
-            scene,
-            texture_accesses,
-        ) = match record() {
+        let (cmd, writes, launches, scene) = match record() {
             Ok(v) => v,
             Err(e) => {
                 unsafe { ctx.vk.destroy_command_pool(pool, None) };
@@ -313,24 +299,16 @@ impl Compiled {
             }
         };
         Ok(Program(Arc::new(Self {
-            texture_accesses,
-            has_shaders: !launches.is_empty() || !scene.is_empty(),
-            _launches: launches,
-            _clears: clears,
-            _decodes: decodes,
-            _tiles: tiles,
+            source,
+            _bridges: bridges,
+            has_shaders: launches || !scene.is_empty(),
             scene,
             timestamps,
             ctx: ctx.clone(),
             pool,
             cmd,
-            _buffers: keep,
-            _surfaces: surfaces,
             writes,
-            mappings: r.used.into_values().collect(),
-            checked: AtomicU64::new(r.revision),
-            commands: r.ops.len(),
-            accesses: r.footprint.seal(),
+            checked: AtomicU64::new(revision),
         })))
     }
 }

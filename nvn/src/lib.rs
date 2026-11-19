@@ -57,7 +57,7 @@ pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};
 pub use allocation::Pool;
 pub use commands::{Recorder, Recording};
 pub use device::Device;
-pub use program::Program;
+pub use program::{AccessPoint, AliasTransfer, PhysicalAccess, Program};
 pub use timeline::Submission;
 
 use ash::vk;

@@ -167,6 +167,16 @@ impl Recorder<'_> {
         if write && !s.writable {
             return Err(Error::Invalid("write to immutable GPU data"));
         }
+        if !s.private_data {
+            crate::program::note(
+                self.physical,
+                self.ops.len(),
+                &s.span,
+                read,
+                write,
+                overwrite,
+            );
+        }
         if let Some(origin) = &s.origin {
             for m in &origin.rows {
                 if origin.revision != self.maps.revision && !self.maps.current(m) {

@@ -102,9 +102,10 @@ impl Device {
             ctx: self.ctx.clone(),
             revision: self.maps.revision,
             used: Default::default(),
-            ops: Vec::new(),
+            ops: Default::default(),
             poisoned: false,
             footprint: Default::default(),
+            physical: Vec::new(),
         }
     }
     pub fn record<T>(
@@ -125,6 +126,7 @@ impl Device {
             used: &mut owned.used,
             ops: &mut owned.ops,
             footprint: &mut owned.footprint,
+            physical: &mut owned.physical,
         })?;
         owned.poisoned = false;
         Ok(result)
