@@ -87,6 +87,17 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         .as_ref()
         .map(|device| crate::graphics::native_guard::start_native(space.clone(), device.clone()))
         .transpose()?;
+    let native_queue = native_graphics
+        .as_ref()
+        .map(|device| {
+            crate::graphics::NativeQueueWorker::start(
+                device.clone(),
+                space.clone(),
+                failure.clone(),
+                workers.graphics_progress().clone(),
+            )
+        })
+        .transpose()?;
     let native_guard = legacy
         .then(|| {
             crate::graphics::native_guard::start(
@@ -134,7 +145,9 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     );
     let joined = workers.join();
     // No native instruction can fault after the main call and workers return.
-    // Keep the replay/completion owners alive through the broker's final join.
+    // Stop retained queue issue before removing native CPU publication.
+    drop(native_queue);
+    // Keep the legacy completion owner alive through the legacy broker's join.
     drop(native_guard);
     drop(page_broker);
     // Guest continuations cannot outlive their renderer. Join it before any

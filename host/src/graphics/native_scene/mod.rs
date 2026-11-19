@@ -1,0 +1,279 @@
+//! Game-specific postprocess lineage before presentation. Unknown shader
+//! launches are not candidates; no present-time scan selects a color source.
+mod buffers;
+mod composite;
+mod marker;
+mod origin;
+mod postprocess;
+
+use super::{BootFault, fault};
+use nvn::{
+    Device, Draw, Pipeline, Recording, ShaderPacket, Submission, Surface, TextureView,
+    scene::{FRAME_SLOTS, Scene, SceneAdmission, SceneFrame, SceneOrigin, SceneSettings},
+};
+use shader::native::ScenePostprocessStage as Stage;
+
+pub(super) use super::guest_memory::SceneImageKey as ImageKey;
+pub(crate) use buffers::Dispatch;
+pub(crate) use composite::Effects;
+pub(crate) use marker::{Marker, Materialize};
+pub(crate) use postprocess::Compute;
+
+pub(crate) struct State {
+    native: Scene,
+    epoch: u64,
+    accepted: u64,
+    branch: Option<Branch>,
+    lineages: [postprocess::Lineage; FRAME_SLOTS],
+    composites: [composite::Cache; FRAME_SLOTS],
+}
+
+struct Branch {
+    frame: SceneFrame,
+    phase: Phase,
+}
+
+enum Phase {
+    Composite,
+    Compute(Stage),
+    AwaitCanvas(Surface),
+    Accepted { _canvas: Surface },
+}
+
+struct ImageBinding {
+    pub original: Surface,
+    pub private: Surface,
+}
+
+enum Capture {
+    Unrelated,
+    Ready(SceneFrame),
+    SlotBusy(Submission),
+}
+
+pub(crate) struct Composite {
+    frame: SceneFrame,
+    draw: Draw,
+    shaders: ShaderPacket,
+    output: ImageBinding,
+}
+
+impl Composite {
+    pub(crate) fn encode(
+        &self,
+        device: &Device,
+        recording: &mut Recording,
+        pipeline: &Pipeline,
+    ) -> Result<(), BootFault> {
+        device
+            .record(recording, |recorder| {
+                recorder.reconstruct_scene(&self.frame)?;
+                recorder.draw(pipeline, &self.shaders, &self.draw)
+            })
+            .map_err(fault)
+    }
+}
+
+impl State {
+    pub(crate) fn new(
+        device: &mut Device,
+        settings: &SceneSettings,
+        input: [u32; 2],
+    ) -> Result<Self, BootFault> {
+        Ok(Self {
+            native: Scene::new(device, settings, input).map_err(fault)?,
+            epoch: 0,
+            accepted: 0,
+            branch: None,
+            lineages: std::array::from_fn(|_| Default::default()),
+            composites: std::array::from_fn(|_| Default::default()),
+        })
+    }
+
+    /// Called at the exact original reader's ordered position, before its
+    /// draw. Repeated origin-reader use cannot capture another frame mid-epoch.
+    fn begin_origin(&mut self, facts: SceneOrigin) -> Result<Capture, BootFault> {
+        if self.branch.is_some() {
+            return Ok(Capture::Unrelated);
+        }
+        match self.native.begin(facts, self.epoch).map_err(fault)? {
+            SceneAdmission::Retire(receipt) => Ok(Capture::SlotBusy(receipt)),
+            SceneAdmission::Frame(frame) => {
+                self.lineages[frame.slot()].reset();
+                self.branch = Some(Branch {
+                    frame: frame.clone(),
+                    phase: Phase::Composite,
+                });
+                Ok(Capture::Ready(frame))
+            }
+        }
+    }
+
+    /// Qualify only the known original composite that actually samples this
+    /// epoch's HDR. The caller records reconstruction immediately before the
+    /// companion draw, retaining its original low-resolution draw too.
+    pub(crate) fn compose(
+        &mut self,
+        device: &mut Device,
+        draw: &Draw,
+        shaders: &ShaderPacket,
+        effects: Effects,
+    ) -> Result<Option<Composite>, BootFault> {
+        let Some(branch) = &self.branch else {
+            return Ok(None);
+        };
+        if !matches!(branch.phase, Phase::Composite) {
+            return Err(fault("FSR composite repeated in one HDR epoch"));
+        }
+        let companion = composite::plan(
+            &mut self.composites[branch.frame.slot()],
+            device,
+            &branch.frame,
+            draw,
+            shaders,
+            effects,
+        )?;
+        Ok(Some(Composite {
+            frame: branch.frame.clone(),
+            draw: companion.draw,
+            shaders: companion.shaders,
+            output: ImageBinding {
+                original: companion.original_target,
+                private: companion.private_target,
+            },
+        }))
+    }
+
+    pub(crate) fn composed(
+        &mut self,
+        proof: Composite,
+        image_key: impl FnOnce(&Surface) -> Result<ImageKey, BootFault>,
+    ) -> Result<(), BootFault> {
+        let branch = self
+            .branch
+            .as_mut()
+            .ok_or_else(|| fault("FSR composite lost its origin"))?;
+        if !matches!(branch.phase, Phase::Composite) {
+            return Err(fault("FSR composite proof used outside its epoch"));
+        }
+        let key = image_key(&proof.output.original)?;
+        self.lineages[branch.frame.slot()].composite(key, proof.output.private)?;
+        branch.phase = Phase::Compute(Stage::TileClassify);
+        Ok(())
+    }
+
+    /// The compute planner consumes the retained composite and advances only
+    /// at an actual qualified recorded branch operation.
+    pub(crate) fn compute(
+        &mut self,
+        device: &mut Device,
+        stage: Stage,
+        packet: &std::sync::Arc<super::guest_shaders::StagePacket>,
+        dispatch: Dispatch,
+        image_key: impl Fn(&TextureView) -> Result<Option<ImageKey>, BootFault>,
+    ) -> Result<Option<Compute>, BootFault> {
+        let Some(branch) = &self.branch else {
+            return Ok(None);
+        };
+        let Phase::Compute(next) = &branch.phase else {
+            return Err(fault("FSR compute does not follow its original composite"));
+        };
+        if *next != stage {
+            return Err(fault(("unexpected FSR compute stage", *next, stage)));
+        }
+        self.lineages[branch.frame.slot()]
+            .prepare(device, &branch.frame, stage, packet, dispatch, image_key)
+            .map(Some)
+    }
+
+    /// Call after recording the companion stage's real dispatch. Only the
+    /// neural final writer supplies the canonical canvas it actually wrote.
+    pub(crate) fn computed(
+        &mut self,
+        stage: Stage,
+        canvas: Option<Surface>,
+    ) -> Result<(), BootFault> {
+        let branch = self
+            .branch
+            .as_mut()
+            .ok_or_else(|| fault("FSR compute has no HDR origin"))?;
+        let Phase::Compute(next) = &mut branch.phase else {
+            return Err(fault("FSR compute does not follow its original composite"));
+        };
+        if *next != stage || canvas.is_some() != (stage == Stage::Neural) {
+            return Err(fault(
+                "wrong FSR compute transition or canonical canvas ownership",
+            ));
+        }
+        *next = match stage {
+            Stage::TileClassify => Stage::TileResolve,
+            Stage::TileResolve => Stage::Pack,
+            Stage::Pack => Stage::Neural,
+            Stage::Neural => {
+                branch.phase = Phase::AwaitCanvas(canvas.unwrap());
+                return Ok(());
+            }
+            Stage::Composite => return Err(fault("composite is not a compute companion")),
+        };
+        Ok(())
+    }
+
+    /// Called after the exact final companion receipt has been accepted. It
+    /// frees the temporal slot for reuse only after that consumer completes.
+    pub(crate) fn accepted(&mut self, receipt: Submission) -> Result<(), BootFault> {
+        let branch = self
+            .branch
+            .as_mut()
+            .ok_or_else(|| fault("FSR acceptance has no HDR origin"))?;
+        let Phase::AwaitCanvas(canvas) = &branch.phase else {
+            return Err(fault(
+                "FSR acceptance precedes the actual full-canvas writer",
+            ));
+        };
+        if canvas.last_write_value() != Some(receipt.value()) {
+            return Err(fault(
+                "FSR canvas not written by its exact accepted companion",
+            ));
+        }
+        let producer = receipt.value();
+        branch.frame.finish(receipt).map_err(fault)?;
+        self.accepted = self.accepted.saturating_add(1);
+        if self.accepted.is_power_of_two() {
+            eprintln!(
+                "nvn: FSR ordered scene accepted={} epoch={} hdr={:#x} canvas={:#x} input={:?} output={:?} producer={producer}; not a displayed frame",
+                self.accepted,
+                self.epoch,
+                branch.frame.hdr_identity(),
+                canvas.identity(),
+                branch.frame.input_extent(),
+                branch.frame.output_extent(),
+            );
+        }
+        branch.phase = Phase::Accepted {
+            _canvas: canvas.clone(),
+        };
+        Ok(())
+    }
+
+    /// Ensure an active scene epoch has its final writer before WSI can
+    /// accept the actual downstream guest image. Movies have no scene.
+    pub(crate) fn before_present(&self) -> Result<(), BootFault> {
+        if self
+            .branch
+            .as_ref()
+            .is_some_and(|branch| !matches!(branch.phase, Phase::Accepted { .. }))
+        {
+            return Err(fault("present crossed an unconsumed FSR scene epoch"));
+        }
+        self.epoch
+            .checked_add(1)
+            .ok_or_else(|| fault("FSR epoch exhausted"))?;
+        Ok(())
+    }
+
+    /// Advance on actual guest present, not internal HUD redraw or failed WSI.
+    pub(crate) fn after_present(&mut self) {
+        self.epoch += 1;
+        self.branch = None;
+    }
+}

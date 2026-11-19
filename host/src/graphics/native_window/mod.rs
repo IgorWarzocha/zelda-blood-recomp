@@ -67,7 +67,9 @@ pub(super) fn invoke(
         return Ok(true);
     }
     if name == "nvnQueuePresentTexture" {
-        present(guest, x[0], x[1], x[2])?;
+        if !guest.commands.defer_queue_issue(call, x[0])? {
+            present(guest, x[0], x[1], x[2])?;
+        }
         return Ok(true);
     }
     let Some(op) = name.strip_prefix("nvnWindow") else {
@@ -193,6 +195,9 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
         .filter(|slot| slot.acquired)
         .ok_or_else(|| fault(("NVN QueuePresentTexture: texture not acquired", window, i)))?;
     let source = slot.binding.present_source()?;
+    if let Some(scene) = &guest.scene {
+        scene.before_present()?;
+    }
     let consumer =
         guest
             .window
@@ -203,5 +208,8 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
         slot.consumer = Some(submission);
     }
     slot.acquired = false;
+    if let Some(scene) = &mut guest.scene {
+        scene.after_present();
+    }
     Ok(())
 }

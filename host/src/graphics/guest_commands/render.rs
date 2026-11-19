@@ -15,13 +15,14 @@ use crate::graphics::{
     guest_memory::Resources,
     guest_shaders::{self, GraphicsInterface, Launch, RootWords, StagePacket, StageRequest},
     native_backend::DeviceModes,
+    native_scene::{Effects, Marker},
 };
 use nvn::{BindingLayout, Device, DrawArgs, Pipeline, Recording, ShaderPacket, abi as vk};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Cache {
-    pipelines: HashMap<PipelineKey, Pipeline>,
+    pipelines: HashMap<PipelineKey, Installed>,
     interfaces: HashMap<InterfaceKey, Arc<InputLayout>>,
     assembly: Option<Assembly>,
 }
@@ -55,6 +56,19 @@ struct Assembly {
     stages: [Option<Arc<StagePacket>>; 2],
     packet: ShaderPacket,
     layouts: Arc<[BindingLayout]>,
+}
+
+struct Installed {
+    original: Pipeline,
+    composite: Option<Effects>,
+}
+
+pub(super) enum SceneDraw {
+    Before {
+        marker: Arc<Marker>,
+        draw: Recording,
+    },
+    After(Arc<Marker>),
 }
 
 impl Assembly {
@@ -101,9 +115,10 @@ impl Cache {
         device: &mut Device,
         recording: &mut Recording,
         requirements: &mut Requirements,
-    ) -> Result<(), BootFault> {
+        scene_enabled: bool,
+    ) -> Result<Option<SceneDraw>, BootFault> {
         if next.empty() || graphics.render_enable == Some(false) {
-            return Ok(());
+            return Ok(None);
         }
         let topology = next
             .topology
@@ -270,8 +285,21 @@ impl Cache {
                     .flatten()
                     .map(|stage| stage.stage())
                     .collect::<Vec<_>>();
-                entry.insert(
-                    device
+                let composite = if scene_enabled
+                    && assembly.stages[1]
+                        .as_ref()
+                        .and_then(|stage| stage.scene_stage())
+                        == Some(shader::native::ScenePostprocessStage::Composite)
+                {
+                    let writes = assembly.stages.iter().flatten().any(|stage| {
+                        stage.artifact.interface.global_access & shader::native::ACCESS_WRITE != 0
+                    });
+                    Some(Effects::from_pipeline(&recipe, writes))
+                } else {
+                    None
+                };
+                entry.insert(Installed {
+                    original: device
                         .graphics(
                             &recipe,
                             &shaders,
@@ -281,7 +309,8 @@ impl Cache {
                             0,
                         )
                         .map_err(fault)?,
-                )
+                    composite,
+                })
             }
         };
         let (viewport, scissor) =
@@ -299,6 +328,28 @@ impl Cache {
             vertices,
             args,
         };
+        let origin = if scene_enabled
+            && assembly.stages[1]
+                .as_ref()
+                .is_some_and(|stage| stage.scene_origin_reader())
+        {
+            let directory = register.patch.texture_pool.as_ref();
+            if let Some(directory) = directory {
+                requirements.bind(&[resources.descriptor_witness(directory)])?;
+            }
+            Marker::origin(
+                device,
+                resources,
+                &draw,
+                &register.stages[1].bindings,
+                directory,
+                modes,
+            )?
+        } else {
+            None
+        };
+        let mut split = origin.map(|marker| (Arc::new(marker), device.begin_recording()));
+        let recording = split.as_mut().map_or(recording, |(_, draw)| draw);
         device
             .record(recording, |record| {
                 if let DrawArgs::Indirect {
@@ -314,9 +365,20 @@ impl Cache {
                         }
                     }
                 }
-                record.draw(pipeline, &assembly.packet, &draw)
+                record.draw(&pipeline.original, &assembly.packet, &draw)
             })
-            .map_err(fault)
+            .map_err(fault)?;
+        if let Some((marker, draw)) = split {
+            return Ok(Some(SceneDraw::Before { marker, draw }));
+        }
+        Ok(pipeline.composite.map(|effects| {
+            SceneDraw::After(Arc::new(Marker::Composite {
+                draw: Box::new(draw),
+                shaders: assembly.packet.clone(),
+                pipeline: pipeline.original.clone(),
+                effects,
+            }))
+        }))
     }
 }
 

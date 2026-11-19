@@ -7,6 +7,7 @@ mod guest_shaders;
 mod invoke;
 pub(crate) mod native_backend;
 pub(crate) mod native_guard;
+mod native_scene;
 mod native_window;
 mod preparation;
 mod progress;
@@ -14,6 +15,7 @@ mod visibility;
 use access::{state, try_state, wait_on, wait_until};
 mod procs;
 mod worker;
+pub(crate) use guest_commands::Worker as NativeQueueWorker;
 pub(crate) use invoke::drive_cpu_access;
 use invoke::invoke;
 pub(crate) use progress::Progress;
@@ -122,18 +124,18 @@ impl State {
     ) -> Result<(), BootFault> {
         let runtime = match &mut self.backend {
             Backend::Native(device) => {
-                if scene.is_some() {
-                    return Err(BootFault::Graphics {
-                        detail: "nvn FSR presentation unavailable; set TOTK_FSR411_PRESET=off for early boot diagnostics".into(),
-                    });
+                let mut guest = device.lock().map_err(|_| BootFault::Poisoned {
+                    what: "native NVN device",
+                })?;
+                guest.shaders.set_directory(&cache.join("native-source"));
+                if let Some(scene) = scene {
+                    guest.scene = Some(native_scene::State::new(
+                        &mut guest.device,
+                        &scene.settings,
+                        scene.input,
+                    )?);
+                    player::register_scene_consumer();
                 }
-                device
-                    .lock()
-                    .map_err(|_| BootFault::Poisoned {
-                        what: "native NVN device",
-                    })?
-                    .shaders
-                    .set_directory(&cache.join("native-source"));
                 return Ok(());
             }
             Backend::Legacy(runtime) => runtime,
@@ -171,13 +173,7 @@ impl State {
             .map_err(fault)?;
         let fsr_enabled = scene.is_some();
         runtime
-            .configure_scene(scene.map(|scene| nvn_old::native::SceneSettings {
-                assets: scene.assets,
-                output_width: scene.output[0],
-                output_height: scene.output[1],
-                sharpness: scene.sharpness,
-                sharpen: true,
-            }))
+            .configure_scene(scene.map(|scene| scene.settings))
             .map_err(fault)?;
         if fsr_enabled {
             player::register_scene_consumer();

@@ -1,0 +1,101 @@
+//! Native list variants retain markers, not temporal command buffers.
+//! Ordinary cached chunks continue to submit unchanged across frame epochs.
+use super::{BootFault, Capture, Dispatch, Effects, State, fault};
+use crate::graphics::{guest_memory::Resources, guest_shaders::StagePacket};
+use nvn::{Device, Draw, Pipeline, Program, ShaderPacket, Submission, scene::SceneOrigin};
+use shader::native::ScenePostprocessStage as Stage;
+use std::sync::Arc;
+
+pub(crate) enum Marker {
+    /// Insert immediately before the original reader, after the real depth and
+    /// camera writes. This typed origin is retained when the variant seals.
+    Origin(SceneOrigin),
+    /// Immediately after the unchanged original draw and before later effects.
+    Composite {
+        draw: Box<Draw>,
+        shaders: ShaderPacket,
+        pipeline: Pipeline,
+        effects: Effects,
+    },
+    /// Immediately after the actual original dispatch and before its next consumer.
+    Compute {
+        stage: Stage,
+        packet: Arc<StagePacket>,
+        pipeline: Pipeline,
+        dispatch: Dispatch,
+    },
+}
+
+pub(crate) enum Materialize {
+    Unrelated,
+    /// Only the exact prior same-slot consumer can delay FSR resource reuse.
+    /// Retry materialization at this marker, never reissue an accepted prefix.
+    SlotBusy(Submission),
+    Native {
+        program: Program,
+        publishes_canvas: bool,
+    },
+}
+
+impl Marker {
+    pub(crate) fn materialize(
+        &self,
+        scene: &mut State,
+        device: &mut Device,
+        resources: &Resources,
+    ) -> Result<Materialize, BootFault> {
+        let (program, publishes_canvas) = match self {
+            Self::Origin(origin) => match scene.begin_origin(origin.clone())? {
+                Capture::Unrelated => return Ok(Materialize::Unrelated),
+                Capture::SlotBusy(receipt) => return Ok(Materialize::SlotBusy(receipt)),
+                Capture::Ready(frame) => (
+                    device.compile(|r| r.capture_scene(&frame)).map_err(fault)?,
+                    false,
+                ),
+            },
+            Self::Composite {
+                draw,
+                shaders,
+                pipeline,
+                effects,
+            } => {
+                let Some(companion) = scene.compose(device, draw, shaders, *effects)? else {
+                    return Ok(Materialize::Unrelated);
+                };
+                let mut recording = device.begin_recording();
+                companion.encode(device, &mut recording, pipeline)?;
+                let program = device.finish(recording).map_err(fault)?;
+                scene.composed(companion, |original| {
+                    resources
+                        .scene_image_key(original)?
+                        .ok_or_else(|| fault("FSR original composite has no exact backing"))
+                })?;
+                (program, false)
+            }
+            Self::Compute {
+                stage,
+                packet,
+                pipeline,
+                dispatch,
+            } => {
+                let Some(companion) =
+                    scene.compute(device, *stage, packet, dispatch.clone(), |image| {
+                        resources.scene_image_key(image.surface())
+                    })?
+                else {
+                    return Ok(Materialize::Unrelated);
+                };
+                let mut recording = device.begin_recording();
+                companion.encode(device, &mut recording, packet, pipeline)?;
+                let program = device.finish(recording).map_err(fault)?;
+                let publishes_canvas = companion.canvas.is_some();
+                scene.computed(*stage, companion.canvas)?;
+                (program, publishes_canvas)
+            }
+        };
+        Ok(Materialize::Native {
+            program,
+            publishes_canvas,
+        })
+    }
+}

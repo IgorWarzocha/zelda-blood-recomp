@@ -3,9 +3,12 @@ mod abi;
 mod devices;
 mod route;
 
-use super::{fault, guest_commands, guest_memory, guest_shaders, native_window, read, write};
+use super::{
+    fault, guest_commands, guest_memory, guest_shaders, native_scene, native_window, read, write,
+};
 use crate::{active, fault::BootFault};
 use std::sync::{Arc, Mutex, TryLockError};
+use std::time::Instant;
 
 pub(super) use devices::{DeviceModes, DeviceRef};
 pub(super) use route::{Owner, owner};
@@ -38,6 +41,7 @@ pub(crate) struct GuestDevice {
     pub(super) commands: guest_commands::State,
     pub(super) shaders: guest_shaders::State,
     pub(super) window: native_window::State,
+    pub(super) scene: Option<native_scene::State>,
 }
 
 impl GuestDevice {
@@ -59,6 +63,7 @@ impl GuestDevice {
             commands: Default::default(),
             shaders: Default::default(),
             window: Default::default(),
+            scene: None,
         })
     }
 
@@ -92,6 +97,11 @@ enum Deferred {
     },
     Host {
         body: Box<dyn FnOnce() -> Result<Option<u64>, BootFault>>,
+        retry: bool,
+    },
+    Poll {
+        body: Box<dyn FnMut() -> Result<Option<Option<u64>>, BootFault>>,
+        deadline: Option<Instant>,
         retry: bool,
     },
 }
@@ -198,6 +208,25 @@ impl Call<'_> {
         })
     }
 
+    /// Poll a retained issue or completion receipt without a vCPU grant or
+    /// device lock. The predicate decides the SDK result at deadline expiry.
+    /// Retry is only for admission that has not mutated guest or queue state.
+    pub(crate) fn defer_poll(
+        &mut self,
+        body: impl FnMut() -> Result<Option<Option<u64>>, BootFault> + 'static,
+        deadline: Option<Instant>,
+        retry: bool,
+    ) -> Result<(), BootFault> {
+        if retry && !self.can_retry {
+            return Err(fault("native issue wait did not satisfy NVN retry"));
+        }
+        self.defer(Deferred::Poll {
+            body: Box::new(body),
+            deadline,
+            retry,
+        })
+    }
+
     fn defer(&mut self, op: Deferred) -> Result<(), BootFault> {
         if self.deferred.is_some() {
             return Err(fault("multiple native NVN continuations"));
@@ -275,6 +304,21 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
                     cpu.x[0] = result;
                 }
                 if !again {
+                    return Ok(());
+                }
+                retry = true;
+            }
+            Some(Deferred::Poll {
+                body,
+                deadline,
+                retry: again,
+            }) => {
+                let workers = active::with_rest(|rest| rest.workers.clone());
+                let result = workers.wait_host_notified(cpu, deadline, body)?;
+                if !again {
+                    if let Some(result) = result {
+                        cpu.x[0] = result;
+                    }
                     return Ok(());
                 }
                 retry = true;

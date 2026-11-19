@@ -4,8 +4,10 @@ use super::{BootFault, Call, bindings::Registers, fault, requirements::Requireme
 use crate::graphics::{
     guest_memory::Resources,
     guest_shaders::{self, Launch, RootWords, StageRequest},
+    native_scene::{Dispatch as SceneDispatch, Marker},
 };
 use nvn::{Device, Recording};
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) enum Dispatch {
@@ -38,7 +40,8 @@ impl Dispatch {
         device: &mut Device,
         recording: &mut Recording,
         requirements: &mut Requirements,
-    ) -> Result<(), BootFault> {
+        scene_enabled: bool,
+    ) -> Result<Option<Arc<Marker>>, BootFault> {
         let stage = &inputs.stages[5];
         let source = stage.source.as_ref().ok_or_else(|| {
             fault("NVN dispatch has no compute program in its resolved queue state")
@@ -78,6 +81,23 @@ impl Dispatch {
                     recorder.dispatch_indirect(&pipeline, &packet, arguments)
                 }
             })
-            .map_err(fault)
+            .map_err(fault)?;
+        if !scene_enabled {
+            return Ok(None);
+        }
+        Ok(prepared.scene_stage().map(|stage| {
+            Arc::new(Marker::Compute {
+                stage,
+                packet: prepared,
+                pipeline,
+                dispatch: match indirect {
+                    Some(arguments) => SceneDispatch::Indirect(arguments),
+                    None => match self {
+                        Self::Direct(groups) => SceneDispatch::Direct(groups),
+                        Self::Indirect(_) => unreachable!("qualified indirect buffer"),
+                    },
+                },
+            })
+        }))
     }
 }

@@ -11,9 +11,8 @@ pub(crate) struct Configuration {
 }
 
 pub(crate) struct Scene {
-    pub assets: std::path::PathBuf,
-    pub output: [u32; 2],
-    pub sharpness: f32,
+    pub input: [u32; 2],
+    pub settings: nvn::scene::SceneSettings,
 }
 
 pub(crate) fn configure(
@@ -69,13 +68,18 @@ pub(crate) fn configure(
     );
     let scene = if preset.enabled() {
         Some(Scene {
-            assets: assets.to_path_buf(),
-            output: [sizes.output.width, sizes.output.height],
-            sharpness: (settings
-                .double("TOTK_SHARPNESS")
-                .map_err(|error| fault(error.to_string()))? as f32
-                / 100.0)
-                .clamp(0.0, 1.0),
+            input: [sizes.scene.width, sizes.scene.height],
+            settings: nvn::scene::SceneSettings {
+                assets: assets.to_path_buf(),
+                output_width: sizes.output.width,
+                output_height: sizes.output.height,
+                sharpness: (settings
+                    .double("TOTK_SHARPNESS")
+                    .map_err(|error| fault(error.to_string()))? as f32
+                    / 100.0)
+                    .clamp(0.0, 1.0),
+                sharpen: true,
+            },
         })
     } else {
         None
