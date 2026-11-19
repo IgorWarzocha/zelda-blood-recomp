@@ -6,6 +6,7 @@ use super::{
     roots::Window,
     *,
 };
+use crate::graphics::guest_memory::DescriptorWitness;
 use std::collections::VecDeque;
 
 const STAGE_RECIPES: usize = 8;
@@ -26,6 +27,8 @@ pub(super) struct Recipe<V> {
     pub words: RootWords,
     pub indirect_driver: bool,
     pub resident: Option<(u64, Arc<StagePacket>)>,
+    pub witnesses: Arc<[DescriptorWitness]>,
+    descriptor_usage: [bool; 2],
 }
 
 pub(crate) struct StageRequest<'a> {
@@ -62,14 +65,31 @@ impl Cache<CheckedView> {
         directory: &Pools<'_>,
         caps: &nvn::GpuCaps,
     ) -> Result<&mut Recipe<CheckedView>, BootFault> {
-        let analysis = input.source.analysis().map_err(fault)?;
-        let info = analysis.program;
-        let descriptor_witness = if analysis.images.is_empty() {
-            [[0; 3]; 2]
-        } else {
-            directory.witness()
-        };
+        let info = input.source.info().map_err(fault)?;
         let entries = &mut self.0[info.stage.native_index()];
+        let mut analyzed = None;
+        let descriptor_usage = if let Some(entry) = entries
+            .iter()
+            .find(|entry| Arc::ptr_eq(&entry.recipe.source, input.source))
+        {
+            entry.recipe.descriptor_usage
+        } else {
+            let analysis = input.source.analysis().map_err(fault)?;
+            let usage = [
+                !analysis.images.is_empty(),
+                analysis
+                    .images
+                    .iter()
+                    .copied()
+                    .any(super::descriptors::consumes_sampler),
+            ];
+            analyzed = Some(analysis);
+            usage
+        };
+        let witnesses = directory.witnesses(descriptor_usage);
+        let descriptor_witness = witnesses
+            .each_ref()
+            .map(|witness| witness.as_ref().map_or([0; 3], DescriptorWitness::key));
         if let Some(hit) = entries.iter().position(|entry| {
             Arc::ptr_eq(&entry.recipe.source, input.source)
                 && Arc::ptr_eq(&entry.bindings, input.bindings)
@@ -82,6 +102,10 @@ impl Cache<CheckedView> {
             entries.push_front(entry);
             return Ok(&mut entries.front_mut().unwrap().recipe);
         }
+        let analysis = match analyzed {
+            Some(analysis) => analysis,
+            None => input.source.analysis().map_err(fault)?,
+        };
         let banks = Banks::new(info, input.bindings, input.launch, &analysis.constants)?;
         let descriptors =
             Descriptors::select(input.source, &analysis, &banks, input.launch, directory)?;
@@ -109,7 +133,7 @@ impl Cache<CheckedView> {
             &banks,
             input.source,
             input.launch,
-        )?;
+        );
         let recipe = Recipe {
             source: Arc::clone(input.source),
             artifact,
@@ -119,6 +143,8 @@ impl Cache<CheckedView> {
             words: input.words,
             indirect_driver: input.launch == Launch::ComputeIndirect,
             resident: None,
+            witnesses: witnesses.into_iter().flatten().collect(),
+            descriptor_usage,
         };
         entries.push_front(Entry {
             bindings: Arc::clone(input.bindings),

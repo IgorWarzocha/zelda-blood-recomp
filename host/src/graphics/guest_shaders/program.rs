@@ -77,7 +77,9 @@ fn install(state: &mut State, call: &Call<'_>, address: u64, data: &[u8]) -> Res
     let mut program = Program::default();
     for entry in data.chunks_exact(16) {
         let source = source(call, pointer(entry, 0), pointer(entry, 8))?;
-        let slot = source.info().map_err(fault)?.stage.nvn_index();
+        let info = source.info().map_err(fault)?;
+        banks::validate_layout(info)?;
+        let slot = info.stage.nvn_index();
         if program.stages[slot].replace(source).is_some() {
             return Err(fault(format!("duplicate NVN stage {slot}")));
         }

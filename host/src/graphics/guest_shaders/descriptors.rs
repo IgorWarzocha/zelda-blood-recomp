@@ -4,6 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 
+pub(super) fn consumes_sampler(usage: n::ImageUse) -> bool {
+    usage.kind == n::ImageKind::Sampled
+        && !matches!(usage.opcode, 0xb66 | 0xf66 | 0x367 | 0xb6f | 0x370)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ImageClass {
     pub shape: n::ImageShape,
@@ -137,10 +142,7 @@ impl<V: Clone> Descriptors<V> {
                 if !result.add(stage, usage, id, *class, view)? {
                     continue;
                 }
-                if usage.kind == n::ImageKind::Sampled
-                    && class.shape != n::ImageShape::Buffer
-                    && !matches!(usage.opcode, 0xb66 | 0xf66 | 0x367 | 0xb6f | 0x370)
-                {
+                if class.shape != n::ImageShape::Buffer && consumes_sampler(usage) {
                     if let Some(word) = word {
                         sampler_ids.insert(word >> 20);
                     } else {
@@ -191,6 +193,7 @@ impl<V: Clone> Descriptors<V> {
         if !class.matches(usage) {
             return Ok(false);
         }
+        let format = class.format;
         if usage.kind == n::ImageKind::Sampled && class.shape != n::ImageShape::Buffer {
             // Ordinary sampled OpTypeImage carries no declared storage format.
             class.format = 0;
@@ -204,7 +207,7 @@ impl<V: Clone> Descriptors<V> {
             arrayed: class.arrayed,
             multisampled: class.multisampled,
             depth: class.depth,
-            format: class.format,
+            format,
             access: 0,
             instructions: Vec::new(),
             texel_swizzle: class.texel_swizzle,

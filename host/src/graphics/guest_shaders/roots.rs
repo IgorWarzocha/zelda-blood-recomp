@@ -1,12 +1,16 @@
 //! The compiler's guarded global directory includes only currently bound
 //! storage and uniform ranges, and additional source-proven range candidates.
 use super::*;
-use std::collections::BTreeMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Window {
     pub range: Range,
     pub access: u32,
+    pub required: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -18,16 +22,12 @@ pub(super) struct ResolvedWindow {
 
 /// Constant and span BDAs here come from the already-resolved owners that the
 /// command packet keeps alive. Encoding does not lookup guest memory.
-pub(super) fn encode_spans(spans: &[ResolvedWindow]) -> Vec<u8> {
-    words(spans.iter().flat_map(|window| {
-        n::MemorySpan {
-            guest: window.range.address,
-            physical: window.physical,
-            bytes: window.range.size,
-            access: window.access,
-        }
-        .words()
-    }))
+pub(super) fn encode_spans(spans: &[ResolvedWindow]) -> (Vec<u8>, u32) {
+    let spans = disjoint(spans);
+    (
+        words(spans.iter().copied().flat_map(n::MemorySpan::words)),
+        spans.len() as u32,
+    )
 }
 
 pub(super) fn encode_root(
@@ -60,16 +60,20 @@ pub(super) fn windows(
     banks: &Banks,
     source: &n::Source,
     launch: Launch,
-) -> Result<Vec<Window>, BootFault> {
+) -> Vec<Window> {
     let access = analysis.global_access & (n::ACCESS_READ | n::ACCESS_WRITE);
     if access == 0 {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let info = analysis.program;
     let mut windows = Vec::new();
     let mut add = |range: Range, access| {
         if range.address != 0 && range.size != 0 && access != 0 {
-            windows.push(Window { range, access });
+            windows.push(Window {
+                range,
+                access,
+                required: true,
+            });
         }
     };
     for &range in &bindings.ubo[..usize::from(info.driver.uniform_buffers)] {
@@ -125,7 +129,7 @@ pub(super) fn windows(
             continue;
         };
         if start >= end
-            || windows.iter().any(|w| {
+            || windows.iter().chain(&extra).any(|w| {
                 w.range.address <= start
                     && w.range
                         .address
@@ -142,51 +146,78 @@ pub(super) fn windows(
                 size: end - start,
             },
             access: root.access & access,
+            required: false,
         });
     }
     windows.extend(extra);
-    disjoint(windows)
+    windows
 }
 
-/// Partition overlapping bind ranges by exact permissions. The surrounding
-/// pool address is not a proof of read or write access for unbound padding.
-fn disjoint(windows: Vec<Window>) -> Result<Vec<Window>, BootFault> {
-    let mut edges = BTreeMap::<u64, [i32; 2]>::new();
-    for Window { range, access } in windows {
-        let end = range
-            .address
-            .checked_add(range.size)
-            .ok_or_else(|| fault("NVN native window overflow"))?;
-        for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
-            if access & bit != 0 {
-                edges.entry(range.address).or_default()[i] += 1;
-                edges.entry(end).or_default()[i] -= 1;
+/// Partition *resident* overlapping intervals by exact access. Preserve a
+/// range owner across interior edges when it proves continuity over that edge.
+/// Adjacency of guest or physical addresses alone does not prove it.
+fn disjoint(windows: &[ResolvedWindow]) -> Vec<n::MemorySpan> {
+    #[derive(Default)]
+    struct Edge {
+        added: Vec<usize>,
+        removed: Vec<usize>,
+    }
+    let mut edges = BTreeMap::<u64, Edge>::new();
+    for (i, window) in windows.iter().enumerate() {
+        edges.entry(window.range.address).or_default().added.push(i);
+        edges
+            .entry(window.range.address + window.range.size)
+            .or_default()
+            .removed
+            .push(i);
+    }
+    let mut spans = Vec::<n::MemorySpan>::new();
+    let mut owners = BTreeSet::<(Reverse<u64>, usize)>::new();
+    let mut active = [0; 2];
+    let mut previous = 0;
+    let mut previous_owner = None;
+    for (address, edge) in edges {
+        let access = (if active[0] > 0 { n::ACCESS_READ } else { 0 })
+            | (if active[1] > 0 { n::ACCESS_WRITE } else { 0 });
+        if access != 0
+            && let Some(&(_, owner)) = owners.first()
+        {
+            let window = &windows[owner];
+            if previous_owner == Some(owner)
+                && let Some(last) = spans
+                    .last_mut()
+                    .filter(|last| last.access == access && last.guest + last.bytes == previous)
+            {
+                last.bytes += address - previous;
+            } else {
+                spans.push(n::MemorySpan {
+                    guest: previous,
+                    physical: window.physical + (previous - window.range.address),
+                    bytes: address - previous,
+                    access,
+                });
+            }
+            previous_owner = Some(owner);
+        }
+        previous = address;
+        for (delta, ids) in [(-1, edge.removed), (1, edge.added)] {
+            for id in ids {
+                let window = &windows[id];
+                let owner = (Reverse(window.range.address + window.range.size), id);
+                if delta < 0 {
+                    owners.remove(&owner);
+                } else {
+                    owners.insert(owner);
+                }
+                for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
+                    if window.access & bit != 0 {
+                        active[i] += delta;
+                    }
+                }
             }
         }
     }
-    let mut windows = Vec::<Window>::new();
-    let mut active = [0; 2];
-    let mut previous = 0;
-    for (address, delta) in edges {
-        let access = (if active[0] > 0 { n::ACCESS_READ } else { 0 })
-            | (if active[1] > 0 { n::ACCESS_WRITE } else { 0 });
-        if access != 0 {
-            // Adjacent guest intervals can refer to unrelated physical
-            // pools. Keep the ownership boundary even if permissions match.
-            windows.push(Window {
-                range: Range {
-                    address: previous,
-                    size: address - previous,
-                },
-                access,
-            });
-        }
-        previous = address;
-        for i in 0..2 {
-            active[i] += delta[i];
-        }
-    }
-    Ok(windows)
+    spans
 }
 
 pub(super) fn words(words: impl IntoIterator<Item = u32>) -> Vec<u8> {

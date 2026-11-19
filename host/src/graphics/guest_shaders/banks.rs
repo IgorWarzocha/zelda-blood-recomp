@@ -1,7 +1,7 @@
 //! Queue binding state and the native compiler's NVN2 constant banks.
 use super::*;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
     pub address: u64,
     pub size: u64,
@@ -52,6 +52,21 @@ pub(crate) enum Bank {
 
 pub(crate) struct Banks {
     pub banks: [Bank; n::CBUF_COUNT],
+}
+
+pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {
+    let layout = info.driver;
+    if layout.kind == n::DriverKind::Compute
+        && (layout.roots.iter().any(|&n| n > 64)
+            || layout.uniform_buffers > 16
+            || layout.storage_buffers > 16
+            || layout.textures > 128
+            || layout.images > 32
+            || layout.image_start() as usize + usize::from(layout.images) * 8 > 0x800)
+    {
+        return Err(fault("NVN compute tables exceed C0"));
+    }
+    Ok(())
 }
 
 impl Banks {
@@ -141,12 +156,6 @@ impl Bindings {
         };
         let mut out = vec![0; 0x1000];
         let storage = storage_byte as usize;
-        if storage
-            .checked_add(self.ssbo.len() * 16)
-            .is_none_or(|end| end > out.len())
-        {
-            return Err(fault("NVN graphics storage table exceeds C0"));
-        }
         for (index, value) in self.ubo[..16].iter().copied().enumerate() {
             range(&mut out, 0x210 + index * 16, value)?;
         }
@@ -168,17 +177,6 @@ impl Bindings {
         layout: n::DriverLayout,
         groups: Option<[u32; 3]>,
     ) -> Result<Vec<u8>, BootFault> {
-        let end = layout.image_start() as usize + usize::from(layout.images) * 8;
-        if layout.kind != n::DriverKind::Compute
-            || layout.roots.iter().any(|&n| n > 64)
-            || layout.uniform_buffers > 16
-            || usize::from(layout.storage_buffers) > self.ssbo.len()
-            || usize::from(layout.textures) > self.textures.len()
-            || usize::from(layout.images) > self.images.len()
-            || end > 0x800
-        {
-            return Err(fault("NVN compute tables exceed C0"));
-        }
         let mut out = vec![0; 0x800];
         if let Some(groups) = groups {
             for (i, value) in groups.into_iter().enumerate() {

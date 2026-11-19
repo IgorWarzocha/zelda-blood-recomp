@@ -7,6 +7,7 @@ use super::{
     stages::Recipe,
     *,
 };
+use crate::graphics::guest_memory::DescriptorWitness;
 use nvn::{
     BindingLayout, Descriptor, DescriptorValue, Device, PhysicalSlice, PhysicalUse, Pipeline,
     Sampler, abi as vk,
@@ -81,9 +82,14 @@ pub(crate) struct StagePacket {
     pub indirect_driver: Option<PhysicalSlice>,
     pub subgroup32: bool,
     has_guest_mappings: bool,
+    witnesses: Arc<[DescriptorWitness]>,
 }
 
 impl StagePacket {
+    pub fn descriptor_witnesses(&self) -> &[DescriptorWitness] {
+        &self.witnesses
+    }
+
     pub fn single_stage(&self) -> nvn::ShaderPacket {
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = self.root;
@@ -127,6 +133,7 @@ impl Recipe<CheckedView> {
         device: &mut Device,
     ) -> Result<StagePacket, BootFault> {
         let mut uses = Vec::new();
+        let mut guest_ranges = HashMap::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut indirect_driver = None;
         let mut seed = Seed::new();
@@ -138,7 +145,11 @@ impl Recipe<CheckedView> {
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => continue,
                 Bank::Guest(range) => {
                     has_guest_mappings = true;
-                    device.binding(range.address, range.size).map_err(fault)?
+                    let position = guest_use(device, &mut guest_ranges, &mut uses, *range, false)
+                        .map_err(fault)?;
+                    let slice = &uses[position].range;
+                    constants[slot] = constant(slice.address(), slice.size())?;
+                    continue;
                 }
                 Bank::Bytes(bytes) if slot == 0 && self.indirect_driver => {
                     // Buffer survives queue execution and is patched from the
@@ -170,20 +181,29 @@ impl Recipe<CheckedView> {
         }
         let mut windows = Vec::with_capacity(self.windows.len());
         for window in &self.windows {
-            let range = device
-                .binding(window.range.address, window.range.size)
-                .map_err(fault)?;
+            let index = match guest_use(
+                device,
+                &mut guest_ranges,
+                &mut uses,
+                window.range,
+                window.access & n::ACCESS_WRITE != 0,
+            ) {
+                Ok(index) => index,
+                Err(nvn::Error::Address(_)) if !window.required => {
+                    // A source-level candidate is not an execution verdict.
+                    // Do not invent residency; executed accesses still fault.
+                    continue;
+                }
+                Err(error) => return Err(fault(error)),
+            };
             windows.push(ResolvedWindow {
                 range: window.range,
-                physical: range.address(),
+                physical: uses[index].range.address(),
                 access: window.access,
             });
-            uses.push(PhysicalUse {
-                range,
-                write: window.access & n::ACCESS_WRITE != 0,
-            });
         }
-        let memory_offset = seed.add(&roots::encode_spans(&windows));
+        let (memory_bytes, memory_count) = roots::encode_spans(&windows);
+        let memory_offset = seed.add(&memory_bytes);
         let image_offset = seed.add(&roots::words(
             self.descriptors.map().flat_map(n::ImageMapEntry::words),
         ));
@@ -198,7 +218,7 @@ impl Recipe<CheckedView> {
                 constants[slot] = constant(slice.address() + offset.0, offset.1)?;
             }
             if memory_offset.1 != 0 {
-                memory = (slice.address() + memory_offset.0, windows.len() as u32);
+                memory = (slice.address() + memory_offset.0, memory_count);
             }
             if image_offset.1 != 0 {
                 image = (
@@ -227,8 +247,9 @@ impl Recipe<CheckedView> {
                 count: spec.count,
                 stages: stage,
             });
-            for (element, (view, _access)) in group.elements.values().enumerate() {
+            for (element, (view, access)) in group.elements.values().enumerate() {
                 descriptors.push(Descriptor {
+                    write: access & n::ACCESS_WRITE != 0,
                     binding: spec.binding,
                     element: element as u32,
                     value: DescriptorValue::Texture(view.realize(device)?),
@@ -248,6 +269,7 @@ impl Recipe<CheckedView> {
                     device.sampler(&info).map_err(fault)
                 })?;
                 descriptors.push(Descriptor {
+                    write: false,
                     binding: decl.binding,
                     element: element as u32,
                     value: DescriptorValue::Sampler(sampler),
@@ -277,7 +299,32 @@ impl Recipe<CheckedView> {
             indirect_driver,
             subgroup32: device.caps().subgroup32_stages.contains(stage),
             has_guest_mappings,
+            witnesses: Arc::clone(&self.witnesses),
         })
+    }
+}
+
+fn guest_use(
+    device: &Device,
+    by_range: &mut HashMap<Range, usize>,
+    uses: &mut Vec<PhysicalUse>,
+    range: Range,
+    write: bool,
+) -> Result<usize, nvn::Error> {
+    use std::collections::hash_map::Entry;
+    match by_range.entry(range) {
+        Entry::Occupied(entry) => {
+            let index = *entry.get();
+            uses[index].write |= write;
+            Ok(index)
+        }
+        Entry::Vacant(entry) => {
+            let index = uses.len();
+            let range = device.binding(range.address, range.size)?;
+            uses.push(PhysicalUse { range, write });
+            entry.insert(index);
+            Ok(index)
+        }
     }
 }
 
