@@ -4,6 +4,8 @@ use crate::graphics::guest_memory::pool::StorageSpan;
 
 pub(super) struct AliasGeometry {
     pub ranges: Vec<Range<u64>>,
+    /// Affine CPU-mapped storage. The same physical intervals drive page guards and GPU transfers.
+    pub cpu: Option<(Arc<Pool>, u64)>,
     pub backing: nvn::PhysicalSlice,
     pub region: Result<nvn::tiling::Region, String>,
 }
@@ -52,8 +54,7 @@ impl Owner {
         if spans.is_empty() {
             return Ok(&[]);
         }
-        // CPU-visible continuity still uses the page guard and its original
-        // publication owner. The queue-only ledger may never bypass that cut.
+        // The page guard controls CPU observation independently of GPU authority.
         if spans.iter().any(|span| !span.pool.is_live()) {
             return Err(fault("NVN image alias physical owner retired"));
         }
@@ -71,6 +72,7 @@ impl Owner {
                     let start = backing.address();
                     Ok(Arc::new(AliasGeometry {
                         backing,
+                        cpu: None,
                         ranges: vec![start..start + span.bytes],
                         region: Err("fragmented device-only image backing".into()),
                     }))
@@ -109,6 +111,10 @@ impl Owner {
         };
         let geometry = Arc::new(AliasGeometry {
             ranges,
+            cpu: span
+                .pool
+                .source
+                .map(|base| (span.pool.clone(), base + span.offset)),
             backing,
             region: transform,
         });

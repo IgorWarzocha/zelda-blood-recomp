@@ -62,7 +62,7 @@ impl Resources {
                 if let Some(p) = self.pools.remove(device, call, obj)? {
                     self.descriptors.retire(p.serial);
                     self.coherence.retire(p.serial);
-                    if let Some(range) = p.device_only_range() {
+                    if let Some(range) = p.physical_range() {
                         self.aliases.retire(range);
                     }
                 }
@@ -146,7 +146,13 @@ impl Resources {
                             if name.contains("Invalidate") {
                                 self.observe(call, [(start, x[2])], false)?;
                             } else {
-                                self.coherence.upload(device, &pool, start, x[2])?;
+                                self.coherence.upload(
+                                    &mut self.aliases,
+                                    device,
+                                    &pool,
+                                    start,
+                                    x[2],
+                                )?;
                             }
                         }
                         None

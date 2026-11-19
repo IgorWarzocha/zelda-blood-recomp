@@ -81,6 +81,7 @@ impl Plans {
             program.texture_accesses(),
             &mut plan.images,
             &mut plan.pools,
+            &mut plan.writes,
         )? {
             plan.map_revision = Some(revision);
         }
@@ -108,13 +109,16 @@ impl Resources {
             .iter()
             .map(|p| self.coherence.plans.select(&self.pools, &self.images, p))
             .collect::<Result<_, _>>()?;
-        let aliases =
-            self.aliases
-                .prepare(device, programs, plans.iter().map(|p| p.aliases.as_slice()))?;
         if plans
             .iter()
             .all(|p| p.reads.is_empty() && p.writes.is_empty() && p.images.is_empty())
         {
+            let aliases = self.aliases.prepare(
+                device,
+                programs,
+                plans.iter().map(|p| p.aliases.as_slice()),
+                &[],
+            )?;
             let receipt = device.submit(&aliases.programs).map_err(fault)?;
             self.aliases.commit(aliases);
             return Ok(receipt);
@@ -122,7 +126,7 @@ impl Resources {
         let mut reads: Reads = Vec::new();
         let mut writes: Writes = BTreeMap::new();
         let mut images: ImageWrites = BTreeMap::new();
-        for plan in plans {
+        for plan in &plans {
             reads.extend_from_slice(&plan.reads);
             for (&page, at) in &plan.writes {
                 writes.entry(page).or_default().extend_from_slice(at);
@@ -176,16 +180,25 @@ impl Resources {
             Ok(())
         })();
         let submit = prepare.and_then(|()| {
-            if let Some(seed) = Coherence::seed(device, staged)? {
+            let seed = Coherence::seed(device, staged)?;
+            let aliases = self.aliases.prepare(
+                device,
+                programs,
+                plans.iter().map(|p| p.aliases.as_slice()),
+                seed.as_ref().map_or(&[][..], |s| s.physical.as_slice()),
+            )?;
+            let receipt = if let Some(seed) = seed {
                 let mut batch = Vec::with_capacity(aliases.programs.len() + 1);
                 batch.push(seed.work);
                 batch.extend_from_slice(&aliases.programs);
                 let receipt = device.submit(&batch).map_err(fault)?;
                 self.coherence.commit_seed(seed.stamps);
-                Ok(receipt)
+                receipt
             } else {
-                device.submit(&aliases.programs).map_err(fault)
-            }
+                device.submit(&aliases.programs).map_err(fault)?
+            };
+            self.aliases.commit(aliases);
+            Ok(receipt)
         });
         let receipt = match submit {
             Ok(receipt) => receipt,
@@ -194,7 +207,6 @@ impl Resources {
                 return Err(e);
             }
         };
-        self.aliases.commit(aliases);
         for (page, mut ranges) in writes {
             let row = self.coherence.writer(page, &armed, &receipt);
             row.ranges.append(&mut ranges);
@@ -239,59 +251,75 @@ impl Coherence {
         writes: &Writes,
         images: &ImageWrites,
     ) -> Result<(), BootFault> {
-        let incompatible = || {
-            unsupported(
-                "NVN physical storage alias",
-                "simultaneous buffer/image authority without resident retile",
-            )
-        };
-        let overlaps = |a: &Range<u64>, b: &Range<u64>| a.start < b.end && b.start < a.end;
-        let overlaps_image = |range: &Range<u64>, images: &[ImagePage]| {
-            images
-                .iter()
-                .any(|image| image.parts.iter().any(|p| overlaps(range, &p.cpu)))
-        };
-        for (_, range) in reads {
+        for (pool, range) in reads {
             let pages = (range.start & !(PAGE_SIZE - 1))..range.end;
-            if self
-                .pending
-                .range(pages.clone())
-                .any(|(_, row)| overlaps_image(range, &row.images))
-                || images
-                    .range(pages)
-                    .any(|(_, active)| overlaps_image(range, active))
-            {
-                return Err(incompatible());
+            for (_, row) in self.pending.range(pages.clone()) {
+                reject_overlap(
+                    "raw-read/prior-image-write",
+                    pool,
+                    range,
+                    &row.images,
+                    Some(row.submission),
+                )?;
+            }
+            for (_, active) in images.range(pages) {
+                reject_overlap("raw-read/batch-image-write", pool, range, active, None)?;
             }
         }
         for (&page, ranges) in writes {
-            let prior = self
-                .pending
-                .get(&page)
-                .map_or(&[][..], |row| row.images.as_slice());
+            let prior = self.pending.get(&page);
             let planned = images
                 .get(&page)
                 .map_or(&[][..], |active| active.as_slice());
-            if ranges
-                .iter()
-                .any(|r| overlaps_image(&r.range, prior) || overlaps_image(&r.range, planned))
-            {
-                return Err(incompatible());
+            for r in ranges {
+                if let Some(row) = prior {
+                    reject_overlap(
+                        "raw-write/prior-image-write",
+                        &r.pool,
+                        &r.range,
+                        &row.images,
+                        Some(row.submission),
+                    )?;
+                }
+                reject_overlap(
+                    "raw-write/batch-image-write",
+                    &r.pool,
+                    &r.range,
+                    planned,
+                    None,
+                )?;
             }
         }
         for (&page, planned) in images {
             let prior = self.pending.get(&page);
-            if prior.is_some_and(|p| p.ranges.iter().any(|r| overlaps_image(&r.range, planned))) {
-                return Err(incompatible());
+            if let Some(row) = prior {
+                for r in &row.ranges {
+                    reject_overlap(
+                        "image-write/prior-raw-write",
+                        &r.pool,
+                        &r.range,
+                        planned,
+                        Some(row.submission),
+                    )?;
+                }
             }
             for (i, a) in planned.iter().enumerate() {
                 let earlier = planned[..i]
                     .iter()
                     .chain(prior.iter().flat_map(|p| p.images.iter()));
                 for b in earlier {
-                    if a.read.key.surface != b.read.key.surface && image_overlap(&a.parts, &b.parts)
+                    if a.read.key.surface != b.read.key.surface
+                        && let Some(overlap) = image_overlap(&a.parts, &b.parts)
                     {
-                        return Err(incompatible());
+                        return Err(unsupported(
+                            "NVN physical storage alias",
+                            format!(
+                                "CPU-mapped image-write/image-write exact={overlap:#x?} first={:?} second={:?} prior_receipt={:?}",
+                                a.read.key,
+                                b.read.key,
+                                prior.map(|p| p.submission),
+                            ),
+                        ));
                     }
                 }
             }
@@ -317,7 +345,33 @@ fn coalesce(ranges: &mut Vec<CpuSpan>) {
     ranges.truncate(out);
 }
 
-fn image_overlap(a: &[residency::ImagePart], b: &[residency::ImagePart]) -> bool {
+fn reject_overlap(
+    relation: &str,
+    pool: &Pool,
+    raw: &Range<u64>,
+    images: &[ImagePage],
+    receipt: Option<u64>,
+) -> Result<(), BootFault> {
+    for image in images {
+        if let Some(part) = image
+            .parts
+            .iter()
+            .find(|p| p.cpu.start < raw.end && raw.start < p.cpu.end)
+        {
+            let overlap = raw.start.max(part.cpu.start)..raw.end.min(part.cpu.end);
+            return Err(unsupported(
+                "NVN physical storage alias",
+                format!(
+                    "CPU-mapped {relation} exact={overlap:#x?} raw={raw:#x?} pool={} pool_base={:#x} flags={:#x} image={:?} prior_receipt={receipt:?}",
+                    pool.serial, pool.address, pool.flags, image.read.key,
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn image_overlap(a: &[residency::ImagePart], b: &[residency::ImagePart]) -> Option<Range<u64>> {
     let mut i = 0;
     let mut j = 0;
     while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
@@ -326,8 +380,8 @@ fn image_overlap(a: &[residency::ImagePart], b: &[residency::ImagePart]) -> bool
         } else if y.cpu.end <= x.cpu.start {
             j += 1;
         } else {
-            return true;
+            return Some(x.cpu.start.max(y.cpu.start)..x.cpu.end.min(y.cpu.end));
         }
     }
-    false
+    None
 }

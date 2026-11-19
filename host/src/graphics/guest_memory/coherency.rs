@@ -24,9 +24,9 @@ struct Writer {
 }
 
 #[derive(Clone)]
-struct CpuSpan {
-    pool: Arc<Pool>,
-    range: Range<u64>,
+pub(super) struct CpuSpan {
+    pub(super) pool: Arc<Pool>,
+    pub(super) range: Range<u64>,
 }
 
 impl CpuSpan {
@@ -141,6 +141,10 @@ impl Coherence {
             })
             .map_err(fault)?;
         Ok(Some(Seed {
+            physical: runs
+                .iter()
+                .map(|(s, _)| s.address()..s.address() + s.size())
+                .collect(),
             work,
             stamps: staged.stamps,
         }))
@@ -176,6 +180,7 @@ impl Coherence {
 
     pub fn upload(
         &mut self,
+        aliases: &mut residency::Aliases,
         device: &mut nvn::Device,
         pool: &Arc<Pool>,
         start: u64,
@@ -193,6 +198,9 @@ impl Coherence {
         )?;
         if let Some(seed) = Self::seed(device, staged)? {
             device.submit(&[seed.work]).map_err(fault)?;
+            for span in seed.physical {
+                aliases.raw_write(span);
+            }
             self.commit_seed(seed.stamps);
         }
         Ok(())
@@ -202,6 +210,7 @@ impl Coherence {
 type SourceRange = (u64, u64, u64);
 
 struct Seed {
+    physical: Vec<Range<u64>>,
     work: nvn::Program,
     stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
 }
@@ -230,7 +239,7 @@ impl Resources {
         _space: &SharedSpace,
         address: u64,
     ) -> Result<Option<PagePublication>, BootFault> {
-        self.coherence.begin_publication(device, address, 1)
+        self.begin_publication(device, address, 1)
     }
 
     pub(in crate::graphics) fn begin_cpu_range(
@@ -240,7 +249,7 @@ impl Resources {
         address: u64,
         size: u64,
     ) -> Result<Option<PagePublication>, BootFault> {
-        self.coherence.begin_publication(device, address, size)
+        self.begin_publication(device, address, size)
     }
 
     pub(in crate::graphics) fn commit_cpu_page(
@@ -281,7 +290,7 @@ impl Resources {
             let GuestDevice {
                 resources, device, ..
             } = &mut *guest;
-            let Some(next) = resources.coherence.begin_scopes(device, scopes.clone())? else {
+            let Some(next) = resources.begin_scopes(device, scopes.clone())? else {
                 return Ok(());
             };
             publication = next;
@@ -319,7 +328,7 @@ impl Resources {
                 let GuestDevice {
                     resources, device, ..
                 } = &mut *guest;
-                resources.coherence.begin_scopes(device, wanted.clone())?
+                resources.begin_scopes(device, wanted.clone())?
             };
             match work {
                 Some(publication) => Self::finish_scopes(publication, &owner, &space, wanted),

@@ -41,7 +41,7 @@ struct Owner {
     aliases: alias_geometry::Cache,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct RegionKey {
     pub surface: u64,
     mip: u32,
@@ -127,6 +127,7 @@ impl Registry {
         accesses: &[nvn::TextureAccess],
         targets: &mut BTreeMap<u64, Vec<ImagePage>>,
         owners: &mut Vec<u64>,
+        raw: &mut BTreeMap<u64, Vec<super::coherency::CpuSpan>>,
     ) -> Result<bool, BootFault> {
         if accesses.is_empty() {
             return Ok(false);
@@ -153,6 +154,31 @@ impl Registry {
                 0
             };
             let region = access.region;
+            // These images publish via the physical alias ledger, not a potentially
+            // stale snapshot of the first surface that wrote the page.
+            let compressed = (0x79..=0x94).contains(&owner.desc.format);
+            if let [shape] = owner.alias_geometry(pools, region)?
+                && shape.region.is_ok()
+                && !compressed
+                && let Some((backing, base)) = &shape.cpu
+            {
+                for r in &shape.ranges {
+                    let mut lo = base + (r.start - shape.backing.address());
+                    let hi = lo + (r.end - r.start);
+                    while lo < hi {
+                        let page = lo & !(PAGE_SIZE - 1);
+                        let end = hi.min(page + PAGE_SIZE);
+                        raw.entry(page)
+                            .or_default()
+                            .push(super::coherency::CpuSpan {
+                                pool: backing.clone(),
+                                range: lo..end,
+                            });
+                        lo = end;
+                    }
+                }
+                continue;
+            }
             let key = RegionKey::new(id, region);
             let geometry = if let Some(ready) = owner
                 .geometry

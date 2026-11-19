@@ -66,7 +66,7 @@ impl PagePublication {
     }
 }
 
-impl Coherence {
+impl Resources {
     pub(super) fn begin_publication(
         &mut self,
         device: &mut nvn::Device,
@@ -87,7 +87,7 @@ impl Coherence {
         let mut offset = 0usize;
         for (&address, pending) in scopes
             .iter()
-            .flat_map(|scope| self.pending.range(scope.clone()))
+            .flat_map(|scope| self.coherence.pending.range(scope.clone()))
         {
             let mut patches = Vec::new();
             for r in &pending.ranges {
@@ -114,19 +114,20 @@ impl Coherence {
         if pages.is_empty() {
             return Ok(None);
         }
-        let mut sources = buffers
+        let spans = buffers
             .into_iter()
-            .map(|r| {
-                Ok(nvn::ReadResource::Buffer(
-                    r.pool.cpu_slice(r.range.start, r.size())?,
-                ))
-            })
-            .collect::<Result<Vec<_>, BootFault>>()?;
+            .map(|r| r.pool.cpu_slice(r.range.start, r.size()))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.prepare_texel_read(device, &spans, None)?;
+        let mut sources = spans
+            .into_iter()
+            .map(nvn::ReadResource::Buffer)
+            .collect::<Vec<_>>();
         let mut image_offsets = HashMap::<RegionKey, usize>::new();
         let mut native_offset = offset;
         let mut codecs = Vec::new();
         for page in &mut pages {
-            for image in &self.pending[&page.address].images {
+            for image in &self.coherence.pending[&page.address].images {
                 let base = match image_offsets.entry(image.read.key) {
                     std::collections::hash_map::Entry::Occupied(known) => *known.get(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
@@ -161,7 +162,9 @@ impl Coherence {
             codecs,
         }))
     }
+}
 
+impl Coherence {
     pub(super) fn commit_publication(
         &mut self,
         space: &SharedSpace,

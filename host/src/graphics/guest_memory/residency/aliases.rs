@@ -65,7 +65,7 @@ impl Registry {
                 .physical
                 .iter()
                 .copied()
-                .filter(|access| pools.device_only(access.address..access.address + access.size))
+                .filter(|access| pools.guest_physical(access.address..access.address + access.size))
                 .collect();
             let mut images = Vec::new();
             for texture in &point.images {
@@ -100,7 +100,7 @@ impl Entries {
                     surface: texture.surface.clone(),
                     geometry: geometry.clone(),
                 },
-                read: texture.read,
+                read: texture.read || (texture.write && !texture.overwrite),
                 write: texture.write,
             });
         }
@@ -116,7 +116,7 @@ impl Resources {
     ) -> Result<(), BootFault> {
         let (points, _) = self.images.alias_points(&self.pools, &work)?;
         let programs = [work];
-        let batch = self.aliases.prepare(device, &programs, [&*points])?;
+        let batch = self.aliases.prepare(device, &programs, [&*points], &[])?;
         device.submit(&batch.programs).map_err(fault)?;
         self.aliases.commit(batch);
         Ok(())
@@ -225,8 +225,12 @@ impl Aliases {
         device: &nvn::Device,
         programs: &'a [nvn::Program],
         points: impl IntoIterator<Item = &'p [AliasPoint]>,
+        seeds: &[Range<u64>],
     ) -> Result<AliasBatch<'a>, BootFault> {
         let mut cut = self.cut();
+        for seed in seeds {
+            cut.pending.raw_write(seed.clone());
+        }
         let mut selected = Cow::Borrowed(programs);
         let mut bridge_count = 0;
         let mut bytes = 0;

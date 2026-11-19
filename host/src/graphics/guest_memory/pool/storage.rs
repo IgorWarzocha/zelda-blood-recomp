@@ -2,10 +2,7 @@ use super::*;
 use std::ops::Range;
 
 impl Pool {
-    pub fn device_only_range(&self) -> Option<Range<u64>> {
-        if self.source.is_some() {
-            return None;
-        }
+    pub fn physical_range(&self) -> Option<Range<u64>> {
         let span = self.native.as_ref()?.slice(0, self.size).ok()?;
         let start = span.address();
         Some(start..start + self.size)
@@ -13,20 +10,20 @@ impl Pool {
 }
 
 impl Pools {
-    pub fn device_only(&self, range: Range<u64>) -> bool {
-        self.device_only
+    pub fn guest_physical(&self, range: Range<u64>) -> bool {
+        self.physical_ranges
             .range(..=range.start)
             .next_back()
             .is_some_and(|(_, &end)| range.end <= end)
     }
 
-    /// Keep only mapped device-only pieces. An incomplete or non-affine
+    /// Keep mapped physical pieces. An incomplete or non-affine
     /// texture can still collide with a raw consumer of any of these bytes.
     pub fn device_backings(&self, pool: &Arc<Pool>, start: u64, size: u64) -> Vec<StorageSpan> {
         if !pool.is_virtual() {
             return self
                 .contiguous_storage(pool, start, size)
-                .filter(|span| span.pool.source.is_none())
+                .filter(|span| span.pool.native.is_some())
                 .into_iter()
                 .collect();
         }
@@ -34,9 +31,6 @@ impl Pools {
         let mut spans: Vec<StorageSpan> = Vec::new();
         let mut next = start;
         for (&va, (backing, offset)) in self.pages.range((start & !(PAGE - 1))..end) {
-            if backing.source.is_some() {
-                continue;
-            }
             let begin = va.max(start);
             let stop = end.min(va + PAGE);
             let offset = offset + begin - va;
