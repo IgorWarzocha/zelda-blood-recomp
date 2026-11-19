@@ -5,6 +5,7 @@ mod descriptors;
 mod graphics;
 mod pools;
 mod program;
+mod resident;
 mod roots;
 mod sampler;
 mod stages;
@@ -17,6 +18,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 pub(super) use banks::{Banks, Bindings, Launch, Range};
 pub(super) use graphics::GraphicsInterface;
 pub(super) use program::Program;
+pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
 pub(super) use stages::{RootWords, StageRequest};
 
@@ -25,6 +27,7 @@ pub(crate) struct State {
     programs: HashMap<u64, Arc<Program>>,
     compilation: Compilation,
     recipes: stages::Cache<pools::CheckedView>,
+    stable: resident::StableCache,
     mesh_pairs: HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>,
 }
 
@@ -67,15 +70,25 @@ impl State {
             .clone()
     }
 
-    fn prepare(
+    pub(super) fn prepare_packet(
         &mut self,
-        request: StageRequest<'_>,
+        device: &mut nvn::Device,
         resources: &super::guest_memory::Resources,
-        caps: &nvn::GpuCaps,
-    ) -> Result<&mut stages::Recipe<pools::CheckedView>, BootFault> {
+        request: StageRequest<'_>,
+    ) -> Result<Arc<StagePacket>, BootFault> {
         let pools = pools::Pools::new(resources, request.textures, request.samplers);
-        self.recipes
-            .prepare(&mut self.compilation, request, &pools, caps)
+        let recipe = self
+            .recipes
+            .prepare(&mut self.compilation, request, &pools, device.caps())?;
+        recipe.packet(&mut self.stable, device)
+    }
+
+    pub(super) fn compute_pipeline(
+        &mut self,
+        device: &nvn::Device,
+        stage: &StagePacket,
+    ) -> Result<nvn::Pipeline, BootFault> {
+        self.stable.compute_pipeline(device, stage)
     }
 }
 
@@ -84,6 +97,7 @@ impl Compilation {
         &mut self,
         source: &n::Source,
         specialization: &n::Specialization,
+        device: &nvn::GpuCaps,
     ) -> Result<Arc<n::Artifact>, BootFault> {
         let identity = source.identity();
         let products = self.products.entry(identity).or_default();
@@ -99,6 +113,7 @@ impl Compilation {
             .compiler
             .compile(source, specialization)
             .map_err(|error| fault(format!("native Ampere source={identity:02x?}: {error}")))?;
+        graphics::qualify(&artifact, device)?;
         products.push(Product {
             specialization: specialization.clone(),
             artifact: Arc::downgrade(&artifact),

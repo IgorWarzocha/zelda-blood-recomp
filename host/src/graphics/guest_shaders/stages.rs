@@ -2,6 +2,7 @@
 use super::{
     descriptors::Descriptors,
     pools::{CheckedView, Pools},
+    resident::StagePacket,
     roots::Window,
     *,
 };
@@ -24,6 +25,7 @@ pub(super) struct Recipe<V> {
     pub descriptors: Descriptors<V>,
     pub words: RootWords,
     pub indirect_driver: bool,
+    pub resident: Option<(u64, Arc<StagePacket>)>,
 }
 
 pub(crate) struct StageRequest<'a> {
@@ -100,7 +102,7 @@ impl Cache<CheckedView> {
             graphics.specialize(info.stage, &mut specialization);
         }
         descriptors.specialize(&mut specialization);
-        let artifact = compilation.compile(input.source, &specialization)?;
+        let artifact = compilation.compile(input.source, &specialization, caps)?;
         let windows = roots::windows(
             &analysis,
             input.bindings,
@@ -116,6 +118,7 @@ impl Cache<CheckedView> {
             descriptors,
             words: input.words,
             indirect_driver: input.launch == Launch::ComputeIndirect,
+            resident: None,
         };
         entries.push_front(Entry {
             bindings: Arc::clone(input.bindings),

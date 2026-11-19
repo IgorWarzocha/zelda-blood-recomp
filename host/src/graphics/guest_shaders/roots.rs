@@ -171,20 +171,15 @@ fn disjoint(windows: Vec<Window>) -> Result<Vec<Window>, BootFault> {
         let access = (if active[0] > 0 { n::ACCESS_READ } else { 0 })
             | (if active[1] > 0 { n::ACCESS_WRITE } else { 0 });
         if access != 0 {
-            if let Some(last) = windows
-                .last_mut()
-                .filter(|w| w.access == access && w.range.address + w.range.size == previous)
-            {
-                last.range.size = address - last.range.address;
-            } else {
-                windows.push(Window {
-                    range: Range {
-                        address: previous,
-                        size: address - previous,
-                    },
-                    access,
-                });
-            }
+            // Adjacent guest intervals can refer to unrelated physical
+            // pools. Keep the ownership boundary even if permissions match.
+            windows.push(Window {
+                range: Range {
+                    address: previous,
+                    size: address - previous,
+                },
+                access,
+            });
         }
         previous = address;
         for i in 0..2 {

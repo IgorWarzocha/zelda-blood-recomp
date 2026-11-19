@@ -54,6 +54,68 @@ pub(super) const fn stage_flags(stage: n::Stage) -> vk::ShaderStageFlags {
     }
 }
 
+/// Use structured compiler metadata rather than scanning its validated SPIR-V.
+pub(super) fn qualify(shader: &n::Artifact, device: &nvn::GpuCaps) -> Result<(), BootFault> {
+    let interface = &shader.interface;
+    let needs = interface.required_features;
+    let image_arrays = |kind| {
+        interface
+            .images
+            .iter()
+            .any(|image| image.kind == kind && image.count > 1)
+    };
+    let sampler_arrays = interface.samplers.iter().any(|sampler| sampler.count > 1);
+    let hardware = [
+        (needs.storage8, device.storage8, "8-bit storage"),
+        (needs.storage16, device.storage16, "16-bit storage"),
+        (
+            needs.buffer_int64_atomics,
+            device.int64_buffer_atomics,
+            "64-bit buffer atomics",
+        ),
+        (
+            needs.shared_int64_atomics,
+            device.int64_shared_atomics,
+            "64-bit shared atomics",
+        ),
+        (
+            needs.storage_image_read_without_format,
+            device.core.shader_storage_image_read_without_format != 0,
+            "unformatted storage image read",
+        ),
+        (
+            needs.storage_image_write_without_format,
+            device.core.shader_storage_image_write_without_format != 0,
+            "unformatted storage image write",
+        ),
+        (
+            image_arrays(n::ImageKind::Sampled) || sampler_arrays,
+            device.sampled_nonuniform,
+            "sampled descriptor array indexing",
+        ),
+        (
+            image_arrays(n::ImageKind::Storage),
+            device.storage_nonuniform,
+            "storage descriptor array indexing",
+        ),
+        (
+            interface.required_subgroup.is_some(),
+            device.subgroup_stages.contains(stage_flags(shader.stage)),
+            "subgroup execution for the shader stage",
+        ),
+    ];
+    if let Some((_, _, unavailable)) = hardware
+        .into_iter()
+        .find(|(needed, enabled, _)| *needed && !*enabled)
+    {
+        return Err(fault(format!(
+            "native {:?} shader requires {unavailable}",
+            shader.stage
+        )));
+    }
+    Ok(())
+}
+
 use vk::Format as F;
 
 pub(super) fn scalar(format: F) -> n::Scalar {

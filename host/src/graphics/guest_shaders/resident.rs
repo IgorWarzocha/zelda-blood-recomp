@@ -1,0 +1,310 @@
+//! Materialize a changed recipe once. Root addresses name retained physical
+//! slices; recorders consume only the resulting typed buffer/view owners.
+use super::{
+    banks::Bank,
+    pools::CheckedView,
+    roots::{self, ResolvedWindow},
+    stages::Recipe,
+    *,
+};
+use nvn::{
+    BindingLayout, Descriptor, DescriptorValue, Device, PhysicalSlice, PhysicalUse, Pipeline,
+    Sampler, abi as vk,
+};
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub(super) struct StableCache {
+    constants: VecDeque<([u8; 32], PhysicalSlice)>,
+    samplers: VecDeque<([u8; 44], Sampler)>,
+    compute: HashMap<[u8; 32], Vec<(Arc<[BindingLayout]>, Pipeline)>>,
+    installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
+}
+
+impl StableCache {
+    pub(super) fn compute_pipeline(
+        &mut self,
+        device: &Device,
+        stage: &StagePacket,
+    ) -> Result<Pipeline, BootFault> {
+        let identity = stage.artifact.fingerprint;
+        let entries = self.compute.entry(identity).or_default();
+        if let Some((_, pipeline)) = entries
+            .iter()
+            .find(|(layout, _)| Arc::ptr_eq(layout, &stage.layout) || *layout == stage.layout)
+        {
+            return Ok(pipeline.clone());
+        }
+        let pipeline = device
+            .compute_stage(&stage.stage(), &stage.layout)
+            .map_err(fault)?;
+        entries.push((Arc::clone(&stage.layout), pipeline.clone()));
+        self.installed_compute
+            .push_back((identity, Arc::clone(&stage.layout)));
+        if self.installed_compute.len() > CACHE_ENTRIES {
+            let (identity, layout) = self.installed_compute.pop_front().unwrap();
+            let entries = self.compute.get_mut(&identity).unwrap();
+            entries.retain(|(entry, _)| !Arc::ptr_eq(entry, &layout));
+            if entries.is_empty() {
+                self.compute.remove(&identity);
+            }
+        }
+        Ok(pipeline)
+    }
+}
+const CACHE_ENTRIES: usize = 256;
+
+fn cached<K: Eq, V: Clone>(
+    cache: &mut VecDeque<(K, V)>,
+    key: K,
+    create: impl FnOnce() -> Result<V, BootFault>,
+) -> Result<V, BootFault> {
+    let entry = if let Some(index) = cache.iter().position(|(candidate, _)| *candidate == key) {
+        cache.remove(index).unwrap()
+    } else {
+        (key, create()?)
+    };
+    let value = entry.1.clone();
+    cache.push_front(entry);
+    if cache.len() > CACHE_ENTRIES {
+        cache.pop_back();
+    }
+    Ok(value)
+}
+
+pub(crate) struct StagePacket {
+    pub artifact: Arc<n::Artifact>,
+    pub root: u64,
+    pub uses: Arc<[PhysicalUse]>,
+    pub layout: Arc<[BindingLayout]>,
+    pub descriptors: Arc<[Descriptor]>,
+    pub indirect_driver: Option<PhysicalSlice>,
+    pub subgroup32: bool,
+    has_guest_mappings: bool,
+}
+
+impl StagePacket {
+    pub fn single_stage(&self) -> nvn::ShaderPacket {
+        let mut roots = [0; n::STAGE_COUNT];
+        roots[self.artifact.stage.native_index()] = self.root;
+        nvn::ShaderPacket {
+            roots,
+            uses: Arc::clone(&self.uses),
+            descriptors: Arc::clone(&self.descriptors),
+        }
+    }
+
+    pub fn stage(&self) -> nvn::graphics::DeviceShaderStage<'_> {
+        nvn::graphics::DeviceShaderStage {
+            stage: graphics::stage_flags(self.artifact.stage),
+            spirv: &self.artifact.spirv,
+            specialization: &[],
+            subgroup32: self.subgroup32,
+        }
+    }
+}
+
+impl Recipe<CheckedView> {
+    pub(super) fn packet(
+        &mut self,
+        cache: &mut StableCache,
+        device: &mut Device,
+    ) -> Result<Arc<StagePacket>, BootFault> {
+        let revision = device.mapping_revision();
+        if let Some((bound, packet)) = &self.resident
+            && (*bound == revision || !packet.has_guest_mappings)
+        {
+            return Ok(Arc::clone(packet));
+        }
+        let packet = Arc::new(self.materialize(cache, device)?);
+        self.resident = Some((revision, Arc::clone(&packet)));
+        Ok(packet)
+    }
+
+    fn materialize(
+        &self,
+        cache: &mut StableCache,
+        device: &mut Device,
+    ) -> Result<StagePacket, BootFault> {
+        let mut uses = Vec::new();
+        let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
+        let mut indirect_driver = None;
+        let mut seed = Seed::new();
+        let mut offsets = [None; n::CBUF_COUNT];
+        let mut has_guest_mappings = !self.windows.is_empty();
+        for (slot, bank) in self.banks.banks.iter().enumerate() {
+            let slice = match bank {
+                Bank::Empty => continue,
+                Bank::Guest(range) if range.address == 0 || range.size == 0 => continue,
+                Bank::Guest(range) => {
+                    has_guest_mappings = true;
+                    device.binding(range.address, range.size).map_err(fault)?
+                }
+                Bank::Bytes(bytes) if slot == 0 && self.indirect_driver => {
+                    // Buffer survives queue execution and is patched from the
+                    // indirect argument on GPU before each consuming dispatch.
+                    let slice = device.private_data(bytes).map_err(fault)?;
+                    indirect_driver = Some(slice.slice(4, 12).map_err(fault)?);
+                    slice
+                }
+                Bank::Bytes(bytes) => {
+                    offsets[slot] = Some(seed.add(bytes));
+                    continue;
+                }
+                Bank::Source { offset, len } => {
+                    cached(&mut cache.constants, self.source.identity(), || {
+                        let data = self
+                            .source
+                            .code()
+                            .get(*offset..offset + len)
+                            .ok_or_else(|| fault("source constant-bank span"))?;
+                        device.constant(data).map_err(fault)
+                    })?
+                }
+            };
+            constants[slot] = constant(slice.address(), slice.size())?;
+            uses.push(PhysicalUse {
+                range: slice,
+                write: false,
+            });
+        }
+        let mut windows = Vec::with_capacity(self.windows.len());
+        for window in &self.windows {
+            let range = device
+                .binding(window.range.address, window.range.size)
+                .map_err(fault)?;
+            windows.push(ResolvedWindow {
+                range: window.range,
+                physical: range.address(),
+                access: window.access,
+            });
+            uses.push(PhysicalUse {
+                range,
+                write: window.access & n::ACCESS_WRITE != 0,
+            });
+        }
+        let memory_offset = seed.add(&roots::encode_spans(&windows));
+        let image_offset = seed.add(&roots::words(
+            self.descriptors.map().flat_map(n::ImageMapEntry::words),
+        ));
+        let (mut memory, mut image) = ((0, 0), (0, 0));
+        if !seed.bytes.is_empty() {
+            let slice = device.constant(&seed.bytes).map_err(fault)?;
+            for (slot, offset) in offsets
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, offset)| offset.map(|r| (slot, r)))
+            {
+                constants[slot] = constant(slice.address() + offset.0, offset.1)?;
+            }
+            if memory_offset.1 != 0 {
+                memory = (slice.address() + memory_offset.0, windows.len() as u32);
+            }
+            if image_offset.1 != 0 {
+                image = (
+                    slice.address() + image_offset.0,
+                    (image_offset.1 / 16) as u32,
+                );
+            }
+            uses.push(PhysicalUse {
+                range: slice,
+                write: false,
+            });
+        }
+
+        let stage = graphics::stage_flags(self.artifact.stage);
+        let mut layout = Vec::new();
+        let mut descriptors = Vec::new();
+        for group in &self.descriptors.images {
+            let spec = &group.declaration;
+            let kind = match spec.kind {
+                n::ImageKind::Sampled => vk::DescriptorType::SAMPLED_IMAGE,
+                n::ImageKind::Storage => vk::DescriptorType::STORAGE_IMAGE,
+            };
+            layout.push(BindingLayout {
+                binding: spec.binding,
+                kind,
+                count: spec.count,
+                stages: stage,
+            });
+            for (element, (view, _access)) in group.elements.values().enumerate() {
+                descriptors.push(Descriptor {
+                    binding: spec.binding,
+                    element: element as u32,
+                    value: DescriptorValue::Texture(view.realize(device)?),
+                });
+            }
+        }
+        if let Some((decl, entries)) = &self.descriptors.samplers {
+            layout.push(BindingLayout {
+                binding: decl.binding,
+                kind: vk::DescriptorType::SAMPLER,
+                count: decl.count,
+                stages: stage,
+            });
+            for (element, &params) in entries.values().enumerate() {
+                let sampler = cached(&mut cache.samplers, params, || {
+                    let info = sampler::native(&params, device.caps())?;
+                    device.sampler(&info).map_err(fault)
+                })?;
+                descriptors.push(Descriptor {
+                    binding: decl.binding,
+                    element: element as u32,
+                    value: DescriptorValue::Sampler(sampler),
+                });
+            }
+        }
+        let root = device
+            .constant(&roots::encode_root(
+                constants,
+                memory,
+                image,
+                device.fault_address(),
+                self.words,
+            ))
+            .map_err(fault)?;
+        let address = root.address();
+        uses.push(PhysicalUse {
+            range: root,
+            write: false,
+        });
+        Ok(StagePacket {
+            artifact: Arc::clone(&self.artifact),
+            root: address,
+            uses: uses.into(),
+            layout: layout.into(),
+            descriptors: descriptors.into(),
+            indirect_driver,
+            subgroup32: device.caps().subgroup32_stages.contains(stage),
+            has_guest_mappings,
+        })
+    }
+}
+
+fn constant(address: u64, bytes: u64) -> Result<n::ConstantBank, BootFault> {
+    Ok(n::ConstantBank {
+        address,
+        bytes: u32::try_from(bytes).map_err(fault)?,
+        flags: n::ACCESS_READ,
+    })
+}
+
+struct Seed {
+    bytes: Vec<u8>,
+}
+
+impl Seed {
+    fn new() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    fn add(&mut self, bytes: &[u8]) -> (u64, u64) {
+        if bytes.is_empty() {
+            return (0, 0);
+        }
+        let offset = self.bytes.len().next_multiple_of(16);
+        self.bytes.resize(offset, 0);
+        self.bytes.extend(bytes);
+        (offset as u64, bytes.len() as u64)
+    }
+}

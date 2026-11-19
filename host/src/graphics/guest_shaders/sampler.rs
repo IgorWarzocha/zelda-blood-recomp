@@ -3,7 +3,10 @@ use nvn::abi as vk;
 
 const PARAMETERS: usize = 44;
 
-pub(super) fn native(p: &[u8; PARAMETERS]) -> Result<vk::SamplerCreateInfo<'static>, BootFault> {
+pub(super) fn native(
+    p: &[u8; PARAMETERS],
+    caps: &nvn::GpuCaps,
+) -> Result<vk::SamplerCreateInfo<'static>, BootFault> {
     if p[0] > 5 || p[1] > 1 || p[5] > 1 || !(1..=8).contains(&p[6]) || p[7] != 0 {
         return Err(fault(
             "unsupported NVN sampler filter, comparison or reduction mode",
@@ -16,7 +19,8 @@ pub(super) fn native(p: &[u8; PARAMETERS]) -> Result<vk::SamplerCreateInfo<'stat
             // using the raw modes attached to each compiled sampler element.
             0 | 2 | 4 | 5 => vk::SamplerAddressMode::CLAMP_TO_BORDER,
             1 => vk::SamplerAddressMode::REPEAT,
-            3 => vk::SamplerAddressMode::MIRROR_CLAMP_TO_EDGE,
+            3 if caps.mirror_clamp => vk::SamplerAddressMode::MIRROR_CLAMP_TO_EDGE,
+            3 => return Err(fault("NVN sampler mirror-clamp feature is unavailable")),
             6 => vk::SamplerAddressMode::MIRRORED_REPEAT,
             7 => vk::SamplerAddressMode::CLAMP_TO_EDGE,
             _ => return Err(fault("invalid NVN sampler wrap mode")),
@@ -42,6 +46,14 @@ pub(super) fn native(p: &[u8; PARAMETERS]) -> Result<vk::SamplerCreateInfo<'stat
         || min_lod > max_lod
     {
         return Err(fault("invalid NVN sampler LOD or anisotropy"));
+    }
+    if f(16).abs() > caps.limits.max_sampler_lod_bias
+        || (f(20) > 1.0
+            && (caps.core.sampler_anisotropy == 0 || f(20) > caps.limits.max_sampler_anisotropy))
+    {
+        return Err(fault(
+            "NVN sampler exceeds consuming device's LOD or anisotropy limits",
+        ));
     }
     Ok(vk::SamplerCreateInfo::default()
         .min_filter(filter(p[0] & 1 != 0))
