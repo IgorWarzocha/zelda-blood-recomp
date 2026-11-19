@@ -198,31 +198,6 @@ impl TextureBinding {
         self.materialize(device, &mut image, complete_overwrite)
     }
 
-    pub(in crate::graphics) fn present_source(&self) -> Result<nvn::Surface, BootFault> {
-        if !self.owner.pool.is_live() {
-            return Err(fault("NVN present texture backing has retired"));
-        }
-        let image = self.owner.image.lock().map_err(fault)?;
-        if !matches!(self.desc.target, 1 | 7)
-            || self.desc.samples > 1
-            || self.desc.level_count() != 1
-            || self.layout.layers != 1
-        {
-            return Err(unsupported("nvnQueuePresentTexture", "non-2D window image"));
-        }
-        let surface = image
-            .surface
-            .as_ref()
-            .filter(|s| s.last_write_value().is_some())
-            .ok_or_else(|| {
-                fault((
-                    "NVN present has no real texture producer",
-                    self.owner.serial,
-                ))
-            })?;
-        Ok(surface.clone())
-    }
-
     pub(in crate::graphics) fn native_view(
         &self,
         device: &mut nvn::Device,
@@ -390,5 +365,28 @@ impl TextureBinding {
             .collect();
         device.upload_texture(surface, &uploads).map_err(fault)?;
         Ok(())
+    }
+}
+
+impl TextureBinding {
+    pub(in crate::graphics) fn present_source(&self) -> Result<nvn::Surface, BootFault> {
+        if !self.owner.pool.is_live() {
+            return Err(fault("NVN present texture backing has retired"));
+        }
+        if !self.owner.single_window_image || self.view != View::default() {
+            return Err(unsupported("nvnQueuePresentTexture", "non-2D window image"));
+        }
+        let image = self.owner.image.lock().map_err(fault)?;
+        image
+            .surface
+            .as_ref()
+            .filter(|s| s.last_write_value().is_some())
+            .cloned()
+            .ok_or_else(|| {
+                fault((
+                    "NVN present has no real texture producer",
+                    self.owner.serial,
+                ))
+            })
     }
 }

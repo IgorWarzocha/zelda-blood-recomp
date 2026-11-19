@@ -25,6 +25,7 @@ struct Texture {
     storage: u64,
     swizzle: [u8; 4],
     depth_stencil: u32,
+    single_window_image: bool,
     image: std::sync::Mutex<image::State>,
     registry: residency::Registry,
 }
@@ -56,8 +57,7 @@ impl Resources {
             .get(&object)
             .cloned()
             .ok_or_else(|| fault(("unknown NVN texture", object)))?;
-        let current = self.pools.lookup(owner.storage, owner.layout.size)?;
-        if current.serial != owner.pool.serial {
+        if !owner.pool.is_live() {
             return Err(fault(("NVN texture backing has been replaced", object)));
         }
         let view = if view_address == 0 {
@@ -150,6 +150,11 @@ impl Resources {
                         storage,
                         swizzle,
                         depth_stencil,
+                        single_window_image: matches!(desc.target, 1 | 7)
+                            && desc.samples <= 1
+                            && desc.level_count() == 1
+                            && geom.layers == 1
+                            && !matches!(desc.format, 0x31..=0x36),
                         image: std::sync::Mutex::new(image::State::new(initial)),
                         registry: self.images.clone(),
                     }),
