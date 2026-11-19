@@ -118,7 +118,11 @@ impl Batch {
                     }
                     Point::Event(action) => {
                         flush(queue, gpu, &mut native)?;
-                        if let Some(tail) = &queue.tail
+                        // A signal publishes prior work. A wait only gates the
+                        // suffix: the prefix is already submitted in order, and
+                        // EventWord returns Publish if the word itself is guarded.
+                        if matches!(action, super::events::Action::Signal { .. })
+                            && let Some(tail) = &queue.tail
                             && !tail.completed().map_err(fault)?
                         {
                             Some(Block::Physical(tail.clone()))
