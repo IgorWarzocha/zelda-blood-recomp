@@ -1,0 +1,89 @@
+{
+  "runtime_revision": "dc35abe8d1f6803ac02cf7f1ae9f289eac1bc711",
+  "release_build_seconds": 45.3,
+  "host_sha256": "dfb3e780745ab03dc764863cb25fa622e06e3500fac2eb1206ba656c2e26db03",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "baseline": {
+    "revision": "8305b4dba042470daefd9f973393b0c94761373f",
+    "run": "20261119T163619.743913Z-performance",
+    "host_sha256": "66139e2c7edc0a7b61c23df306f71e48d95ca05c3406ab1431362a2d3b3971f6"
+  },
+  "scope": "Same warm profile, flags, guest code and compiler. Reached Kokiri Forest after three menu input pulses; scene name, Link and talk prompt verified in the owned window. Clean exit; not a control, audio or sustained gameplay acceptance test.",
+  "display": {
+    "before": {
+      "guest_intervals": 17,
+      "displayed": 17,
+      "not_displayed": 0,
+      "unknown": 0,
+      "seconds": 15.463530548,
+      "guest_completion_hz": 1.0993608443576763,
+      "displayed_fps": 1.0993608443576763,
+      "full_window": true,
+      "uninterrupted": {
+        "intervals": 17,
+        "seconds": 15.463530548,
+        "displayed_fps": 1.0993608443576763
+      },
+      "planned": {
+        "whole": true,
+        "duration_ns": 16000000000,
+        "whole_on_trigger": "true",
+        "frames": null
+      },
+      "display_limits": [],
+      "display_issues": []
+    },
+    "after": {
+      "guest_intervals": 15,
+      "displayed": 15,
+      "not_displayed": 0,
+      "unknown": 0,
+      "seconds": 15.328083973,
+      "guest_completion_hz": 0.9785958914644576,
+      "displayed_fps": 0.9785958914644576,
+      "full_window": true,
+      "uninterrupted": {
+        "intervals": 15,
+        "seconds": 15.328083973,
+        "displayed_fps": 0.9785958914644576
+      },
+      "planned": {
+        "whole": true,
+        "duration_ns": 16000000000,
+        "whole_on_trigger": "true",
+        "frames": null
+      },
+      "display_limits": [],
+      "display_issues": []
+    },
+    "displayed_fps_change_pct": -10.985014930541581,
+    "comparison": {
+      "scope": "full_window",
+      "before_fps": 1.0993608443576763,
+      "after_fps": 0.9785958914644576
+    },
+    "blockers": [],
+    "scope": "Display coverage only; verify matching workload and settings separately."
+  },
+  "median_replay_ms": {
+    "before": 720.173199,
+    "after": 823.480325
+  },
+  "whole_run_milestones": {
+    "launch_attempts": 262812,
+    "linked_stages": 321240,
+    "static_descriptor_instructions_elided": 643657,
+    "buffer_source_requests": 2097152,
+    "reused_no_producer": 2093832,
+    "newly_linked_no_producer": 3233,
+    "scope": "Cumulative log milestones across startup, Load and forest. Not final totals or displayed-window counts."
+  },
+  "cpu_observation": {
+    "replay_samples": 2256,
+    "hz": 199,
+    "ordered_texture_read_interval_walk_samples": 70,
+    "scope": "Official replay-thread leaf samples within displayed window. Not proof this path caused the full difference."
+  },
+  "outcome": "Normal replay architecture replaced. In this capture replay took longer and display cadence was lower; 60 FPS is not achieved. Dynamic writer coverage, resource/fault admission and physical completion remain authoritative."
+}
