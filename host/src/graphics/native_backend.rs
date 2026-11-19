@@ -1,11 +1,13 @@
 //! Host SDK entry for the native NVN device. This route cannot admit legacy commands.
 mod abi;
+mod devices;
 mod route;
 
 use super::{fault, guest_commands, guest_memory, guest_shaders, native_window, read, write};
 use crate::{active, fault::BootFault};
 use std::sync::{Arc, Mutex, TryLockError};
 
+pub(super) use devices::{DeviceModes, DeviceRef};
 pub(super) use route::{Owner, owner};
 
 pub(crate) type SharedDevice = Arc<Mutex<GuestDevice>>;
@@ -31,6 +33,7 @@ impl Selection {
 
 pub(crate) struct GuestDevice {
     pub(crate) device: nvn::Device,
+    pub(super) device_abi: devices::Devices,
     pub(super) resources: guest_memory::Resources,
     pub(super) commands: guest_commands::State,
     pub(super) shaders: guest_shaders::State,
@@ -48,6 +51,7 @@ impl GuestDevice {
         );
         Ok(Self {
             device,
+            device_abi: Default::default(),
             resources: Default::default(),
             commands: Default::default(),
             shaders: Default::default(),
@@ -57,6 +61,7 @@ impl GuestDevice {
 
     fn dispatch(&mut self, owner: Owner, name: &str, call: &mut Call<'_>) -> Result<(), BootFault> {
         let handled = match owner {
+            Owner::DeviceObject => self.device_abi.invoke(name, call)?,
             Owner::Command => guest_commands::invoke(self, call, name)?,
             Owner::Resource => guest_memory::invoke(self, call, name)?,
             Owner::Shader => guest_shaders::invoke(self, call, name)?,

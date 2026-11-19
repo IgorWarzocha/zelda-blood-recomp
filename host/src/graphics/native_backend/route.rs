@@ -2,6 +2,7 @@
 #[derive(Clone, Copy)]
 pub(crate) enum Owner {
     Device,
+    DeviceObject,
     Command,
     Resource,
     Shader,
@@ -15,6 +16,14 @@ pub(crate) const fn owner(name: &str) -> Owner {
     match name {
         b"nvnQueuePresentTexture" | b"nvnQueueAcquireTexture" => return Owner::Window,
         b"nvnDeviceFinalizeCommandHandle" => return Owner::Command,
+        b"nvnDeviceInitialize"
+        | b"nvnDeviceFinalize"
+        | b"nvnDeviceGetFlags"
+        | b"nvnDeviceGetWindowOriginMode"
+        | b"nvnDeviceGetDepthMode"
+        | b"nvnDeviceSetWindowOriginMode"
+        | b"nvnDeviceSetDepthMode"
+        | b"nvnDeviceInstallDebugCallback" => return Owner::DeviceObject,
         b"nvnDeviceGetImageHandle"
         | b"nvnDeviceGetSeparateSamplerHandle"
         | b"nvnDeviceGetSeparateTextureHandle"

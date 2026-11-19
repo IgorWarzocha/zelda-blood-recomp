@@ -2,7 +2,7 @@
 use super::{BootFault, Call, fault};
 
 pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault> {
-    let [object, arg, arg2, arg3] = call.cpu.x[..4].try_into().unwrap();
+    let [object, arg, arg2] = call.cpu.x[..3].try_into().unwrap();
     let result = match name {
         "nvnDeviceBuilderSetDefaults" => {
             call.write(object, &0u32.to_le_bytes())?;
@@ -13,57 +13,8 @@ pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault>
             None
         }
         "nvnDeviceBuilderGetFlags" => Some(u64::from(u32::from_le_bytes(call.read_array(object)?))),
-        "nvnDeviceInitialize" => {
-            let flags: [u8; 4] = call.read_array(arg)?;
-            let mut bytes = [0u8; 32];
-            bytes[..4].copy_from_slice(b"DEV\0");
-            bytes[4..8].copy_from_slice(&flags);
-            call.write(object, &bytes)?;
-            Some(1)
-        }
-        "nvnDeviceFinalize" => {
-            require_device(call, object)?;
-            call.write(object, &0u32.to_le_bytes())?;
-            None
-        }
-        "nvnDeviceGetFlags" | "nvnDeviceGetWindowOriginMode" | "nvnDeviceGetDepthMode" => {
-            let bytes = require_device(call, object)?;
-            let offset = match name {
-                "nvnDeviceGetFlags" => 4,
-                "nvnDeviceGetWindowOriginMode" => 8,
-                _ => 12,
-            };
-            Some(u64::from(u32::from_le_bytes(
-                bytes[offset..offset + 4].try_into().unwrap(),
-            )))
-        }
-        "nvnDeviceSetWindowOriginMode" | "nvnDeviceSetDepthMode" => {
-            require_device(call, object)?;
-            if arg as u32 > 1 {
-                return Err(fault("invalid NVN device mode"));
-            }
-            let offset = if name == "nvnDeviceSetDepthMode" {
-                12
-            } else {
-                8
-            };
-            call.write(at(object, offset)?, &(arg as u32).to_le_bytes())?;
-            None
-        }
-        "nvnDeviceInstallDebugCallback" => {
-            require_device(call, object)?;
-            let mut callback = [0; 16];
-            let function = if arg3 as u8 != 0 { arg } else { 0 };
-            callback[..8].copy_from_slice(&function.to_le_bytes());
-            callback[8..].copy_from_slice(&arg2.to_le_bytes());
-            call.write(at(object, 16)?, &callback)?;
-            None
-        }
         "nvnDeviceGetInteger" => {
-            // The SDK queries API and device limits with a null device during bootstrap.
-            if object != 0 {
-                require_device(call, object)?;
-            }
+            // These logical-device properties also work before initialization.
             let value = property(arg as u32).ok_or_else(|| {
                 fault(format_args!(
                     "unknown NVN device property {:#x}",
@@ -102,22 +53,6 @@ pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault>
         call.cpu.x[0] = result;
     }
     Ok(true)
-}
-
-fn require_device(call: &Call<'_>, address: u64) -> Result<[u8; 16], BootFault> {
-    let bytes = call.read_array::<16>(address)?;
-    if &bytes[..4] != b"DEV\0" {
-        return Err(fault(format_args!(
-            "uninitialized NVN device at {address:#x}"
-        )));
-    }
-    Ok(bytes)
-}
-
-fn at(address: u64, offset: u64) -> Result<u64, BootFault> {
-    address
-        .checked_add(offset)
-        .ok_or_else(|| fault("NVN device address overflow"))
 }
 
 fn property(selector: u32) -> Option<i32> {
