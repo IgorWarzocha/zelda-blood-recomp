@@ -3,7 +3,7 @@ use super::{Error, Executor, Runtime, enums};
 use crate::record::Body;
 use vk::graphics::{self as g, api as v};
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Draw {
     pub(super) primitive: i32,
     pub(super) count: u32,
@@ -15,6 +15,31 @@ pub(super) struct Draw {
 }
 fn nonnegative(value: i32) -> Result<u32, Error> {
     u32::try_from(value).map_err(|_| Error::Argument)
+}
+impl Draw {
+    pub(super) fn direct(body: &Body) -> Result<Option<Self>, Error> {
+        Ok(Some(match body {
+            Body::Draw(d) => Self {
+                primitive: d.primitive,
+                count: nonnegative(d.count)?,
+                instances: nonnegative(d.instances)?.max(1),
+                first: nonnegative(d.first)?,
+                base_vertex: 0,
+                first_instance: nonnegative(d.base_instance)?,
+                index: None,
+            },
+            Body::DrawIdx(d) => Self {
+                primitive: d.primitive,
+                count: nonnegative(d.count)?,
+                instances: nonnegative(d.instances)?.max(1),
+                first: 0,
+                base_vertex: d.base_vertex,
+                first_instance: nonnegative(d.base_instance)?,
+                index: Some((d.index_buffer.value(), d.index_type)),
+            },
+            _ => return Ok(None),
+        }))
+    }
 }
 impl Executor {
     pub(super) fn draw_graphics(&mut self, runtime: &Runtime, body: &Body) -> Result<(), Error> {
@@ -116,24 +141,7 @@ impl Executor {
         let mut timing = super::super::phase_profile::Span::begin("draw", "decode-draw");
         let mut indirect = None;
         let draw = match body {
-            Body::Draw(d) => Draw {
-                primitive: d.primitive,
-                count: nonnegative(d.count)?,
-                instances: nonnegative(d.instances)?.max(1),
-                first: nonnegative(d.first)?,
-                base_vertex: 0,
-                first_instance: nonnegative(d.base_instance)?,
-                index: None,
-            },
-            Body::DrawIdx(d) => Draw {
-                primitive: d.primitive,
-                count: nonnegative(d.count)?,
-                instances: nonnegative(d.instances)?.max(1),
-                first: 0,
-                base_vertex: d.base_vertex,
-                first_instance: nonnegative(d.base_instance)?,
-                index: Some((d.index_buffer.value(), d.index_type)),
-            },
+            Body::Draw(_) | Body::DrawIdx(_) => Draw::direct(body)?.ok_or(Error::Argument)?,
             Body::DrawIdxInd(d) => {
                 let (_, stride) = enums::index(d.index_type)?;
                 let index_span = runtime.gpu_contiguous(d.index_buffer.value())?;

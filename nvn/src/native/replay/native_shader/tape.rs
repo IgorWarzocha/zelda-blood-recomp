@@ -6,6 +6,8 @@ use crate::native::{
 };
 
 const MAX_INPUTS: usize = 96;
+mod root;
+mod stream;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Bakes {
@@ -27,6 +29,7 @@ pub(in crate::native::replay) struct Scope {
     identity: Identity,
     globals: Vec<Option<NativeRootSelection>>,
     expected: Vec<(Arc<metadata::Product>, Arc<images::Plan>)>,
+    spans: Vec<Span>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -53,6 +56,10 @@ pub(super) struct Stage {
 }
 
 impl Bakes {
+    pub(in crate::native::replay) fn has_stage_set(&self) -> bool {
+        self.ready.is_some()
+    }
+
     pub(in crate::native::replay) fn observe(&mut self, qualified: bool) {
         self.candidates += 1;
         self.qualified += u64::from(qualified);
@@ -102,7 +109,7 @@ impl Executor {
         readonly: &ReadOnlyInputs,
         group: usize,
         serials: impl Iterator<Item = u64>,
-    ) -> Result<Option<(Scope, Vec<Span>)>, Error> {
+    ) -> Result<Option<Scope>, Error> {
         if self.audit.enabled()
             || runtime.frame_dump.is_some()
             || self.scene_graph_active()
@@ -207,23 +214,21 @@ impl Executor {
             .iter()
             .map(|input| (input.product.clone(), input.image_plan.clone()))
             .collect();
-        Ok(Some((
-            Scope {
-                globals,
-                expected,
-                identity: Identity {
-                    group,
-                    mapping,
-                    definitions: runtime.descriptors.generation(),
-                    publications: runtime.input_dependency_generation(),
-                    banks: self.native_bank_bytes.revision(),
-                    driver: self.graphics.native_driver_words(0),
-                    alpha: self.graphics.native_alpha_state(),
-                    versions,
-                },
-            },
+        Ok(Some(Scope {
+            globals,
+            expected,
             spans,
-        )))
+            identity: Identity {
+                group,
+                mapping,
+                definitions: runtime.descriptors.generation(),
+                publications: runtime.input_dependency_generation(),
+                banks: self.native_bank_bytes.revision(),
+                driver: self.graphics.native_driver_words(0),
+                alpha: self.graphics.native_alpha_state(),
+                versions,
+            },
+        }))
     }
 
     pub(super) fn capture_tape_stage(
@@ -276,7 +281,6 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         scope: &Scope,
-        spans: &[Span],
         products: &[StageProduct],
         readonly: &ReadOnlyInputs,
         serials: impl Iterator<Item = u64>,
@@ -319,7 +323,7 @@ impl Executor {
                 }
             }
         }
-        if !scope.current(runtime, spans).unwrap_or(false) {
+        if !scope.current(runtime).unwrap_or(false) {
             return Ok(None);
         }
         let mut prepared = Vec::with_capacity(batch.stages.len());
@@ -341,90 +345,15 @@ impl Executor {
         Ok(Some(prepared))
     }
 
-    fn instantiate_tape_stage(
-        &mut self,
-        runtime: &Runtime,
-        serial: u64,
-        stage: &Stage,
-        transients: &mut Vec<u64>,
-    ) -> Result<Prepared, Error> {
-        let product = &stage.product;
-        let info = product.source_plan.analysis.program;
-        let slot = info.stage.nvn_index();
-        let mut fault_context = storage_fault::NativeContext::new(
-            runtime,
-            &mut self.native_fault_mappings,
-            &self.native_bank_bytes,
-            serial,
-            info,
-            &self.ubos[slot][..usize::from(info.driver.uniform_buffers)],
-            &self.ssbos[slot][..usize::from(info.driver.storage_buffers)],
-            storage_fault::NativeRecording {
-                command: self.producer_command,
-                replay_epoch: runtime.active_replay_epoch().ok(),
-                recorded: self.gpu.recorded(),
-            },
-            false,
-        );
-        let mut root = stage.root.clone();
-        let arena = state_arena::Banks::new().finish(&stage.hints, &stage.spans, false)?;
-        let root_allocation::RootAllocation {
-            buffer: state,
-            address,
-            fault_offset: offset,
-            size,
-        } = self.allocate_native_stage_root(&arena, &mut root)?;
-        transients.push(state);
-        let mut uses = stage.uses.clone();
-        uses.push(vk::NativeBufferUse {
-            buffer: state,
-            offset: 0,
-            size,
-            write: true,
-            stages: flags(info.stage),
-        });
-        fault_context.allocation(state, size, address, offset, &root, &stage.spans, &uses);
-        let fault = storage_fault::native_check(
-            state,
-            offset,
-            portable_stage(info.stage),
-            product.identity,
-            fault_context,
-            false,
-        );
-        let mut diagnostic_constants =
-            crate::native::frame_dump::physical::Constants::new(runtime, product.identity);
-        diagnostic_constants.internal(state, address, size, &root);
-        self.note_scene_fork_preparation(false, root.constants[0].bytes != 0);
-        Ok(Prepared {
-            product: product.clone(),
-            root: address,
-            state_specialization: state_specialization::snapshot(info.stage, &root),
-            state,
-            uses,
-            images: stage.images.clone(),
-            written: Vec::new(),
-            image_writes: Vec::new(),
-            fault,
-            driver: None,
-            diagnostic_constants,
-            scene_graph: None,
-            diagnostic_image_plan: None,
-            snapshot: None,
-            tape: None,
-        })
-    }
-
     pub(in crate::native::replay) fn remember_stage_bake(
         &mut self,
         runtime: &Runtime,
         scope: Scope,
-        spans: &[Span],
         readonly: &ReadOnlyInputs,
         stages: &mut [Prepared],
     ) -> Result<(), Error> {
         let body = self.gpu.recorded();
-        if !scope.current(runtime, spans)? {
+        if !scope.current(runtime)? {
             return Ok(());
         }
         let Some(stages) = stages
@@ -475,12 +404,12 @@ impl Scope {
                 })
     }
 
-    fn current(&self, runtime: &Runtime, spans: &[Span]) -> Result<bool, Error> {
+    fn current(&self, runtime: &Runtime) -> Result<bool, Error> {
         let identity = &self.identity;
         let mapping = runtime.pool_catalog()?.mapping_generation();
         Ok(runtime.descriptors.generation() == identity.definitions
             && runtime.input_dependency_generation() == identity.publications
             && mapping == identity.mapping
-            && runtime.draw_tape_sources(spans)?.as_ref() == Some(&identity.versions))
+            && runtime.draw_tape_sources(&self.spans)?.as_ref() == Some(&identity.versions))
     }
 }

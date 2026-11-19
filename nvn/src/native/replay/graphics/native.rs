@@ -9,6 +9,7 @@ use vk::graphics::{self as g, api as v};
 mod indirect;
 pub(super) use indirect::{MeshCount, MeshLaunch};
 mod key;
+mod launch_bindings;
 mod lookahead;
 mod pipeline;
 mod preflight;
@@ -17,6 +18,8 @@ mod resources;
 mod sources;
 use sources::BoundSource;
 mod stages;
+mod stream;
+pub(in crate::native::replay) use stream::Stream;
 
 impl Executor {
     pub(super) fn graphics_draw_native(
@@ -126,6 +129,20 @@ impl Executor {
             } else {
                 vertex::Layout::new(state, &recipe.inputs.clone()?)?
             };
+            let pair = if self.draw_stream.has_next()
+                && self.draw_bakes.has_stage_set()
+                && indirect.is_none()
+                && mesh.is_none()
+                && !companion
+                && self.scene_allows_draw_stream(fragment)
+                && let Some(readonly) = &readonly
+            {
+                self.draw_pair_fixed_proof(runtime, state, draw, &layout, readonly)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             let (vertices, index) = self.graphics_fixed_inputs(
                 runtime,
                 state,
@@ -216,62 +233,22 @@ impl Executor {
             }
             timing.resource(pipeline, draw.count as u64);
             timing.advance("operation-bindings");
-            let mut roots = [0; n::STAGE_COUNT];
-            let mut uses = Vec::new();
-            if let Some(capture) = &invocations {
-                uses.push(capture.usage());
-            }
             let images = recipe
                 .images
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .get(stages.iter().map(|stage| &stage.images));
-            let mut written = Vec::new();
-            for stage in &stages {
-                roots[stage.artifact.stage.native_index()] = stage.root;
-                uses.extend_from_slice(&stage.uses);
-                written.extend_from_slice(&stage.written);
-                if let (Some(args), Some((buffer, offset, _))) = (indirect, stage.driver) {
-                    self.gpu
-                        .copy_buffer(args.buffer, args.offset + 16, buffer, offset + 0x644, 4)
-                        .map_err(Error::Renderer)?;
-                }
-                if let Some(parameters) = mesh.and_then(|launch| launch.parameters) {
-                    if matches!(stage.artifact.stage, n::Stage::Task | n::Stage::Mesh) {
-                        self.gpu
-                            .copy_buffer(
-                                parameters.buffer,
-                                parameters.offset + 12,
-                                stage.state,
-                                83 * 4,
-                                4,
-                            )
-                            .map_err(Error::Renderer)?;
-                    }
-                    if let Some((buffer, offset, _)) = stage.driver {
-                        self.gpu
-                            .copy_buffer(
-                                parameters.buffer,
-                                parameters.offset,
-                                buffer,
-                                offset + 0x8e0,
-                                12,
-                            )
-                            .map_err(Error::Renderer)?;
-                        if stage.artifact.stage.nvn_index() == self.graphics.mesh_initial_stage {
-                            self.gpu
-                                .copy_buffer(
-                                    parameters.buffer,
-                                    parameters.offset + 12,
-                                    buffer,
-                                    offset + 0x8f0,
-                                    4,
-                                )
-                                .map_err(Error::Renderer)?;
-                        }
-                    }
-                }
-            }
+            let bindings = self.graphics_launch_bindings(
+                &stages,
+                indirect,
+                mesh,
+                invocations.as_ref().map(|capture| capture.usage()),
+            )?;
+            let launch_bindings::Bindings {
+                roots,
+                uses,
+                written,
+            } = &bindings;
             self.buffer_operation_aliases(
                 uses.iter()
                     .map(|usage| (usage.buffer, usage.offset, usage.size))
@@ -287,7 +264,7 @@ impl Executor {
                             .map(|buffer| (buffer.buffer, buffer.offset, buffer.size)),
                     )
                     .chain(indirect.iter().map(|args| (args.buffer, args.offset, 20))),
-                &written,
+                written,
             )?;
             self.refresh_gpu_texture_sources(runtime)?;
             timing.advance("render-state");
@@ -344,6 +321,26 @@ impl Executor {
                 return Err(Error::Unsupported(
                     "scene composite cannot be a mesh launch".into(),
                 ));
+            }
+            if scene_composite.is_none()
+                && invocations.is_none()
+                && let Some((pair, readonly)) = pair.zip(readonly.as_ref())
+                && self.issue_draw_pair(
+                    runtime,
+                    pair,
+                    readonly,
+                    &packet,
+                    fixed_state.as_ref(),
+                    &sources,
+                    &stages,
+                    &bindings,
+                    &images,
+                    &targets.written,
+                    &mut transients,
+                    draw.primitive,
+                )?
+            {
+                return Ok(());
             }
             let audit = self.audit.begin(pipeline, || format!(
                 "op=native-draw sources={:02x?} programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} indirect={indirect:?} area={:?} guest_viewport={viewport:?} viewport={:?} scissor={scissor:?} color_word={:#x} blend_constants={:?} channel_mask={:#x} discard={} color_formats={:?} depth_format={:?} stencil_format={:?} color_views={:?} output_masks={masks:x?} sample_mask={:#x} alpha_to_coverage={} blend_words={:x?} depth_word={:#x} polygon_word={:#x}",
@@ -423,15 +420,15 @@ impl Executor {
                             graphics: packet,
                             dispatch: launch.dispatch,
                         },
-                        &roots,
-                        &uses,
+                        roots,
+                        uses,
                         fixed_state.as_ref(),
                         Some(&images),
                     )
                     .map_err(Error::Renderer)?;
             } else {
                 self.gpu
-                    .draw_native(&packet, &roots, &uses, fixed_state.as_ref(), Some(&images))
+                    .draw_native(&packet, roots, uses, fixed_state.as_ref(), Some(&images))
                     .map_err(Error::Renderer)?;
                 if let Some(composite) = scene_composite {
                     self.guest_operation_recorded = true;
@@ -453,7 +450,7 @@ impl Executor {
                 .collect();
             self.capture_native_pipeline(runtime, pipeline, &stages, &images, &targets.written);
             self.trace_scene_operation(scene_graph);
-            self.record_buffer_writes(runtime, &written)?;
+            self.record_buffer_writes(runtime, written)?;
             let faults: Vec<_> = stages
                 .iter()
                 .map(|stage| {

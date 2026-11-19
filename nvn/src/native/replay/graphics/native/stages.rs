@@ -233,11 +233,10 @@ impl Executor {
         if self.draw_bakes.eligible() {
             self.draw_bakes.observe(tape.is_some());
         }
-        if let Some(((scope, spans), proof)) = tape.as_ref().zip(readonly.as_ref()) {
+        if let Some((scope, proof)) = tape.as_ref().zip(readonly.as_ref()) {
             if let Some(stages) = self.take_stage_bake(
                 runtime,
                 scope,
-                spans,
                 &products,
                 proof,
                 sources.iter().map(|bound| bound.serial),
@@ -270,10 +269,10 @@ impl Executor {
         })();
         self.native_input_admission = admission;
         result.map(|mut stages| {
-            if let Some(((scope, spans), readonly)) = tape.zip(readonly.as_ref()) {
+            if let Some((scope, readonly)) = tape.zip(readonly.as_ref()) {
                 // Qualification has no guest effects; an uncertain cache
                 // receipt cannot turn a successful real preparation into a fault.
-                let _ = self.remember_stage_bake(runtime, scope, &spans, readonly, &mut stages);
+                let _ = self.remember_stage_bake(runtime, scope, readonly, &mut stages);
             }
             (stages, readonly)
         })

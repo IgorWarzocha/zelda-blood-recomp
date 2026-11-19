@@ -7,6 +7,14 @@ const PREFILLED_SLICE: Duration = Duration::from_millis(6);
 pub(super) const COMMAND_LIMIT: usize = 2048;
 
 impl Executor {
+    pub(super) fn can_plan_draw_pair(&self, runtime: &Runtime, budget: usize) -> bool {
+        budget >= 2
+            && self.gpu.native_draw_stream_capacity() >= 2
+            && !self.recording_attention_pending(runtime)
+            && (self.workload.draw_limit == 0
+                || self.workload.draws.saturating_add(2) <= self.workload.draw_limit)
+    }
+
     pub(in crate::native) fn begin_recording_loan(&mut self, event_attention: u64) {
         self.workload.event_attention = event_attention;
     }

@@ -80,6 +80,7 @@ pub(super) struct Executor {
     native_input_admission: native_shader::Admission,
     admission_windows: admission_window::AdmissionWindows,
     draw_bakes: native_shader::DrawBakes,
+    draw_stream: graphics::DrawStream,
     native_draw_recipes: graphics::NativeRecipes,
     native_index_bounds: graphics::IndexBounds,
     native_pipeline_counts: [u64; 2],
