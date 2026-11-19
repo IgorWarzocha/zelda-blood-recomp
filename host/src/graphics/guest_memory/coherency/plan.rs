@@ -96,6 +96,15 @@ impl Resources {
         device: &mut nvn::Device,
         programs: &[nvn::Program],
     ) -> Result<nvn::Submission, BootFault> {
+        self.submit_on(device, &shared_space(), programs)
+    }
+
+    pub(in crate::graphics) fn submit_on(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        programs: &[nvn::Program],
+    ) -> Result<nvn::Submission, BootFault> {
         let plans: Vec<_> = programs
             .iter()
             .map(|p| self.coherence.plans.select(&self.pools, &self.images, p))
@@ -106,7 +115,6 @@ impl Resources {
         {
             return device.submit(programs).map_err(fault);
         }
-        let space = shared_space();
         let mut reads: Reads = Vec::new();
         let mut writes: Writes = BTreeMap::new();
         let mut images: ImageWrites = BTreeMap::new();
@@ -123,7 +131,7 @@ impl Resources {
         let mut armed = BTreeMap::new();
         let mut staged = Staging::default();
         let prepare = (|| {
-            let mut memory = locked_space(&space)?;
+            let mut memory = locked_space(space)?;
             let sources = writes
                 .iter()
                 .map(|(&page, r)| (page, &r[0].range))
@@ -178,7 +186,7 @@ impl Resources {
         let receipt = match submit {
             Ok(receipt) => receipt,
             Err(e) => {
-                Coherence::release_unsubmitted(&*locked_space(&space)?, &armed)?;
+                Coherence::release_unsubmitted(&*locked_space(space)?, &armed)?;
                 return Err(e);
             }
         };

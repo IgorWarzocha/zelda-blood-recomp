@@ -1,5 +1,7 @@
 mod call;
+mod event;
 mod storage;
+pub(in crate::graphics) use event::EventWord;
 
 use super::*;
 use std::{
