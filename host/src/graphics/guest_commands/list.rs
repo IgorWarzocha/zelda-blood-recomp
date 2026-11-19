@@ -1,0 +1,261 @@
+//! Sealed lists retain native chunks and context-sensitive launches, not a
+//! stream of SDK calls. An inherited suffix is realized once per compatible
+//! incoming state and reused by both CallCommands and queue submission.
+use super::{
+    BootFault, DeviceModes, DeviceRef, Point, bindings::Registers, clear::Clear, compute::Dispatch,
+    context_inputs::Inputs, draw_args::Draw, fault, graphics::Graphics, render,
+    requirements::Requirements, texture_copy,
+};
+use crate::graphics::{guest_memory::Resources, guest_shaders};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Default)]
+pub(super) struct Context {
+    pub graphics: Arc<Graphics>,
+    pub registers: Arc<Registers>,
+    pub strides: texture_copy::Strides,
+}
+
+impl Context {
+    pub fn apply(&self, patch: &Self) -> Self {
+        let mut next = self.clone();
+        if !self.registers.covers(&patch.registers.patch) {
+            Arc::make_mut(&mut next.registers).merge(&patch.registers.patch);
+        }
+        if !self.graphics.covers(&patch.graphics) {
+            Arc::make_mut(&mut next.graphics).merge(&patch.graphics);
+        }
+        next.strides.merge(patch.strides);
+        next
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Draft {
+    pub parts: Vec<Part>,
+    pub command_bytes: u64,
+    pub context: Context,
+}
+
+pub(super) enum Part {
+    Native(nvn::Program),
+    Call { list: Arc<List>, prefix: Context },
+    Launch { operation: Launch, prefix: Context },
+    Point(Point),
+}
+
+pub(super) enum Launch {
+    Clear(Clear),
+    Draw(Draw),
+    Dispatch(Dispatch),
+    Texture(Box<texture_copy::Transfer>),
+}
+
+pub(super) struct List {
+    pub device: DeviceRef,
+    pub command_bytes: u64,
+    pub control: Option<u64>,
+    pub patch: Context,
+    parts: Box<[Part]>,
+    inputs: Inputs,
+    // Hold the incoming context with a variant so identity comparisons cannot
+    // confuse a retired allocation with a new SDK state at the same address.
+    variants: Mutex<VecDeque<Variant>>,
+}
+
+struct Variant {
+    incoming: Context,
+    modes: Option<DeviceModes>,
+    mapping: u64,
+    native: Arc<Native>,
+}
+
+#[derive(Default)]
+pub(super) struct Native {
+    pub programs: Vec<nvn::Program>,
+    pub points: Vec<(usize, Point)>,
+    requirements: Requirements,
+}
+
+pub(super) struct Realize<'a> {
+    pub device: &'a mut nvn::Device,
+    pub resources: &'a mut Resources,
+    pub shaders: &'a mut guest_shaders::State,
+    pub render: &'a mut render::Cache,
+    pub modes: DeviceModes,
+}
+
+impl Draft {
+    pub fn finish(self, device: DeviceRef, control: Option<u64>) -> List {
+        let mut inputs = Inputs::default();
+        let mut fixed = HashSet::new();
+        let mut programmable = HashSet::new();
+        for part in &self.parts {
+            match part {
+                Part::Launch { operation, prefix } => {
+                    let (draw, clear, stages) = match operation {
+                        Launch::Draw(_) => (true, false, 0x1f),
+                        Launch::Clear(_) => (false, true, 0),
+                        Launch::Dispatch(_) => (false, false, 0x20),
+                        Launch::Texture(copy) => {
+                            if copy.needs_strides() {
+                                inputs.note_strides(prefix.strides);
+                            }
+                            (false, false, 0)
+                        }
+                    };
+                    let fixed_needed =
+                        (draw || clear) && fixed.insert((Arc::as_ptr(&prefix.graphics), draw));
+                    let stages = if stages != 0
+                        && programmable.insert((Arc::as_ptr(&prefix.registers), stages))
+                    {
+                        stages
+                    } else {
+                        0
+                    };
+                    inputs.note(draw && fixed_needed, clear && fixed_needed, stages, prefix);
+                }
+                Part::Call { list, prefix } => inputs.include(&list.inputs, prefix),
+                _ => {}
+            }
+        }
+        List {
+            device,
+            control,
+            command_bytes: self.command_bytes,
+            patch: self.context,
+            parts: self.parts.into_boxed_slice(),
+            inputs,
+            variants: Default::default(),
+        }
+    }
+}
+
+impl Native {
+    fn append(&mut self, child: &Self) -> Result<(), BootFault> {
+        let offset = self.programs.len();
+        self.points.extend(
+            child
+                .points
+                .iter()
+                .map(|(at, point)| (at + offset, point.clone())),
+        );
+        self.programs.extend_from_slice(&child.programs);
+        self.requirements.include(&child.requirements)
+    }
+
+    fn flush(
+        &mut self,
+        device: &nvn::Device,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<(), BootFault> {
+        if let Some(pending) = pending.take() {
+            self.programs.push(device.finish(pending).map_err(fault)?);
+        }
+        Ok(())
+    }
+}
+
+impl List {
+    pub fn realize(
+        &self,
+        incoming: &Context,
+        owner: &mut Realize<'_>,
+    ) -> Result<Arc<Native>, BootFault> {
+        {
+            let variants = self
+                .variants
+                .lock()
+                .map_err(|_| fault("poisoned native list variants"))?;
+            if let Some(hit) = variants.iter().find(|entry| {
+                entry.modes.is_none_or(|mode| mode == owner.modes)
+                    && (entry.native.requirements.is_static()
+                        || (entry.mapping == owner.device.mapping_revision()
+                            && self.inputs.equal(incoming, &entry.incoming)))
+                    && entry.native.requirements.current(owner.resources)
+            }) {
+                return Ok(hit.native.clone());
+            }
+        }
+        let mut native = Native::default();
+        let mut pending = None;
+        for part in &*self.parts {
+            match part {
+                Part::Native(program) => {
+                    native.flush(owner.device, &mut pending)?;
+                    native.programs.push(program.clone());
+                }
+                Part::Point(point) => {
+                    native.flush(owner.device, &mut pending)?;
+                    native.points.push((native.programs.len(), point.clone()));
+                }
+                Part::Call { list, prefix } => {
+                    native.flush(owner.device, &mut pending)?;
+                    let child = list.realize(&incoming.apply(prefix), owner)?;
+                    native.append(&child)?;
+                }
+                Part::Launch { operation, prefix } => {
+                    let context = incoming.apply(prefix);
+                    let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+                    native.requirements.contextual();
+                    match operation {
+                        Launch::Clear(clear) => {
+                            native.requirements.modes(owner.modes)?;
+                            clear.record(
+                                &context.graphics,
+                                owner.modes,
+                                owner.device,
+                                recording,
+                            )?;
+                        }
+                        Launch::Draw(draw) => {
+                            native.requirements.modes(owner.modes)?;
+                            owner.render.record(
+                                *draw,
+                                &context.graphics,
+                                &context.registers,
+                                owner.modes,
+                                owner.shaders,
+                                owner.resources,
+                                owner.device,
+                                recording,
+                                &mut native.requirements,
+                            )?;
+                        }
+                        Launch::Dispatch(dispatch) => {
+                            dispatch.encode(
+                                &context.registers,
+                                owner.shaders,
+                                owner.resources,
+                                owner.device,
+                                recording,
+                                &mut native.requirements,
+                            )?;
+                        }
+                        Launch::Texture(copy) => {
+                            copy.encode(owner.device, recording, context.strides)?
+                        }
+                    }
+                }
+            }
+        }
+        native.flush(owner.device, &mut pending)?;
+        let modes = native.requirements.modes;
+        let native = Arc::new(native);
+        let mut variants = self
+            .variants
+            .lock()
+            .map_err(|_| fault("poisoned native list variants"))?;
+        variants.push_front(Variant {
+            incoming: incoming.clone(),
+            mapping: owner.device.mapping_revision(),
+            modes,
+            native: native.clone(),
+        });
+        variants.truncate(4);
+        Ok(native)
+    }
+}

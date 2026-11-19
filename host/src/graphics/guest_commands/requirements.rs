@@ -7,9 +7,18 @@ use std::collections::BTreeMap;
 pub(super) struct Requirements {
     pub modes: Option<DeviceModes>,
     pools: BTreeMap<u64, DescriptorWitness>,
+    contextual: bool,
 }
 
 impl Requirements {
+    pub fn contextual(&mut self) {
+        self.contextual = true;
+    }
+
+    pub fn is_static(&self) -> bool {
+        !self.contextual
+    }
+
     pub fn modes(&mut self, next: DeviceModes) -> Result<(), BootFault> {
         if self.modes.is_some_and(|prior| prior != next) {
             return Err(fault("conflicting NVN raster modes in a recorded list"));
@@ -38,6 +47,7 @@ impl Requirements {
     }
 
     pub fn include(&mut self, child: &Self) -> Result<(), BootFault> {
+        self.contextual |= child.contextual;
         if let Some(modes) = child.modes {
             self.modes(modes)?;
         }
@@ -48,11 +58,15 @@ impl Requirements {
     }
 
     pub fn validate(&self, resources: &Resources) -> Result<(), BootFault> {
-        if self.pools.values().any(|proof| !proof.current(resources)) {
+        if !self.current(resources) {
             return Err(fault(
                 "NVN descriptor registration changed after native list sealing",
             ));
         }
         Ok(())
+    }
+
+    pub fn current(&self, resources: &Resources) -> bool {
+        self.pools.values().all(|proof| proof.current(resources))
     }
 }

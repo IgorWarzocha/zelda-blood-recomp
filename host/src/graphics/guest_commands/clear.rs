@@ -10,6 +10,7 @@ use crate::graphics::{
 };
 use nvn::{Device, Recording, abi as vk};
 
+#[derive(Clone, Copy)]
 pub(super) enum Clear {
     Color {
         slot: usize,

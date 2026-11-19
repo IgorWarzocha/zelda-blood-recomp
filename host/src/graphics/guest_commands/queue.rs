@@ -1,3 +1,4 @@
+use super::list::{Context, Realize};
 use super::{BootFault, Call, DeviceRef, GuestDevice, List, Point, State, add, fault, handles};
 use crate::graphics::guest_memory::Resources;
 use std::borrow::Cow;
@@ -9,6 +10,9 @@ pub(super) struct Queue {
     device: DeviceRef,
     command_bytes: u64,
     control_bytes: u64,
+    context: Context,
+    engine: u8,
+    engine_barrier: Option<nvn::Program>,
 }
 
 #[derive(Clone, Default)]
@@ -133,6 +137,9 @@ pub(super) fn invoke(
                     tail: None,
                     command_bytes: 0,
                     control_bytes: 0,
+                    context: Context::default(),
+                    engine: 0,
+                    engine_barrier: None,
                 },
             );
             call.cpu.x[0] = 1;
@@ -163,7 +170,18 @@ pub(super) fn invoke(
                 .queues
                 .get_mut(&x[0])
                 .ok_or_else(|| fault(("invalid NVN queue", x[0])))?;
-            submit(queue, &mut guest.resources, device, &lists)?;
+            let modes = queue.device.modes()?;
+            submit(
+                queue,
+                &mut Realize {
+                    device,
+                    resources: &mut guest.resources,
+                    shaders: &mut guest.shaders,
+                    render: &mut state.render,
+                    modes,
+                },
+                &lists,
+            )?;
         }
         "nvnQueueFenceSync" => {
             fence_parameters(x[2], x[3])?;
@@ -325,51 +343,66 @@ fn builder(state: &State, call: &mut Call<'_>, name: &str) -> Result<bool, BootF
 
 fn submit(
     queue: &mut Queue,
-    resources: &mut Resources,
-    device: &mut nvn::Device,
+    owner: &mut Realize<'_>,
     lists: &[Arc<List>],
 ) -> Result<(), BootFault> {
-    let bytes = lists.iter().try_fold(queue.command_bytes, |bytes, list| {
+    let mut bytes = queue.command_bytes;
+    let mut context = queue.context.clone();
+    let mut realized = Vec::with_capacity(lists.len());
+    for list in lists {
         if !queue.device.same_device(&list.device) {
             return Err(fault(
                 "submitted NVN command list belongs to another device",
             ));
         }
-        if let Some(modes) = list.requirements.modes
-            && queue.device.modes()? != modes
-        {
-            return Err(fault(
-                "NVN command list raster modes changed after recording",
-            ));
-        }
-        list.requirements.validate(resources)?;
-        add(bytes, list.command_bytes)
-    })?;
+        bytes = add(bytes, list.command_bytes)?;
+        realized.push(list.realize(&context, owner)?);
+        context = context.apply(&list.patch);
+    }
     let control_bytes = add(queue.control_bytes, lists.len() as u64 * 64)?;
     let mut native = Cow::Borrowed(&[][..]);
-    for list in lists {
+    for list in &realized {
         let mut start = 0;
         for (end, point) in &list.points {
             append(&mut native, &list.programs[start..*end]);
             start = *end;
             match point {
                 Point::Fence(sync) => {
-                    accept(queue, resources, device, &native)?;
+                    accept(queue, owner.resources, owner.device, &native)?;
                     native = Cow::Borrowed(&[]);
                     sync.fence(queue.tail.clone())?;
                 }
                 Point::Wait(sync) => {
                     if let Sync::Fenced(Some(receipt)) = sync.status()? {
-                        accept(queue, resources, device, &native)?;
+                        accept(queue, owner.resources, owner.device, &native)?;
                         native = Cow::Borrowed(&[]);
-                        queue.tail = Some(device.queue_wait(&receipt).map_err(fault)?);
+                        queue.tail = Some(owner.device.queue_wait(&receipt).map_err(fault)?);
                     }
                 }
+                Point::Engine(engine) if *engine != queue.engine => {
+                    let barrier = if let Some(barrier) = &queue.engine_barrier {
+                        barrier
+                    } else {
+                        queue.engine_barrier.insert(
+                            owner
+                                .device
+                                .compile(|r| {
+                                    r.barrier();
+                                    Ok(())
+                                })
+                                .map_err(fault)?,
+                        )
+                    };
+                    native.to_mut().push(barrier.clone());
+                    queue.engine = *engine;
+                }
+                Point::Engine(_) => {}
             }
         }
         append(&mut native, &list.programs[start..]);
     }
-    accept(queue, resources, device, &native)?;
+    accept(queue, owner.resources, owner.device, &native)?;
+    queue.context = context;
     queue.command_bytes = bytes;
     queue.control_bytes = control_bytes;
     Ok(())

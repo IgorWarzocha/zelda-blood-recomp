@@ -41,6 +41,7 @@ struct InputLayout {
 #[derive(Eq, PartialEq, Hash)]
 struct PipelineKey {
     shader: [Option<[u8; 32]>; 2],
+    bindings: Arc<[BindingLayout]>,
     inputs: InterfaceKey,
     topology: vk::PrimitiveTopology,
     restart: bool,
@@ -148,6 +149,12 @@ impl Cache {
             }
             _ => 0,
         };
+        let (args, index) = physical_args(device, next.command)?;
+        let launch = if matches!(args, DrawArgs::Indirect { .. }) {
+            Launch::GraphicsIndirect(driver)
+        } else {
+            Launch::Graphics(driver)
+        };
         let mut stages = [None, None];
         for (i, output) in stages.iter_mut().enumerate() {
             let stage = &register.stages[i];
@@ -163,7 +170,7 @@ impl Cache {
                 StageRequest {
                     source,
                     bindings: &stage.bindings,
-                    launch: Launch::Graphics(driver),
+                    launch,
                     graphics: Some(&inputs.interface),
                     textures: register.patch.texture_pool.as_ref(),
                     samplers: register.patch.sampler_pool.as_ref(),
@@ -185,7 +192,6 @@ impl Cache {
             self.assembly = Some(Assembly::new(stages));
         }
         let assembly = self.assembly.as_ref().unwrap();
-        let (args, index) = physical_args(device, next.command)?;
         let restart = if let Some(index_value) = graphics.restart.flatten() {
             let expected = match index.as_ref().map(|(_, format)| *format) {
                 Some(vk::IndexType::UINT8_EXT) => u8::MAX.into(),
@@ -208,6 +214,7 @@ impl Cache {
                     .as_ref()
                     .map(|stage| stage.artifact.fingerprint)
             }),
+            bindings: assembly.layouts.clone(),
             inputs: input_key,
             topology,
             restart,
@@ -292,6 +299,19 @@ impl Cache {
         };
         device
             .record(recording, |record| {
+                if let DrawArgs::Indirect {
+                    ref source,
+                    indexed,
+                    ..
+                } = draw.args
+                {
+                    let base = source.slice(if indexed { 16 } else { 12 }, 4)?;
+                    for stage in assembly.stages.iter().flatten() {
+                        if let Some(input) = &stage.indirect_driver {
+                            record.copy_physical(&base, input, 4)?;
+                        }
+                    }
+                }
                 record.draw(pipeline, &assembly.packet, &draw)
             })
             .map_err(fault)

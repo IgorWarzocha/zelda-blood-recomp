@@ -5,14 +5,17 @@ mod bindings;
 mod buffer;
 mod clear;
 mod compute;
+mod context_inputs;
 mod draw_args;
 mod events;
 mod graphics;
+mod list;
 mod queue;
 mod raster;
 mod render;
 mod requirements;
 mod state_objects;
+mod texture_copy;
 mod transfer;
 mod vertices;
 
@@ -20,6 +23,7 @@ use super::{
     BootFault, fault,
     native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
+use list::List;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -37,35 +41,12 @@ pub(crate) struct State {
     render: render::Cache,
 }
 
-struct List {
-    device: DeviceRef,
-    requirements: requirements::Requirements,
-    programs: Vec<nvn::Program>,
-    points: Vec<(usize, Point)>,
-    command_bytes: u64,
-    bindings: bindings::Patch,
-    graphics: graphics::Graphics,
-    control: Option<u64>,
-}
-
 #[derive(Clone)]
 enum Point {
     // These commands apply at a specific queue position, not at record time.
     Fence(queue::SyncPoint),
     Wait(queue::SyncPoint),
-}
-
-impl List {
-    fn append(&mut self, child: &Self) {
-        let offset = self.programs.len();
-        self.points.extend(
-            child
-                .points
-                .iter()
-                .map(|(at, point)| (at + offset, point.clone())),
-        );
-        self.programs.extend_from_slice(&child.programs);
-    }
+    Engine(u8),
 }
 
 pub(crate) fn invoke(

@@ -1,6 +1,11 @@
 use super::{
-    BootFault, Call, DeviceRef, GuestDevice, List, Point, add, bindings::Registers, clear::Clear,
-    compute::Dispatch, draw_args::Draw, fault, handles, requirements::Requirements,
+    BootFault, Call, DeviceRef, GuestDevice, Point, add,
+    clear::Clear,
+    compute::Dispatch,
+    draw_args::Draw,
+    fault, handles,
+    list::{Draft, Launch, Part},
+    texture_copy,
     transfer::Transfer,
 };
 use std::sync::Arc;
@@ -11,6 +16,7 @@ const CONTROL_RECORDING: u64 = 64;
 
 pub(super) struct Buffer {
     device: DeviceRef,
+    engine: u8,
     callback: u64,
     callback_data: u64,
     command_callback: bool,
@@ -24,48 +30,11 @@ pub(super) struct Buffer {
     recording: Option<nvn::Recording>,
 }
 
-#[derive(Default)]
-struct Draft {
-    parts: Vec<DraftPart>,
-    command_bytes: u64,
-    registers: Registers,
-    graphics: super::graphics::Graphics,
-    requirements: Requirements,
-}
-
-enum DraftPart {
-    Native(nvn::Program),
-    Call(Arc<List>),
-    Point(Point),
-}
-
-impl Draft {
-    fn finish(self, device: DeviceRef, control: Option<u64>) -> List {
-        let mut list = List {
-            device,
-            requirements: self.requirements,
-            programs: Vec::new(),
-            points: Vec::new(),
-            command_bytes: self.command_bytes,
-            bindings: self.registers.patch,
-            graphics: self.graphics,
-            control,
-        };
-        for part in self.parts {
-            match part {
-                DraftPart::Native(program) => list.programs.push(program),
-                DraftPart::Call(child) => list.append(&child),
-                DraftPart::Point(point) => list.points.push((list.programs.len(), point)),
-            }
-        }
-        list
-    }
-}
-
 impl Buffer {
     fn new(device: DeviceRef) -> Self {
         Self {
             device,
+            engine: 0,
             callback: 0,
             callback_data: 0,
             command_callback: true,
@@ -97,8 +66,24 @@ impl Buffer {
     fn seal_chunk(&mut self, device: &nvn::Device) -> Result<(), BootFault> {
         if let Some(recording) = self.recording.take() {
             let part = device.finish(recording).map_err(fault)?;
-            self.list()?.parts.push(DraftPart::Native(part));
+            self.list()?.parts.push(Part::Native(part));
         }
+        Ok(())
+    }
+
+    fn launch(
+        &mut self,
+        device: &nvn::Device,
+        operation: Launch,
+        bytes: u64,
+    ) -> Result<(), BootFault> {
+        self.charge(bytes)?;
+        self.seal_chunk(device)?;
+        let draft = self.list()?;
+        draft.parts.push(Part::Launch {
+            operation,
+            prefix: draft.context.clone(),
+        });
         Ok(())
     }
 
@@ -159,6 +144,31 @@ pub(super) fn invoke(
             buffer.callback = x[1];
             None
         }
+        "nvnCommandBufferSetRecordingMode" => {
+            let engine = super::count(x[1], 4)? as u8;
+            call.write(add(address, 0x18)?, &u32::from(engine).to_le_bytes())?;
+            buffer.engine = engine;
+            if buffer.open.is_some() {
+                buffer.seal_chunk(device)?;
+                buffer
+                    .list()?
+                    .parts
+                    .push(Part::Point(Point::Engine(engine)));
+            }
+            None
+        }
+        "nvnCommandBufferSetCopyRowStride" | "nvnCommandBufferSetCopyImageStride" => {
+            let stride =
+                u64::try_from(x[1] as i64).map_err(|_| fault("negative NVN texture copy pitch"))?;
+            let strides = &mut buffer.list()?.context.strides;
+            if name.ends_with("RowStride") {
+                strides.row = Some(stride);
+            } else {
+                strides.image = Some(stride);
+            }
+            buffer.charge(16)?;
+            None
+        }
         "nvnCommandBufferSetMemoryCallbackData" => {
             call.write(add(address, 0x38)?, &x[1].to_le_bytes())?;
             buffer.callback_data = x[1];
@@ -176,7 +186,10 @@ pub(super) fn invoke(
         }
         "nvnCommandBufferAddCommandMemory" => {
             if x[1] != 0 {
-                guest.resources.pool_range(x[1], x[2], x[3])?;
+                // This range supplies the guest command budget. Native
+                // encoding owns its Vulkan command memory and never accesses
+                // the guest pool from the GPU; CPU-only pools are valid.
+                guest.resources.pool_cpu_range(x[1], x[2], x[3])?;
             }
             buffer.command_size = x[3];
             buffer.command_used = 0;
@@ -222,6 +235,11 @@ pub(super) fn invoke(
             }
             call.write(add(address, 4)?, &1u32.to_le_bytes())?;
             buffer.open = Some(Draft::default());
+            let engine = buffer.engine;
+            buffer
+                .list()?
+                .parts
+                .push(Part::Point(Point::Engine(engine)));
             if buffer.command_size == 0 && buffer.command_callback && buffer.callback != 0 {
                 call.defer_callback(buffer.callback, buffer.callback_args(address, false))?;
             }
@@ -274,10 +292,9 @@ pub(super) fn invoke(
                         buffer.charge(list.command_bytes)?;
                     }
                     let draft = buffer.list()?;
-                    draft.requirements.include(&list.requirements)?;
-                    draft.registers.merge(&list.bindings);
-                    draft.graphics.merge(&list.graphics);
-                    draft.parts.push(DraftPart::Call(list));
+                    let prefix = draft.context.clone();
+                    draft.context = draft.context.apply(&list.patch);
+                    draft.parts.push(Part::Call { list, prefix });
                 }
             }
             None
@@ -298,56 +315,19 @@ pub(super) fn invoke(
             } else {
                 Point::Wait(sync)
             };
-            buffer.list()?.parts.push(DraftPart::Point(point));
+            buffer.list()?.parts.push(Part::Point(point));
             None
         }
         _ => {
             if let Some(clear) = Clear::decode(call, name)? {
-                let modes = buffer.device.modes()?;
-                buffer.charge(32)?;
-                buffer.list()?.requirements.modes(modes)?;
-                let recording = buffer
-                    .recording
-                    .get_or_insert_with(|| device.begin_recording());
-                clear.record(
-                    &buffer.open.as_ref().unwrap().graphics,
-                    modes,
-                    device,
-                    recording,
-                )?;
+                buffer.launch(device, Launch::Clear(clear), 32)?;
             } else if let Some(dispatch) = Dispatch::decode(call, name)? {
-                buffer.charge(16)?;
-                let draft = buffer.open.as_mut().unwrap();
-                let recording = buffer
-                    .recording
-                    .get_or_insert_with(|| device.begin_recording());
-                dispatch.encode(
-                    &draft.registers,
-                    &mut guest.shaders,
-                    &guest.resources,
-                    device,
-                    recording,
-                    &mut draft.requirements,
-                )?;
+                buffer.launch(device, Launch::Dispatch(dispatch), 16)?;
             } else if let Some(draw) = Draw::decode(call, name)? {
-                let modes = buffer.device.modes()?;
-                buffer.charge(32)?;
-                let draft = buffer.open.as_mut().unwrap();
-                draft.requirements.modes(modes)?;
-                let recording = buffer
-                    .recording
-                    .get_or_insert_with(|| device.begin_recording());
-                state.render.record(
-                    draw,
-                    &draft.graphics,
-                    &draft.registers,
-                    modes,
-                    &mut guest.shaders,
-                    &guest.resources,
-                    device,
-                    recording,
-                    &mut draft.requirements,
-                )?;
+                buffer.launch(device, Launch::Draw(draw), 32)?;
+            } else if let Some(copy) = texture_copy::Transfer::decode(&guest.resources, call, name)?
+            {
+                buffer.launch(device, Launch::Texture(Box::new(copy)), 32)?;
             } else if let Some(transfer) = Transfer::decode(call, name)? {
                 buffer.charge(32)?;
                 let recording = buffer
@@ -356,21 +336,22 @@ pub(super) fn invoke(
                 device
                     .record(recording, |record| transfer.encode(record))
                     .map_err(fault)?;
-            } else if buffer.list()?.registers.record(
-                &guest.shaders,
-                &guest.resources,
-                call,
-                name,
-            )? {
-                buffer.charge(16)?;
-            } else if buffer
-                .list()?
-                .graphics
-                .record(&guest.resources, call, name)?
-            {
-                buffer.charge(16)?;
             } else {
-                return Ok(false);
+                let context = &mut buffer.list()?.context;
+                let handled = if super::bindings::owns(name) {
+                    Arc::make_mut(&mut context.registers).record(
+                        &guest.shaders,
+                        &guest.resources,
+                        call,
+                        name,
+                    )?
+                } else {
+                    Arc::make_mut(&mut context.graphics).record(&guest.resources, call, name)?
+                };
+                if !handled {
+                    return Ok(false);
+                }
+                buffer.charge(16)?;
             }
             None
         }

@@ -4,7 +4,10 @@ use super::{BootFault, Call, fault};
 use crate::graphics::guest_memory::{DescriptorPool, Resources};
 use crate::graphics::guest_shaders::{self, Bindings, Range};
 use shader::native::Source;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Slot {
@@ -25,26 +28,54 @@ enum Value {
     Word(u32),
 }
 
-#[derive(Default)]
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Program(Some(a)), Self::Program(Some(b))) => Arc::ptr_eq(a, b),
+            (Self::Program(None), Self::Program(None)) => true,
+            (Self::Buffer(a), Self::Buffer(b)) => a == b,
+            (Self::Handle(a), Self::Handle(b)) => a == b,
+            (Self::Word(a), Self::Word(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 pub(super) struct Patch {
     writes: BTreeMap<(usize, Slot), Value>,
     pub texture_pool: Option<DescriptorPool>,
     pub sampler_pool: Option<DescriptorPool>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Stage {
     pub source: Option<Arc<Source>>,
     pub bindings: Arc<Bindings>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Registers {
     pub stages: [Stage; 8],
     pub patch: Patch,
 }
 
 impl Registers {
+    pub fn covers(&self, patch: &Patch) -> bool {
+        let pool = |want: &Option<DescriptorPool>, have: &Option<DescriptorPool>| {
+            want.as_ref().is_none_or(|want| {
+                have.as_ref()
+                    .is_some_and(|have| want.identity() == have.identity())
+            })
+        };
+        pool(&patch.texture_pool, &self.patch.texture_pool)
+            && pool(&patch.sampler_pool, &self.patch.sampler_pool)
+            && patch
+                .writes
+                .iter()
+                .all(|(slot, value)| self.patch.writes.get(slot) == Some(value))
+    }
+
     fn set(&mut self, stage: usize, slot: Slot, value: Value) {
         let current = &mut self.stages[stage];
         match (&value, slot) {
@@ -237,8 +268,113 @@ impl Registers {
     }
 }
 
+/// Each selected stage inherits all applicable slots except those that every
+/// consumer of that stage overrides locally. The inherited complement can
+/// include a runtime-indexed shader operand, so it remains conservative.
+#[derive(Default)]
+pub(super) struct ShaderNeeds {
+    overwritten: [Option<BTreeSet<Slot>>; 8],
+    textures: bool,
+    samplers: bool,
+}
+
+impl ShaderNeeds {
+    fn add(&mut self, stage: usize, written: impl Iterator<Item = Slot>) {
+        let written: BTreeSet<_> = written.collect();
+        if let Some(previous) = &mut self.overwritten[stage] {
+            previous.retain(|slot| written.contains(slot));
+        } else {
+            self.overwritten[stage] = Some(written);
+        }
+    }
+
+    pub fn note(&mut self, mask: u8, local: &Patch) {
+        self.textures |= local.texture_pool.is_none();
+        self.samplers |= local.sampler_pool.is_none();
+        for stage in stages(u64::from(mask)) {
+            if let Some(previous) = &mut self.overwritten[stage] {
+                previous.retain(|slot| local.writes.contains_key(&(stage, *slot)));
+            } else {
+                self.add(
+                    stage,
+                    local
+                        .writes
+                        .range((stage, Slot::Program)..)
+                        .take_while(|((s, _), _)| *s == stage)
+                        .map(|((_, slot), _)| *slot),
+                );
+            }
+        }
+    }
+
+    pub fn include(&mut self, child: &Self, local: &Patch) {
+        self.textures |= child.textures && local.texture_pool.is_none();
+        self.samplers |= child.samplers && local.sampler_pool.is_none();
+        for (stage, writes) in child.overwritten.iter().enumerate() {
+            if let Some(writes) = writes {
+                self.add(
+                    stage,
+                    writes.iter().copied().chain(
+                        local
+                            .writes
+                            .range((stage, Slot::Program)..)
+                            .take_while(|((s, _), _)| *s == stage)
+                            .map(|((_, slot), _)| *slot),
+                    ),
+                );
+            }
+        }
+    }
+
+    pub fn equal(&self, a: &Registers, b: &Registers) -> bool {
+        let same_pool = |a: &Option<DescriptorPool>, b: &Option<DescriptorPool>| {
+            a.as_ref().map(DescriptorPool::identity) == b.as_ref().map(DescriptorPool::identity)
+        };
+        if self.textures && !same_pool(&a.patch.texture_pool, &b.patch.texture_pool)
+            || self.samplers && !same_pool(&a.patch.sampler_pool, &b.patch.sampler_pool)
+        {
+            return false;
+        }
+        if self.overwritten.iter().all(Option::is_none) {
+            return true;
+        }
+        let borrowed = |(stage, slot): &(usize, Slot)| {
+            self.overwritten[*stage]
+                .as_ref()
+                .is_some_and(|written| !written.contains(slot))
+        };
+        a.patch.writes.iter().filter(|(at, _)| borrowed(at)).eq(b
+            .patch
+            .writes
+            .iter()
+            .filter(|(at, _)| borrowed(at)))
+    }
+}
+
 fn stages(mask: u64) -> impl Iterator<Item = usize> {
     (0..8).filter(move |stage| mask & (1 << stage) != 0)
+}
+
+pub(super) fn owns(name: &str) -> bool {
+    let op = name.strip_prefix("nvnCommandBuffer").unwrap_or_default();
+    if let Some(field) = op.strip_prefix("Bind") {
+        field == "Program"
+            || [
+                "UniformBuffer",
+                "StorageBuffer",
+                "Texture",
+                "Sampler",
+                "Image",
+                "SeparateTexture",
+                "SeparateSampler",
+            ]
+            .iter()
+            .any(|prefix| field.starts_with(prefix))
+    } else {
+        matches!(op, "SetTexturePool" | "SetSamplerPool")
+            || op.starts_with("PushComputeConstants")
+            || op.starts_with("PushGraphicsConstants")
+    }
 }
 
 fn effective_buffer(address: u64, size: u64, uniform: bool) -> Result<Range, BootFault> {

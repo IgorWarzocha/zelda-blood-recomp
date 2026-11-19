@@ -1,11 +1,13 @@
 use super::{BootFault, Call, fault, raster};
 use nvn::abi as vk;
 
+#[derive(Clone, Copy)]
 pub(super) struct Draw {
     pub topology: Option<vk::PrimitiveTopology>,
     pub command: Command,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Command {
     Direct {
         first: u32,
@@ -34,6 +36,7 @@ pub(super) enum Command {
     },
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Index {
     pub address: u64,
     pub format: vk::IndexType,

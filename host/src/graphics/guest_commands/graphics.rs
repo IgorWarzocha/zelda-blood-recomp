@@ -11,13 +11,13 @@ pub(super) struct Targets {
     pub native: OnceLock<Arc<super::attachments::Attachments>>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Stream {
     pub stride: u32,
     pub divisor: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Graphics {
     pub targets: Option<Arc<Targets>>,
     pub viewport: Option<[f32; 4]>,
@@ -48,6 +48,49 @@ pub(super) struct Graphics {
 }
 
 impl Graphics {
+    pub fn covers(&self, patch: &Self) -> bool {
+        let target = patch.targets.as_ref().is_none_or(|target| {
+            self.targets
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, target))
+        });
+        macro_rules! field {
+            ($($name:ident),*) => { $( (patch.$name.is_none() || patch.$name == self.$name) && )* true };
+        }
+        target
+            && field!(
+                viewport,
+                scissor,
+                depth_range,
+                render_enable,
+                raster_discard,
+                depth_clamp,
+                restart,
+                geometry_mode,
+                color,
+                channel_mask,
+                polygon,
+                depth,
+                alpha_to_coverage,
+                blend_color,
+                sample_mask,
+                alpha_ref,
+                line_width,
+                point_size,
+                patch_size,
+                depth_bias,
+                attributes,
+                streams
+            )
+            && covered(&self.blend, &patch.blend)
+            && covered(&self.vertices, &patch.vertices)
+            && self
+                .stencil
+                .iter()
+                .zip(&patch.stencil)
+                .all(|(old, patch)| covered(old, patch))
+    }
+
     pub fn merge(&mut self, next: &Self) {
         macro_rules! options {
             ($($field:ident),* $(,)?) => {
@@ -266,6 +309,12 @@ impl Graphics {
         }
         Ok(true)
     }
+}
+
+fn covered<T: PartialEq>(old: &[Option<T>], patch: &[Option<T>]) -> bool {
+    old.iter()
+        .zip(patch)
+        .all(|(old, patch)| patch.is_none() || old == patch)
 }
 
 fn targets(resources: &Resources, call: &Call<'_>) -> Result<Targets, BootFault> {

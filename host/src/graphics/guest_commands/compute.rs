@@ -7,6 +7,7 @@ use crate::graphics::{
 };
 use nvn::{Device, Recording};
 
+#[derive(Clone, Copy)]
 pub(super) enum Dispatch {
     Direct([u32; 3]),
     Indirect(u64),
