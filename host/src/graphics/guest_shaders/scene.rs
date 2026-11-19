@@ -6,6 +6,8 @@ use nvn::{
 };
 use std::collections::BTreeMap;
 
+pub(super) const ORIGIN_SOURCE: u64 = 0x2407_c9a1_4d62_a1d6;
+
 pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
@@ -65,6 +67,10 @@ pub(crate) struct SceneStage {
 }
 
 impl StagePacket {
+    pub fn scene_origin_reader(&self) -> bool {
+        self.scene_origin_reader
+    }
+
     pub fn scene_stage(&self) -> Option<Stage> {
         self.scene.as_ref().map(|scene| scene.stage)
     }

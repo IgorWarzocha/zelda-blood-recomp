@@ -84,6 +84,7 @@ pub(crate) struct StagePacket {
     has_guest_mappings: bool,
     witnesses: Arc<[DescriptorWitness]>,
     pub(super) scene: Option<Box<scene::Original>>,
+    pub(super) scene_origin_reader: bool,
 }
 
 impl StagePacket {
@@ -288,6 +289,8 @@ impl Recipe<CheckedView> {
             write: false,
         });
         let scene = scene::Original::retain(&self.source, &self.banks, state, spans)?;
+        let scene_origin_reader = self.artifact.stage == n::Stage::Fragment
+            && self.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
         Ok(StagePacket {
             artifact: Arc::clone(&self.artifact),
             root: address,
@@ -299,6 +302,7 @@ impl Recipe<CheckedView> {
             has_guest_mappings,
             witnesses: Arc::clone(&self.witnesses),
             scene,
+            scene_origin_reader,
         })
     }
 }
