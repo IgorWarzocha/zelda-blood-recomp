@@ -1,0 +1,266 @@
+//! GPU-only transfers between a proven image region and its raw NVN alias.
+mod record;
+mod region;
+mod workspace;
+
+pub use region::Region;
+pub(crate) use workspace::Workspace;
+
+use crate::{
+    Error, PhysicalSlice, Recorder, Surface, TextureRegion,
+    allocation::{Buffer, Span},
+    commands::Op,
+    texture::block_geometry,
+};
+use ash::vk;
+use region::{intersection, merge};
+use std::{ops::Range, sync::Arc};
+use workspace::Binding;
+
+pub(crate) struct Transfer {
+    binding: Binding,
+    workspace: Arc<Workspace>,
+    image: Surface,
+    raw: Arc<Buffer>,
+    accesses: Vec<Range<u64>>,
+    _mask: Option<Span>,
+    chunks: Vec<Dispatch>,
+    reverse: bool,
+}
+
+struct Dispatch {
+    region: TextureRegion,
+    copy: vk::BufferImageCopy,
+    push: [u32; 16],
+    size: u32,
+    masked: bool,
+}
+
+impl Transfer {
+    pub fn image(&self) -> &Surface {
+        &self.image
+    }
+
+    /// Actual image rectangles copied; the boolean is an unconditional image
+    /// overwrite. Masked detile reads those rectangles to preserve stale lanes.
+    pub fn regions(&self) -> impl Iterator<Item = (TextureRegion, bool)> + '_ {
+        self.chunks
+            .iter()
+            .map(|c| (c.region, !self.reverse && !c.masked))
+    }
+
+    pub fn to_image(&self) -> bool {
+        !self.reverse
+    }
+}
+
+impl Recorder<'_> {
+    /// Read an image rectangle into the caller's raw texture allocation. A
+    /// mask is allocation-relative, preserves all other bytes, and owns no
+    /// alignment padding. The resource owner must prove current authority.
+    pub fn retile(
+        &mut self,
+        image: &Surface,
+        raw: &PhysicalSlice,
+        region: &Region,
+        surviving: Option<&[Range<u64>]>,
+    ) -> Result<(), Error> {
+        self.tile_transfer(image, raw, region, surviving, true)
+    }
+
+    /// Upload the authoritative raw bytes, preserving old image lanes when
+    /// the mask cuts through an otherwise whole Vulkan copy block.
+    pub fn detile(
+        &mut self,
+        raw: &PhysicalSlice,
+        image: &Surface,
+        region: &Region,
+        authoritative: Option<&[Range<u64>]>,
+    ) -> Result<(), Error> {
+        self.tile_transfer(image, raw, region, authoritative, false)
+    }
+
+    fn tile_transfer(
+        &mut self,
+        image: &Surface,
+        raw: &PhysicalSlice,
+        region: &Region,
+        authority: Option<&[Range<u64>]>,
+        reverse: bool,
+    ) -> Result<(), Error> {
+        if !Arc::ptr_eq(self.ctx, &image.0.ctx) || !Arc::ptr_eq(self.ctx, &raw.span.buffer.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        if authority.is_some_and(|a| {
+            a.iter().any(Range::is_empty) || a.windows(2).any(|w| w[0].end > w[1].start)
+        }) {
+            return Err(Error::Invalid(
+                "GPU alias authority ranges must be sorted and disjoint",
+            ));
+        }
+        // Intersect against actual texel runs, never the enclosing storage box.
+        let intersection = authority.map(|a| merge(intersection(region.ranges(), a)));
+        let exact = intersection.as_deref().unwrap_or_else(|| region.ranges());
+        if exact.is_empty() {
+            return Ok(());
+        }
+        let masked = intersection
+            .as_ref()
+            .is_some_and(|r| r.as_slice() != region.ranges());
+        let required = if reverse {
+            vk::ImageUsageFlags::TRANSFER_SRC
+        } else {
+            vk::ImageUsageFlags::TRANSFER_DST
+        };
+        let usage = if !reverse && masked {
+            required | vk::ImageUsageFlags::TRANSFER_SRC
+        } else {
+            required
+        };
+        let info = image.0.info;
+        let b = region.geometry.block;
+        let expected = (u64::from(b.bytes), b.width, b.height);
+        if image.0.astc.is_some()
+            || image.0.format != region.format.format
+            || info.samples != 1
+            || !info.usage.contains(usage)
+            || block_geometry(info.format, region.aspect())? != expected
+        {
+            return Err(Error::Invalid(
+                "GPU alias tiling cannot reinterpret this image representation",
+            ));
+        }
+        let last = exact.last().unwrap().end;
+        if last > raw.size() {
+            return Err(Error::Invalid("GPU alias exceeds retained physical slice"));
+        }
+        let g = region.geometry;
+        let buffer = &raw.span.buffer;
+        let alignment = self
+            .ctx
+            .caps
+            .limits
+            .min_storage_buffer_offset_alignment
+            .max(4);
+        let max_range = u64::from(self.ctx.caps.limits.max_storage_buffer_range);
+        let base = raw.span.offset + g.base;
+        let first = raw.span.offset + exact[0].start;
+        let aligned = first / alignment * alignment;
+        let end = (raw.span.offset + last)
+            .checked_next_multiple_of(4)
+            .ok_or(Error::Invalid("GPU alias descriptor end"))?;
+        if end > buffer.size || end - aligned > max_range || end - aligned > u64::from(u32::MAX - 3)
+        {
+            return Err(Error::Invalid(
+                "GPU alias exceeds device storage descriptor window",
+            ));
+        }
+        let descriptor = Span {
+            buffer: buffer.clone(),
+            offset: aligned,
+            len: end - aligned,
+        };
+        let masks = if masked {
+            let len = exact.len() as u64 * 8;
+            if len > max_range {
+                return Err(Error::Invalid(
+                    "GPU alias mask exceeds device storage descriptor window",
+                ));
+            }
+            let mut bytes = Vec::with_capacity(len as usize);
+            for run in exact {
+                for at in [run.start, run.end] {
+                    let at = (raw.span.offset + at - aligned) as u32;
+                    bytes.extend_from_slice(&at.to_le_bytes());
+                }
+            }
+            Some(self.uploads.capture(self.ctx, &bytes)?)
+        } else {
+            None
+        };
+        let mut chunks = Vec::new();
+        for c in &region.chunks {
+            if masked && !intersects(&c.ranges, exact) {
+                continue;
+            }
+            let prepared = c.image.prepare(image)?;
+            debug_assert_eq!(prepared.size, u64::from(c.size));
+            let [x, y, z] = c.origin;
+            // The descriptor starts at the first admitted word, possibly
+            // after the mip base. GLSL uint arithmetic rebases the calculated
+            // addresses modulo 2^32; only proven in-window bytes are used.
+            let base = (base as u32).wrapping_sub(aligned as u32);
+            let aligned = (base | x | c.row | region.stride).is_multiple_of(4);
+            chunks.push(Dispatch {
+                region: c.image,
+                copy: prepared.copy,
+                size: c.size,
+                masked,
+                push: [
+                    base,
+                    g.row_bytes,
+                    g.rows,
+                    g.tile_h,
+                    g.tile_d,
+                    region.stride,
+                    x,
+                    y,
+                    z,
+                    c.row,
+                    c.rows,
+                    c.size,
+                    0,
+                    u32::from(reverse),
+                    if masked { exact.len() as u32 } else { 0 },
+                    u32::from(aligned),
+                ],
+            });
+        }
+        let workspace = match self.tiling.get() {
+            Some(workspace) => workspace.clone(),
+            None => {
+                let candidate = Arc::new(Workspace::new(self.ctx)?);
+                let _ = self.tiling.set(candidate.clone());
+                self.tiling.get().cloned().unwrap_or(candidate)
+            }
+        };
+        let binding = workspace.binding(&descriptor, masks.as_ref())?;
+        let aligned_access = merge(
+            exact
+                .iter()
+                .map(|r| {
+                    let start = (raw.span.offset + r.start) & !3;
+                    let end = (raw.span.offset + r.end).next_multiple_of(4);
+                    start..end
+                })
+                .collect(),
+        );
+        for r in exact {
+            self.attach(
+                &raw.slice(r.start, r.end - r.start)?,
+                !reverse,
+                reverse,
+                reverse,
+            )?;
+        }
+        self.ops.push(Op::TileTransfer(Arc::new(Transfer {
+            binding,
+            workspace,
+            image: image.clone(),
+            raw: buffer.clone(),
+            accesses: aligned_access,
+            _mask: masks,
+            chunks,
+            reverse,
+        })));
+        Ok(())
+    }
+}
+
+fn intersects(a: &[Range<u64>], b: &[Range<u64>]) -> bool {
+    a.iter().any(|r| {
+        b[b.partition_point(|v| v.end <= r.start)..]
+            .first()
+            .is_some_and(|v| v.start < r.end)
+    })
+}

@@ -1,0 +1,145 @@
+use super::Transfer;
+use ash::vk;
+use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
+
+const ALL: P = P::ALL_COMMANDS;
+const COPY: P = P::COPY;
+const COMPUTE: P = P::COMPUTE_SHADER;
+const CR: A = A::TRANSFER_READ;
+const CW: A = A::TRANSFER_WRITE;
+const SR: A = A::SHADER_STORAGE_READ;
+const SW: A = A::SHADER_STORAGE_WRITE;
+
+fn buffer(handle: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryBarrier2<'static> {
+    vk::BufferMemoryBarrier2::default()
+        .buffer(handle)
+        .offset(offset)
+        .size(size)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+}
+
+impl Transfer {
+    pub fn record(&self, cmd: vk::CommandBuffer) {
+        let img = &self.image.0;
+        let d = &img.ctx.vk;
+        let scratch = self.workspace.scratch.handle;
+        let general = A::MEMORY_READ | A::MEMORY_WRITE;
+        let raw_access = if self.reverse { SR | SW } else { SR };
+        let image_access = if self.reverse {
+            CR
+        } else if self.chunks.iter().any(|c| c.masked) {
+            CR | CW
+        } else {
+            CW
+        };
+        let first = self.chunks[0].region;
+        let image = vk::ImageMemoryBarrier2::default()
+            .image(img.handle)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(first.aspects)
+                    .base_mip_level(first.level)
+                    .level_count(1)
+                    .base_array_layer(first.layer)
+                    .layer_count(1),
+            )
+            .old_layout(L::GENERAL)
+            .new_layout(L::GENERAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+        let before_image = [image
+            .src_stage_mask(ALL)
+            .src_access_mask(general)
+            .dst_stage_mask(COPY)
+            .dst_access_mask(image_access)];
+        let mut raw: Vec<_> = self
+            .accesses
+            .iter()
+            .map(|r| {
+                buffer(self.raw.handle, r.start, r.end - r.start)
+                    .src_stage_mask(ALL)
+                    .src_access_mask(general)
+                    .dst_stage_mask(COMPUTE)
+                    .dst_access_mask(raw_access)
+            })
+            .collect();
+        unsafe {
+            d.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(&before_image)
+                    .buffer_memory_barriers(&raw),
+            );
+        }
+        self.workspace.bind(cmd, &self.binding);
+        for c in &self.chunks {
+            let dense = buffer(scratch, 0, u64::from(c.size).next_multiple_of(4));
+            let seed = self.reverse || c.masked;
+            let prefix = [dense
+                .src_stage_mask(COPY | COMPUTE)
+                .src_access_mask(CR | CW | SR | SW)
+                .dst_stage_mask(if seed { COPY } else { COMPUTE })
+                .dst_access_mask(if seed { CW } else { SW })];
+            unsafe {
+                d.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&prefix),
+                );
+                if seed {
+                    d.cmd_copy_image_to_buffer(cmd, img.handle, L::GENERAL, scratch, &[c.copy]);
+                    let filled = [dense
+                        .src_stage_mask(COPY)
+                        .src_access_mask(CW)
+                        .dst_stage_mask(COMPUTE)
+                        .dst_access_mask(if self.reverse { SR } else { SR | SW })];
+                    d.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().buffer_memory_barriers(&filled),
+                    );
+                }
+            }
+            self.workspace.dispatch(cmd, c.push, c.size);
+            if !self.reverse {
+                let linear = [dense
+                    .src_stage_mask(COMPUTE)
+                    .src_access_mask(SW)
+                    .dst_stage_mask(COPY)
+                    .dst_access_mask(CR)];
+                let original = [image
+                    .src_stage_mask(COPY)
+                    .src_access_mask(CR)
+                    .dst_stage_mask(COPY)
+                    .dst_access_mask(CW)];
+                unsafe {
+                    d.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default()
+                            .buffer_memory_barriers(&linear)
+                            .image_memory_barriers(&original[..usize::from(c.masked)]),
+                    );
+                    d.cmd_copy_buffer_to_image(cmd, scratch, img.handle, L::GENERAL, &[c.copy]);
+                }
+            }
+        }
+        for range in &mut raw {
+            range.src_stage_mask = COMPUTE;
+            range.src_access_mask = raw_access;
+            range.dst_stage_mask = ALL;
+            range.dst_access_mask = general;
+        }
+        let after_image = [image
+            .src_stage_mask(COPY)
+            .src_access_mask(image_access)
+            .dst_stage_mask(ALL)
+            .dst_access_mask(general)];
+        unsafe {
+            d.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(&after_image)
+                    .buffer_memory_barriers(&raw),
+            );
+        }
+    }
+}
