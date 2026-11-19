@@ -2,6 +2,17 @@
 use super::super::{DepthState, NativeOutputState, RasterState, ShadingRateState, heap::Bound};
 use crate::gpu::native_graphics::Native;
 use ash::vk;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SKIPPED_VERTEX_BINDS: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_INDEX_BINDS: AtomicU64 = AtomicU64::new(0);
+
+fn skipped_bind(kind: &str, count: &AtomicU64) {
+    let count = count.fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!("vk.draw_state {kind}_binds_skipped={count}");
+    }
+}
 
 #[derive(Default)]
 pub(in crate::gpu::game) struct DrawState {
@@ -134,17 +145,17 @@ impl DrawState {
         buffer: vk::Buffer,
         offset: u64,
     ) {
-        if self.vertices.iter().any(|&(bound, old, old_offset)| {
-            bound == binding && old == buffer && old_offset == offset
-        }) {
-            return;
+        let state = (binding, buffer, offset);
+        if let Some(slot) = self.vertices.iter_mut().find(|slot| slot.0 == binding) {
+            if *slot == state {
+                skipped_bind("vertex", &SKIPPED_VERTEX_BINDS);
+                return;
+            }
+            *slot = state;
+        } else {
+            self.vertices.push(state);
         }
         unsafe { device.cmd_bind_vertex_buffers(command, binding, &[buffer], &[offset]) };
-        if let Some(slot) = self.vertices.iter_mut().find(|slot| slot.0 == binding) {
-            *slot = (binding, buffer, offset);
-        } else {
-            self.vertices.push((binding, buffer, offset));
-        }
     }
 
     pub(in crate::gpu::game) fn bind_index(
@@ -156,6 +167,7 @@ impl DrawState {
         kind: vk::IndexType,
     ) {
         if self.index == Some((buffer, offset, kind)) {
+            skipped_bind("index", &SKIPPED_INDEX_BINDS);
             return;
         }
         unsafe { device.cmd_bind_index_buffer(command, buffer, offset, kind) };
