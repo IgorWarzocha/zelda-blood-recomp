@@ -12,9 +12,19 @@ impl Executor {
                 if !(0..=8).contains(&targets.count) {
                     return Err(Error::Argument);
                 }
+                if self
+                    .graphics
+                    .snapshot
+                    .targets
+                    .as_deref()
+                    .is_some_and(|bound| &**bound == targets)
+                {
+                    return Ok(true);
+                }
                 self.graphics._texture_leases =
                     self.texture_owners.records(std::slice::from_ref(body));
-                self.graphics.snapshot.targets = Some(*targets);
+                self.graphics.snapshot.targets =
+                    Some(std::sync::Arc::new(super::state::TargetSet::new(*targets)));
                 return Ok(true);
             }
             Body::BindVrsImage(bind) => {

@@ -4,20 +4,20 @@ use crate::record::Body;
 use vk::graphics::{self as g, api as v};
 
 pub(super) use draw_stream::Draw;
-fn nonnegative(value: i32) -> Result<u32, Error> {
-    u32::try_from(value).map_err(|_| Error::Argument)
-}
 impl Executor {
-    pub(super) fn draw_graphics(&mut self, runtime: &Runtime, body: &Body) -> Result<(), Error> {
-        let mut phase = "decode-draw";
-        let mut stage = None;
-        let result = self.draw_graphics_inner(runtime, body, &mut phase, &mut stage);
+    pub(in crate::native::replay) fn indexed_indirect(
+        &mut self,
+        runtime: &Runtime,
+        body: &Body,
+        input: &crate::record::DrawIndexedIndirect,
+    ) -> Result<(), Error> {
+        let mut phase = "indexed-indirect";
+        let result = self.draw_indirect(runtime, input, &mut phase);
         if let Err(error) = &result {
-            self.graphics_failure(runtime, body, phase, stage, error);
+            self.graphics_failure(runtime, body, phase, None, error);
         }
         result
     }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn graphics_index(
         &mut self,
@@ -97,88 +97,66 @@ impl Executor {
         })
     }
 
-    fn draw_graphics_inner(
+    fn draw_indirect(
         &mut self,
         runtime: &Runtime,
-        body: &Body,
+        d: &crate::record::DrawIndexedIndirect,
         phase: &mut &'static str,
-        _stage_index: &mut Option<usize>,
     ) -> Result<(), Error> {
         let mut timing = super::super::phase_profile::Span::begin("draw", "decode-draw");
         let mut indirect = None;
-        let draw = match body {
-            Body::Draw(d) => Draw {
-                primitive: d.primitive,
-                count: nonnegative(d.count)?,
-                instances: nonnegative(d.instances)?.max(1),
-                first: nonnegative(d.first)?,
-                base_vertex: 0,
-                first_instance: nonnegative(d.base_instance)?,
-                index: None,
-            },
-            Body::DrawIdx(d) => Draw {
-                primitive: d.primitive,
-                count: nonnegative(d.count)?,
-                instances: nonnegative(d.instances)?.max(1),
-                first: 0,
-                base_vertex: d.base_vertex,
-                first_instance: nonnegative(d.base_instance)?,
-                index: Some((d.index_buffer.value(), d.index_type)),
-            },
-            Body::DrawIdxInd(d) => {
-                let (_, stride) = enums::index(d.index_type)?;
-                let index_span = runtime.gpu_contiguous(d.index_buffer.value())?;
-                let reason = if !self.gpu.supports_indirect_first_instance() {
-                    Some("drawIndirectFirstInstance-unavailable")
-                } else if stride == 1 && !self.gpu.supports_uint8_indices() {
-                    Some("uint8-needs-CPU-widening")
-                } else if index_span.offset % stride != 0 || index_span.size < stride {
-                    Some("incompatible-index-mapping")
-                } else {
-                    indirect = self.indirect_arguments(runtime, d.indirect.value(), 20)?;
-                    indirect
-                        .is_none()
-                        .then_some("unaligned-or-noncontiguous-arguments")
-                };
-                if let Some(reason) = reason {
-                    super::super::indirect::report("draw", false, reason);
-                } else {
-                    super::super::indirect::report("draw", true, "resident-arguments");
+        let draw = {
+            let (_, stride) = enums::index(d.index_type)?;
+            let index_span = runtime.gpu_contiguous(d.index_buffer.value())?;
+            let reason = if !self.gpu.supports_indirect_first_instance() {
+                Some("drawIndirectFirstInstance-unavailable")
+            } else if stride == 1 && !self.gpu.supports_uint8_indices() {
+                Some("uint8-needs-CPU-widening")
+            } else if index_span.offset % stride != 0 || index_span.size < stride {
+                Some("incompatible-index-mapping")
+            } else {
+                indirect = self.indirect_arguments(runtime, d.indirect.value(), 20)?;
+                indirect
+                    .is_none()
+                    .then_some("unaligned-or-noncontiguous-arguments")
+            };
+            if let Some(reason) = reason {
+                super::super::indirect::report("draw", false, reason);
+            } else {
+                super::super::indirect::report("draw", true, "resident-arguments");
+            }
+            if indirect.is_some() {
+                Draw {
+                    primitive: d.primitive,
+                    // Host placeholders only; the hardware consumes all five words.
+                    count: 1,
+                    instances: 1,
+                    first: 0,
+                    base_vertex: 0,
+                    first_instance: 0,
+                    index: Some((d.index_buffer.value(), d.index_type)),
                 }
-                if indirect.is_some() {
-                    Draw {
-                        primitive: d.primitive,
-                        // Host placeholders only; the hardware consumes all five words.
-                        count: 1,
-                        instances: 1,
-                        first: 0,
-                        base_vertex: 0,
-                        first_instance: 0,
-                        index: Some((d.index_buffer.value(), d.index_type)),
-                    }
-                } else {
-                    self.materialize_texture_address(runtime, d.indirect.value(), 20)?;
-                    let bytes = runtime.gpu_read(d.indirect.value(), 20)?;
-                    let u = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-                    let (_, stride) = enums::index(d.index_type)?;
-                    Draw {
-                        primitive: d.primitive,
-                        count: u(0),
-                        instances: u(4),
-                        first: 0,
-                        base_vertex: u(12) as i32,
-                        first_instance: u(16),
-                        index: Some((
-                            d.index_buffer
-                                .value()
-                                .checked_add(u64::from(u(8)) * stride)
-                                .ok_or(Error::Argument)?,
-                            d.index_type,
-                        )),
-                    }
+            } else {
+                self.materialize_texture_address(runtime, d.indirect.value(), 20)?;
+                let bytes = runtime.gpu_read(d.indirect.value(), 20)?;
+                let u = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                let (_, stride) = enums::index(d.index_type)?;
+                Draw {
+                    primitive: d.primitive,
+                    count: u(0),
+                    instances: u(4),
+                    first: 0,
+                    base_vertex: u(12) as i32,
+                    first_instance: u(16),
+                    index: Some((
+                        d.index_buffer
+                            .value()
+                            .checked_add(u64::from(u(8)) * stride)
+                            .ok_or(Error::Argument)?,
+                        d.index_type,
+                    )),
                 }
             }
-            _ => return Err(Error::Argument),
         };
         self.issue_geometry(runtime, &draw, indirect, phase, &mut timing)
     }

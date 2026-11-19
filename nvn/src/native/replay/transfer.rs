@@ -5,20 +5,14 @@ mod image_copy;
 mod resident;
 
 impl Executor {
-    pub(super) fn transfer_command(
-        &mut self,
-        runtime: &Runtime,
-        body: &Body,
-    ) -> Result<bool, Error> {
+    pub(super) fn transfer_command(&mut self, runtime: &Runtime, body: &Body) -> Result<(), Error> {
         let scene_graph = self.snapshot_scene_transfer(runtime, body);
-        let recorded = self.transfer_command_inner(runtime, body)?;
-        if recorded {
-            self.trace_scene_operation(scene_graph);
-        }
-        Ok(recorded)
+        self.transfer_command_inner(runtime, body)?;
+        self.trace_scene_operation(scene_graph);
+        Ok(())
     }
 
-    fn transfer_command_inner(&mut self, runtime: &Runtime, body: &Body) -> Result<bool, Error> {
+    fn transfer_command_inner(&mut self, runtime: &Runtime, body: &Body) -> Result<(), Error> {
         match body {
             Body::CopyStride(stride) => {
                 *self
@@ -38,7 +32,7 @@ impl Executor {
                     true,
                 )? {
                     self.trace_buffer_texture_producer(copy.texture.value(), true);
-                    return Ok(true);
+                    return Ok(());
                 }
                 self.transfer_texture_cpu_write_boundary(runtime, copy.texture.value())?;
                 runtime.pending_texture_write(copy.texture.value())?;
@@ -71,7 +65,7 @@ impl Executor {
                     copy.destination.value(),
                     false,
                 )? {
-                    return Ok(true);
+                    return Ok(());
                 }
                 for (address, size) in runtime.texture_copy_buffer_ranges(
                     copy.texture.value(),
@@ -121,7 +115,7 @@ impl Executor {
                     self.blit_texture_region(runtime, copy)?;
                 } else {
                     if self.resident_texture_copy(runtime, copy)? {
-                        return Ok(true);
+                        return Ok(());
                     }
                     self.transfer_texture_cpu_write_boundary(runtime, copy.dst.value())?;
                     self.begin_source_observation(runtime);
@@ -144,9 +138,9 @@ impl Executor {
             Body::ClearTex(clear) => {
                 self.clear_texture_region(runtime, clear)?;
             }
-            _ => return Ok(false),
+            _ => return Err(Error::Argument),
         }
-        Ok(true)
+        Ok(())
     }
 
     fn materialize_transfer_texture(

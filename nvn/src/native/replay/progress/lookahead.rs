@@ -3,7 +3,7 @@
 mod evidence;
 use super::*;
 use crate::native::replay::queue_state::QueueState;
-use crate::record::{BindStateKind, Operand};
+use crate::record::BindStateKind;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -21,6 +21,7 @@ struct Waiting {
 }
 
 pub(super) struct Window {
+    segment: usize,
     cursor: usize,
     stopped: bool,
     bindings: Box<QueueState>,
@@ -51,6 +52,7 @@ impl Executor {
             .is_none_or(|window| current >= window.cursor)
         {
             *retained = Some(Window {
+                segment: 0,
                 cursor: current + 1,
                 stopped: false,
                 bindings: Box::new(QueueState::bindings(self)),
@@ -100,16 +102,16 @@ impl Executor {
             && window.waiting.len() < WAITING
             && started.elapsed() < std::time::Duration::from_millis(8)
         {
-            if let Some((registers, count, _)) =
-                commands.register_run(window.cursor, end - window.cursor)
-            {
-                self.apply_binding_registers(registers);
-                window.cursor += count;
-                continue;
-            }
-            let Some(command) = commands.get(window.cursor) else {
-                break;
-            };
+            let command =
+                match commands.step(window.cursor, &mut window.segment, end - window.cursor) {
+                    Some(crate::recording::Step::Registers(registers, count, _)) => {
+                        self.apply_binding_registers(registers);
+                        window.cursor += count;
+                        continue;
+                    }
+                    Some(crate::recording::Step::Command(body, _)) => body,
+                    None => break,
+                };
             match command {
                 Body::Draw(_)
                 | Body::DrawIdx(_)
@@ -175,7 +177,7 @@ impl Executor {
                 | Body::ReportCounter(_)
                 | Body::ResetCounter(_) => {}
                 _ => {
-                    if let Err(error) = self.anticipate_binding(runtime, command) {
+                    if let Err(error) = self.apply_binding(runtime, command) {
                         evidence.stop = Some(command.op().name());
                         evidence.missing(error);
                         window.stopped = true;
@@ -210,45 +212,6 @@ impl Executor {
             Body::Dispatch(_) | Body::DispatchInd(_) => self.anticipate_compute(runtime),
             _ => self.anticipate_graphics(runtime, command),
         }
-    }
-
-    fn anticipate_binding(&mut self, runtime: &Runtime, command: &Body) -> Result<(), Error> {
-        match command {
-            Body::BindProgram(binding) => self.bind_native_program(runtime, binding)?,
-            Body::BindUbo(binding) => self.bind(binding, false)?,
-            Body::BindSsbo(binding) => self.bind(binding, true)?,
-            Body::SetTexPool(pool) => self.images.texture_pool = Some(pool.pool),
-            Body::SetSampPool(pool) => self.images.sampler_pool = Some(pool.pool),
-            Body::BindTex(binding) => self.bind_handles(binding, false, false)?,
-            Body::BindImg(binding) => self.bind_handles(binding, true, false)?,
-            Body::BindSamp(binding) => self.bind_handles(binding, false, true)?,
-            Body::PushConst(push) => {
-                let table = usize::try_from(push.table).map_err(|_| Error::Argument)?;
-                let offset = usize::try_from(push.offset).map_err(|_| Error::Argument)? / 4;
-                let count = usize::try_from(push.bytes).map_err(|_| Error::Argument)? / 4;
-                let Operand::Immediate(words) = &push.words else {
-                    return Err(Error::Argument);
-                };
-                let words = words.get(..count).ok_or(Error::Argument)?;
-                let stages: &[usize] = if push.compute {
-                    &[5]
-                } else {
-                    &[0, 1, 2, 3, 4, 6, 7]
-                };
-                for &stage in stages {
-                    let target = self.roots[stage]
-                        .get_mut(table)
-                        .and_then(|root| root.get_mut(offset..offset.checked_add(count)?))
-                        .ok_or(Error::Argument)?;
-                    let changed = target != words;
-                    target.copy_from_slice(words);
-                    self.native_bank_bytes.roots_changed(stage, table, changed);
-                }
-            }
-            _ if self.graphics_record(command)? => {}
-            _ => return Err(Error::Argument),
-        }
-        Ok(())
     }
 
     fn anticipate_compute(&mut self, runtime: &Runtime) -> Result<(), Error> {

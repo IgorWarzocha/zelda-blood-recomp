@@ -5,10 +5,13 @@ impl Executor {
     pub(super) fn native_graphics_samples(
         &self,
         runtime: &Runtime,
-        attached: &[crate::record::AttachedTexture],
+        targets: &super::super::state::TargetSet,
     ) -> Result<u32, Error> {
+        if let Some(samples) = targets.samples.get() {
+            return Ok(*samples);
+        }
         let mut samples = None;
-        for attached in attached {
+        for attached in &targets.active {
             let texture = runtime
                 .textures
                 .get(&attached.serial.value())
@@ -21,7 +24,7 @@ impl Executor {
             }
             samples = Some(count);
         }
-        Ok(samples.unwrap_or(1))
+        Ok(*targets.samples.get_or_init(|| samples.unwrap_or(1)))
     }
 
     pub(super) fn prepare_native_graphics_resources(
@@ -35,15 +38,7 @@ impl Executor {
             .targets
             .as_ref()
             .ok_or_else(|| Error::Unsupported("NVN draw without render target state".into()))?;
-        let attachments: Vec<_> = targets
-            .color
-            .iter()
-            .take(targets.count as usize)
-            .chain(std::iter::once(&targets.depth))
-            .flatten()
-            .copied()
-            .collect();
-        for attached in &attachments {
+        for attached in &targets.active {
             self.protect_texture(attached.serial.value());
         }
         // All stages plan/protect before source admission or allocation. A
@@ -52,7 +47,7 @@ impl Executor {
         self.prepare_native_graphics_images(
             runtime,
             sources.iter().map(|bound| bound.source.as_ref()),
-            &attachments,
+            &targets.active,
             timing,
         )
     }

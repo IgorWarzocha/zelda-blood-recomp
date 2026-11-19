@@ -17,17 +17,6 @@ impl Runtime {
         Ok(visibility.active.as_ref().map(input_cut))
     }
 
-    pub(in crate::native) fn queued_buffer_declarations(&self) -> Option<Arc<Declarations>> {
-        self.asynchronous
-            .visibility
-            .lock()
-            .ok()?
-            .active
-            .as_ref()?
-            .declarations
-            .clone()
-    }
-
     pub(in crate::native) fn queued_buffer_cut(
         &self,
     ) -> Result<(Option<NativeInputCut>, Option<Arc<Declarations>>), Error> {

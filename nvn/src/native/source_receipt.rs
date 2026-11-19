@@ -32,7 +32,7 @@ impl Drop for Owner {
 }
 
 #[derive(Default)]
-pub(in crate::native) struct Subscribers(draw_stream::Readers);
+pub(in crate::native) struct Subscribers(range_watch::Readers);
 
 impl Subscribers {
     pub(in crate::native) fn subscribe(&mut self, start: u64, size: u64, receipt: &Receipt) {

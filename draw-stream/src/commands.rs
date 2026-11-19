@@ -51,25 +51,49 @@ impl Launch {
     }
 }
 
-#[derive(Default)]
-pub struct Tape {
-    offsets: Vec<Option<NonZeroU32>>,
-    launches: Vec<Launch>,
+/// One dense entry per executable cursor. The original record supplies
+/// provenance and unmodified typed operands. Only lowered operands need
+/// additional storage; a setter does not pay for a full draw payload.
+pub struct Tape<L> {
+    entries: Vec<(u32, Option<NonZeroU32>)>,
+    launches: Vec<L>,
 }
 
-impl Tape {
-    pub fn emit(&mut self, cursor: usize, launch: Launch) {
-        self.launches.push(launch);
-        self.offsets.resize(cursor + 1, None);
-        self.offsets[cursor] = NonZeroU32::new(
-            self.launches
-                .len()
-                .try_into()
-                .expect("draw stream exhausted"),
-        );
+impl<L> Default for Tape<L> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            launches: Vec::new(),
+        }
     }
-    pub fn at(&self, cursor: usize) -> Option<&Launch> {
-        self.launches
-            .get(self.offsets.get(cursor)?.as_ref()?.get() as usize - 1)
+}
+
+impl<L> Tape<L> {
+    pub fn emit(&mut self, source: usize, launch: Option<L>) {
+        let operand = launch.map(|launch| {
+            self.launches.push(launch);
+            NonZeroU32::new(
+                self.launches
+                    .len()
+                    .try_into()
+                    .expect("draw stream exhausted"),
+            )
+            .unwrap()
+        });
+        self.entries
+            .push((source.try_into().expect("record block exhausted"), operand));
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn source(&self, cursor: usize) -> Option<usize> {
+        self.entries.get(cursor).map(|e| e.0 as usize)
+    }
+    pub fn at(&self, cursor: usize) -> Option<(usize, Option<&L>)> {
+        let &(source, operand) = self.entries.get(cursor)?;
+        Some((
+            source as usize,
+            operand.map(|n| &self.launches[n.get() as usize - 1]),
+        ))
     }
 }

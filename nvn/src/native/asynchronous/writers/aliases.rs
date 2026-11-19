@@ -90,40 +90,28 @@ impl AliasIntervals {
 }
 
 impl Runtime {
-    // Advance before inserting into either index under the coordinator lock.
-    // Concurrent retirements only remove predecessors from a negative proof.
-    pub(super) fn invalidate_input_dependencies(&self) {
-        self.asynchronous
-            .writers
-            .input_dependency_additions
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
-    }
-
-    pub(in crate::native) fn input_dependency_generation(&self) -> u64 {
-        self.asynchronous
-            .writers
-            .input_dependency_additions
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Negative answers only. A positive must repeat ordered admission on
-    /// the actual operand; a neighbouring span may own the conflict.
-    pub(in crate::native) fn screen_buffer_input_dependencies(
+    /// Only an absent counter AND image publication grants the linked native
+    /// path. Check and subscribe under the same producer lock.
+    pub(in crate::native) fn link_buffer_publications(
         &self,
-        spans: &[Span],
-    ) -> Result<(u64, Vec<bool>), Error> {
-        let writers = self.asynchronous.writers.lock()?;
+        span: Span,
+        receipt: &crate::native::source_receipt::Receipt,
+    ) -> Result<bool, Error> {
+        let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
-        let counters = &writers.counter_index;
-        let images = &writers.publications.images;
-        let counters_empty = counters.is_empty();
-        let images_empty = images.is_empty();
-        let clear = spans.iter().map(|span| {
-            let span = std::slice::from_ref(span);
-            (counters_empty || counters.predecessor(span, None).is_none())
-                && (images_empty || images.predecessor(span, None).is_none())
-        });
-        Ok((self.input_dependency_generation(), clear.collect()))
+        let spans = std::slice::from_ref(&span);
+        let clear = (writers.counter_index.is_empty()
+            || writers.counter_index.predecessor(spans, None).is_none())
+            && (writers.publications.images.is_empty()
+                || writers
+                    .publications
+                    .images
+                    .predecessor(spans, None)
+                    .is_none());
+        if clear {
+            writers.buffer_readers.subscribe(span, receipt);
+        }
+        Ok(clear)
     }
 
     pub(in crate::native) fn register_canonical_publications(
@@ -134,8 +122,8 @@ impl Runtime {
     ) -> Result<(), Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
-        if !images.is_empty() {
-            self.invalidate_input_dependencies();
+        for &span in images {
+            writers.buffer_readers.invalidate(span);
         }
         writers.publications.all.insert_spans(epoch.0, spans);
         writers.publications.images.insert_spans(epoch.0, images);

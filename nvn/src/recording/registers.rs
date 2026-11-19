@@ -199,8 +199,12 @@ fn pack<T, const N: usize>(tables: [Vec<Option<T>>; N]) -> Box<[Words<T>]> {
     result.into()
 }
 
-pub(super) fn compile_at(records: &[Body], replay: &[usize], first: usize) -> Option<Box<Run>> {
-    let body = records.get(*replay.get(first)?)?;
+pub(super) fn compile_at(
+    records: &[Body],
+    tape: &draw_stream::Tape<super::Launch>,
+    first: usize,
+) -> Option<Box<Run>> {
+    let body = records.get(tape.source(first)?)?;
     if !matches!(
         body,
         Body::BindUbo(_)
@@ -217,15 +221,15 @@ pub(super) fn compile_at(records: &[Body], replay: &[usize], first: usize) -> Op
     }
     let mut builder = Builder::default();
     let mut end = first;
-    while end < replay.len().min(first + MAX_COMMANDS)
-        && builder.push(&records[replay[end]]).is_some()
+    while end < tape.len().min(first + MAX_COMMANDS)
+        && builder.push(&records[tape.source(end)?]).is_some()
     {
         end += 1;
     }
     (end != first).then(|| {
         Box::new(Run {
             commands: end - first,
-            operation: records[replay[end - 1]].op().name(),
+            operation: records[tape.source(end - 1).unwrap()].op().name(),
             registers: builder.finish(),
         })
     })

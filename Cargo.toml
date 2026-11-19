@@ -23,6 +23,7 @@ members = [
     "nvn",
     "platform",
     "player",
+    "range-watch",
     "rt-module",
     "shader",
     "vk",

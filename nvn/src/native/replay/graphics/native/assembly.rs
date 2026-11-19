@@ -26,7 +26,7 @@ impl Formats {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Geometry {
-    sources: [Option<[u8; 32]>; 5],
+    sources: u64,
     scalar_formats: [u8; 16],
     outputs: Formats,
     geometry_primitive: i32,
@@ -37,34 +37,23 @@ impl Geometry {
     pub(super) fn new(
         state: &Snapshot,
         draw: &Draw,
-        sources: &[BoundSource],
+        sources: &sources::SourceSet,
         formats: &[v::Format],
     ) -> Self {
-        let mut identities = [None; 5];
-        let mut vertex = false;
-        let mut geometry_primitive = 0;
-        let mut patch_size = 0;
-        for (index, bound) in sources.iter().enumerate() {
-            identities[index] = Some(bound.source.identity());
-            // info() is source-owned and immutable. Its errors still go
-            // through the original constructor; only successes are retained.
-            match bound.source.info().map(|info| info.stage) {
-                Ok(n::Stage::Vertex) => vertex = true,
-                Ok(n::Stage::Geometry) => geometry_primitive = draw.primitive,
-                Ok(n::Stage::TessControl) => patch_size = state.patch_size,
-                _ => {}
-            }
-        }
         Self {
-            sources: identities,
-            scalar_formats: if vertex {
+            sources: sources.id,
+            scalar_formats: if sources.vertex {
                 state.attributes.map(|word| word as u8)
             } else {
                 [0; 16]
             },
             outputs: Formats::new(formats),
-            geometry_primitive,
-            patch_size,
+            geometry_primitive: if sources.geometry { draw.primitive } else { 0 },
+            patch_size: if sources.tess_control {
+                state.patch_size
+            } else {
+                0
+            },
         }
     }
 }
@@ -208,7 +197,8 @@ impl<K: Clone + Eq + Hash, V: Clone> Bounded<K, V> {
 
 #[derive(Default)]
 pub(super) struct Assembly {
-    pub sources: Bounded<([Option<u64>; 8], bool, bool), Arc<[BoundSource]>>,
+    pub next_source_set: u64,
+    pub sources: Bounded<([Option<u64>; 8], bool, bool), Arc<sources::SourceSet>>,
     pub stage_links: Bounded<(usize, usize), Arc<native_shader::LinkedStage>>,
     pub linked_stages: u64,
     pub tape_launches: u64,

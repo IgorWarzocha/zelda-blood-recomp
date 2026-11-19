@@ -1,5 +1,5 @@
 //! A range is indexed exactly once, under its smallest enclosing binary block.
-//! Registration never scans unrelated readers. Mutation visits only intersecting
+//! Registration amortizes collection. Mutation visits only intersecting
 //! blocks at occupied levels and closes exact ranges within those blocks.
 use std::{
     collections::BTreeMap,
@@ -68,10 +68,11 @@ impl Readers {
         self.registrations += 1;
     }
 
-    pub fn invalidate(&self, first: u64, size: u64) {
+    pub fn invalidate(&self, first: u64, size: u64) -> bool {
         if size == 0 {
-            return;
+            return false;
         }
+        let mut expired = false;
         let last = first.saturating_add(size - 1);
         let mut levels = self.levels;
         while levels != 0 {
@@ -85,12 +86,14 @@ impl Readers {
                     if r.first <= last
                         && first <= r.last
                         && let Some(v) = r.valid.upgrade()
+                        && v.load(Ordering::Relaxed)
                     {
-                        v.store(false, Ordering::Release);
+                        expired |= v.swap(false, Ordering::AcqRel);
                     }
                 }
             }
         }
+        expired
     }
 
     pub fn live_after_prune(&self) -> usize {

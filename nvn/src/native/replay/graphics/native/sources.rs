@@ -6,13 +6,30 @@ pub(super) struct BoundSource {
     pub(super) source: Arc<n::Source>,
 }
 
+/// Selected and task-paired once. Geometry and stage-role consumers refer to
+/// this installation, rather than hashing source digests again on every draw.
+pub(super) struct SourceSet {
+    stages: Box<[BoundSource]>,
+    pub id: u64,
+    pub vertex: bool,
+    pub geometry: bool,
+    pub tess_control: bool,
+    pub task: bool,
+    pub fragment: Option<usize>,
+}
+impl std::ops::Deref for SourceSet {
+    type Target = [BoundSource];
+    fn deref(&self) -> &Self::Target {
+        &self.stages
+    }
+}
 impl Executor {
     pub(super) fn native_graphics_sources(
         &mut self,
         runtime: &Runtime,
         state: &Snapshot,
         mesh: bool,
-    ) -> Result<Arc<[BoundSource]>, Error> {
+    ) -> Result<Arc<SourceSet>, Error> {
         let selection = (state.programs, mesh, mesh && state.geometry_mode == 1);
         if let Some(sources) = self.native_draw_recipes.assembly.sources.get(&selection) {
             return Ok(sources);
@@ -83,7 +100,31 @@ impl Executor {
                 "native draw has no {first:?} source"
             )));
         }
-        let sources: Arc<[BoundSource]> = sources.into();
+        let assembly = &mut self.native_draw_recipes.assembly;
+        assembly.next_source_set = assembly
+            .next_source_set
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
+        let mut installed = SourceSet {
+            stages: sources.into(),
+            id: assembly.next_source_set,
+            vertex: false,
+            geometry: false,
+            tess_control: false,
+            task: false,
+            fragment: None,
+        };
+        for (index, bound) in installed.stages.iter().enumerate() {
+            match bound.source.info().map(|info| info.stage) {
+                Ok(n::Stage::Vertex) => installed.vertex = true,
+                Ok(n::Stage::Geometry) => installed.geometry = true,
+                Ok(n::Stage::TessControl) => installed.tess_control = true,
+                Ok(n::Stage::Task) => installed.task = true,
+                Ok(n::Stage::Fragment) => installed.fragment = Some(index),
+                _ => {}
+            }
+        }
+        let sources = Arc::new(installed);
         self.native_draw_recipes
             .assembly
             .sources

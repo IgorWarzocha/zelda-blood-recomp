@@ -1,19 +1,11 @@
 //! Weak, page-rounded receipt subscribers owned by the broker's history lock.
 use super::{Synchronous, merge};
 use std::sync::{
-    Arc, Weak,
+    Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-struct Reader {
-    start: u64,
-    end: u64,
-    prefix_end: u64,
-    valid: Weak<AtomicBool>,
-}
-
-#[derive(Default)]
-pub(super) struct Readers(Vec<Reader>);
+pub(super) use range_watch::Readers;
 
 impl Synchronous {
     pub(in crate::host) fn source_ranges_supported(&self, ranges: &[(u64, u64)]) -> bool {
@@ -26,45 +18,13 @@ impl Synchronous {
         valid: &Arc<AtomicBool>,
     ) {
         merge(&mut ranges);
-        let readers = &mut self.source_readers.0;
-        readers.retain(|reader| {
-            reader
-                .valid
-                .upgrade()
-                .is_some_and(|v| v.load(Ordering::Acquire))
-        });
-        let valid = Arc::downgrade(valid);
-        readers.extend(ranges.into_iter().map(|(start, end)| Reader {
-            start,
-            end,
-            prefix_end: 0,
-            valid: valid.clone(),
-        }));
-        readers.sort_unstable_by_key(|reader| reader.start);
-        let mut end = 0;
-        for reader in readers {
-            end = end.max(reader.end);
-            reader.prefix_end = end;
+        for (start, end) in ranges {
+            self.source_readers.subscribe(start, end - start, valid);
         }
     }
 
     pub(in crate::host) fn invalidate_source_receipts(&self, start: u64, end: u64) -> bool {
-        let readers = &self.source_readers.0;
-        let next = readers.partition_point(|reader| reader.start < end);
-        let mut expired = false;
-        for reader in readers[..next]
-            .iter()
-            .rev()
-            .take_while(|reader| reader.prefix_end > start)
-        {
-            if reader.end > start
-                && let Some(valid) = reader.valid.upgrade()
-                && valid.load(Ordering::Relaxed)
-            {
-                expired |= valid.swap(false, Ordering::AcqRel);
-            }
-        }
-        expired
+        self.source_readers.invalidate(start, end - start)
     }
 
     pub(super) fn expire_first_write(&self, start: u64, end: u64) {
@@ -78,10 +38,6 @@ impl Synchronous {
     }
 
     pub(in crate::host) fn clear_source_receipts(&mut self) {
-        for reader in self.source_readers.0.drain(..) {
-            if let Some(valid) = reader.valid.upgrade() {
-                valid.store(false, Ordering::Release);
-            }
-        }
+        self.source_readers = Default::default();
     }
 }

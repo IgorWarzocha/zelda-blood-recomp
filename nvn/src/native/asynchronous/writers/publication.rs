@@ -31,7 +31,6 @@ impl Runtime {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         let epoch = writers.active.ok_or(Error::Argument)?;
-        self.invalidate_input_dependencies();
         if writers.counter_producers.is_empty() {
             self.asynchronous
                 .writers
@@ -44,6 +43,7 @@ impl Runtime {
         writers.counter_index.insert_spans(epoch.0, &spans);
         for &span in &spans {
             writers.image_readers.invalidate(span);
+            writers.buffer_readers.invalidate(span);
         }
         writers.counter_producers.push((epoch, spans));
         Ok(())

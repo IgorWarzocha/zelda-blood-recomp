@@ -37,7 +37,6 @@ impl Executor {
         }
         let targets = state.targets.as_ref().ok_or(Error::Argument)?;
         let mut formats = Vec::with_capacity(targets.count as usize);
-        let mut attached = Vec::new();
         for target in targets.color.iter().take(targets.count as usize) {
             if let Some(target) = target {
                 let (format, aspect) = self.native_attachment_format(runtime, *target)?;
@@ -45,7 +44,6 @@ impl Executor {
                     return Err(Error::Argument);
                 }
                 formats.push(format);
-                attached.push(*target);
             } else {
                 formats.push(v::Format::UNDEFINED);
             }
@@ -63,9 +61,8 @@ impl Executor {
             if aspect.contains(v::ImageAspectFlags::STENCIL) {
                 stencil = format;
             }
-            attached.push(target);
         }
-        let samples = self.native_graphics_samples(runtime, &attached)?;
+        let samples = self.native_graphics_samples(runtime, targets)?;
         let sources = self.native_graphics_sources(runtime, &state, mesh)?;
         let draw = Draw {
             primitive,

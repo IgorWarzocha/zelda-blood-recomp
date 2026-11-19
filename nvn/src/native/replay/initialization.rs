@@ -31,7 +31,7 @@ impl Executor {
             native_scalar_bounds: Default::default(),
             native_fault_mappings: Default::default(),
             native_input_admission: Default::default(),
-            admission_windows: Default::default(),
+            buffer_inputs: Default::default(),
             native_draw_recipes: Default::default(),
             native_index_bounds: Default::default(),
             native_pipeline_counts: [0; 2],

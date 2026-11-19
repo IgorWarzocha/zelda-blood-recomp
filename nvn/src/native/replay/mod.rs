@@ -1,12 +1,12 @@
 //! GPU recording and submission behind asynchronous guest queues. Physical and
 //! canonical completion is owned independently; ordinary operations do not wait.
-mod admission_window;
 mod answers;
 mod audit;
 mod backing_index;
 pub(in crate::native) mod binding_arrays;
 mod bindings;
 mod blit;
+mod buffer_inputs;
 mod buffer_transfer;
 mod buffer_visibility;
 pub(in crate::native) mod canonical;
@@ -77,7 +77,7 @@ pub(super) struct Executor {
     native_scalar_bounds: native_shader::ScalarBounds,
     native_fault_mappings: storage_fault::NativeMappings,
     native_input_admission: native_shader::Admission,
-    admission_windows: admission_window::AdmissionWindows,
+    buffer_inputs: buffer_inputs::Inputs,
     native_draw_recipes: graphics::NativeRecipes,
     native_index_bounds: graphics::IndexBounds,
     native_pipeline_counts: [u64; 2],
@@ -199,17 +199,26 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         command: &Body,
-        launch: Option<&draw_stream::Launch>,
+        launch: Option<&crate::recording::Launch>,
     ) -> Result<(), Error> {
         self.guest_operation_recorded = false;
         self.canonical_pause = None;
         self.clear_operation_textures();
         if let Some(launch) = launch {
             self.native_draw_recipes.note_tape_launch();
+            use crate::recording::Launch::*;
             return match launch {
-                draw_stream::Launch::Draw(draw) => self.linked_draw(runtime, command, draw),
-                draw_stream::Launch::Dispatch(groups) => self.compute(runtime, *groups).map(|_| ()),
-                draw_stream::Launch::Invalid => Err(Error::Argument),
+                Normalized(draw_stream::Launch::Draw(draw)) => {
+                    self.linked_draw(runtime, command, draw)
+                }
+                Normalized(draw_stream::Launch::Dispatch(groups)) => {
+                    self.compute(runtime, *groups).map(|_| ())
+                }
+                Normalized(draw_stream::Launch::Invalid) => Err(Error::Argument),
+                IndexedIndirect(draw) => self.indexed_indirect(runtime, command, draw),
+                Mesh(draw) => self.graphics_mesh(runtime, draw),
+                MeshIndirect(draw) => self.graphics_mesh_indirect(runtime, draw),
+                DispatchIndirect(address) => self.compute_indirect(runtime, *address).map(|_| ()),
             };
         }
         if matches!(
@@ -238,78 +247,24 @@ impl Executor {
                 return Ok(());
             }
         }
-        if self.counter_command(runtime, command)? {
-            return Ok(());
-        }
-        if self.buffer_transfer_command(runtime, command)? {
-            return Ok(());
-        }
-        if self.transfer_command(runtime, command)? {
-            return Ok(());
-        }
-        if self.graphics_command(runtime, command)? {
-            return Ok(());
-        }
         match command {
-            Body::Begin | Body::End | Body::Barrier(_) => {}
-            Body::BindProgram(binding) => {
-                if binding.stages & (1 << 5) != 0 {
-                    self.program = Some(binding.program.value());
-                }
-                if binding.stages & !(1 << 5) != 0 {
-                    return Err(Error::Unsupported("graphics stage binding".into()));
-                }
+            Body::Barrier(_) => {}
+            Body::ResetCounter(_) | Body::ReportCounter(_) => {
+                self.counter_command(runtime, command)?
             }
-            Body::BindUbo(binding) => self.bind(binding, false)?,
-            Body::BindSsbo(binding) => self.bind(binding, true)?,
-            Body::SetTexPool(pool) => self.images.texture_pool = Some(pool.pool),
-            Body::SetSampPool(pool) => self.images.sampler_pool = Some(pool.pool),
-            Body::BindTex(binding) => self.bind_handles(binding, false, false)?,
-            Body::BindImg(binding) => self.bind_handles(binding, true, false)?,
-            Body::BindSamp(binding) => self.bind_handles(binding, false, true)?,
-            Body::Dispatch(dispatch) => {
-                let groups = [dispatch.x, dispatch.y, dispatch.z].map(u32::try_from);
-                let _step = self.compute(
-                    runtime,
-                    [
-                        groups[0].map_err(|_| Error::Argument)?,
-                        groups[1].map_err(|_| Error::Argument)?,
-                        groups[2].map_err(|_| Error::Argument)?,
-                    ],
-                )?;
+            Body::CopyB2B(_) | Body::ClearBuf(_) | Body::UpdateUb(_) => {
+                self.buffer_transfer_command(runtime, command)?
             }
-            Body::DispatchInd(dispatch) => {
-                let _step = self.compute_indirect(runtime, dispatch.indirect.value())?;
-            }
-            Body::PushConst(push) => {
-                let table = usize::try_from(push.table).map_err(|_| Error::Argument)?;
-                let offset = usize::try_from(push.offset).map_err(|_| Error::Argument)? / 4;
-                let count = usize::try_from(push.bytes).map_err(|_| Error::Argument)? / 4;
-                let crate::record::Operand::Immediate(words) = &push.words else {
-                    return Err(Error::Unsupported("deferred push was not prepared".into()));
-                };
-                let stages: &[usize] = if push.compute {
-                    &[5]
-                } else {
-                    &[0, 1, 2, 3, 4, 6, 7]
-                };
-                for &stage in stages {
-                    let target = self.roots[stage]
-                        .get_mut(table)
-                        .and_then(|root| root.get_mut(offset..offset + count))
-                        .ok_or(Error::Argument)?;
-                    let values = &words[..count];
-                    let changed = target != values;
-                    target.copy_from_slice(values);
-                    self.native_bank_bytes.roots_changed(stage, table, changed);
-                }
-            }
-            other => {
-                return Err(Error::Unsupported(format!(
-                    "GPU opcode {}",
-                    other.op().name()
-                )));
-            }
+            Body::CopyStride(_)
+            | Body::CopyB2T(_)
+            | Body::CopyT2B(_)
+            | Body::CopyT2T(_)
+            | Body::ClearTex(_) => self.transfer_command(runtime, command)?,
+            Body::ClearColor(clear) => self.graphics_clear_color(runtime, clear)?,
+            Body::ClearDs(clear) => self.graphics_clear_depth(runtime, clear)?,
+            Body::DiscardColor(index) => self.graphics_discard(runtime, Some(*index))?,
+            Body::DiscardDs => self.graphics_discard(runtime, None)?,
+            binding => self.apply_binding(runtime, binding)?,
         }
         Ok(())
     }

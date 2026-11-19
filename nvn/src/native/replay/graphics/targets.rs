@@ -2,17 +2,17 @@ use super::{Attachment, Error, Executor, Runtime, state::Snapshot};
 use crate::record::*;
 use vk::graphics::{self as g, api as v};
 
-pub(super) struct Targets {
+pub(super) struct Targets<'a> {
     pub colors: Vec<g::ColorTarget>,
     pub color_formats: Vec<v::Format>,
     pub depth: Option<g::DepthTarget>,
     pub depth_format: v::Format,
     pub stencil_format: v::Format,
     pub area: v::Rect2D,
-    pub written: Vec<AttachedTexture>,
+    pub written: &'a [AttachedTexture],
 }
 impl Executor {
-    pub(super) fn graphics_discard(
+    pub(in crate::native::replay) fn graphics_discard(
         &mut self,
         runtime: &Runtime,
         color: Option<i32>,
@@ -36,11 +36,11 @@ impl Executor {
         Ok(())
     }
 
-    pub(super) fn graphics_targets(
+    pub(super) fn graphics_targets<'a>(
         &mut self,
         runtime: &Runtime,
-        state: &Snapshot,
-    ) -> Result<Targets, Error> {
+        state: &'a Snapshot,
+    ) -> Result<Targets<'a>, Error> {
         let targets = state
             .targets
             .as_ref()
@@ -52,7 +52,7 @@ impl Executor {
             depth_format: v::Format::UNDEFINED,
             stencil_format: v::Format::UNDEFINED,
             area: v::Rect2D::default(),
-            written: Vec::new(),
+            written: &targets.writes,
         };
         let mut extent = None;
         for (slot, attached) in targets
@@ -85,8 +85,6 @@ impl Executor {
                 clear: None,
             });
             out.color_formats.push(resolved.format);
-            out.written
-                .push(super::super::textures::attachment_write(attached));
         }
         if let Some(attached) = targets.depth {
             runtime.pending_texture_write(attached.serial.value())?;
@@ -110,8 +108,6 @@ impl Executor {
                 view: resolved.view,
                 clear: None,
             });
-            out.written
-                .push(super::super::textures::attachment_write(attached));
         }
         out.area.extent = match extent {
             Some(extent) => extent,
@@ -120,7 +116,7 @@ impl Executor {
         Ok(out)
     }
 
-    pub(super) fn graphics_clear_color(
+    pub(in crate::native::replay) fn graphics_clear_color(
         &mut self,
         runtime: &Runtime,
         clear: &ClearColor,
@@ -161,7 +157,7 @@ impl Executor {
         self.texture_written(runtime, super::super::textures::attachment_write(attached))
     }
 
-    pub(super) fn graphics_clear_depth(
+    pub(in crate::native::replay) fn graphics_clear_depth(
         &mut self,
         runtime: &Runtime,
         clear: &ClearDepthStencil,

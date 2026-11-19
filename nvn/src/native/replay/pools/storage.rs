@@ -7,7 +7,6 @@ pub(in crate::native::replay) struct Pool {
     pub(in crate::native::replay) id: u64,
     pub(in crate::native::replay) shadow: Arc<Shadow>,
 }
-impl Pool {}
 
 /// This operation passed source dependencies. The selected physical consumer
 /// still chooses either the pool's ordinary gates or an immutable CPU chunk.
@@ -83,13 +82,10 @@ impl Executor {
         if range.address == 0 {
             return Err(Error::Unsupported("unbound buffer descriptor".into()));
         }
-        let span = {
-            let catalog = runtime.pool_catalog()?;
-            match self.declared_buffer_span(catalog.mapping_generation(), range) {
-                Some(span) => span,
-                None => Self::resolve_source_span(&catalog, range)?,
-            }
-        };
+        let (_, span) = self
+            .buffer_inputs
+            .resolve(runtime, range, None, None, false)?
+            .ok_or(Error::Argument)?;
         self.range_source_span(runtime, span)
     }
 
@@ -149,37 +145,16 @@ impl Executor {
         span: crate::native::virtual_pool::Span,
         ensure_storage: bool,
     ) -> Result<(), Error> {
-        let clear = self.clear_source_gates(runtime, span);
-        // Image publication changes canonical bytes, not this native buffer.
-        // Admit its source before any bridge records copies or transfers ownership.
-        // Buffer publications already have their native queue-ordered owner.
-        if clear.publications {
-            runtime.ensure_replay_healthy()?;
-        } else {
-            runtime.counter_span_dependency(&[span])?;
-            runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
+        if self.linked_buffer_source(runtime, span)? {
+            return Ok(());
         }
+        runtime.counter_span_dependency(&[span])?;
+        runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
         if ensure_storage {
             self.ensure_pool_storage(runtime, span)?;
         }
-        let skip_image =
-            clear.images && clear.image_generation == self.texture_residents.additions();
-        if !skip_image {
-            self.admit_texture_buffer_consumer(runtime, span)?;
-        }
-        // The same shadow consumes prior GPU results in queue order. Distinct
-        // canonical aliases must publish their producer before capturing RAM.
-        let skip_alias = clear.aliases
-            && (span.cpu_address.is_none() || clear.pool_generation == self.pools.additions());
-        if skip_alias {
-            self.pools.ensure_healthy(runtime)?;
-        } else {
-            self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
-        }
-        if let Some((_, _, cursor)) = self.command_cursor {
-            self.admission_windows
-                .observe(cursor, [clear.publications, skip_image, skip_alias]);
-        }
+        self.admit_texture_buffer_consumer(runtime, span)?;
+        self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
         Ok(())
     }
 

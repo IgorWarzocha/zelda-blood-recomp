@@ -28,11 +28,7 @@ impl Runtime {
 }
 
 impl Executor {
-    pub(super) fn counter_command(
-        &mut self,
-        runtime: &Runtime,
-        body: &Body,
-    ) -> Result<bool, Error> {
+    pub(super) fn counter_command(&mut self, runtime: &Runtime, body: &Body) -> Result<(), Error> {
         let mut fixed_value_mapping = None;
         let command = match body {
             Body::ResetCounter(reset) => vk::CounterCommand::Reset {
@@ -60,7 +56,7 @@ impl Executor {
                     clock: vk::CounterClock { now, frequency },
                 }
             }
-            _ => return Ok(false),
+            _ => return Err(Error::Argument),
         };
         let marker = self.gpu.record_counter(command).map_err(Error::Renderer)?;
         if let Body::ReportCounter(report) = body {
@@ -70,6 +66,6 @@ impl Executor {
                 address: report.address.value(),
             });
         }
-        Ok(true)
+        Ok(())
     }
 }

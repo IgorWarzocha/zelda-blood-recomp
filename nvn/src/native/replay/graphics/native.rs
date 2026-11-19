@@ -40,17 +40,12 @@ impl Executor {
             let attachment_mapping = runtime.pool_catalog()?.mapping_generation();
             let targets = self.graphics_targets(runtime, state)?;
             timing.advance("target-geometry");
-            let samples = self.native_graphics_samples(runtime, &targets.written)?;
+            let samples = self.native_graphics_samples(
+                runtime,
+                state.targets.as_deref().ok_or(Error::Argument)?,
+            )?;
             let fragment = if self.gpu.scene_enabled() {
-                sources
-                    .iter()
-                    .find(|bound| {
-                        bound
-                            .source
-                            .info()
-                            .is_ok_and(|info| info.stage == n::Stage::Fragment)
-                    })
-                    .map(|bound| bound.source.as_ref())
+                sources.fragment.map(|index| sources[index].source.as_ref())
             } else {
                 None
             };
@@ -68,16 +63,7 @@ impl Executor {
                 near: state.depth_range[0],
                 far: state.depth_range[1],
             });
-            self.graphics.mesh_initial_stage = if sources.iter().any(|bound| {
-                bound
-                    .source
-                    .info()
-                    .is_ok_and(|info| info.stage == n::Stage::Task)
-            }) {
-                6
-            } else {
-                7
-            };
+            self.graphics.mesh_initial_stage = if sources.task { 6 } else { 7 };
             timing.advance("prepare-stages");
             let mut preparation = Span::begin("native-graphics-preparation", "compiler-products");
             let products = self.native_graphics_products(
@@ -105,7 +91,7 @@ impl Executor {
                 runtime,
                 &sources,
                 products,
-                &targets.written,
+                targets.written,
                 attachment_mapping,
                 indirect.is_some() || mesh.and_then(|launch| launch.parameters).is_some(),
                 companion,
@@ -385,7 +371,7 @@ impl Executor {
                 &stages,
                 &packet,
                 &targets.color_formats,
-                &targets.written,
+                targets.written,
                 invocations,
                 || {
                     format!(
@@ -408,7 +394,7 @@ impl Executor {
                 },
                 &stages,
                 &images,
-                &targets.written,
+                targets.written,
             );
             if let Some(launch) = mesh {
                 self.gpu
@@ -440,12 +426,12 @@ impl Executor {
             }
             self.audit.phase(audit, "native-draw-record", true);
             timing.advance("ownership-fault-tickets");
-            self.complete_visual_capture_operation(pipeline, &targets.written)?;
+            self.complete_visual_capture_operation(pipeline, targets.written)?;
             self.producer_native_sources = stages
                 .iter()
                 .map(|stage| (stage.artifact.stage, stage.identity))
                 .collect();
-            self.capture_native_pipeline(runtime, pipeline, &stages, &images, &targets.written);
+            self.capture_native_pipeline(runtime, pipeline, &stages, &images, targets.written);
             self.trace_scene_operation(scene_graph);
             self.record_buffer_writes(runtime, &written)?;
             let faults: Vec<_> = stages
@@ -467,7 +453,7 @@ impl Executor {
                     self.texture_written(runtime, attached)?;
                 }
             }
-            self.textures_written(runtime, &targets.written)?;
+            self.textures_written(runtime, targets.written)?;
             self.finish_visual_operation_capture(runtime)?;
             self.note_draw_recorded(mesh.is_some(), pipeline, &stages);
             Ok(())

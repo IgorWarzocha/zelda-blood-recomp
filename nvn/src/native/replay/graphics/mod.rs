@@ -16,7 +16,6 @@ mod targets;
 mod vertex;
 
 use super::{Error, Executor, Runtime};
-use crate::record::Body;
 use vk::graphics::api as v;
 
 pub(super) use native::recipe::Recipes as NativeRecipes;
@@ -78,10 +77,6 @@ impl State {
     pub(super) fn bound_programs(&self) -> [Option<u64>; 8] {
         self.snapshot.programs
     }
-
-    pub(super) fn bound_vertices(&self) -> &[crate::record::BufferRange; 16] {
-        &self.snapshot.vertices
-    }
 }
 impl Default for State {
     fn default() -> Self {
@@ -131,48 +126,6 @@ impl Executor {
             );
         }
     }
-    pub(super) fn graphics_command(
-        &mut self,
-        runtime: &Runtime,
-        body: &Body,
-    ) -> Result<bool, Error> {
-        match body {
-            Body::BindProgram(binding) => {
-                self.bind_native_program(runtime, binding)?;
-                Ok(true)
-            }
-            Body::Draw(_) | Body::DrawIdx(_) | Body::DrawIdxInd(_) => {
-                self.draw_graphics(runtime, body)?;
-                Ok(true)
-            }
-            Body::ClearColor(clear) => {
-                self.graphics_clear_color(runtime, clear)?;
-                Ok(true)
-            }
-            Body::ClearDs(clear) => {
-                self.graphics_clear_depth(runtime, clear)?;
-                Ok(true)
-            }
-            Body::DiscardColor(index) => {
-                self.graphics_discard(runtime, Some(*index))?;
-                Ok(true)
-            }
-            Body::DiscardDs => {
-                self.graphics_discard(runtime, None)?;
-                Ok(true)
-            }
-            Body::DrawMesh(draw) => {
-                self.graphics_mesh(runtime, draw)?;
-                Ok(true)
-            }
-            Body::DrawMeshInd(draw) => {
-                self.graphics_mesh_indirect(runtime, draw)?;
-                Ok(true)
-            }
-            _ => self.graphics_record(body),
-        }
-    }
-
     pub(super) fn bind_native_program(
         &mut self,
         runtime: &Runtime,

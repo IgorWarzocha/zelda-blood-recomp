@@ -9,6 +9,8 @@ correctness and benchmark wins are not game acceptance.
   interfaces the fix needs. Spend memory and concurrency where they help. Name the guest
   semantics the experiment must preserve and keep a fallback for unsupported
   cases. A useful local cut is no substitute for fixing what still limits throughput.
+- A requested architecture refactor replaces the superseded path. Use game runs
+  to find defects and remaining costs, not to vote on keeping the refactor.
 - Promote material reductions in required work on real workloads to the normal
   path. Remove experimental switches and labels, retaining visible capability
   fallbacks. Keep a verified work reduction when FPS is flat or inconclusive.

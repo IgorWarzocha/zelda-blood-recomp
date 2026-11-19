@@ -25,7 +25,6 @@ pub(in crate::native::replay) struct Admission {
     sources: sources::Sources,
     cut: Option<NativeInputCut>,
     declarations: Option<Arc<Declarations>>,
-    live_geometry: geometry::Geometry,
     body: Option<vk::Recorded>,
     command: Option<Command>,
     operation_ranges: Vec<Span>,
@@ -256,14 +255,15 @@ impl Admission {
                 });
         }
         self.begin(executor, runtime)?;
-        let catalog = runtime.pool_catalog()?;
-        let mapping = catalog.mapping_generation();
-        if let Some(original) = original_on_remap
-            && mapped.is_some_and(|(generation, _)| generation != mapping)
-        {
-            // A changed mapping invalidates an unsized tail or a checked
-            // compiler prefix. Re-admit the original declaration in full.
-            drop(catalog);
+        let Some((mapping, span)) = executor.buffer_inputs.resolve(
+            runtime,
+            range,
+            mapped,
+            self.declarations.as_deref(),
+            original_on_remap.is_some(),
+        )?
+        else {
+            let original = original_on_remap.ok_or(Error::Argument)?;
             return executor
                 .range_with_queued_inputs(runtime, original, transients)
                 .map(|binding| Outcome {
@@ -271,20 +271,8 @@ impl Admission {
                     coverage: inputs::Coverage::Unproven,
                     reused: false,
                 });
-        }
-        let prepared = mapped.filter(|(generation, _)| *generation == mapping);
-        let span = match prepared {
-            Some((_, span)) => span,
-            None => match executor
-                .declared_buffer_span(mapping, range)
-                .or_else(|| self.declarations.as_ref()?.span(mapping, range))
-            {
-                Some(span) => span,
-                None => self.live_geometry.resolve(&catalog, range)?,
-            },
         };
-        drop(catalog);
-        if prepared.is_some() {
+        if mapped.is_some_and(|p| p.0 == mapping) {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias and selected physical-consumer checks retained"));
         }

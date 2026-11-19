@@ -1,8 +1,6 @@
 //! Immutable command products contain no guest pointers or backend loans.
 mod commands;
 pub use commands::{Draw, Launch, Tape};
-mod ranges;
-pub use ranges::Readers;
 
 /// Retain a linked table's static slots. Only mutable slots have instructions;
 /// order remains the declaration order, including across a retry.

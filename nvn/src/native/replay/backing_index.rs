@@ -142,7 +142,6 @@ pub(super) struct BackingIndex {
     physical: FastMap<u64, Ranges>,
     exact: FastMap<Exact, Arc<Vec<u64>>>,
     cpu: Ranges,
-    additions: u64,
 }
 
 impl BackingIndex {
@@ -163,7 +162,6 @@ impl BackingIndex {
         }) {
             return;
         }
-        self.additions += 1;
         self.readers.invalidate(span);
         self.remove(&owner);
         self.physical
@@ -176,9 +174,6 @@ impl BackingIndex {
             self.cpu.insert(owner, address, span.size);
         }
         self.owners.insert(owner, (span, key));
-    }
-    pub(super) fn additions(&self) -> u64 {
-        self.additions
     }
     pub(super) fn remove(&mut self, owner: &u64) {
         let Some((span, key)) = self.owners.remove(owner) else {

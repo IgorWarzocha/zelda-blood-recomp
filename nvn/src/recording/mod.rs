@@ -11,7 +11,7 @@ mod buffers;
 pub(crate) use actions::{PreparationAction, RootTarget};
 pub(crate) use buffers::{BufferBinding, buffer_binding};
 mod io;
-pub(crate) use blocks::Commands;
+pub(crate) use blocks::{Commands, Launch, Step};
 mod lifetime;
 mod owned;
 mod prepare;

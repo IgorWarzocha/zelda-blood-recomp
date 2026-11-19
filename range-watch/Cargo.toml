@@ -1,0 +1,8 @@
+[package]
+name = "range-watch"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+description = "Exact byte-range revocation for GPU races and guest CPU write watches."

@@ -20,16 +20,10 @@ impl Admission {
             return self.range(executor, runtime, original, transients, readonly);
         }
         self.begin(executor, runtime)?;
-        let catalog = runtime.pool_catalog()?;
-        let mapping = catalog.mapping_generation();
-        let full = match executor
-            .declared_buffer_span(mapping, original)
-            .or_else(|| self.declarations.as_ref()?.span(mapping, original))
-        {
-            Some(span) => span,
-            None => self.live_geometry.resolve(&catalog, original)?,
-        };
-        drop(catalog);
+        let (mapping, full) = executor
+            .buffer_inputs
+            .resolve(runtime, original, None, self.declarations.as_deref(), false)?
+            .ok_or(Error::Argument)?;
         let outcome = self.range_inner(
             executor,
             runtime,

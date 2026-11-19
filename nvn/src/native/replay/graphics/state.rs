@@ -1,12 +1,51 @@
 use crate::record::*;
 
+/// Binding-owned command product. These are logical view/serial declarations,
+/// never resident image handles or permission to skip a write dependency.
+#[derive(Debug)]
+pub(in crate::native::replay) struct TargetSet {
+    set: SetRenderTargets,
+    pub active: Box<[AttachedTexture]>,
+    pub writes: Box<[AttachedTexture]>,
+    pub samples: std::sync::OnceLock<u32>,
+}
+impl TargetSet {
+    pub(super) fn new(set: SetRenderTargets) -> Self {
+        let active: Box<[_]> = set
+            .color
+            .iter()
+            .take(set.count as usize)
+            .chain([&set.depth])
+            .flatten()
+            .copied()
+            .collect();
+        let writes = active
+            .iter()
+            .copied()
+            .map(super::super::textures::attachment_write)
+            .collect();
+        Self {
+            set,
+            active,
+            writes,
+            samples: Default::default(),
+        }
+    }
+}
+impl std::ops::Deref for TargetSet {
+    type Target = SetRenderTargets;
+    fn deref(&self) -> &Self::Target {
+        &self.set
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::native::replay) struct Snapshot {
     pub(in crate::native::replay::graphics) shading_rate: super::shading_rate::State,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
     pub programs: [Option<u64>; 8],
-    pub targets: Option<SetRenderTargets>,
+    pub targets: Option<std::sync::Arc<TargetSet>>,
     pub blend: [u64; 8],
     pub color: u32,
     pub channel_mask: u32,

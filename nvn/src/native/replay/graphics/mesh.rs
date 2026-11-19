@@ -11,7 +11,7 @@ impl Executor {
         self.graphics_render_gate(runtime, state.render, state.condition)
     }
 
-    pub(super) fn graphics_mesh(
+    pub(in crate::native::replay) fn graphics_mesh(
         &mut self,
         runtime: &Runtime,
         draw: &DrawMesh,
@@ -51,7 +51,7 @@ impl Executor {
         )
     }
 
-    pub(super) fn graphics_mesh_indirect(
+    pub(in crate::native::replay) fn graphics_mesh_indirect(
         &mut self,
         runtime: &Runtime,
         draw: &DrawMeshIndirect,

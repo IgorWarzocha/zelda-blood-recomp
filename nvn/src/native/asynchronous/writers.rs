@@ -35,7 +35,6 @@ pub(super) struct Coordinator {
     cpu_publication: std::sync::atomic::AtomicU64,
     event_attention: std::sync::atomic::AtomicU64,
     has_counter_producers: std::sync::atomic::AtomicBool,
-    input_dependency_additions: std::sync::atomic::AtomicU64,
     compiler_cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -64,7 +63,6 @@ impl Default for Coordinator {
             cpu_publication: Default::default(),
             event_attention: Default::default(),
             has_counter_producers: Default::default(),
-            input_dependency_additions: Default::default(),
             compiler_cancel: Default::default(),
         }
     }
@@ -117,6 +115,7 @@ fn overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
 #[derive(Default)]
 pub(super) struct Writers {
     image_readers: crate::native::source_receipt::Backings,
+    buffer_readers: crate::native::source_receipt::Backings,
     next_epoch: u64,
     active: Option<ReplayEpoch>,
     active_fault_limit: Option<ReplayEpoch>,

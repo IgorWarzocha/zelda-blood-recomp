@@ -12,13 +12,6 @@ impl Executor {
         mesh: bool,
     ) -> Result<(), Error> {
         let targets = state.targets.as_ref().ok_or(Error::Argument)?;
-        let mut attached = targets
-            .color
-            .iter()
-            .take(targets.count as usize)
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>();
         let mut depth = v::Format::UNDEFINED;
         let mut stencil = v::Format::UNDEFINED;
         if let Some(target) = targets.depth {
@@ -32,9 +25,8 @@ impl Executor {
             if aspect.contains(v::ImageAspectFlags::STENCIL) {
                 stencil = format;
             }
-            attached.push(target);
         }
-        let samples = self.native_graphics_samples(runtime, &attached)?;
+        let samples = self.native_graphics_samples(runtime, targets)?;
         // Vertex shader inputs and the final VPRS selector are compiler facts.
         // Save their address-free source state, then derive the same declarations
         // from checked current products at startup. Empty fields are never used

@@ -496,6 +496,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "memory"
 version = "0.0.0"
+dependencies = [
+ "range-watch",
+]
 
 [[package]]
 name = "nvn"
@@ -508,6 +511,7 @@ dependencies = [
  "memory",
  "platform",
  "player",
+ "range-watch",
  "shader",
  "vk",
 ]
@@ -570,6 +574,10 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "range-watch"
+version = "0.0.0"
 
 [[package]]
 name = "regalloc2"

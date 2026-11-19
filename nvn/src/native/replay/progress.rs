@@ -1,5 +1,5 @@
 //! Suspend at the unsatisfied event, never replaying already recorded work.
-use super::{Body, Error, Executor, Runtime, events::EventStep};
+use super::{Body, Error, Executor, Runtime};
 use crate::record::WaitEvent;
 mod lookahead;
 mod profile;
@@ -29,6 +29,7 @@ pub(super) struct Pending {
     sequence: u64,
     commands: crate::recording::Commands,
     cursor: usize,
+    segment: usize,
     reported_wait: bool,
     blocked: Option<crate::native::ReplayEpoch>,
     compilation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -177,6 +178,7 @@ impl Executor {
                 sequence,
                 commands: commands.clone(),
                 cursor: 0,
+                segment: 0,
                 reported_wait: false,
                 blocked: None,
                 compilation: None,
@@ -223,24 +225,35 @@ impl Executor {
                 self.profile_progress(runtime, queue, &pending);
                 runtime.ensure_replay_healthy()?;
                 let budget = super::workload::COMMAND_LIMIT - (pending.cursor - first);
-                if self.replay_register_run(queue, &mut pending, budget) {
-                    // Register programs are bounded to 64 original commands.
-                    // Keep the actual command budget and useful-work clock;
-                    // every GPU operation/event remains its own replay boundary.
-                    if self.finish_queued_input_operation() {
-                        return Ok(ReplayProgress::Yielded("queued-input-tail"));
-                    }
-                    if let Some(reason) =
-                        self.recording_slice_reason(runtime, pending.cursor - first)
-                    {
-                        return Ok(ReplayProgress::Yielded(reason));
-                    }
-                    continue;
-                }
-                let (command, launch) = pending
+                let (command, launch) = match pending
                     .commands
-                    .instruction(pending.cursor)
-                    .ok_or(Error::Argument)?;
+                    .step(pending.cursor, &mut pending.segment, budget)
+                    .ok_or(Error::Argument)?
+                {
+                    crate::recording::Step::Command(body, launch) => (body, launch),
+                    crate::recording::Step::Registers(registers, count, operation) => {
+                        pending.cursor += count;
+                        self.replay_register_run(
+                            queue,
+                            pending.sequence,
+                            pending.cursor - 1,
+                            operation,
+                            registers,
+                        );
+                        // Register programs are bounded to 64 original commands.
+                        // Keep the actual command budget and useful-work clock;
+                        // every GPU operation/event remains its own replay boundary.
+                        if self.finish_queued_input_operation() {
+                            return Ok(ReplayProgress::Yielded("queued-input-tail"));
+                        }
+                        if let Some(reason) =
+                            self.recording_slice_reason(runtime, pending.cursor - first)
+                        {
+                            return Ok(ReplayProgress::Yielded(reason));
+                        }
+                        continue;
+                    }
+                };
                 // The command name attributes all boundary preparation as well
                 // as execution; nested draw/stage spans remain non-additive.
                 let _command_timing =
@@ -330,8 +343,11 @@ impl Executor {
                         command.op().name()
                     ))
                 };
-                match self.replay_event(runtime, command).map_err(context)? {
-                    EventStep::Wait(wait) => {
+                match command {
+                    Body::SignalEvent(signal) => self.release_events.push(*signal),
+                    Body::WaitEvent(wait)
+                        if !self.acquire_event(runtime, wait).map_err(context)? =>
+                    {
                         if !pending.reported_wait {
                             pending.reported_wait = true;
                             eprintln!(
@@ -345,17 +361,10 @@ impl Executor {
                                     .value
                             );
                         }
-                        return Ok(ReplayProgress::Waiting(wait));
+                        return Ok(ReplayProgress::Waiting(*wait));
                     }
-                    EventStep::Done => {}
-                    EventStep::NotEvent => {
-                        self.open_admission_window(
-                            runtime,
-                            &pending.commands,
-                            pending.cursor,
-                            budget,
-                            command,
-                        );
+                    Body::WaitEvent(_) => {}
+                    _ => {
                         self.command(runtime, command, launch).map_err(context)?;
                         self.note_guest_command(command);
                     }
@@ -383,7 +392,6 @@ impl Executor {
             }
             Ok(ReplayProgress::Complete)
         })();
-        self.admission_windows.cut();
         let mut dependency_source = None;
         let result = match result {
             Err(error) if error.native_compilation_pending().is_some() => {

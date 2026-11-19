@@ -5,13 +5,21 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+/// Indirect records contain locations, never speculative GPU arguments.
+pub(crate) enum Launch {
+    Normalized(draw_stream::Launch),
+    IndexedIndirect(crate::record::DrawIndexedIndirect),
+    Mesh(crate::record::DrawMesh),
+    MeshIndirect(crate::record::DrawMeshIndirect),
+    DispatchIndirect(u64),
+}
+
 pub(super) struct Block {
     records: Arc<[Body]>,
-    replay: Vec<usize>,
     waits: Vec<usize>,
     deferred: Vec<usize>,
     actions: Vec<super::PreparationAction>,
-    tape: draw_stream::Tape,
+    tape: draw_stream::Tape<Launch>,
     registers: Vec<OnceLock<Option<Box<super::registers::Run>>>>,
     cpu_writes: Vec<usize>,
     leases: crate::texture_lifetime::Leases,
@@ -23,7 +31,6 @@ impl Block {
         let mut block = Self {
             records,
             leases,
-            replay: Vec::new(),
             waits: Vec::new(),
             deferred: Vec::new(),
             actions: Vec::new(),
@@ -40,11 +47,10 @@ impl Block {
                 block.waits.push(index);
                 continue;
             }
-            let cursor = block.replay.len();
-            block.replay.push(index);
-            use draw_stream::Launch;
+            let cursor = block.tape.len();
+            use draw_stream::Launch as Direct;
             let launch = match body {
-                Body::Draw(d) => Some(Launch::draw(
+                Body::Draw(d) => Some(Launch::Normalized(Direct::draw(
                     d.primitive,
                     d.count,
                     d.instances,
@@ -52,8 +58,8 @@ impl Block {
                     0,
                     d.base_instance,
                     None,
-                )),
-                Body::DrawIdx(d) => Some(Launch::draw(
+                ))),
+                Body::DrawIdx(d) => Some(Launch::Normalized(Direct::draw(
                     d.primitive,
                     d.count,
                     d.instances,
@@ -61,13 +67,15 @@ impl Block {
                     d.base_vertex,
                     d.base_instance,
                     Some((d.index_buffer.value(), d.index_type)),
-                )),
-                Body::Dispatch(d) => Some(Launch::dispatch([d.x, d.y, d.z])),
+                ))),
+                Body::Dispatch(d) => Some(Launch::Normalized(Direct::dispatch([d.x, d.y, d.z]))),
+                Body::DrawIdxInd(d) => Some(Launch::IndexedIndirect(*d)),
+                Body::DrawMesh(d) => Some(Launch::Mesh(*d)),
+                Body::DrawMeshInd(d) => Some(Launch::MeshIndirect(*d)),
+                Body::DispatchInd(d) => Some(Launch::DispatchIndirect(d.indirect.value())),
                 _ => None,
             };
-            if let Some(launch) = launch {
-                block.tape.emit(cursor, launch);
-            }
+            block.tape.emit(index, launch);
             let deferred = match body {
                 Body::PushConst(p) => matches!(p.words, Operand::Deferred { .. }),
                 Body::BindTex(b) | Body::BindImg(b) | Body::BindSamp(b) => {
@@ -84,7 +92,7 @@ impl Block {
             super::PreparationAction::compile(body, cursor, &mut block.actions);
         }
         block.registers = std::iter::repeat_with(OnceLock::new)
-            .take(block.replay.len())
+            .take(block.tape.len())
             .collect();
         block
     }
@@ -94,6 +102,11 @@ impl Block {
 struct Segment {
     start: usize,
     block: Arc<Block>,
+}
+
+pub(crate) enum Step<'a> {
+    Registers(&'a super::Registers, usize, &'static str),
+    Command(&'a Body, Option<&'a Launch>),
 }
 
 /// No handle lookup or guest memory access after the submission snapshot.
@@ -110,7 +123,7 @@ impl Commands {
             .into_iter()
             .map(|block| {
                 let segment = Segment { start, block };
-                start += segment.block.replay.len();
+                start += segment.block.tape.len();
                 segment
             })
             .collect();
@@ -120,59 +133,58 @@ impl Commands {
         }
     }
     pub(crate) fn get(&self, cursor: usize) -> Option<&Body> {
-        self.instruction(cursor).map(|(body, _)| body)
-    }
-    pub(crate) fn instruction(
-        &self,
-        cursor: usize,
-    ) -> Option<(&Body, Option<&draw_stream::Launch>)> {
         if let Some(body) = self.patches.get(&cursor) {
-            return Some((body, None));
+            return Some(body);
         }
-        let index = self
-            .segments
-            .partition_point(|s| s.start <= cursor)
-            .checked_sub(1)?;
-        let s = &self.segments[index];
-        s.block
-            .replay
-            .get(cursor - s.start)
-            .map(|&i| (&s.block.records[i], s.block.tape.at(cursor - s.start)))
-    }
-    pub(crate) fn len(&self) -> usize {
-        self.segments
-            .last()
-            .map_or(0, |s| s.start + s.block.replay.len())
-    }
-    pub(crate) fn register_run(
-        &self,
-        cursor: usize,
-        budget: usize,
-    ) -> Option<(&super::Registers, usize, &'static str)> {
         let index = self
             .segments
             .partition_point(|s| s.start <= cursor)
             .checked_sub(1)?;
         let segment = &self.segments[index];
-        let relative = cursor - segment.start;
-        let block = &segment.block;
-        // End-record/publish only allocates empty cells. Compile the next
-        // bounded run on its replay owner, not the guest producer's path.
-        let run = block
-            .registers
-            .get(relative)?
-            .get_or_init(|| super::registers::compile_at(&block.records, &block.replay, relative))
-            .as_deref()?;
-        if run.commands > budget
-            || self
-                .patches
-                .range(cursor..cursor + run.commands)
-                .next()
-                .is_some()
-        {
-            return None;
+        Some(&segment.block.records[segment.block.tape.source(cursor - segment.start)?])
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.segments
+            .last()
+            .map_or(0, |s| s.start + s.block.tape.len())
+    }
+    /// Execution and compile lookahead each retain their own segment cursor.
+    /// The same fetch selects the instruction or its bounded register program.
+    pub(crate) fn step(
+        &self,
+        cursor: usize,
+        segment: &mut usize,
+        budget: usize,
+    ) -> Option<Step<'_>> {
+        if let Some(patched) = self.patches.get(&cursor) {
+            return Some(Step::Command(patched, None));
         }
-        Some((&run.registers, run.commands, run.operation))
+        let current = self.segments.get(*segment)?;
+        if cursor < current.start || cursor - current.start >= current.block.tape.len() {
+            *segment = self
+                .segments
+                .partition_point(|s| s.start <= cursor)
+                .checked_sub(1)?;
+        }
+        let s = &self.segments[*segment];
+        let block = &s.block;
+        let at = cursor - s.start;
+        let (source, launch) = block.tape.at(at)?;
+        if launch.is_none()
+            && let Some(run) = block.registers[at]
+                .get_or_init(|| super::registers::compile_at(&block.records, &block.tape, at))
+                .as_deref()
+            && run.commands <= budget
+            && (self.patches.is_empty()
+                || self
+                    .patches
+                    .range(cursor..cursor + run.commands)
+                    .next()
+                    .is_none())
+        {
+            return Some(Step::Registers(&run.registers, run.commands, run.operation));
+        }
+        Some(Step::Command(&block.records[source], launch))
     }
     pub(crate) fn cpu_writes(&self, first: usize) -> impl Iterator<Item = (usize, &Body)> {
         self.segments.iter().flat_map(move |s| {
@@ -180,9 +192,12 @@ impl Commands {
                 .block
                 .cpu_writes
                 .partition_point(|&cursor| s.start + cursor < first);
-            s.block.cpu_writes[remaining..]
-                .iter()
-                .map(move |&i| (s.start + i, &s.block.records[s.block.replay[i]]))
+            s.block.cpu_writes[remaining..].iter().map(move |&i| {
+                (
+                    s.start + i,
+                    &s.block.records[s.block.tape.source(i).unwrap()],
+                )
+            })
         })
     }
     pub(crate) fn stats(&self) -> (usize, usize, usize, usize) {
@@ -214,7 +229,7 @@ impl Commands {
                     if index != 0 {
                         f.write_str(",")?;
                     }
-                    write!(f, "{id}:{}:{}", block.replay.len(), block.actions.len())?;
+                    write!(f, "{id}:{}:{}", block.tape.len(), block.actions.len())?;
                 }
                 f.write_str("]")
             }

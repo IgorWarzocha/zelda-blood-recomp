@@ -11,7 +11,6 @@ pub(in crate::native::replay) struct Registry {
     ids: FastMap<u64, u64>,
     cpu_backings: Ranges,
     retirement_generation: Option<u64>,
-    additions: u64,
     pub(super) faulted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) source_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -23,9 +22,6 @@ impl Registry {
         receipt: &crate::native::source_receipt::Receipt,
     ) {
         self.readers.subscribe(span, receipt);
-    }
-    pub(in crate::native::replay) fn additions(&self) -> u64 {
-        self.additions
     }
 
     pub(in crate::native::replay) fn has_distinct_alias(&self, span: Span) -> bool {
@@ -57,7 +53,6 @@ impl Registry {
         assert!(!self.pools.contains_key(&serial));
         assert!(!self.ids.contains_key(&pool.id));
         if let Some(address) = pool.shadow.span.cpu_address {
-            self.additions += 1;
             self.cpu_backings
                 .insert(serial, address, pool.shadow.span.size);
         }

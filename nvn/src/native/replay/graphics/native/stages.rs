@@ -15,7 +15,7 @@ impl Executor {
         runtime: &Runtime,
         state: &Snapshot,
         draw: &Draw,
-        sources: &[BoundSource],
+        sources: &sources::SourceSet,
         color_formats: &[v::Format],
         images: Vec<native_shader::StageImages>,
     ) -> Result<Vec<native_shader::StageProduct>, Error> {
@@ -30,7 +30,7 @@ impl Executor {
         } else {
             let geometry: Arc<[_]> = specifications(state, draw, sources, color_formats)?
                 .into_iter()
-                .zip(sources)
+                .zip(sources.iter())
                 .map(|((stage, spec), bound)| {
                     self.qualify_native_geometry(&bound.source, stage, spec)
                 })

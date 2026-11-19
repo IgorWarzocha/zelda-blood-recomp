@@ -8,7 +8,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         command: &Body,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         match command {
             Body::CopyB2B(copy) => {
                 self.copy_gpu_buffer(runtime, copy.src.value(), copy.dst.value(), copy.size)?
@@ -43,9 +43,9 @@ impl Executor {
                 }
                 self.record_buffer_writes(runtime, &plans)?;
             }
-            _ => return Ok(false),
+            _ => return Err(Error::Argument),
         }
-        Ok(true)
+        Ok(())
     }
 
     fn buffer_destinations(
