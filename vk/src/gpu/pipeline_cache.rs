@@ -6,6 +6,7 @@ mod initialization;
 mod mapped;
 mod mirror;
 mod progress;
+pub(in crate::gpu) mod retry;
 mod staging;
 use std::{
     path::Path,
@@ -187,7 +188,7 @@ impl PipelineCache {
                     .pipeline_creation_feedback(feedback)
             })
             .collect();
-        let instrumented: Vec<_> = infos
+        let mut instrumented: Vec<_> = infos
             .iter()
             .copied()
             .zip(&mut feedback_infos)
@@ -199,6 +200,13 @@ impl PipelineCache {
             .filter(|_| trace::event_enabled("nvn_graphics_pso"))
             .map(|pso| (pso, trace::now_ns()));
         let result = unsafe { device.create_graphics_pipelines(state.handle, &instrumented, None) };
+        let result = retry::retry_batch(
+            device,
+            "graphics",
+            &mut instrumented,
+            result,
+            |infos| unsafe { device.create_graphics_pipelines(state.handle, infos, None) },
+        );
         if let Some((pso, begin_ns)) = trace {
             let end_ns = trace::now_ns();
             let [valid, app_hits] = feedback.iter().fold([0, 0], |[valid, hits], f| {
@@ -247,7 +255,7 @@ impl PipelineCache {
                     .pipeline_creation_feedback(feedback)
             })
             .collect();
-        let instrumented: Vec<_> = infos
+        let mut instrumented: Vec<_> = infos
             .iter()
             .copied()
             .zip(&mut feedback_infos)
@@ -256,6 +264,13 @@ impl PipelineCache {
         let state = self.creation_state(device);
         let call = self.progress.begin("compute", infos.len());
         let result = unsafe { device.create_compute_pipelines(state.handle, &instrumented, None) };
+        let result = retry::retry_batch(
+            device,
+            "compute",
+            &mut instrumented,
+            result,
+            |infos| unsafe { device.create_compute_pipelines(state.handle, infos, None) },
+        );
         if result.is_ok() {
             state.generation.fetch_add(
                 cache_updates(&feedback, infos.iter().map(|info| info.flags)),

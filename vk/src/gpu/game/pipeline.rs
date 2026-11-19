@@ -200,10 +200,31 @@ impl Program {
                 super::super::descriptor_heap::PIPELINE_FLAG | u64::from(info.flags.as_raw()),
             ),
         );
+        let heap_flag_bits = heap_flags.flags;
         if heap.is_some() {
             info = info.push_next(&mut heap_flags);
         }
-        let result = cache.create_compute(device, &[info]);
+        let mut result = cache.create_compute(device, &[info]);
+        if heap.is_some()
+            && let Err((_, error)) = &result
+            && crate::gpu::pipeline_cache::retry::allow(*error, info.flags, heap_flag_bits)
+        {
+            let error = *error;
+            let failed = std::mem::replace(&mut result, Ok(Vec::new()));
+            if let Err((pipelines, _)) = failed {
+                crate::gpu::pipeline_cache::retry::destroy(device, &pipelines);
+            }
+            crate::gpu::pipeline_cache::retry::mark_unoptimized(&mut info.flags, info.p_next);
+            result = cache.create_compute(device, &[info]);
+            crate::gpu::pipeline_cache::retry::note(
+                "compute",
+                error,
+                match &result {
+                    Ok(_) => vk::Result::SUCCESS,
+                    Err((_, result)) => *result,
+                },
+            );
+        }
         match result {
             Ok(pipelines) => {
                 if let Some(capture) = capture {

@@ -195,6 +195,7 @@ impl GraphicsCompiler {
                     u64::from(info.flags.as_raw()) | crate::gpu::descriptor_heap::PIPELINE_FLAG,
                 ),
             );
+            let flags2_bits = flags2.flags;
             if heap_stages.is_some() {
                 info = info.push_next(&mut flags2);
             }
@@ -219,7 +220,28 @@ impl GraphicsCompiler {
             if pre_raster.is_some() {
                 info = info.push_next(&mut links).push_next(&mut subsets);
             }
-            match cache.create_graphics(device, &[info]) {
+            let mut created = cache.create_graphics(device, &[info]);
+            if heap_stages.is_some()
+                && let Err((_, error)) = &created
+                && crate::gpu::pipeline_cache::retry::allow(*error, info.flags, flags2_bits)
+            {
+                let error = *error;
+                let failed = std::mem::replace(&mut created, Ok(Vec::new()));
+                if let Err((pipelines, _)) = failed {
+                    crate::gpu::pipeline_cache::retry::destroy(device, &pipelines);
+                }
+                crate::gpu::pipeline_cache::retry::mark_unoptimized(&mut info.flags, info.p_next);
+                created = cache.create_graphics(device, &[info]);
+                crate::gpu::pipeline_cache::retry::note(
+                    "graphics",
+                    error,
+                    match &created {
+                        Ok(_) => vk::Result::SUCCESS,
+                        Err((_, result)) => *result,
+                    },
+                );
+            }
+            match created {
                 Ok(pipelines) => Ok(pipelines[0]),
                 Err((pipelines, error)) => {
                     if error != vk::Result::PIPELINE_COMPILE_REQUIRED {
