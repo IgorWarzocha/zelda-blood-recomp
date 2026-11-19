@@ -1,0 +1,18 @@
+{
+  "source_commit": "10adcfc4d97fbde7d9000a38ded3db8b507f7095",
+  "release_host_sha256": "5c2d8951729ee3b186bdfb54d46d425e0a65864cab5412dc0791a86ac5c0527b",
+  "shader_compiler_id_present_in_host": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "native_code_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+  "configuration": "nvn -> original vk::GameRenderer, FSR Quality, 1280x720 scene, 1920x1080 output",
+  "budget_after_first_present_seconds": 23,
+  "last_movie_pts_seconds": 9.317,
+  "exit": 0,
+  "movie_hud_fps_observed": [30.2, 36.4],
+  "physical_waits": 578,
+  "ready_before_timeout": 563,
+  "gpu_busy_after_six_seconds": "device-wide 56-71%, mean 67.3%; not game-exclusive",
+  "four_second_user_cycle_sample": {"__vdso_clock_gettime_pct": 21.79, "cg_core_70000f0370_pct": 8.93},
+  "prior_async_handoff_run": "20261119T231450.593950Z-performance (host 2d1e165bd46ce536683b5ce8e9aa23bc0858b951ad5d24e152badd15b54593e7): 30-second window, exit 0, last PTS 13.583",
+  "conclusion": "Receipt wakes exercised; no established FPS increase over prior async handoff. Neither run accepts full movie or gameplay."
+}
