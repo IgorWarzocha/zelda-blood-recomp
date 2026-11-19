@@ -25,7 +25,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if size == 0 || before.len() as u64 != size || after.len() != before.len() || before == after {
         return Err("need distinct, tightly packed captures at the declared extent".into());
     }
-    let mut device = Device::open()?;
+    let renderer =
+        native_vk::GameRenderer::open().map_err(|e| format!("open GameRenderer: {e:?}"))?;
+    let mut device = Device::on_renderer(&renderer)?;
     let base = 0x10000;
     let pool = device.pool(size.checked_mul(4).ok_or("allocation overflow")?)?;
     device.map(base, &pool, 0, pool.size())?;

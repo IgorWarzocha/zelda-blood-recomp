@@ -17,7 +17,11 @@ impl GameRenderer {
         crop: vk::Rect2D,
         window: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
-    ) -> Result<PresentOutcome<PresentTimings>, Error> {
+        validate: impl FnOnce() -> Result<(), Error> + Send + 'static,
+        publish: impl FnOnce(Result<PresentOutcome<PresentTimings>, Error>) -> Result<(), Error>
+        + Send
+        + 'static,
+    ) -> Result<(), Error> {
         if !loan.belongs_to(self) || extent.depth != 1 {
             return Err(Error::Phase);
         }
@@ -75,6 +79,15 @@ impl GameRenderer {
             .get_mut(&id)
             .ok_or(Error::Missing)?
             .initialized[0] = color;
-        self.present_owned_retained_overlay(id, crop, window, overlay)
+        self.handoff_on_host(
+            id,
+            crop,
+            window,
+            overlay,
+            false,
+            true,
+            Some(Box::new(validate)),
+            Box::new(publish),
+        )
     }
 }

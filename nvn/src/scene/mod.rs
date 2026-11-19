@@ -1,6 +1,5 @@
 //! Temporal reconstruction in the graphics queue, upstream of the actual
 //! original composite. A frame lease is never a reusable guest program.
-pub(crate) mod features;
 mod input;
 mod record;
 
@@ -307,8 +306,4 @@ impl Output {
 
 fn scene_error(error: native_vk::Error) -> Error {
     Error::Loader(format!("FSR scene: {error:?}"))
-}
-
-pub(crate) fn feature_error(error: impl std::fmt::Debug) -> Error {
-    Error::Loader(format!("FSR device features: {error:?}"))
 }

@@ -1,21 +1,26 @@
 use super::{BootFault, GameWindow, fault};
-use std::time::{Duration, Instant};
-
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 #[derive(Default)]
 pub(super) struct Display {
-    frames: u64,
+    frames: Arc<AtomicU64>,
     next: Option<Instant>,
 }
 impl Display {
     pub fn present(
         &mut self,
-        device: &nvn::Device,
+        device: &mut nvn::Device,
         renderer: &mut vk::GameRenderer,
         source: &nvn::Surface,
         guest_window: u64,
         crop: Option<[u32; 4]>,
         interval: u32,
-    ) -> Result<(), BootFault> {
+    ) -> Result<nvn::Submission, BootFault> {
         let window = GameWindow::attached();
         if window.close_requested() {
             return Err(fault("game window closed"));
@@ -24,47 +29,27 @@ impl Display {
         if let Some(next) = self.next.take() {
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
-        let outcome = device
-            .present_attachment(
-                renderer,
-                source,
-                crop,
-                drawable_size(&window),
-                overlay.as_ref(),
-            )
-            .map_err(fault)?;
-        match outcome {
-            vk::PresentOutcome::Displayed(timings) => {
-                self.frames = self
-                    .frames
-                    .checked_add(1)
-                    .ok_or_else(|| fault("guest present count exhausted"))?;
-                if self.frames == 1 {
-                    eprintln!(
-                        "nvn: first guest image successfully presented (vk::GameRenderer, retained attachment)"
-                    );
+        let frames = self.frames.clone();
+        let id = source.identity();
+        let writer = source.last_write_value();
+        let copy=device.present_attachment(renderer,source,crop,drawable_size(&window),overlay.as_ref(),move |result| {
+            match result? {
+                vk::PresentOutcome::Displayed(timings)=>{
+                    let frame=frames.fetch_add(1,Ordering::Relaxed)+1;
+                    if frame==1 {eprintln!("nvn: first guest image successfully presented (vk::GameRenderer, retained attachment)");}
+                    crate::presentation::after(timings).map_err(|e|{eprintln!("present publication: {e}");vk::Error::Device})?;
+                    platform::frame_trace::guest_presented(guest_window,frame,id,true,writer);
                 }
-                crate::presentation::after(timings).map_err(fault)?;
-                platform::frame_trace::guest_presented(
-                    guest_window,
-                    self.frames,
-                    source.identity(),
-                    true,
-                    source.last_write_value(),
-                );
-                if interval > 1 {
-                    self.next = Some(
-                        Instant::now()
-                            + Duration::from_nanos(u64::from(interval) * 1_000_000_000 / 60),
-                    );
-                }
+                vk::PresentOutcome::NotDisplayed(reason)=>platform::frame_trace::event("wsi_unavailable",format_args!("reason={reason:?} window={guest_window}")),
             }
-            vk::PresentOutcome::NotDisplayed(reason) => platform::frame_trace::event(
-                "wsi_unavailable",
-                format_args!("reason={reason:?} window={guest_window}"),
-            ),
+            Ok(())
+        }).map_err(fault)?;
+        if interval > 1 {
+            self.next = Some(
+                Instant::now() + Duration::from_nanos(u64::from(interval) * 1_000_000_000 / 60),
+            );
         }
-        Ok(())
+        Ok(copy)
     }
 }
 pub(super) fn drawable_size(window: &GameWindow) -> [u32; 2] {

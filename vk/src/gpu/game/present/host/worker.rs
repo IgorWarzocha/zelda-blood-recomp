@@ -32,21 +32,13 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
     let mut refreshes = 0u64;
     let result = (|| -> Result<(), Error> {
         loop {
-            let timeout = if pending.is_some() {
-                Duration::from_millis(1)
-            } else {
-                next.saturating_duration_since(Instant::now())
-            };
-            match receiver.recv_timeout(timeout) {
-                Ok(Request::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(Request::Frame(frame)) => {
-                    if pending.is_some() {
-                        let _ = frame.reply.send(Err(Error::Phase));
-                        return Err(Error::Phase);
-                    }
-                    pending = Some(frame);
+            if pending.is_none() {
+                let timeout = next.saturating_duration_since(Instant::now());
+                match receiver.recv_timeout(timeout) {
+                    Ok(Request::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    Ok(Request::Frame(frame)) => pending = Some(frame),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Some(frame) = pending.as_ref()
                 && frame
@@ -54,6 +46,9 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                     .poll()?
                     .is_some_and(|done| done.covers(frame.submitted))
             {
+                if let Some(check) = pending.as_mut().and_then(|f| f.validate.take()) {
+                    check()?;
+                }
                 let frame = pending.take().ok_or(Error::Phase)?;
                 renderer.external_dependency =
                     Some(frame.producer.queue_dependency(frame.submitted)?);
@@ -85,10 +80,13 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                     availability.observe(outcome, false);
                 }
                 let error = outcome.as_ref().err().copied();
-                let _ = frame.reply.send(outcome);
+                (frame.reply)(outcome)?;
                 if let Some(error) = error {
                     return Err(error);
                 }
+            } else if pending.is_some() {
+                // Keep later handoffs in the bounded channel until the head is ready.
+                std::thread::sleep(Duration::from_millis(1));
             }
             if Instant::now() >= next {
                 // Rearm before trying WSI, including an unavailable surface.
@@ -132,7 +130,7 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
         renderer.lifetime.faulted.store(true, Ordering::Release);
         eprintln!("vk: independent host presentation failed: {error:?}");
         if let Some(frame) = pending {
-            let _ = frame.reply.send(Err(error));
+            let _ = (frame.reply)(Err(error));
         }
     }
 }

@@ -31,6 +31,7 @@ struct Window {
 struct TextureSlot {
     binding: TextureBinding,
     acquired: bool,
+    consumer: Option<nvn::Submission>,
 }
 
 pub(super) fn open_renderer(cache: &std::path::Path) -> Result<vk::GameRenderer, BootFault> {
@@ -95,6 +96,7 @@ pub(super) fn invoke(
                 Ok(TextureSlot {
                     binding: guest.resources.texture(id, 0)?,
                     acquired: false,
+                    consumer: None,
                 })
             })
             .collect::<Result<Vec<_>, BootFault>>()?;
@@ -152,10 +154,16 @@ pub(super) fn invoke(
                 return Ok(true);
             };
             let slot = &mut w.textures[index];
-            // GameRenderer transfers a private copy to its presentation owner.
-            // Its reply follows the copy's physical receipt, even on WSI unavailability.
+            let consumer = slot.consumer.clone();
             if x[1] != 0 {
-                guest.commands.sync_fence(x[1], None)?;
+                guest.commands.sync_fence(x[1], consumer)?;
+            } else if let Some(copy) = consumer {
+                call.defer_host(move || {
+                    if !copy.wait_timeout(u64::MAX).map_err(fault)? {
+                        return Err(fault("NVN acquire copy timeout"));
+                    }
+                    Ok(None)
+                })?;
             }
             call.write(x[2], &(index as u32).to_le_bytes())?;
             slot.acquired = true;
@@ -202,14 +210,16 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
     if let Some(scene) = &guest.scene {
         scene.before_present()?;
     }
-    guest.window.display.present(
-        &guest.device,
+    let copy = guest.window.display.present(
+        &mut guest.device,
         &mut guest.renderer,
         &source,
         window,
         w.crop,
         w.interval,
     )?;
+    guest.commands.record_present_copy(queue, copy.clone())?;
+    slot.consumer = Some(copy);
     slot.acquired = false;
     if let Some(scene) = &mut guest.scene {
         scene.after_present();

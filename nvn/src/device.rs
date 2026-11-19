@@ -29,15 +29,6 @@ impl Device {
     pub fn on_renderer(renderer: &native_vk::GameRenderer) -> Result<Self, Error> {
         Self::from_context(Context::on_renderer(renderer))
     }
-    pub fn open() -> Result<Self, Error> {
-        Self::from_context(Context::open(None)?)
-    }
-    pub fn open_window(config: crate::WindowConfig<'_>) -> Result<Self, Error> {
-        Self::from_context(Context::open(Some(config))?)
-    }
-    pub fn presenter(&self) -> Result<crate::Presenter, Error> {
-        crate::Presenter::new(&self.ctx)
-    }
     pub fn caps(&self) -> &crate::GpuCaps {
         &self.ctx.caps
     }
@@ -185,14 +176,7 @@ impl Device {
                 program.0.claim_scene()?;
             }
         }
-        let receipt = match self.enqueue(
-            Cow::Owned(buffers),
-            None,
-            None,
-            vk::Fence::null(),
-            shaders,
-            timestamps,
-        ) {
+        let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
             Ok(receipt) => receipt,
             Err(error) => {
                 if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
@@ -225,11 +209,14 @@ impl Device {
                     .value(s.value)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
             ),
-            None,
-            vk::Fence::null(),
             false,
             false,
         )
+    }
+    pub(crate) fn after_external_copy(&mut self) -> Result<Submission, Error> {
+        // The original renderer has submitted the guest image read on this exact
+        // queue. Fence that prefix for guest texture reuse, not compositor WSI.
+        self.enqueue(Cow::Borrowed(&[]), None, false, false)
     }
     /// Capture the last shader verdict ordered before this WSI blit. Keep this
     /// receipt with the frame; a later lookup would include unrelated producers.
@@ -241,36 +228,13 @@ impl Device {
             verdict: Some(last.clone()),
         })
     }
-    pub(crate) fn submit_present(
-        &mut self,
-        command: vk::CommandBuffer,
-        acquired: vk::Semaphore,
-        rendered: vk::Semaphore,
-        retire: vk::Fence,
-    ) -> Result<Submission, Error> {
-        let buffer = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
-        let wait = vk::SemaphoreSubmitInfo::default()
-            .semaphore(acquired)
-            .stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER);
-        self.enqueue(
-            Cow::Borrowed(&buffer),
-            Some(wait),
-            Some(rendered),
-            retire,
-            false,
-            false,
-        )
-    }
     pub(crate) fn context(&self) -> &Arc<Context> {
         &self.ctx
     }
-    #[allow(clippy::too_many_arguments)]
     fn enqueue(
         &mut self,
         mut buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
         wait: Option<vk::SemaphoreSubmitInfo>,
-        signal: Option<vk::Semaphore>,
-        fence: vk::Fence,
         shaders: bool,
         timestamps: bool,
     ) -> Result<Submission, Error> {
@@ -303,26 +267,15 @@ impl Device {
         } else {
             None
         };
-        let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
-        let signals = [
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(self.timeline.semaphore)
-                .value(value)
-                .stage_mask(stages),
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(signal.unwrap_or_default())
-                .stage_mask(stages),
-        ];
+        let signals = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(self.timeline.semaphore)
+            .value(value)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
         let submit = [vk::SubmitInfo2::default()
             .command_buffer_infos(&buffers)
             .wait_semaphore_infos(wait.as_slice())
-            .signal_semaphore_infos(&signals[..1 + usize::from(signal.is_some())])];
-        let submitted = if let Some(owner) = &self.ctx.renderer {
-            unsafe { owner.submit(&submit, fence) }
-        } else {
-            let _queue = self.ctx.graphics_queue_lock();
-            unsafe { self.ctx.vk.queue_submit2(self.ctx.queue, &submit, fence) }
-        };
+            .signal_semaphore_infos(&signals)];
+        let submitted = unsafe { self.ctx.renderer.submit(&submit, vk::Fence::null()) };
         if let Err(error) = submitted {
             if let Some(slot) = epoch {
                 self.timestamps
@@ -420,7 +373,7 @@ impl Drop for Device {
         // Only shutdown drains the physical queue. Keep native command pools and their
         // allocations alive across user handle drops until physical completion.
         unsafe {
-            let _queue = self.ctx.graphics_queue_lock();
+            let _queue = self.ctx.renderer.queue_lock();
             if let Err(e) = self.ctx.vk.queue_wait_idle(self.ctx.queue) {
                 eprintln!("nvn: queue shutdown: {e:?}")
             }

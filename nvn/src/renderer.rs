@@ -3,18 +3,23 @@ use ash::vk;
 use std::sync::Arc;
 impl Device {
     pub fn present_attachment(
-        &self,
+        &mut self,
         renderer: &mut native_vk::GameRenderer,
         source: &Surface,
         crop: Option<[u32; 4]>,
         window: [u32; 2],
         overlay: Option<&native_vk::PresentOverlay>,
-    ) -> Result<native_vk::PresentOutcome<native_vk::PresentTimings>, Error> {
+        publish: impl FnOnce(
+            Result<native_vk::PresentOutcome<native_vk::PresentTimings>, native_vk::Error>,
+        ) -> Result<(), native_vk::Error>
+        + Send
+        + 'static,
+    ) -> Result<crate::Submission, Error> {
         let image = &source.0;
         if !Arc::ptr_eq(self.context(), &image.ctx) {
             return Err(Error::WrongDevice);
         }
-        let owner = image.ctx.renderer.as_ref().ok_or(Error::WrongDevice)?;
+        let owner = &image.ctx.renderer;
         if image.info.samples != 1
             || image.info.kind != vk::ImageType::TYPE_2D
             || !image.info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
@@ -30,11 +35,7 @@ impl Device {
         {
             return Err(Error::Invalid("present crop outside source"));
         }
-        if let Some(dep) = self.present_fault_dependency()
-            && !dep.wait_timeout(u64::MAX)?
-        {
-            return Err(vk::Result::TIMEOUT.into());
-        }
+        let dependency = self.present_fault_dependency();
         let crop = vk::Rect2D {
             offset: vk::Offset2D {
                 x: x as i32,
@@ -58,8 +59,21 @@ impl Device {
                     height: window[1],
                 },
                 overlay,
+                move || match dependency {
+                    None => Ok(()),
+                    Some(dep) => match dep.completed() {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(native_vk::Error::Dependency),
+                        Err(error) => {
+                            eprintln!("NVN present source verdict: {error}");
+                            Err(native_vk::Error::Device)
+                        }
+                    },
+                },
+                publish,
             )
         }
-        .map_err(|e| Error::Loader(format!("GameRenderer present: {e:?}")))
+        .map_err(|e| Error::Loader(format!("GameRenderer present: {e:?}")))?;
+        self.after_external_copy()
     }
 }

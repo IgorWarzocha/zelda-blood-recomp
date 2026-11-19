@@ -1,10 +1,9 @@
 //! Native lists for Zelda. Compilation owns address resolution and Vulkan encoding.
 #![deny(unsafe_op_in_unsafe_fn)]
-mod adapter;
 mod allocation;
 mod astc;
 pub mod tiling;
-pub use adapter::GpuCaps;
+pub use native_vk::graphics::GpuCaps;
 mod clear;
 mod commands;
 mod context;
@@ -35,11 +34,7 @@ pub mod graphics {
         ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState,
     };
 }
-mod presentation;
 mod program;
-pub use presentation::{
-    PresentOutcome, PresentOverlay, PresentSample, PresentUnavailable, Presenter, WindowConfig,
-};
 mod readback;
 mod renderer;
 mod resource_read;

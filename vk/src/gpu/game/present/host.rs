@@ -20,7 +20,9 @@ pub fn install_host_overlay_hooks(before: Before) {
     *HOOKS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Hooks { before });
 }
 
-type Reply = mpsc::SyncSender<Result<PresentOutcome<PresentTimings>, Error>>;
+type Outcome = Result<PresentOutcome<PresentTimings>, Error>;
+type Reply = Box<dyn FnOnce(Outcome) -> Result<(), Error> + Send>;
+type Validate = Box<dyn FnOnce() -> Result<(), Error> + Send>;
 
 struct Frame {
     texture: Texture,
@@ -30,6 +32,7 @@ struct Frame {
     producer: CompletionWaiter,
     submitted: Submitted,
     reply: Reply,
+    validate: Option<Validate>,
 }
 
 enum Request {
@@ -80,6 +83,31 @@ impl GameRenderer {
         frame_boundary: bool,
         owned_source: bool,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
+        let (send, receive) = mpsc::sync_channel(1);
+        self.handoff_on_host(
+            id,
+            crop,
+            extent,
+            overlay,
+            frame_boundary,
+            owned_source,
+            None,
+            Box::new(move |outcome| send.send(outcome).map_err(|_| Error::Device)),
+        )?;
+        receive.recv().map_err(|_| Error::Device)?
+    }
+
+    pub(in crate::gpu::game) fn handoff_on_host(
+        &mut self,
+        id: u64,
+        crop: vk::Rect2D,
+        extent: vk::Extent2D,
+        overlay: Option<&PresentOverlay>,
+        frame_boundary: bool,
+        owned_source: bool,
+        validate: Option<Validate>,
+        reply: Reply,
+    ) -> Result<(), Error> {
         self.lifetime.check_device_faults()?;
         if self.host_presenter.is_none() {
             let renderer = self.presentation_renderer()?;
@@ -122,7 +150,16 @@ impl GameRenderer {
             "present_handoff",
             format_args!("source={id} owned_source={owned_source} submitted={submitted:?}"),
         );
-        let (reply, receiver) = mpsc::sync_channel(1);
+        let budget = overlay.and_then(|_| self.device_memory_budget());
+        let reply: Reply = Box::new(move |result| {
+            reply(result.map(|outcome| {
+                outcome.map(|mut timings| {
+                    timings.gpu_frame_ns = gpu_frame_ns;
+                    timings.vram_usage_budget = budget;
+                    timings
+                })
+            }))
+        });
         let frame = Frame {
             texture,
             crop,
@@ -131,19 +168,13 @@ impl GameRenderer {
             producer: self.completion_waiter(),
             submitted,
             reply,
+            validate,
         };
         self.host_presenter
             .as_ref()
             .ok_or(Error::Phase)?
             .sender
             .send(Request::Frame(frame))
-            .map_err(|_| Error::Device)?;
-        let outcome = receiver.recv().map_err(|_| Error::Device)??;
-        let budget = overlay.and_then(|_| self.device_memory_budget());
-        Ok(outcome.map(|mut timings| {
-            timings.gpu_frame_ns = gpu_frame_ns;
-            timings.vram_usage_budget = budget;
-            timings
-        }))
+            .map_err(|_| Error::Device)
     }
 }

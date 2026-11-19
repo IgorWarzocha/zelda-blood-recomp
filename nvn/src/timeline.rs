@@ -48,11 +48,10 @@ impl Timeline {
         Ok(self.observed.load(Ordering::Acquire) >= value)
     }
     pub fn check_alive(&self) -> Result<(), Error> {
-        if let Some(renderer) = &self.ctx.renderer {
-            renderer
-                .check()
-                .map_err(|_| Error::Vulkan(vk::Result::ERROR_DEVICE_LOST))?;
-        }
+        self.ctx
+            .renderer
+            .check()
+            .map_err(|e| Error::Loader(format!("GameRenderer device fault: {e:?}")))?;
         if self.lost.load(Ordering::Acquire) {
             Err(vk::Result::ERROR_DEVICE_LOST.into())
         } else {

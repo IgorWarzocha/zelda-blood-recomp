@@ -38,6 +38,22 @@ impl State {
         Ok(queue.tail.clone())
     }
 
+    pub(crate) fn record_present_copy(
+        &mut self,
+        queue: u64,
+        copy: nvn::Submission,
+    ) -> Result<(), BootFault> {
+        let queue = self
+            .queues
+            .get_mut(&queue)
+            .ok_or_else(|| fault("invalid NVN present queue"))?;
+        if !queue.work.is_empty() {
+            return Err(fault("NVN present before unissued commands"));
+        }
+        queue.tail = Some(copy);
+        Ok(())
+    }
+
     pub(crate) fn sync_fence(
         &mut self,
         sync: u64,
