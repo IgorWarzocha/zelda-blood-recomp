@@ -151,6 +151,7 @@ class VisualGate:
                 boundary="Host progress and independent HUD redraws are not guest frames or rendered-image cadence.")))
         markers = (
             ("pipeline preparation PREPARING", "shader-preparation-started"),
+            ("nvn: shader preparation screen presented", "shader-preparation-started"),
             ("pipeline preparation finished", "shader-preparation-complete"),
             ("pipeline preparation READY", "shader-preparation-complete"),
             ("first guest image successfully presented", "first-guest-present"),
