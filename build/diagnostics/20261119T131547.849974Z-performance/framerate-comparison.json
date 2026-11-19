@@ -1,0 +1,132 @@
+{
+  "before": {
+    "run": "20261119T011255.460302Z-performance",
+    "source": "c80d253de0e42927d754bb12c9e7432315adbf15",
+    "executable": "8005f2976eb4f805f5358be5e6c99b7e2a5ea5e2e7ca9bea456b8459a3152897",
+    "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "interval_count": 17,
+    "non_displayed_boundaries": 0,
+    "seconds": 15.469687,
+    "fps": 1.098923,
+    "median_ms": {
+      "interval": 903.136,
+      "replay": 738.6,
+      "packet": 85.819,
+      "enqueue": 23.742,
+      "video": 0.0,
+      "wsi": 0.8,
+      "gpu_envelope": 307.227
+    },
+    "joined_gpu_gap_ms": 10233.001,
+    "pre_native_enqueue_ms": 9538.799,
+    "per_interval_native_enqueue_lower_bound_ms": 561.106,
+    "median_boundary_to_first_command_enqueue_ms": 0.969,
+    "native_enqueue_by_route": {
+      "deferred-cpu-publication": 2224,
+      "event-attention": 2412,
+      "event-wait": 71,
+      "event-release": 216,
+      "canonical-dependency": 457,
+      "wsi-image": 161,
+      "feed-time": 3030,
+      "no-ready-head": 35,
+      "counter-publication": 16,
+      "present-source-captured": 17,
+      "bodyless-progress": 1
+    },
+    "exact_completed_spans": {
+      "packet_analysis": 102,
+      "packet_capture": 102
+    },
+    "slow_packet_spans": 34,
+    "median_slow_packet_capture_ms": 40.195,
+    "perf_covers_display_window": true,
+    "footer": "# capture_end frames=17 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+    "activated_routes": {
+      "cpu_visibility_stage": 2224,
+      "cpu_copy_shared-exact": 237,
+      "ordered_scalar_values": 508,
+      "cpu_copy_visibility": 1907,
+      "memcpy_visibility_waits_entered": 1907,
+      "joined_cpu_copy_prefixes": 1215,
+      "joined_cpu_copy_reported_bytes": 1818848,
+      "cpu_visibility_release": 1906,
+      "ordered_scalar_command_epochs": 211,
+      "ordered_scalar_transfer_tickets": 211
+    }
+  },
+  "after": {
+    "run": "20261119T131547.849974Z-performance",
+    "source": "c9b78c7d0bd2919f8c4bb0e1c326bd7eb2ef2bf3",
+    "executable": "51f6e5d577f11dedda619fa8216834f2b6a3f264c13cfe9102d76cc9413337bf",
+    "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+    "interval_count": 18,
+    "non_displayed_boundaries": 0,
+    "seconds": 15.996031,
+    "fps": 1.125279,
+    "median_ms": {
+      "interval": 892.371,
+      "replay": 722.164,
+      "packet": 87.62,
+      "enqueue": 22.527,
+      "video": 0.0,
+      "wsi": 0.78,
+      "gpu_envelope": 303.856
+    },
+    "joined_gpu_gap_ms": 10442.8,
+    "pre_native_enqueue_ms": 7281.814,
+    "per_interval_native_enqueue_lower_bound_ms": 404.545,
+    "median_boundary_to_first_command_enqueue_ms": 1.494,
+    "native_enqueue_by_route": {
+      "deferred-cpu-publication": 2831,
+      "event-wait": 72,
+      "wsi-image": 169,
+      "event-release": 232,
+      "event-attention": 1833,
+      "canonical-dependency": 474,
+      "feed-time": 3083,
+      "no-ready-head": 34,
+      "counter-publication": 18,
+      "present-source-captured": 18
+    },
+    "exact_completed_spans": {
+      "packet_analysis": 107,
+      "packet_capture": 107
+    },
+    "slow_packet_spans": 36,
+    "median_slow_packet_capture_ms": 39.292,
+    "perf_covers_display_window": true,
+    "footer": "# capture_end frames=18 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+    "activated_routes": {
+      "cpu_copy_visibility": 404,
+      "memcpy_visibility_waits_entered": 404,
+      "cpu_visibility_stage": 2830,
+      "cpu_visibility_release": 401,
+      "cpu_copy_shared-exact": 2900,
+      "ordered_scalar_values": 542,
+      "joined_cpu_copy_prefixes": 46,
+      "joined_cpu_copy_reported_bytes": 173568,
+      "ordered_scalar_command_epochs": 226,
+      "ordered_scalar_transfer_tickets": 226
+    },
+    "runwide_exact_copy_milestone": {
+      "copies": 8192,
+      "preserved_neighbor_pages": 6358,
+      "source_page_epoch_bypasses": 0,
+      "owner_or_proof_rejections": 214
+    }
+  },
+  "method": {
+    "comparison": "Actual fault-checked displayed intervals, matched Kokiri Forest Talk viewpoint, FSR Quality, settled Load+82, same guest/compiler and 16s causal collection target; per-operation GPU profiling off.",
+    "counter_scope": "Activated routes count events within the successful display window. Canonical-copy milestone counts cover startup and the forest, not only the displayed intervals.",
+    "cpu_gpu": "GPU envelopes include dependencies. Calibrated pre-enqueue gap is a CPU production lower bound, not total utilisation or shader time."
+  },
+  "local_build": {
+    "path": "build/diagnostics/20261119T131501Z-gh-269-build",
+    "elapsed_seconds": 45.61,
+    "exit_code": 0
+  },
+  "decision": "Integrate #269 only. At the matched viewpoint the game displayed 18 intervals with no missing GPU results or dropped trace events. Memcpy waits fell from 112.2 to 22.4 per displayed interval and the pre-enqueue gap lower bound from 561 to 405 ms/display. FPS moved from 1.099 to 1.125; not a major FPS gain. Existing forest washout remains."
+}
