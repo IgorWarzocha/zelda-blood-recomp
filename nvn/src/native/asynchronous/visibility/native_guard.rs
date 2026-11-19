@@ -82,7 +82,7 @@ impl Runtime {
         // this token on retries could keep capturing newer producers forever.
         let access = match self.asynchronous.native_cpu_accesses.remove(&page) {
             Some(access) => access,
-            None => self.reserve_cpu_access(&[(page, ::memory::PAGE_SIZE)])?,
+            None => self.reserve_native_fault_page(page)?,
         };
         // The broker, not the renderer, owns this fault's PTE. A published
         // buffer-only ticket has no image pins or PTEs left to retire. Keep

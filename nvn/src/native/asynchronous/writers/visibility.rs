@@ -17,10 +17,12 @@ pub(in crate::native::asynchronous) struct CpuPublication {
 
 /// Buffer publication attached to an already-recording replay prefix. This
 /// keeps the reservation alive without admitting a new CPU/visibility epoch.
-pub(in crate::native) struct JoinedCopy {
+pub(in crate::native) struct JoinedVisibility {
     pub id: u64,
     pub epoch: ReplayEpoch,
     pub ranges: Vec<(u64, u64)>,
+    pub native_fault: bool,
+    prerequisite: Option<ReplayEpoch>,
     _lease: Arc<lease::PublicationLease>,
 }
 
@@ -36,7 +38,7 @@ impl Writers {
 }
 
 impl Runtime {
-    pub(in crate::native) fn join_waiting_cpu_copy(&self) -> Result<Option<JoinedCopy>, Error> {
+    pub(in crate::native) fn join_waiting_cpu_visibility(&self) -> Result<Option<JoinedVisibility>, Error> {
         let coordinator = &self.asynchronous.writers;
         let mut writers = coordinator.lock()?;
         writers.healthy()?;
@@ -45,17 +47,21 @@ impl Runtime {
             .accesses
             .iter()
             .filter(|(_, access)| {
-                access.join_copy_prefix
+                !matches!(access.prefix_visibility, PrefixVisibility::None)
                     && access.consumer_alive
                     && access.visibility_attention == Some(true)
-                    && access.after.is_none()
                     && access.publication_retentions == 0
                     && access.ranges.iter().map(|(lo, hi)| hi - lo).sum::<u64>()
                         <= 16 * ::memory::PAGE_SIZE
             })
             .filter(|(_, access)| {
                 let ranges = || access.ranges.iter().copied();
-                writers.intervals.latest(ranges(), None).is_none()
+                let latest = writers.intervals.latest(ranges(), None).map(ReplayEpoch);
+                latest == access.after
+                    && latest.is_none_or(|producer| {
+                        matches!(access.prefix_visibility, PrefixVisibility::NativeFault)
+                            && producer.0 <= epoch.0
+                    })
                     && writers.publications.latest(ranges(), None).is_none()
                     && writers.resident_textures.latest(ranges(), None).is_none()
                     && writers.counter_index.cpu_predecessor(ranges()).is_none()
@@ -64,6 +70,8 @@ impl Runtime {
             .map(|(&id, access)| {
                 (
                     id,
+                    matches!(access.prefix_visibility, PrefixVisibility::NativeFault),
+                    access.after,
                     access
                         .ranges
                         .iter()
@@ -71,14 +79,16 @@ impl Runtime {
                         .collect(),
                 )
             });
-        let Some((id, ranges)) = candidate else {
+        let Some((id, native_fault, prerequisite, ranges)) = candidate else {
             return Ok(None);
         };
         let lease = lease::PublicationLease::acquire(coordinator, &mut writers, epoch, id)?;
-        Ok(Some(JoinedCopy {
+        Ok(Some(JoinedVisibility {
             id,
             epoch,
             ranges,
+            native_fault,
+            prerequisite,
             _lease: lease,
         }))
     }
@@ -211,17 +221,7 @@ impl Runtime {
         {
             return Err(Error::Argument);
         }
-        if let Some(producer) = publication.prerequisite {
-            writers
-                .intervals
-                .release_ranges_through(producer.0, &publication.ranges);
-            writers
-                .destinations
-                .release_ranges_through(producer.0, &publication.ranges);
-            writers
-                .reserved_results
-                .release_ranges_through(producer.0, &publication.ranges);
-        }
+        writers.release_cpu_producer_ranges(publication.prerequisite, &publication.ranges);
         writers.intervals.release_epoch(epoch.0);
         writers.destinations.release_epoch(epoch.0);
         writers.reserved_results.release_epoch(epoch.0);
@@ -234,23 +234,7 @@ impl Runtime {
             }
             writers.completed = next;
         }
-        let refreshed: Vec<_> = writers
-            .accesses
-            .iter()
-            .filter(|(_, access)| access.after.is_some())
-            .map(|(&id, access)| {
-                (
-                    id,
-                    writers
-                        .intervals
-                        .latest(access.ranges.iter().copied(), None)
-                        .map(ReplayEpoch),
-                )
-            })
-            .collect();
-        for (id, after) in refreshed {
-            writers.accesses.get_mut(&id).unwrap().after = after;
-        }
+        writers.refresh_cpu_prerequisites();
         let access = writers
             .accesses
             .get_mut(&publication.id)
@@ -295,12 +279,27 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn retire_cpu_publications(
         &self,
         epoch: ReplayEpoch,
-        joined: Option<&JoinedCopy>,
+        joined: Option<&JoinedVisibility>,
     ) -> Result<(), Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
-        writers.publications.release_epoch(epoch.0);
         if let Some(joined) = joined {
+            if joined.epoch != epoch || writers.fault_checks.range(..=epoch.0).next().is_some() {
+                return Err(Error::Argument);
+            }
+            if joined.prerequisite.is_some() {
+                // The joined snapshot is not a release of the replay epoch.
+                // Retire just this page's captured prerequisites, after the
+                // checked payload and host results are already canonical.
+                let ranges = writers
+                    .accesses
+                    .get(&joined.id)
+                    .ok_or(Error::Argument)?
+                    .ranges
+                    .clone();
+                writers.release_cpu_producer_ranges(joined.prerequisite, &ranges);
+                writers.refresh_cpu_prerequisites();
+            }
             // The live consumer will resume through normal visibility checks.
             // Its fulfilled request must not interrupt the next renderer.
             writers
@@ -309,6 +308,7 @@ impl Runtime {
                 .ok_or(Error::Argument)?
                 .visibility_attention = None;
         }
+        writers.publications.release_epoch(epoch.0);
         if self.replay_in_flight() {
             let ready: Vec<_> = writers
                 .accesses
@@ -334,5 +334,32 @@ impl Runtime {
         }
         self.asynchronous.writers.released.notify_all();
         Ok(())
+    }
+}
+
+impl Writers {
+    fn release_cpu_producer_ranges(
+        &mut self,
+        prerequisite: Option<ReplayEpoch>,
+        ranges: &[(u64, u64)],
+    ) {
+        if let Some(producer) = prerequisite {
+            self.intervals.release_ranges_through(producer.0, ranges);
+            self.destinations.release_ranges_through(producer.0, ranges);
+            self.reserved_results.release_ranges_through(producer.0, ranges);
+        }
+    }
+
+    fn refresh_cpu_prerequisites(&mut self) {
+        for access in self
+            .accesses
+            .values_mut()
+            .filter(|access| access.after.is_some())
+        {
+            access.after = self
+                .intervals
+                .latest(access.ranges.iter().copied(), None)
+                .map(ReplayEpoch);
+        }
     }
 }

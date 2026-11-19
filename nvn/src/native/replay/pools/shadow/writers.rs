@@ -80,14 +80,42 @@ impl Shadow {
         &self,
         requested: &[Range<usize>],
     ) -> Result<Vec<Range<usize>>, Error> {
+        self.select_dirty_ranges(requested, None)?.ok_or(Error::Argument)
+    }
+
+    /// A joined readback cannot consume a frozen snapshot or an unrelated
+    /// open recording. A sealed predecessor is ordered by the same body
+    /// submission chain, whether the driver has accepted it yet or not.
+    pub(in crate::native::replay::pools) fn joinable_dirty_ranges(
+        &self,
+        requested: &[Range<usize>],
+        tail: vk::Recorded,
+    ) -> Result<Option<Vec<Range<usize>>>, Error> {
+        self.select_dirty_ranges(requested, Some(tail))
+    }
+
+    fn select_dirty_ranges(
+        &self,
+        requested: &[Range<usize>],
+        tail: Option<vk::Recorded>,
+    ) -> Result<Option<Vec<Range<usize>>>, Error> {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
         let writers = &state.writers;
         let mut ranges = Vec::new();
+        let mut rejected = false;
         for request in requested.iter().filter(|range| !range.is_empty()) {
             writers.visit_overlapping(request.clone(), |writer| {
+                if let Some(tail) = tail
+                    && (writer.publication.is_some()
+                        || !tail.covers(writer.recorded)
+                        || (!writer.sealed && !tail.same_body(writer.recorded)))
+                {
+                    rejected = true;
+                    return;
+                }
                 if writer.publication.is_none() {
                     ranges.push(
                         request.start.max(writer.range.start)..request.end.min(writer.range.end),
@@ -95,10 +123,13 @@ impl Shadow {
                 }
             });
         }
+        if rejected {
+            return Ok(None);
+        }
         // Overlapping requests and producers may name the same bytes. Publish
         // their exact union once, keeping frozen tickets out of this new cut.
         union(&mut ranges);
-        Ok(ranges)
+        Ok(Some(ranges))
     }
 
     pub(in crate::native::replay::pools) fn freeze(

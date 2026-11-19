@@ -92,7 +92,7 @@ impl Runtime {
                 ranges: selected.clone(),
                 after: None,
                 visibility_attention: None,
-                join_copy_prefix: false,
+                prefix_visibility: PrefixVisibility::None,
                 consumer_alive: true,
                 publication_retentions: 0,
             },

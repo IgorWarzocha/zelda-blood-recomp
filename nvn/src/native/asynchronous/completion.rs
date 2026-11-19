@@ -18,7 +18,7 @@ pub(super) struct SubmittedReplay {
     pub canonical: bool,
     pub cpu_publication: Option<super::writers::CpuPublication>,
     pub followup_access: Option<u64>,
-    pub joined_copy: Option<JoinedCopy>,
+    pub joined_visibility: Option<JoinedVisibility>,
 }
 
 #[must_use]
@@ -116,7 +116,7 @@ impl CompletionWork {
             };
             self.runtime.ensure_replay_healthy()?;
             timing.advance("canonical-validation");
-            let scoped_buffers = self.submitted.joined_copy.is_some()
+            let scoped_buffers = self.submitted.joined_visibility.is_some()
                 && self
                     .submitted
                     .publications
@@ -154,6 +154,13 @@ impl CompletionWork {
                 // does not publish canonical bytes or advance any guest epoch.
                 self.runtime
                     .complete_fault_checks(self.submitted.epoch, count)?;
+                if self.submitted.joined_visibility.is_some()
+                    && !self.runtime.fault_checks_done_through(Some(self.submitted.epoch))?
+                {
+                    return Err(
+                        Error::Argument.context("joined CPU visibility has unresolved GPU faults")
+                    );
+                }
                 drop(trace);
                 timing.advance("ordered-canonical-publication");
                 let trace = platform::frame_trace::Span::begin(
@@ -327,7 +334,7 @@ impl Runtime {
             }
         }
         if cpu_publications {
-            self.retire_cpu_publications(submitted.epoch, submitted.joined_copy.as_ref())?;
+            self.retire_cpu_publications(submitted.epoch, submitted.joined_visibility.as_ref())?;
         } else if let Err(error) = self.ensure_replay_healthy() {
             // The empty-publication path still observes a fault latched
             // after execution and before this commit.

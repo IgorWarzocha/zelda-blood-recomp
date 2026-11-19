@@ -20,7 +20,7 @@ pub use cpu::{CpuAccess, CpuAccessReservations};
 use std::sync::{Arc, MutexGuard};
 pub(super) use suffix::WriteIndex;
 pub(super) use visibility::CpuPublication;
-pub(in crate::native) use visibility::JoinedCopy;
+pub(in crate::native) use visibility::JoinedVisibility;
 
 pub(super) enum WriteReservations<'a> {
     Direct(&'a [(u64, u64)]),
@@ -76,9 +76,16 @@ struct Access {
     // None until requested; Some(false) is blocked on canonical publication.
     // Some(true) has already notified recording to yield at a boundary.
     visibility_attention: Option<bool>,
-    join_copy_prefix: bool,
+    prefix_visibility: PrefixVisibility,
     consumer_alive: bool,
     publication_retentions: u32,
+}
+
+#[derive(Clone, Copy)]
+enum PrefixVisibility {
+    None,
+    Copy,
+    NativeFault,
 }
 
 impl Coordinator {

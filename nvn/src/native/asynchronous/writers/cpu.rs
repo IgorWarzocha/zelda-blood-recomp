@@ -186,6 +186,16 @@ impl Runtime {
         self.cpu_access_reservations().reserve_cpu_access(ranges)
     }
 
+    pub(in crate::native::asynchronous) fn reserve_native_fault_page(
+        &self,
+        page: u64,
+    ) -> Result<CpuAccess, Error> {
+        self.cpu_access_reservations().reserve_access(
+            &[(page, ::memory::PAGE_SIZE)],
+            PrefixVisibility::NativeFault,
+        )
+    }
+
     pub(in crate::native) fn publish_cpu_sources(&self) {
         self.asynchronous
             .writers
@@ -210,14 +220,18 @@ impl CpuAccessReservations {
     /// Reserve all source/destination ranges together; never hold one CPU
     /// reservation while waiting to acquire another overlapping GPU epoch.
     pub fn reserve_cpu_access(&self, ranges: &[(u64, u64)]) -> Result<CpuAccess, Error> {
-        self.reserve_access(ranges, false)
+        self.reserve_access(ranges, PrefixVisibility::None)
     }
 
     pub fn reserve_cpu_copy(&self, dst: u64, src: u64, size: u64) -> Result<CpuAccess, Error> {
-        self.reserve_access(&[(src, size), (dst, size)], true)
+        self.reserve_access(&[(src, size), (dst, size)], PrefixVisibility::Copy)
     }
 
-    fn reserve_access(&self, ranges: &[(u64, u64)], copy: bool) -> Result<CpuAccess, Error> {
+    fn reserve_access(
+        &self,
+        ranges: &[(u64, u64)],
+        prefix_visibility: PrefixVisibility,
+    ) -> Result<CpuAccess, Error> {
         let guarded = self.guard.as_ref().is_some_and(|guard| guard.is_active());
         let mut ranges: Vec<_> = ranges
             .iter()
@@ -279,7 +293,11 @@ impl CpuAccessReservations {
                 ranges,
                 after: epoch,
                 visibility_attention: None,
-                join_copy_prefix: copy && guarded && epoch.is_none(),
+                prefix_visibility: match prefix_visibility {
+                    PrefixVisibility::Copy if epoch.is_some() => PrefixVisibility::None,
+                    _ if !guarded => PrefixVisibility::None,
+                    route => route,
+                },
                 consumer_alive: true,
                 publication_retentions: 0,
             },

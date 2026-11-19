@@ -2,7 +2,7 @@
 use super::{
     Error, Executor, ReplayProgress, Runtime, canonical, counter, storage_fault, textures,
 };
-use crate::native::asynchronous::JoinedCopy;
+use crate::native::asynchronous::JoinedVisibility;
 use std::sync::{Arc, Mutex};
 mod faults;
 pub(in crate::native) use faults::RecordedFaults;
@@ -15,7 +15,7 @@ pub(in crate::native) struct SubmittedReplayParts {
     pub counters: Vec<counter::Submitted>,
     pub events: Vec<crate::record::SignalEvent>,
     pub canonical: bool,
-    pub joined_copy: Option<JoinedCopy>,
+    pub joined_visibility: Option<JoinedVisibility>,
 }
 
 pub(in crate::native) struct RecordedReplay {
@@ -189,7 +189,7 @@ impl Executor {
             counters: std::mem::take(&mut self.submitted_counters),
             events: std::mem::take(&mut self.release_events),
             canonical: std::mem::take(&mut self.canonical_release_pending),
-            joined_copy: None,
+            joined_visibility: None,
         }
     }
 }
@@ -223,23 +223,30 @@ impl Runtime {
             if release {
                 renderer.record_canonical_release(self, false)?;
             }
-            // A waiting libc copy can consume a retained buffer publication
-            // on this existing body. It does not turn a yield into an epoch
-            // release, or issue an empty body just for speculative readback.
-            let mut joined_copy = None;
+            // Append to this existing body, never issue an extra body for the
+            // join. A scoped publication does not turn a yield into an epoch
+            // release, and the broker still owns native PTE release.
+            let mut joined_visibility = None;
             if renderer.recording_batch_allowed()
-                && renderer.gpu.recorded().is_some()
+                && let Some(tail) = renderer.gpu.recorded()
                 && renderer.recording_attention_pending(self)
-                && let Some(copy) = self.join_waiting_cpu_copy()?
                 && self.native_gpu_guard_active()
+                && let Some(visibility) = self.join_waiting_cpu_visibility()?
             {
-                let bytes = renderer.snapshot_joined_copy(self, &copy.ranges)?;
+                let bytes = renderer.snapshot_joined_visibility(self, &visibility.ranges, tail)?;
                 if bytes != 0 {
                     platform::frame_trace::event(
-                        "cpu_copy_prefix",
-                        format_args!("access={} epoch={} bytes={bytes}", copy.id, copy.epoch.0),
+                        if visibility.native_fault {
+                            "cpu_native_fault_prefix"
+                        } else {
+                            "cpu_copy_prefix"
+                        },
+                        format_args!(
+                            "access={} epoch={} bytes={bytes}",
+                            visibility.id, visibility.epoch.0
+                        ),
                     );
-                    joined_copy = Some(copy);
+                    joined_visibility = Some(visibility);
                 }
             }
             // An actual canonical result is a CPU publication boundary. Accept
@@ -252,7 +259,7 @@ impl Runtime {
             renderer.canonical_release_pending = release;
             renderer.register_recorded_publications(self)?;
             let mut staged = renderer.detach_recording(boundary)?;
-            staged.parts.joined_copy = joined_copy;
+            staged.parts.joined_visibility = joined_visibility;
             // Unlike an inline physical flush, this ends the preparation loan.
             // Its tail prologue is frozen; a retry must seed its inputs afresh.
             renderer.queued_input_scope = None;

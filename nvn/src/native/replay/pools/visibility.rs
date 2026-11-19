@@ -67,19 +67,24 @@ impl Executor {
         runtime: &Runtime,
         ranges: &[(u64, u64)],
     ) -> Result<(), Error> {
-        let (pending, selected) = self.select_buffer_cpu_ranges(ranges)?;
+        let (pending, selected) = self
+            .select_buffer_cpu_ranges(ranges, None)?
+            .ok_or(Error::Argument)?;
         self.record_buffer_publications(runtime, pending)?;
         report(selected);
         Ok(())
     }
 
-    pub(in crate::native::replay) fn snapshot_joined_copy(
+    pub(in crate::native::replay) fn snapshot_joined_visibility(
         &mut self,
         runtime: &Runtime,
         ranges: &[(u64, u64)],
+        tail: vk::Recorded,
     ) -> Result<u64, Error> {
         self.pools.ensure_healthy(runtime)?;
-        let (pending, bytes) = self.select_buffer_cpu_ranges(ranges)?;
+        let Some((pending, bytes)) = self.select_buffer_cpu_ranges(ranges, Some(tail))? else {
+            return Ok(0);
+        };
         // Alias amplification must not turn an opportunistic append into
         // several snapshots. Reject before recording any part of the copy.
         if bytes == 0 || bytes > 256 * 1024 {
@@ -93,7 +98,8 @@ impl Executor {
     fn select_buffer_cpu_ranges(
         &self,
         ranges: &[(u64, u64)],
-    ) -> Result<(Vec<Pending>, u64), Error> {
+        tail: Option<vk::Recorded>,
+    ) -> Result<Option<(Vec<Pending>, u64)>, Error> {
         let mut pending = Vec::new();
         let mut selected = 0u64;
         for pool in self.pools.overlapping_cpu(ranges) {
@@ -115,12 +121,20 @@ impl Executor {
                 }
             }
             shadow::union(&mut requested);
-            for range in pool.shadow.dirty_ranges_in(&requested)? {
+            let dirty = if let Some(tail) = tail {
+                let Some(dirty) = pool.shadow.joinable_dirty_ranges(&requested, tail)? else {
+                    return Ok(None);
+                };
+                dirty
+            } else {
+                pool.shadow.dirty_ranges_in(&requested)?
+            };
+            for range in dirty {
                 selected = selected.saturating_add(range.len() as u64);
                 pending.push((pool.id, pool.shadow.clone(), range));
             }
         }
-        Ok((pending, selected))
+        Ok(Some((pending, selected)))
     }
 
     /// All release scopes share the same immutable ticket size and ownership cut.

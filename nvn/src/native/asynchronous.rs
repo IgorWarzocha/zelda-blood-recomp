@@ -30,7 +30,7 @@ pub use visibility::{
     CpuVisibilityAdmission, CpuVisibilityRelease, VisibilityCompletion, VisibilityWork,
 };
 pub use work::{ReplayCompletion, ReplayEpoch, ReplayWork};
-pub(in crate::native) use writers::JoinedCopy;
+pub(in crate::native) use writers::JoinedVisibility;
 pub use writers::{CpuAccess, CpuAccessReservations};
 
 enum BarrierScope {
