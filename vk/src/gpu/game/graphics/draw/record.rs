@@ -201,6 +201,7 @@ impl GameRenderer {
         }
         let mut rate_attachment = vk::RenderingFragmentShadingRateAttachmentInfoKHR::default();
         if let Some(rate) = shading_rate {
+            self.note_image_uses(command, [rate.image]);
             rate_attachment = rate_attachment
                 .image_view(rate.view)
                 .image_layout(vk::ImageLayout::FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR)

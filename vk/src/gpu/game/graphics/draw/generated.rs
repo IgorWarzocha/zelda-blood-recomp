@@ -28,6 +28,7 @@ pub struct NativeDrawRow {
 /// Keep real source and attachment leases. No reads can intersect another
 /// row's writes through physical or canonical aliases, no shader writes
 /// except independent private fault slots, and no observation between rows.
+/// A shading-rate image, if present, is a common input with the same contract.
 /// The producer retains each row's fault context, cursor and write obligations.
 pub struct ClosedNativeDrawSegment<'a> {
     pub packet: &'a DrawPacket<'a>,
@@ -81,7 +82,6 @@ impl GameRenderer {
         if rows.len() < 2
             || rows.len() > self.native_draw_stream_capacity()
             || packet.indirect.is_some()
-            || packet.shading_rate.is_some()
             || packet.colors.iter().any(|c| c.clear.is_some())
             || packet.depth.is_some_and(|d| d.clear.is_some())
             || !packet.buffers.is_empty()
@@ -172,6 +172,24 @@ impl GameRenderer {
             // target's writer with shader access even for disjoint mips here.
             return Ok(Unsupported);
         }
+        if let Some(rate) = packet.shading_rate {
+            if self.logical.shading_rate.is_none() {
+                return Ok(Unsupported);
+            }
+            let source = self.graphics.views.get(&rate.view).ok_or(Error::Missing)?;
+            let image = self
+                .graphics
+                .images
+                .get(&source.image)
+                .ok_or(Error::Missing)?;
+            if written
+                .iter()
+                .any(|&(id, ..)| self.graphics.images[&id].handle == image.handle)
+            {
+                // Serial conversion must see each row's actual producer.
+                return Ok(Unsupported);
+            }
+        }
         let mut accesses = bindings.take_accesses();
         accesses.extend(self.native_accesses(native.roots, native.buffers, stages)?);
         let heap = self.heap_recipe_descriptors(
@@ -195,6 +213,7 @@ impl GameRenderer {
                 .chain(packet.vertices.iter().map(|v| (v.buffer, v.offset, v.size)))
                 .chain(packet.index.iter().map(|i| (i.buffer, i.offset, i.size))),
         )?;
+        let shading_rate = self.prepare_shading_rate(&packet)?;
         let result = self.record_draw(
             &packet,
             &colors,
@@ -203,7 +222,7 @@ impl GameRenderer {
             vk::DescriptorSet::null(),
             Some(&heap),
             None,
-            None,
+            shading_rate.as_ref(),
             &[],
             Some(&native),
             accesses,
@@ -211,7 +230,7 @@ impl GameRenderer {
         );
         if let Some(position) = stream.issued {
             self.defer_release(move |_| drop(heap));
-            stream.retain(self);
+            stream.retain(self, shading_rate.is_some());
             let status = result.and_then(|()| {
                 if self.is_faulted() {
                     return Err(Error::Device);
@@ -348,7 +367,7 @@ impl Recording {
         Ok(())
     }
 
-    fn retain(mut self, renderer: &mut GameRenderer) {
+    fn retain(mut self, renderer: &mut GameRenderer, shading_rate: bool) {
         renderer.defer_buffer_recycle(Kind::Snapshot, self.input.take().expect("generated input"));
         if let Some((memory_types, scratch)) = self.scratch.take() {
             renderer.defer_buffer_recycle(Kind::GeneratedScratch(memory_types), scratch);
@@ -356,11 +375,14 @@ impl Recording {
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static GROUPS: AtomicU64 = AtomicU64::new(0);
         static ROWS: AtomicU64 = AtomicU64::new(0);
+        static RATE_GROUPS: AtomicU64 = AtomicU64::new(0);
+        let first_rate_group = shading_rate && RATE_GROUPS.fetch_add(1, Relaxed) == 0;
         let rows = ROWS.fetch_add(self.rows, Relaxed) + self.rows;
         let groups = GROUPS.fetch_add(1, Relaxed) + 1;
-        if groups.is_power_of_two() {
+        if groups.is_power_of_two() || first_rate_group {
             eprintln!(
-                "vk.draw_stream groups={groups} recorded_guest_rows={rows} last_rows={}",
+                "vk.draw_stream groups={groups} recorded_guest_rows={rows} rate_groups={} last_rows={}",
+                RATE_GROUPS.load(Relaxed),
                 self.rows
             );
         }
