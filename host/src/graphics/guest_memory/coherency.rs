@@ -12,15 +12,19 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 #[derive(Default)]
 pub(super) struct Coherence {
     stamps: BTreeMap<(u64, u64, u64), CpuSourceStamp>,
-    pending: BTreeMap<u64, Writer>,
+    guards: residency::Intervals<u64>,
+    versions: residency::Intervals<u64>,
+    raw: residency::Intervals<Backing>,
+    images: BTreeMap<u64, Vec<ImagePage>>,
     plans: plan::Plans,
 }
 
-struct Writer {
-    generation: u64,
-    submission: u64,
-    ranges: Vec<CpuSpan>,
-    images: Vec<ImagePage>,
+#[derive(Clone)]
+struct Backing(Arc<Pool>);
+impl PartialEq for Backing {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.serial == other.0.serial
+    }
 }
 
 #[derive(Clone)]
@@ -57,27 +61,6 @@ impl Coherence {
         self.plans.retire(serial);
     }
 
-    fn gaps(&self, start: u64, end: u64) -> Vec<Range<u64>> {
-        let mut out = Vec::new();
-        let mut cursor = start;
-        for (_, pending) in self.pending.range((start & !(PAGE_SIZE - 1))..end) {
-            for writer in &pending.ranges {
-                let r = &writer.range;
-                if cursor >= end || r.end <= cursor {
-                    continue;
-                }
-                if r.start > cursor {
-                    out.push(cursor..r.start.min(end));
-                }
-                cursor = r.end.min(end);
-            }
-        }
-        if cursor < end {
-            out.push(cursor..end);
-        }
-        out
-    }
-
     fn capture(
         &self,
         space: &mut memory::AddressSpace,
@@ -91,7 +74,7 @@ impl Coherence {
             return Ok(());
         };
         debug_assert_eq!(base, pool.address);
-        for gap in self.gaps(range.start, range.end) {
+        for gap in self.raw.gaps(range) {
             let mut start = gap.start;
             while start < gap.end {
                 let end = gap.end.min((start & !(PAGE_SIZE - 1)) + PAGE_SIZE);
@@ -162,7 +145,7 @@ impl Coherence {
 
     fn release_unsubmitted(
         space: &memory::AddressSpace,
-        new: &BTreeMap<u64, u64>,
+        new: &[(Range<u64>, u64)],
     ) -> Result<(), BootFault> {
         if new.is_empty() {
             return Ok(());
@@ -170,9 +153,12 @@ impl Coherence {
         let guard = space
             .cpu_guard()
             .ok_or_else(|| fault("missing NVN CPU guard"))?;
-        for (&page, &generation) in new {
-            if !guard.release(page, PAGE_SIZE, generation).map_err(fault)? {
-                return Err(fault(("NVN guard changed before rollback", page)));
+        for (span, generation) in new {
+            if !guard
+                .release(span.start, span.end - span.start, *generation)
+                .map_err(fault)?
+            {
+                return Err(fault(("NVN guard changed before rollback", span.start)));
             }
         }
         Ok(())
@@ -313,10 +299,13 @@ impl Resources {
         retry: bool,
     ) -> Result<bool, BootFault> {
         let wanted = publication::scopes(ranges)?;
-        if wanted
-            .iter()
-            .all(|scope| self.coherence.pending.range(scope.clone()).next().is_none())
-        {
+        if wanted.iter().all(|scope| {
+            self.coherence
+                .guards
+                .overlaps(scope.clone())
+                .next()
+                .is_none()
+        }) {
             return Ok(false);
         }
         let (space, native) =

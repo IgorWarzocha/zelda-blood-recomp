@@ -15,6 +15,7 @@ use std::{
 mod alias_geometry;
 mod aliases;
 mod intervals;
+pub(super) use intervals::Intervals;
 mod packing;
 mod storage_identity;
 pub(super) use aliases::{AliasPoint, Aliases};
@@ -127,7 +128,7 @@ impl Registry {
         accesses: &[nvn::TextureAccess],
         targets: &mut BTreeMap<u64, Vec<ImagePage>>,
         owners: &mut Vec<u64>,
-        raw: &mut BTreeMap<u64, Vec<super::coherency::CpuSpan>>,
+        raw: &mut Vec<super::coherency::CpuSpan>,
     ) -> Result<bool, BootFault> {
         if accesses.is_empty() {
             return Ok(false);
@@ -163,19 +164,11 @@ impl Registry {
                 && let Some((backing, base)) = &shape.cpu
             {
                 for r in &shape.ranges {
-                    let mut lo = base + (r.start - shape.backing.address());
-                    let hi = lo + (r.end - r.start);
-                    while lo < hi {
-                        let page = lo & !(PAGE_SIZE - 1);
-                        let end = hi.min(page + PAGE_SIZE);
-                        raw.entry(page)
-                            .or_default()
-                            .push(super::coherency::CpuSpan {
-                                pool: backing.clone(),
-                                range: lo..end,
-                            });
-                        lo = end;
-                    }
+                    let lo = base + (r.start - shape.backing.address());
+                    raw.push(super::coherency::CpuSpan {
+                        pool: backing.clone(),
+                        range: lo..lo + (r.end - r.start),
+                    });
                 }
                 continue;
             }

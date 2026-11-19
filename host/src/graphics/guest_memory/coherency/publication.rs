@@ -85,12 +85,25 @@ impl Resources {
         let mut pages = Vec::new();
         let mut buffers: Vec<CpuSpan> = Vec::new();
         let mut offset = 0usize;
-        for (&address, pending) in scopes
+        for (address, generation) in scopes
             .iter()
-            .flat_map(|scope| self.coherence.pending.range(scope.clone()))
+            .flat_map(|s| self.coherence.guards.overlaps(s.clone()))
+            .flat_map(|(span, generation)| {
+                span.step_by(PAGE_SIZE as usize)
+                    .map(move |a| (a, *generation))
+            })
         {
+            let submission = *self
+                .coherence
+                .versions
+                .at(address)
+                .ok_or_else(|| fault("missing NVN page receipt"))?;
             let mut patches = Vec::new();
-            for r in &pending.ranges {
+            for (range, owner) in self.coherence.raw.overlaps(address..address + PAGE_SIZE) {
+                let r = CpuSpan {
+                    pool: owner.0.clone(),
+                    range,
+                };
                 let bytes = length(r.size())?;
                 let end = advance(offset, bytes)?;
                 patches.push(((r.range.start - address) as usize, offset..end));
@@ -106,8 +119,8 @@ impl Resources {
             }
             pages.push(PendingPage {
                 address,
-                generation: pending.generation,
-                submission: pending.submission,
+                generation,
+                submission,
                 patches,
             });
         }
@@ -127,7 +140,13 @@ impl Resources {
         let mut native_offset = offset;
         let mut codecs = Vec::new();
         for page in &mut pages {
-            for image in &self.coherence.pending[&page.address].images {
+            for image in self
+                .coherence
+                .images
+                .get(&page.address)
+                .into_iter()
+                .flatten()
+            {
                 let base = match image_offsets.entry(image.read.key) {
                     std::collections::hash_map::Entry::Occupied(known) => *known.get(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
@@ -177,10 +196,12 @@ impl Coherence {
         let mut complete = true;
         for page in ready.pages {
             let address = page.work.address;
-            let Some(row) = self.pending.get(&address) else {
+            let Some(&generation) = self.guards.at(address) else {
                 continue;
             };
-            if row.generation != page.work.generation || row.submission != page.work.submission {
+            if generation != page.work.generation
+                || self.versions.at(address) != Some(&page.work.submission)
+            {
                 complete = false;
                 continue;
             }
@@ -188,18 +209,22 @@ impl Coherence {
                 .canonical_write_ranges(GuestAddr::new(address), &page.bytes, &page.ranges)
                 .map_err(mem)?;
             if !guard
-                .release(address, PAGE_SIZE, row.generation)
+                .release(address, PAGE_SIZE, generation)
                 .map_err(fault)?
             {
                 return Err(fault(("NVN CPU guard changed before publication", address)));
             }
-            self.pending.remove(&address);
+            let span = address..address + PAGE_SIZE;
+            self.guards.remove(span.clone());
+            self.versions.remove(span.clone());
+            self.raw.remove(span);
+            self.images.remove(&address);
         }
         Ok(complete
             && ready
                 .scope
                 .into_iter()
-                .all(|span| self.pending.range(span).next().is_none()))
+                .all(|span| self.guards.overlaps(span).next().is_none()))
     }
 }
 
@@ -209,7 +234,10 @@ pub(super) fn scopes(
     let mut spans = Vec::new();
     for (start, bytes) in ranges {
         if bytes != 0 {
-            spans.push((start & !(PAGE_SIZE - 1))..add(start, bytes)?);
+            let end = add(start, bytes)?
+                .checked_next_multiple_of(PAGE_SIZE)
+                .ok_or_else(|| fault("NVN guard end overflow"))?;
+            spans.push((start & !(PAGE_SIZE - 1))..end);
         }
     }
     spans.sort_unstable_by_key(|r| r.start);

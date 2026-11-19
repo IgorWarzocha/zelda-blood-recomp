@@ -3,7 +3,7 @@ use super::*;
 use std::{collections::HashMap, sync::Weak};
 
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
-type Writes = BTreeMap<u64, Vec<CpuSpan>>;
+type Writes = Vec<CpuSpan>;
 type ImageWrites = BTreeMap<u64, Vec<ImagePage>>;
 
 struct Plan {
@@ -47,7 +47,7 @@ impl Plans {
         let mut plan = Plan {
             lifetime,
             reads: Vec::new(),
-            writes: BTreeMap::new(),
+            writes: Vec::new(),
             images: BTreeMap::new(),
             aliases: Vec::new(),
             map_revision: None,
@@ -57,21 +57,16 @@ impl Plans {
             pools.cpu_spans(
                 access.address,
                 access.address + access.size,
-                |pool, mut lo, hi| {
+                |pool, lo, hi| {
                     plan.pools.push(pool.serial);
                     if access.read {
                         plan.reads.push((pool.clone(), lo..hi));
                     }
                     if access.write {
-                        while lo < hi {
-                            let page = lo & !(PAGE_SIZE - 1);
-                            let part_end = hi.min(page + PAGE_SIZE);
-                            plan.writes.entry(page).or_default().push(CpuSpan {
-                                pool: pool.clone(),
-                                range: lo..part_end,
-                            });
-                            lo = part_end;
-                        }
+                        plan.writes.push(CpuSpan {
+                            pool: pool.clone(),
+                            range: lo..hi,
+                        });
                     }
                 },
             );
@@ -90,6 +85,7 @@ impl Plans {
         if virtual_alias {
             plan.map_revision = Some(revision);
         }
+        coalesce(&mut plan.writes);
         plan.pools.sort_unstable();
         plan.pools.dedup();
         let plan = Arc::new(plan);
@@ -124,33 +120,41 @@ impl Resources {
             return Ok(receipt);
         }
         let mut reads: Reads = Vec::new();
-        let mut writes: Writes = BTreeMap::new();
+        let mut writes: Writes = Vec::new();
         let mut images: ImageWrites = BTreeMap::new();
         for plan in &plans {
             reads.extend_from_slice(&plan.reads);
-            for (&page, at) in &plan.writes {
-                writes.entry(page).or_default().extend_from_slice(at);
-            }
+            writes.extend_from_slice(&plan.writes);
             for (&page, at) in &plan.images {
                 images.entry(page).or_default().extend_from_slice(at);
             }
         }
+        coalesce(&mut writes);
         self.coherence.check_planes(&reads, &writes, &images)?;
-        let mut armed = BTreeMap::new();
+        let guards = publication::scopes(
+            writes
+                .iter()
+                .map(|r| (r.range.start, r.size()))
+                .chain(images.keys().map(|p| (*p, PAGE_SIZE))),
+        )?;
+        let mut armed = Vec::new();
         let mut staged = Staging::default();
         let prepare = (|| {
             let mut memory = locked_space(space)?;
-            let sources = writes
-                .iter()
-                .map(|(&page, r)| (page, &r[0].range))
-                .chain(images.iter().map(|(&page, r)| (page, &r[0].parts[0].cpu)));
-            for (page, r) in sources {
-                if !self.coherence.pending.contains_key(&page) {
-                    if let std::collections::btree_map::Entry::Vacant(owner) = armed.entry(page) {
+            for span in &guards {
+                for gap in self.coherence.guards.gaps(span.clone()) {
+                    let mut lo = gap.start;
+                    while lo < gap.end {
+                        let map = memory.query(GuestAddr::new(lo)).map_err(mem)?;
+                        let end = gap.end.min(add(map.base.get(), map.size)?);
+                        if end <= lo {
+                            return Err(fault("empty CPU guard mapping"));
+                        }
                         let generation = memory
-                            .arm_gpu_write(GuestAddr::new(r.start), r.end - r.start)
+                            .arm_gpu_write(GuestAddr::new(lo), end - lo)
                             .map_err(mem)?;
-                        owner.insert(generation);
+                        armed.push((lo..end, generation));
+                        lo = end;
                     }
                 }
             }
@@ -207,20 +211,23 @@ impl Resources {
                 return Err(e);
             }
         };
-        for (page, mut ranges) in writes {
-            let row = self.coherence.writer(page, &armed, &receipt);
-            row.ranges.append(&mut ranges);
-            coalesce(&mut row.ranges);
+        for (span, generation) in armed {
+            self.coherence.guards.set(span, generation);
+        }
+        for span in guards {
+            self.coherence.versions.set(span, receipt.value());
+        }
+        for r in writes {
+            self.coherence.raw.set(r.range, Backing(r.pool));
         }
         for (page, recorded) in images {
-            let row = self.coherence.writer(page, &armed, &receipt);
+            let row = self.coherence.images.entry(page).or_default();
             for image in recorded {
                 if !row
-                    .images
                     .iter()
                     .any(|previous| previous.read.key == image.read.key)
                 {
-                    row.images.push(image);
+                    row.push(image);
                 }
             }
         }
@@ -229,95 +236,58 @@ impl Resources {
 }
 
 impl Coherence {
-    fn writer(
-        &mut self,
-        page: u64,
-        armed: &BTreeMap<u64, u64>,
-        receipt: &nvn::Submission,
-    ) -> &mut Writer {
-        let row = self.pending.entry(page).or_insert_with(|| Writer {
-            generation: armed[&page],
-            submission: receipt.value(),
-            ranges: Vec::new(),
-            images: Vec::new(),
-        });
-        row.submission = receipt.value();
-        row
-    }
-
     fn check_planes(
         &self,
         reads: &Reads,
         writes: &Writes,
         images: &ImageWrites,
     ) -> Result<(), BootFault> {
-        for (pool, range) in reads {
+        if self.images.is_empty() && images.is_empty() {
+            return Ok(());
+        }
+        for (pool, range) in reads
+            .iter()
+            .map(|(p, r)| (p, r))
+            .chain(writes.iter().map(|r| (&r.pool, &r.range)))
+        {
             let pages = (range.start & !(PAGE_SIZE - 1))..range.end;
-            for (_, row) in self.pending.range(pages.clone()) {
+            for (page, prior) in self.images.range(pages.clone()) {
                 reject_overlap(
-                    "raw-read/prior-image-write",
+                    "raw/prior-converted-image",
                     pool,
                     range,
-                    &row.images,
-                    Some(row.submission),
+                    prior,
+                    self.versions.at(*page).copied(),
                 )?;
             }
             for (_, active) in images.range(pages) {
-                reject_overlap("raw-read/batch-image-write", pool, range, active, None)?;
-            }
-        }
-        for (&page, ranges) in writes {
-            let prior = self.pending.get(&page);
-            let planned = images
-                .get(&page)
-                .map_or(&[][..], |active| active.as_slice());
-            for r in ranges {
-                if let Some(row) = prior {
-                    reject_overlap(
-                        "raw-write/prior-image-write",
-                        &r.pool,
-                        &r.range,
-                        &row.images,
-                        Some(row.submission),
-                    )?;
-                }
-                reject_overlap(
-                    "raw-write/batch-image-write",
-                    &r.pool,
-                    &r.range,
-                    planned,
-                    None,
-                )?;
+                reject_overlap("raw/batch-converted-image", pool, range, active, None)?;
             }
         }
         for (&page, planned) in images {
-            let prior = self.pending.get(&page);
-            if let Some(row) = prior {
-                for r in &row.ranges {
-                    reject_overlap(
-                        "image-write/prior-raw-write",
-                        &r.pool,
-                        &r.range,
-                        planned,
-                        Some(row.submission),
-                    )?;
-                }
+            let receipt = self.versions.at(page).copied();
+            for (span, pool) in self.raw.overlaps(page..page + PAGE_SIZE) {
+                reject_overlap(
+                    "converted-image/prior-raw",
+                    &pool.0,
+                    &span,
+                    planned,
+                    receipt,
+                )?;
             }
             for (i, a) in planned.iter().enumerate() {
-                let earlier = planned[..i]
+                for b in planned[..i]
                     .iter()
-                    .chain(prior.iter().flat_map(|p| p.images.iter()));
-                for b in earlier {
+                    .chain(self.images.get(&page).into_iter().flatten())
+                {
                     if a.read.key.surface != b.read.key.surface
                         && let Some(overlap) = image_overlap(&a.parts, &b.parts)
                     {
                         return Err(unsupported(
-                            "NVN physical storage alias",
+                            "NVN converted texture alias",
                             format!(
-                                "CPU-mapped image-write/image-write exact={overlap:#x?} first={:?} second={:?} prior_receipt={:?}",
-                                a.read.key,
-                                b.read.key,
-                                prior.map(|p| p.submission),
+                                "exact={overlap:#x?} first={:?} second={:?} prior_receipt={receipt:?}",
+                                a.read.key, b.read.key
                             ),
                         ));
                     }

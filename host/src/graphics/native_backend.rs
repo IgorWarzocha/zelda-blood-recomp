@@ -249,8 +249,11 @@ fn with_memory<T>(
 pub(super) fn invoke(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     let args: [u64; 8] = cpu.x[..8].try_into().unwrap();
     let lr = cpu.x[30];
-    invoke_checked(owner, name, cpu).map_err(|error| BootFault::Graphics {
-        detail: format!("nvn::{name}, lr={lr:#x}, x0..x7={args:#x?}: {error}"),
+    invoke_checked(owner, name, cpu).map_err(|error| match error {
+        BootFault::Graphics { detail } => BootFault::Graphics {
+            detail: format!("nvn::{name}, lr={lr:#x}, x0..x7={args:#x?}: {detail}"),
+        },
+        other => other,
     })
 }
 

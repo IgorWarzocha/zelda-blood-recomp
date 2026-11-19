@@ -1,7 +1,7 @@
 //! Disjoint authority intervals; the overlay contains only this queue cut.
 use std::{collections::BTreeMap, ops::Range};
 
-pub(super) struct Intervals<T>(BTreeMap<u64, (u64, T)>);
+pub(in crate::graphics::guest_memory) struct Intervals<T>(BTreeMap<u64, (u64, T)>);
 
 impl<T> Default for Intervals<T> {
     fn default() -> Self {
@@ -10,6 +10,26 @@ impl<T> Default for Intervals<T> {
 }
 
 impl<T: Clone + PartialEq> Intervals<T> {
+    pub fn at(&self, addr: u64) -> Option<&T> {
+        self.0
+            .range(..=addr)
+            .next_back()
+            .and_then(|(_, (end, v))| (addr < *end).then_some(v))
+    }
+    pub fn gaps(&self, range: Range<u64>) -> Vec<Range<u64>> {
+        let mut cursor = range.start;
+        let mut out = Vec::new();
+        for (part, _) in self.overlaps(range.clone()) {
+            if cursor < part.start {
+                out.push(cursor..part.start);
+            }
+            cursor = part.end;
+        }
+        if cursor < range.end {
+            out.push(cursor..range.end);
+        }
+        out
+    }
     pub fn overlaps(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, &T)> {
         let start = self
             .0
