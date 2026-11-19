@@ -69,6 +69,7 @@ pub fn run(buffers: &mut MixBuffers<'_>, pass: &mut MixPass<'_>) -> Result<Vec<f
         buffers.dests,
         buffers.reported,
     )?;
+    let effect_order = fx_run::EffectOrder::build(pass.effects, buffers.slots.len());
     let mut filtered = vec![0.0; frame];
     mix_fold::fold(
         buffers.buf,
@@ -81,6 +82,7 @@ pub fn run(buffers: &mut MixBuffers<'_>, pass: &mut MixPass<'_>) -> Result<Vec<f
         buffers.dests,
         &mut filtered,
         pass.effects,
+        &effect_order,
         buffers.slots,
         pass.memory,
         pass.revision,
@@ -94,6 +96,7 @@ pub fn run(buffers: &mut MixBuffers<'_>, pass: &mut MixPass<'_>) -> Result<Vec<f
             0,
             pass.mixes,
             pass.effects,
+            &effect_order,
             buffers.slots,
             pass.memory,
             pass.revision,
