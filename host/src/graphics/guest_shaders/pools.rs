@@ -1,0 +1,153 @@
+//! Descriptor registries lend typed snapshots of real backing slots.
+use super::{
+    descriptors::{Directory, ImageClass},
+    *,
+};
+use crate::graphics::guest_memory::{
+    DescriptorPool, PreparedTextureView, Resources, TextureBinding, TextureUsage,
+};
+use nvn::abi as vk;
+use std::{cell::OnceCell, collections::BTreeMap};
+
+pub(super) type CheckedView = Arc<PreparedTextureView>;
+
+pub(super) struct Pools<'a> {
+    resources: &'a Resources,
+    textures: Option<&'a DescriptorPool>,
+    samplers: Option<&'a DescriptorPool>,
+    opaque_images: OnceCell<BTreeMap<u32, TextureBinding>>,
+    opaque_samplers: OnceCell<BTreeMap<u32, [u8; 44]>>,
+}
+
+impl<'a> Pools<'a> {
+    pub fn new(
+        resources: &'a Resources,
+        textures: Option<&'a DescriptorPool>,
+        samplers: Option<&'a DescriptorPool>,
+    ) -> Self {
+        Self {
+            resources,
+            textures,
+            samplers,
+            opaque_images: OnceCell::new(),
+            opaque_samplers: OnceCell::new(),
+        }
+    }
+
+    pub fn witness(&self) -> [[u64; 3]; 2] {
+        [self.textures, self.samplers].map(|pool| {
+            pool.map_or([0; 3], |pool| {
+                let (registration, mapping) = self.resources.descriptor_revision(pool);
+                [pool.identity(), registration, mapping]
+            })
+        })
+    }
+}
+
+impl Directory for Pools<'_> {
+    type View = CheckedView;
+
+    fn image(
+        &self,
+        id: u32,
+        kind: n::ImageKind,
+    ) -> Result<Option<(ImageClass, CheckedView)>, BootFault> {
+        let Some(pool) = self.textures.filter(|p| id < p.count()) else {
+            return Ok(None);
+        };
+        let storage = kind == n::ImageKind::Storage;
+        let binding = if let Some(directory) = self.opaque_images.get() {
+            directory.get(&id).cloned()
+        } else {
+            self.resources.texture_descriptor(pool, id, storage)?
+        };
+        let Some(texture) = binding else {
+            return Ok(None);
+        };
+        if texture.descriptor_target() == 10 {
+            // A texel-buffer TIC has no VkImageView. Leave it outside this
+            // directory so an executed selection trips the native fault.
+            return Ok(None);
+        }
+        let kind = if storage {
+            TextureUsage::Storage
+        } else {
+            TextureUsage::Sampled
+        };
+        let view = texture.prepare_view(kind)?;
+        let info = view.info();
+        use n::ImageShape as I;
+        use vk::ImageViewType as V;
+        let (shape, arrayed) = match info.kind {
+            V::TYPE_1D => (I::D1, false),
+            V::TYPE_1D_ARRAY => (I::D1, true),
+            V::TYPE_2D => (I::D2, false),
+            V::TYPE_2D_ARRAY => (I::D2, true),
+            V::TYPE_3D => (I::D3, false),
+            V::CUBE => (I::Cube, false),
+            V::CUBE_ARRAY => (I::Cube, true),
+            other => return Err(fault(("unsupported native sampled/storage view", other))),
+        };
+        let depth = info.aspects.contains(vk::ImageAspectFlags::DEPTH);
+        let component = if info.aspects == vk::ImageAspectFlags::STENCIL {
+            n::Scalar::Uint
+        } else {
+            graphics::scalar(info.format)
+        };
+        let class = ImageClass {
+            shape,
+            component,
+            arrayed,
+            multisampled: texture.desc.samples > 1,
+            depth,
+            format: info.format.as_raw() as u32,
+            texel_swizzle: [2, 3, 4, 5],
+        };
+        Ok(Some((class, Arc::new(view))))
+    }
+
+    fn image_ids(&self, _kind: n::ImageKind) -> Result<Vec<u32>, BootFault> {
+        let Some(pool) = self.textures else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .opaque_images
+            .get_or_init(|| {
+                self.resources
+                    .texture_descriptors(pool)
+                    .into_iter()
+                    .collect()
+            })
+            .keys()
+            .copied()
+            .collect())
+    }
+
+    fn sampler(&self, id: u32) -> Result<Option<[u8; 44]>, BootFault> {
+        let Some(pool) = self.samplers.filter(|p| id < p.count()) else {
+            return Ok(None);
+        };
+        if let Some(directory) = self.opaque_samplers.get() {
+            Ok(directory.get(&id).copied())
+        } else {
+            self.resources.sampler_descriptor(pool, id)
+        }
+    }
+
+    fn sampler_ids(&self) -> Result<Vec<u32>, BootFault> {
+        let Some(pool) = self.samplers else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .opaque_samplers
+            .get_or_init(|| {
+                self.resources
+                    .sampler_descriptors(pool)
+                    .into_iter()
+                    .collect()
+            })
+            .keys()
+            .copied()
+            .collect())
+    }
+}

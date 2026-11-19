@@ -1,0 +1,132 @@
+//! Install source/binding recipes once per unchanged queue-state witness.
+use super::{
+    descriptors::Descriptors,
+    pools::{CheckedView, Pools},
+    roots::Window,
+    *,
+};
+use std::collections::VecDeque;
+
+const STAGE_RECIPES: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RootWords {
+    pub flags: u32,
+    pub alpha_reference: u32,
+    pub first_mesh_group: u32,
+}
+
+pub(super) struct Recipe<V> {
+    pub source: Arc<n::Source>,
+    pub artifact: Arc<n::Artifact>,
+    pub banks: Banks,
+    pub windows: Vec<Window>,
+    pub descriptors: Descriptors<V>,
+    pub words: RootWords,
+    pub indirect_driver: bool,
+}
+
+pub(crate) struct StageRequest<'a> {
+    pub source: &'a Arc<n::Source>,
+    pub bindings: &'a Arc<Bindings>,
+    pub launch: Launch,
+    pub graphics: Option<&'a Arc<GraphicsInterface>>,
+    pub textures: Option<&'a super::super::guest_memory::DescriptorPool>,
+    pub samplers: Option<&'a super::super::guest_memory::DescriptorPool>,
+    pub words: RootWords,
+}
+
+struct Entry<V> {
+    bindings: Arc<Bindings>,
+    launch: Launch,
+    graphics: Option<Arc<GraphicsInterface>>,
+    descriptor_witness: [[u64; 3]; 2],
+    recipe: Recipe<V>,
+}
+
+pub(super) struct Cache<V>([VecDeque<Entry<V>>; n::STAGE_COUNT]);
+
+impl<V> Default for Cache<V> {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| VecDeque::new()))
+    }
+}
+
+impl Cache<CheckedView> {
+    pub fn prepare(
+        &mut self,
+        compilation: &mut Compilation,
+        input: StageRequest<'_>,
+        directory: &Pools<'_>,
+        caps: &nvn::GpuCaps,
+    ) -> Result<&mut Recipe<CheckedView>, BootFault> {
+        let analysis = input.source.analysis().map_err(fault)?;
+        let info = analysis.program;
+        let descriptor_witness = if analysis.images.is_empty() {
+            [[0; 3]; 2]
+        } else {
+            directory.witness()
+        };
+        let entries = &mut self.0[info.stage.native_index()];
+        if let Some(hit) = entries.iter().position(|entry| {
+            Arc::ptr_eq(&entry.recipe.source, input.source)
+                && Arc::ptr_eq(&entry.bindings, input.bindings)
+                && entry.launch == input.launch
+                && entry.recipe.words == input.words
+                && entry.graphics.as_ref().map(Arc::as_ptr) == input.graphics.map(Arc::as_ptr)
+                && entry.descriptor_witness == descriptor_witness
+        }) {
+            let entry = entries.remove(hit).unwrap();
+            entries.push_front(entry);
+            return Ok(&mut entries.front_mut().unwrap().recipe);
+        }
+        let banks = Banks::new(info, input.bindings, input.launch, &analysis.constants)?;
+        let descriptors =
+            Descriptors::select(input.source, &analysis, &banks, input.launch, directory)?;
+        let mut specialization = n::Specialization {
+            preserved_float16: caps.preserved_float16,
+            denorm_flush_32: caps.denorm_flush_32,
+            subgroup_size: if caps
+                .subgroup32_stages
+                .contains(graphics::stage_flags(info.stage))
+            {
+                32
+            } else {
+                caps.subgroup_size
+            },
+            ..Default::default()
+        };
+        if let Some(graphics) = input.graphics {
+            graphics.specialize(info.stage, &mut specialization);
+        }
+        descriptors.specialize(&mut specialization);
+        let artifact = compilation.compile(input.source, &specialization)?;
+        let windows = roots::windows(
+            &analysis,
+            input.bindings,
+            &banks,
+            input.source,
+            input.launch,
+        )?;
+        let recipe = Recipe {
+            source: Arc::clone(input.source),
+            artifact,
+            banks,
+            windows,
+            descriptors,
+            words: input.words,
+            indirect_driver: input.launch == Launch::ComputeIndirect,
+        };
+        entries.push_front(Entry {
+            bindings: Arc::clone(input.bindings),
+            launch: input.launch,
+            graphics: input.graphics.cloned(),
+            descriptor_witness,
+            recipe,
+        });
+        if entries.len() > STAGE_RECIPES {
+            entries.pop_back();
+        }
+        Ok(&mut entries.front_mut().unwrap().recipe)
+    }
+}
