@@ -17,7 +17,7 @@ pub(super) use memory::Bounds as ScalarBounds;
 pub(in crate::native) use memory::{PreparedGlobals, PreparedMixedGlobals};
 pub(super) use pointer_reads::Caller as PointerReadCaller;
 pub(super) use pointer_reads::Reads as PointerReads;
-pub(super) use product::{QualifiedSpecialization, StageImages, StageProduct};
+pub(super) use product::{LinkedStage, QualifiedSpecialization, StageImages, StageProduct};
 pub(super) use readonly_inputs::{InputKind, ReadOnlyInputs};
 pub(super) mod metadata;
 pub(super) mod pipeline;

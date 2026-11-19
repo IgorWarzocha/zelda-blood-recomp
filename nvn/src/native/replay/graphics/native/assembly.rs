@@ -208,6 +208,11 @@ impl<K: Clone + Eq + Hash, V: Clone> Bounded<K, V> {
 
 #[derive(Default)]
 pub(super) struct Assembly {
+    pub sources: Bounded<([Option<u64>; 8], bool, bool), Arc<[BoundSource]>>,
+    pub stage_links: Bounded<(usize, usize), Arc<native_shader::LinkedStage>>,
+    pub linked_stages: u64,
+    pub tape_launches: u64,
+    pub static_slots: u64,
     pub geometry: Bounded<Geometry, Arc<[native_shader::QualifiedSpecialization]>>,
     pub fetch: Bounded<Fetch, Arc<Declaration>>,
     pub ready: Bounded<Fixed, Arc<PreparedDraw>>,
@@ -235,6 +240,10 @@ impl Assembly {
     }
 
     fn report(&self) {
+        eprintln!(
+            "nvn: draw stream tape_launches={} linked_stages={} static_descriptor_instructions_elided={} (current bindings and fault roots)",
+            self.tape_launches, self.linked_stages, self.static_slots
+        );
         eprintln!(
             "nvn: draw assembly preflights={} elided stage_specs={} vertex_layouts={} generic_keys_and_lookups={} dynamic_fixed={} dynamic_output={}",
             self.preflights,

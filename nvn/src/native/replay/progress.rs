@@ -237,9 +237,9 @@ impl Executor {
                     }
                     continue;
                 }
-                let command = pending
+                let (command, launch) = pending
                     .commands
-                    .get(pending.cursor)
+                    .instruction(pending.cursor)
                     .ok_or(Error::Argument)?;
                 // The command name attributes all boundary preparation as well
                 // as execution; nested draw/stage spans remain non-additive.
@@ -356,7 +356,7 @@ impl Executor {
                             budget,
                             command,
                         );
-                        self.command(runtime, command).map_err(context)?;
+                        self.command(runtime, command, launch).map_err(context)?;
                         self.note_guest_command(command);
                     }
                 }

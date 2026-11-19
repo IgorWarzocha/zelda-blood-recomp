@@ -1,33 +1,31 @@
 //! Native allocation and source changes expire consumers at the mutable owner.
-use super::Texture;
+use super::{SourceReceipt, Texture};
 use crate::native::{
     fast_map::FastMap,
-    source_receipt::{Receipt, Subscribers},
+    source_receipt::{Owner, Receipt},
 };
 use std::collections::hash_map;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Registry {
     entries: FastMap<u64, Texture>,
-    readers: FastMap<u64, Subscribers>,
-    registrations: u16,
+    links: FastMap<u64, (Owner, Option<Arc<SourceReceipt>>)>,
 }
 
 impl Registry {
     pub(in crate::native::replay) fn subscribe(&mut self, serial: u64, receipt: &Receipt) {
-        self.registrations += 1;
-        if self.registrations == 256 {
-            self.registrations = 0;
-            self.readers.retain(|_, readers| readers.prune());
-        }
-        self.readers
-            .entry(serial)
-            .or_default()
-            .subscribe(0, 1, receipt);
+        self.links.insert(serial, (Owner(receipt.clone()), None));
+    }
+    pub(super) fn linked_source(&self, serial: u64) -> Option<&Arc<SourceReceipt>> {
+        self.links.get(&serial)?.1.as_ref()
+    }
+    pub(super) fn link_source(&mut self, serial: u64, source: Arc<SourceReceipt>) {
+        self.links.get_mut(&serial).expect("subscribed source").1 = Some(source);
     }
     pub(in crate::native::replay) fn invalidate(&self, serial: u64) {
-        if let Some(readers) = self.readers.get(&serial) {
-            readers.invalidate(0, 1);
+        if let Some((owner, _)) = self.links.get(&serial) {
+            owner.0.invalidate();
         }
     }
     pub(in crate::native::replay) fn get(&self, serial: &u64) -> Option<&Texture> {
@@ -46,7 +44,7 @@ impl Registry {
         self.entries.insert(serial, texture)
     }
     pub(in crate::native::replay) fn remove(&mut self, serial: &u64) -> Option<Texture> {
-        self.readers.remove(serial);
+        self.links.remove(serial);
         self.entries.remove(serial)
     }
     pub(in crate::native::replay) fn contains_key(&self, serial: &u64) -> bool {

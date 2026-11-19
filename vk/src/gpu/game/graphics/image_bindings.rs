@@ -39,14 +39,13 @@ impl<'a> IntoIterator for &'a ImageBindings {
 }
 
 impl ImageBindings {
-    /// Compare while the producer performs its required live resource admission.
-    /// Publish only after that admission succeeds; there is no extra array walk.
-    pub fn update(&self, capacity: usize) -> ImageBindingUpdate {
+    /// The immutable program supplies its null/static template only at first
+    /// link. Warm commands patch individual live slots, keeping the original
+    /// prepared descriptor owner when none changed.
+    pub fn relocate(&self, cold: impl FnOnce() -> Vec<ImageBinding>) -> ImageBindingUpdate {
         ImageBindingUpdate {
             previous: self.clone(),
-            at: 0,
-            changed: None,
-            capacity,
+            changed: self.is_empty().then(cold),
         }
     }
 
@@ -69,30 +68,22 @@ impl ImageBindings {
 
 pub struct ImageBindingUpdate {
     previous: ImageBindings,
-    at: usize,
     changed: Option<Vec<ImageBinding>>,
-    capacity: usize,
 }
 
 impl ImageBindingUpdate {
-    pub fn push(&mut self, binding: ImageBinding) {
-        if self.changed.is_none() && self.previous.get(self.at) != Some(&binding) {
-            let mut entries = Vec::with_capacity(self.capacity.max(self.previous.len()));
-            entries.extend_from_slice(&self.previous[..self.at]);
+    pub fn set(&mut self, index: usize, binding: ImageBinding) {
+        if let Some(entries) = &mut self.changed {
+            entries[index] = binding;
+        } else if self.previous[index] != binding {
+            let mut entries = self.previous.to_vec();
+            entries[index] = binding;
             self.changed = Some(entries);
         }
-        if let Some(entries) = &mut self.changed {
-            entries.push(binding);
-        }
-        self.at += 1;
     }
 
     pub fn finish(self) -> ImageBindings {
-        match self.changed {
-            Some(entries) => entries.into(),
-            None if self.at == self.previous.len() => self.previous,
-            None => self.previous[..self.at].to_vec().into(),
-        }
+        self.changed.map(Into::into).unwrap_or(self.previous)
     }
 }
 

@@ -101,13 +101,11 @@ impl Plan {
                 sampler_policy: 0,
             }
         });
-        self.schedule = schedule::Schedule::Single([entry
-            .attached
-            .expect("live sampled texture")
-            .serial
-            .value()]);
+        self.schedule = schedule::Schedule::single(
+            entry.attached.expect("live sampled texture").serial.value(),
+            group,
+        );
         self.declarations = shape.declarations.clone();
-        self.retain_sampled = true;
         self.sampled = Some(Sampled {
             shape,
             group,

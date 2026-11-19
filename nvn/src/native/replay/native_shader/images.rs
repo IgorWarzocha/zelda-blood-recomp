@@ -13,6 +13,7 @@ mod dependencies;
 mod diagnostics;
 mod directories;
 mod directory_map;
+mod executable;
 mod generic;
 pub(super) use generic::Shape as SampledShape;
 mod handles;

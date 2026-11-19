@@ -121,16 +121,17 @@ impl Executor {
         self.operation_textures.deferred_images.batches += 1;
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = (|| {
-            self.prepare_texture_source_visibility(
-                runtime,
-                plans
-                    .iter()
-                    .flat_map(|plan| plan.schedule.images().iter().copied()),
-            )?;
-            // The membership is already deduplicated within each immutable
-            // stage. Canonical owner batching deduplicates across candidates.
+            let mut live = Vec::new();
+            let mut ends = Vec::with_capacity(plans.len());
             for plan in &plans {
-                self.materialize_texture_candidates(runtime, plan.schedule.images())?;
+                self.append_image_preflight(runtime, plan, &mut live)?;
+                ends.push(live.len());
+            }
+            self.prepare_texture_source_visibility(runtime, live.iter().copied())?;
+            let mut start = 0;
+            for end in ends {
+                self.materialize_texture_candidates(runtime, &live[start..end])?;
+                start = end;
             }
             Ok(())
         })();

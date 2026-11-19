@@ -12,7 +12,11 @@ impl Executor {
         runtime: &Runtime,
         state: &Snapshot,
         mesh: bool,
-    ) -> Result<Vec<BoundSource>, Error> {
+    ) -> Result<Arc<[BoundSource]>, Error> {
+        let selection = (state.programs, mesh, mesh && state.geometry_mode == 1);
+        if let Some(sources) = self.native_draw_recipes.assembly.sources.get(&selection) {
+            return Ok(sources);
+        }
         let slots: &[usize] = if mesh { &[6, 7, 1] } else { &[0, 3, 4, 2, 1] };
         let mut sources = Vec::new();
         for &slot in slots {
@@ -79,6 +83,11 @@ impl Executor {
                 "native draw has no {first:?} source"
             )));
         }
+        let sources: Arc<[BoundSource]> = sources.into();
+        self.native_draw_recipes
+            .assembly
+            .sources
+            .insert(selection, sources.clone());
         Ok(sources)
     }
 }

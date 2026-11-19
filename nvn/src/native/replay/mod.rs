@@ -195,10 +195,23 @@ impl Executor {
         Ok(self.next_id)
     }
 
-    fn command(&mut self, runtime: &Runtime, command: &Body) -> Result<(), Error> {
+    fn command(
+        &mut self,
+        runtime: &Runtime,
+        command: &Body,
+        launch: Option<&draw_stream::Launch>,
+    ) -> Result<(), Error> {
         self.guest_operation_recorded = false;
         self.canonical_pause = None;
         self.clear_operation_textures();
+        if let Some(launch) = launch {
+            self.native_draw_recipes.note_tape_launch();
+            return match launch {
+                draw_stream::Launch::Draw(draw) => self.linked_draw(runtime, command, draw),
+                draw_stream::Launch::Dispatch(groups) => self.compute(runtime, *groups).map(|_| ()),
+                draw_stream::Launch::Invalid => Err(Error::Argument),
+            };
+        }
         if matches!(
             command,
             Body::Barrier(_)

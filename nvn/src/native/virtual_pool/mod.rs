@@ -88,25 +88,15 @@ pub(in crate::native) struct Pools {
     serial: u64,
     generation: u64,
     mapping_changes: super::range_versions::Versions,
-    mapping_readers: Mutex<super::source_receipt::Subscribers>,
+    mapping_owner: super::source_receipt::Owner,
 }
 
 impl Pools {
-    pub(in crate::native) fn subscribe_mappings(
-        &self,
-        receipt: &super::source_receipt::Receipt,
-    ) -> Result<(), Error> {
-        self.mapping_readers
-            .lock()
-            .map_err(|_| Error::Argument)?
-            .subscribe(0, 1, receipt);
-        Ok(())
+    pub(in crate::native) fn mapping_receipt(&self) -> super::source_receipt::Receipt {
+        self.mapping_owner.0.clone()
     }
     fn invalidate_mapping_readers(&mut self) {
-        self.mapping_readers
-            .get_mut()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.mapping_owner = Default::default();
     }
     /// Every install, retirement and virtual-page mutation advances this under
     /// the catalog write lock. Byte writes do not change mapping identity.

@@ -1,6 +1,6 @@
 //! Mutation owners expire one shared verdict instead of readers polling journals.
 use std::sync::{
-    Arc, Weak,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -31,89 +31,18 @@ impl Drop for Owner {
     }
 }
 
-struct Entry {
-    start: u64,
-    end: u64,
-    prefix_end: u64,
-    valid: Weak<AtomicBool>,
-}
-
 #[derive(Default)]
-pub(in crate::native) struct Subscribers(Vec<Entry>);
+pub(in crate::native) struct Subscribers(draw_stream::Readers);
 
 impl Subscribers {
-    pub(in crate::native) fn prune(&mut self) -> bool {
-        self.0.retain(|entry| {
-            entry
-                .valid
-                .upgrade()
-                .is_some_and(|v| v.load(Ordering::Acquire))
-        });
-        let mut end = 0;
-        for entry in &mut self.0 {
-            end = end.max(entry.end);
-            entry.prefix_end = end;
-        }
-        !self.0.is_empty()
-    }
     pub(in crate::native) fn subscribe(&mut self, start: u64, size: u64, receipt: &Receipt) {
-        if size == 0 {
-            return;
-        }
-        self.0.retain(|entry| {
-            entry
-                .valid
-                .upgrade()
-                .is_some_and(|v| v.load(Ordering::Acquire))
-        });
-        let at = self.0.partition_point(|entry| entry.start < start);
-        self.0.insert(
-            at,
-            Entry {
-                start,
-                end: start.saturating_add(size),
-                prefix_end: 0,
-                valid: Arc::downgrade(&receipt.0),
-            },
-        );
-        let mut end = 0;
-        for entry in &mut self.0 {
-            end = end.max(entry.end);
-            entry.prefix_end = end;
-        }
+        self.0.subscribe(start, size, &receipt.0);
     }
-
+    pub(in crate::native) fn prune(&mut self) -> bool {
+        self.0.prune()
+    }
     pub(in crate::native) fn invalidate(&self, start: u64, size: u64) {
-        if size == 0 {
-            return;
-        }
-        let end = start.saturating_add(size);
-        let at = self.0.partition_point(|entry| entry.start < end);
-        for entry in self.0[..at]
-            .iter()
-            .rev()
-            .take_while(|entry| entry.prefix_end > start)
-        {
-            if entry.end > start
-                && let Some(valid) = entry.valid.upgrade()
-            {
-                valid.store(false, Ordering::Release);
-            }
-        }
-    }
-
-    pub(in crate::native) fn clear(&mut self) {
-        for entry in self.0.drain(..) {
-            if let Some(valid) = entry.valid.upgrade() {
-                valid.store(false, Ordering::Release);
-            }
-        }
-    }
-}
-
-impl Drop for Subscribers {
-    fn drop(&mut self) {
-        self.clear();
+        self.0.invalidate(start, size);
     }
 }
 
@@ -121,7 +50,8 @@ impl Drop for Subscribers {
 pub(in crate::native) struct Backings {
     physical: crate::native::fast_map::FastMap<u64, Subscribers>,
     cpu: Subscribers,
-    registrations: u16,
+    registrations: usize,
+    collect_at: usize,
 }
 
 impl Backings {
@@ -131,11 +61,16 @@ impl Backings {
         receipt: &Receipt,
     ) {
         self.registrations += 1;
-        if self.registrations == 256 {
+        if self.registrations >= self.collect_at.max(1024) {
             // Cold maintenance bounds historical serial metadata. Mutation
             // queries only touch their original backing and CPU intervals.
             self.registrations = 0;
             self.physical.retain(|_, readers| readers.prune());
+            self.collect_at = self
+                .physical
+                .values()
+                .map(|readers| readers.0.live_after_prune())
+                .sum();
         }
         self.physical
             .entry(span.serial)

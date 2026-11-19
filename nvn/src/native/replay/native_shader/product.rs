@@ -19,6 +19,51 @@ pub(in crate::native::replay) struct StageImages {
     pub(super) image_validation: Option<images::Validation>,
 }
 
+/// Installed executable for one exact geometry/image ABI. It owns neither
+/// operation banks nor physical resources; those arrive with the new command.
+pub(in crate::native::replay) struct LinkedStage {
+    _geometry: Arc<[QualifiedSpecialization]>,
+    _image: Arc<images::Plan>,
+    product: Arc<metadata::Product>,
+}
+
+impl StageImages {
+    pub(in crate::native::replay) fn layout_id(&self) -> usize {
+        Arc::as_ptr(&self.image_plan) as usize
+    }
+
+    pub(in crate::native::replay) fn linkable(&self, link: &LinkedStage) -> bool {
+        self.image_validation.is_some() || link.product.source_plan.analysis.images.is_empty()
+    }
+
+    pub(in crate::native::replay) fn bind(self, link: &LinkedStage) -> StageProduct {
+        StageProduct {
+            banks: self.banks,
+            image_validation: self.image_validation,
+            image_plan: self.image_plan,
+            product: link.product.clone(),
+        }
+    }
+}
+
+impl StageProduct {
+    pub(in crate::native::replay) fn link(
+        &self,
+        geometry: Arc<[QualifiedSpecialization]>,
+        layout: usize,
+    ) -> Option<Arc<LinkedStage>> {
+        ((self.image_validation.is_some() || self.product.source_plan.analysis.images.is_empty())
+            && Arc::as_ptr(&self.image_plan) as usize == layout)
+            .then(|| {
+                Arc::new(LinkedStage {
+                    _geometry: geometry,
+                    _image: self.image_plan.clone(),
+                    product: self.product.clone(),
+                })
+            })
+    }
+}
+
 enum ProductImages {
     Early(StageImages),
     Checked(Arc<images::Plan>, Banks, Option<images::Validation>),

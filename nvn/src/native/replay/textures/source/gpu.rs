@@ -246,7 +246,16 @@ impl Executor {
                         .is_some_and(|t| t.gpu_source.is_some())
             })
             .collect();
+        if !prepared.is_empty() && !self.operation_textures.retained_sampled_sources.is_empty() {
+            runtime.image_table_sources_healthy()?;
+            self.pools.ensure_healthy(runtime)?;
+        }
+        let mut retained = 0u64;
         for serial in prepared {
+            if self.retained_texture_source_still_current(runtime, serial) {
+                retained += 1;
+                continue;
+            }
             let definition = self
                 .texture_definition(runtime, serial)
                 .ok_or(Error::Object(serial))?;
@@ -308,6 +317,17 @@ impl Executor {
             }
         }
         self.texture_cache.source_revision = self.pools.source_revision();
+        if retained != 0 {
+            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+            static SKIPPED: AtomicU64 = AtomicU64::new(0);
+            let before = SKIPPED.fetch_add(retained, Relaxed);
+            let after = before + retained;
+            if before.leading_zeros() != after.leading_zeros() {
+                eprintln!(
+                    "nvn: prepared native image source refreshes skipped={after}; exact retained receipt still current after later body inputs"
+                );
+            }
+        }
         Ok(())
     }
 

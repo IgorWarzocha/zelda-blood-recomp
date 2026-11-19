@@ -9,6 +9,7 @@ description = "Guest NVN entry points and recorded commands."
 
 [dependencies]
 cpu = { path = "../cpu" }
+draw-stream = { path = "../draw-stream" }
 guest-fn = { path = "../guest-fn" }
 host-cb = { path = "../host-cb" }
 memory = { path = "../memory" }

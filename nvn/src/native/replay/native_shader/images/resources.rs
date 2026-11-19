@@ -60,13 +60,7 @@ impl Executor {
     ) -> Result<(g::ImageBindings, Vec<AttachedTexture>), Error> {
         if plan.declarations.is_empty() {
             schedule::empty_resources();
-            return Ok((
-                plan.bindings
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-                Vec::new(),
-            ));
+            return Ok((plan.rows().bindings.clone(), Vec::new()));
         }
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let receipt = Scope::begin();
@@ -114,94 +108,136 @@ impl Executor {
             "native-image-resources",
             "source-visibility",
         );
-        if let Some(images) = self.reuse_retained_image_bindings(runtime, plan)? {
-            return Ok((images, Vec::new()));
+        let previous = plan.rows();
+        let retain = self.retained_image_sources_enabled(runtime);
+        let mut live = self.live_image_source_candidates(runtime, plan, &previous)?;
+        if live.is_empty()
+            && !plan.schedule.images().is_empty()
+            && plan.schedule.protected().len() == plan.schedule.images().len()
+        {
+            if let Some(used) = self.close_complete_image_table(runtime, plan, &previous) {
+                self.expired_image_preflight(plan, &live);
+                used.report(0, plan.schedule.images().len(), true);
+                return Ok((previous.bindings.clone(), Vec::new()));
+            }
+            live = self.live_image_source_candidates(runtime, plan, &previous)?;
         }
-        self.prepare_expired_image_preflight(runtime, plan)?;
-        // Do not hold the plan lock across resource admission or materialization.
-        let mut images = plan
-            .bindings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .update(plan.image_map().len());
-        let mut written = Vec::new();
-        if stage == n::Stage::Compute {
-            self.prepare_texture_source_visibility(
-                runtime,
-                plan.schedule.images().iter().copied(),
-            )?;
+        let expired = self.expired_image_preflight(plan, &live);
+        if stage == n::Stage::Compute || expired {
+            self.prepare_texture_source_visibility(runtime, live.iter().copied())?;
         }
         timing.advance("canonical-consumers");
-        if !plan.schedule.images().is_empty()
+        if !live.is_empty()
             && (stage == n::Stage::Compute || !self.operation_textures.deferred_images.covers(plan))
         {
-            self.materialize_texture_candidates(runtime, plan.schedule.images())?;
+            self.materialize_texture_candidates(runtime, &live)?;
         }
+        let mut next = if retain {
+            previous.clone()
+        } else {
+            Arc::default()
+        };
+        let program = plan.resource_program();
+        let linked = !previous.bindings.is_empty();
+        let mut images = previous.bindings.relocate(|| plan.unlinked_table());
+        let mut written = Vec::new();
+        let mut live_rows = 0;
+        let mut used = retained::Used::default();
         timing.advance("view-groups");
-        for (group, spec) in plan.specializations().iter().enumerate() {
-            let entries = plan.image_entries(group);
+        for &draw_stream::Slot {
+            index: at,
+            group,
+            element,
+        } in program.slots()
+        {
+            let spec = &plan.specializations()[group];
+            let entry = &plan.image_entries(group)[element];
             let storage = spec.kind == n::ImageKind::Storage;
             let texel = spec.shape == n::ImageShape::Buffer;
-            timing.advance(if texel {
-                "texel-views"
-            } else {
-                "texture-views"
+            let (handle, attached) = (entry.handle, entry.attached);
+            let reusable = attached.filter(|attached| {
+                retain
+                    && !plan
+                        .schedule
+                        .sample_rows(attached.serial.value())
+                        .is_empty()
             });
-            for (element, entry) in entries.iter().enumerate() {
-                let (handle, attached) = (entry.handle, entry.attached);
-                let write =
-                    (entry.access | if texel { global_access } else { 0 }) & n::ACCESS_WRITE != 0;
-                let resource_error = |error: Error| {
-                    error.context(format!(
+            if let Some(attached) = reusable
+                && self.use_retained_image_row(
+                    runtime,
+                    &previous,
+                    at,
+                    attached.serial.value(),
+                    &mut used,
+                )
+            {
+                continue;
+            }
+            live_rows += u64::from(attached.is_some());
+            let write =
+                (entry.access | if texel { global_access } else { 0 }) & n::ACCESS_WRITE != 0;
+            let resource_error = |error: Error| {
+                error.context(format!(
                     "native typed image candidate stage={stage:?} binding={} element={element} handle={handle:#x} texture={attached:?} kind={:?} shape={:?} storage={storage}",
                     spec.binding, spec.kind, spec.shape,
                 ))
-                };
-                let view = if let Some(attached) = attached {
-                    if texel {
-                        Some(
-                            self.native_texel_view(
-                                runtime,
-                                attached,
-                                spec,
-                                entry.access,
-                                stage,
-                                uses,
-                                buffer_writes,
-                                memory,
-                                global_access,
-                                transients,
-                            )
-                            .map_err(resource_error)?,
+            };
+            let view = if let Some(attached) = attached {
+                if texel {
+                    Some(
+                        self.native_texel_view(
+                            runtime,
+                            attached,
+                            spec,
+                            entry.access,
+                            stage,
+                            uses,
+                            buffer_writes,
+                            memory,
+                            global_access,
+                            transients,
                         )
-                    } else {
-                        if storage && write {
-                            runtime.pending_texture_write(attached.serial.value())?;
-                            written.push(attached);
-                        }
-                        if let Some(receipt) = receipt {
-                            receipt.view(attached.serial.value(), entry.origins);
-                        }
-                        let view = self.native_texture_view(runtime, attached, storage, write);
-                        if let Some(receipt) = receipt {
-                            receipt.end_view();
-                        }
-                        Some(view.map_err(resource_error)?.0)
-                    }
+                        .map_err(resource_error)?,
+                    )
                 } else {
-                    None
-                };
-                images.push(g::ImageBinding {
+                    if storage && write {
+                        runtime.pending_texture_write(attached.serial.value())?;
+                        written.push(attached);
+                    }
+                    if let Some(receipt) = receipt {
+                        receipt.view(attached.serial.value(), entry.origins);
+                    }
+                    let view = self.native_texture_view(runtime, attached, storage, write);
+                    if let Some(receipt) = receipt {
+                        receipt.end_view();
+                    }
+                    let id = view.map_err(resource_error)?.0;
+                    if reusable.is_some() {
+                        let serial = attached.serial.value();
+                        let proof = self.retain_texture_source(runtime, serial)?;
+                        if let Some(proof) = &proof {
+                            self.keep_retained_sampled_source(serial, proof);
+                        }
+                        retained::Rows::remember(&mut next, at, proof);
+                    }
+                    Some(id)
+                }
+            } else {
+                None
+            };
+            images.set(
+                at,
+                g::ImageBinding {
                     binding: spec.binding,
                     element: element as u32,
                     view,
                     sampler: None,
                     storage_write: Some(write),
-                });
-            }
+                },
+            );
         }
         timing.advance("samplers");
-        if let Some(spec) = plan.samplers().first() {
+        if !linked && let Some(spec) = plan.samplers().first() {
             for (element, &(id, parameters)) in plan.sampler_entries().iter().enumerate() {
                 let sampler = if let Some(parameters) = parameters {
                     self.native_sampler(parameters).map_err(|error| error.context(format!(
@@ -210,18 +246,34 @@ impl Executor {
                 } else {
                     self.unused_sampler(false)?
                 };
-                images.push(g::ImageBinding {
-                    binding: spec.binding,
-                    element: element as u32,
-                    view: None,
-                    sampler: Some(sampler),
-                    storage_write: Some(false),
-                });
+                images.set(
+                    program.width() + element,
+                    g::ImageBinding {
+                        binding: spec.binding,
+                        element: element as u32,
+                        view: None,
+                        sampler: Some(sampler),
+                        storage_write: Some(false),
+                    },
+                );
             }
         }
         let images = images.finish();
-        *plan.bindings.lock().unwrap_or_else(|p| p.into_inner()) = images.clone();
-        self.retain_image_bindings(runtime, plan)?;
+        if linked {
+            self.note_stream_relocations(images.len() - program.slots().len());
+        }
+        let same_binding_owner = images.as_ptr() == previous.bindings.as_ptr();
+        if !same_binding_owner || !retain {
+            Arc::make_mut(&mut next).bindings = images.clone();
+        }
+        if !Arc::ptr_eq(&previous, &next) {
+            plan.publish_rows(next);
+        }
+        used.report(
+            live_rows,
+            plan.schedule.images().len() - live.len(),
+            same_binding_owner,
+        );
         Ok((images, written))
     }
 

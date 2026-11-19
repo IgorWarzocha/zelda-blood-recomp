@@ -86,7 +86,7 @@ impl Executor {
         };
         let sources = self.native_graphics_sources(runtime, state, true)?;
         let mut initial_stage = 7;
-        for source in &sources {
+        for source in sources.iter() {
             let analysis = source.source.analysis().map_err(|error| {
                 Error::Unsupported(format!("native mesh count source analysis: {error:?}"))
             })?;

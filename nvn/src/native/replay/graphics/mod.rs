@@ -100,6 +100,9 @@ impl Default for State {
 }
 
 impl Executor {
+    pub(super) fn note_stream_relocations(&mut self, skipped: usize) {
+        self.native_draw_recipes.note_static_slots(skipped);
+    }
     pub(super) fn note_draw_recorded(
         &mut self,
         mesh: bool,

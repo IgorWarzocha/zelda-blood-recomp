@@ -68,6 +68,12 @@ pub(in crate::native::replay) struct Recipes {
 }
 
 impl Recipes {
+    pub(in crate::native::replay) fn note_static_slots(&mut self, skipped: usize) {
+        self.assembly.static_slots += skipped as u64;
+    }
+    pub(in crate::native::replay) fn note_tape_launch(&mut self) {
+        self.assembly.tape_launches += 1;
+    }
     pub(super) fn get<'a>(
         &mut self,
         stages: impl Iterator<Item = &'a Arc<metadata::Product>> + Clone,

@@ -51,7 +51,26 @@ impl Executor {
             false,
             |executor, source, pending| {
                 let (spec, images) = stages.next().ok_or(Error::Argument)?;
-                executor.native_shader_product_with_images(runtime, source, spec, images, pending)
+                let key = (std::ptr::from_ref(spec) as usize, images.layout_id());
+                let existing = executor.native_draw_recipes.assembly.stage_links.get(&key);
+                if let Some(link) = &existing
+                    && images.linkable(link)
+                {
+                    executor.native_draw_recipes.assembly.linked_stages += 1;
+                    return Ok(images.bind(link));
+                }
+                let product = executor
+                    .native_shader_product_with_images(runtime, source, spec, images, pending)?;
+                if existing.is_none()
+                    && let Some(link) = product.link(geometry.clone(), key.1)
+                {
+                    executor
+                        .native_draw_recipes
+                        .assembly
+                        .stage_links
+                        .insert(key, link);
+                }
+                Ok(product)
             },
         )
     }

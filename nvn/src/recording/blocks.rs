@@ -11,6 +11,7 @@ pub(super) struct Block {
     waits: Vec<usize>,
     deferred: Vec<usize>,
     actions: Vec<super::PreparationAction>,
+    tape: draw_stream::Tape,
     registers: Vec<OnceLock<Option<Box<super::registers::Run>>>>,
     cpu_writes: Vec<usize>,
     leases: crate::texture_lifetime::Leases,
@@ -27,6 +28,7 @@ impl Block {
             deferred: Vec::new(),
             actions: Vec::new(),
             registers: Vec::new(),
+            tape: Default::default(),
             cpu_writes: Vec::new(),
             trace_id: OnceLock::new(),
         };
@@ -40,6 +42,32 @@ impl Block {
             }
             let cursor = block.replay.len();
             block.replay.push(index);
+            use draw_stream::Launch;
+            let launch = match body {
+                Body::Draw(d) => Some(Launch::draw(
+                    d.primitive,
+                    d.count,
+                    d.instances,
+                    d.first,
+                    0,
+                    d.base_instance,
+                    None,
+                )),
+                Body::DrawIdx(d) => Some(Launch::draw(
+                    d.primitive,
+                    d.count,
+                    d.instances,
+                    0,
+                    d.base_vertex,
+                    d.base_instance,
+                    Some((d.index_buffer.value(), d.index_type)),
+                )),
+                Body::Dispatch(d) => Some(Launch::dispatch([d.x, d.y, d.z])),
+                _ => None,
+            };
+            if let Some(launch) = launch {
+                block.tape.emit(cursor, launch);
+            }
             let deferred = match body {
                 Body::PushConst(p) => matches!(p.words, Operand::Deferred { .. }),
                 Body::BindTex(b) | Body::BindImg(b) | Body::BindSamp(b) => {
@@ -92,8 +120,14 @@ impl Commands {
         }
     }
     pub(crate) fn get(&self, cursor: usize) -> Option<&Body> {
+        self.instruction(cursor).map(|(body, _)| body)
+    }
+    pub(crate) fn instruction(
+        &self,
+        cursor: usize,
+    ) -> Option<(&Body, Option<&draw_stream::Launch>)> {
         if let Some(body) = self.patches.get(&cursor) {
-            return Some(body);
+            return Some((body, None));
         }
         let index = self
             .segments
@@ -103,7 +137,7 @@ impl Commands {
         s.block
             .replay
             .get(cursor - s.start)
-            .map(|&i| &s.block.records[i])
+            .map(|&i| (&s.block.records[i], s.block.tape.at(cursor - s.start)))
     }
     pub(crate) fn len(&self) -> usize {
         self.segments

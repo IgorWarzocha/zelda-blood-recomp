@@ -214,9 +214,7 @@ impl Executor {
         }
         let mut candidates = Vec::new();
         for plan in &plans {
-            if !self.retained_image_preflight(runtime, &plan.image_plan)? {
-                candidates.extend_from_slice(plan.image_plan.schedule.images());
-            }
+            self.append_image_preflight(runtime, &plan.image_plan, &mut candidates)?;
         }
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.prepare_texture_source_visibility(runtime, candidates);

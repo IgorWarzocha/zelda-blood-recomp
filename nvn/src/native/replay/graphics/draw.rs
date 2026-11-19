@@ -3,16 +3,7 @@ use super::{Error, Executor, Runtime, enums};
 use crate::record::Body;
 use vk::graphics::{self as g, api as v};
 
-#[derive(Debug)]
-pub(super) struct Draw {
-    pub(super) primitive: i32,
-    pub(super) count: u32,
-    pub(super) instances: u32,
-    pub(super) first: u32,
-    pub(super) base_vertex: i32,
-    pub(super) first_instance: u32,
-    pub(super) index: Option<(u64, i32)>,
-}
+pub(super) use draw_stream::Draw;
 fn nonnegative(value: i32) -> Result<u32, Error> {
     u32::try_from(value).map_err(|_| Error::Argument)
 }
@@ -189,6 +180,32 @@ impl Executor {
             }
             _ => return Err(Error::Argument),
         };
+        self.issue_geometry(runtime, &draw, indirect, phase, &mut timing)
+    }
+
+    pub(in crate::native::replay) fn linked_draw(
+        &mut self,
+        runtime: &Runtime,
+        body: &Body,
+        draw: &Draw,
+    ) -> Result<(), Error> {
+        let mut phase = "linked-draw";
+        let mut timing = super::super::phase_profile::Span::begin("draw", phase);
+        let result = self.issue_geometry(runtime, draw, None, &mut phase, &mut timing);
+        if let Err(error) = &result {
+            self.graphics_failure(runtime, body, phase, None, error);
+        }
+        result
+    }
+
+    fn issue_geometry(
+        &mut self,
+        runtime: &Runtime,
+        draw: &Draw,
+        indirect: Option<g::IndirectBuffer>,
+        phase: &mut &'static str,
+        timing: &mut super::super::phase_profile::Span,
+    ) -> Result<(), Error> {
         if draw.count == 0 || draw.instances == 0 {
             return Ok(());
         }
@@ -206,7 +223,7 @@ impl Executor {
                 "NVN nonindexed primitive restart".into(),
             ));
         }
-        self.graphics_draw_native(runtime, &state, &draw, indirect, None)
+        self.graphics_draw_native(runtime, &state, draw, indirect, None)
     }
 }
 
