@@ -10,6 +10,10 @@ pub(super) mod command;
 pub(super) mod descriptors;
 mod detile;
 pub use detile::{TextureDetile, TextureRetileWords};
+mod device_pipeline;
+pub use device_pipeline::{
+    DeviceGraphicsOptions, DeviceShaderStage, create_device_compute, create_device_graphics,
+};
 mod download;
 pub(super) mod heap;
 pub(in crate::gpu) mod libraries;
@@ -17,6 +21,8 @@ pub use download::{RecordedTextureReadback, RgbaImage, TextureReadback, TextureR
 mod draw;
 pub(in crate::gpu::game) use draw::state::DrawState;
 mod dynamic;
+mod fixed;
+pub use fixed::GraphicsRecipe;
 mod image_bindings;
 pub use image_bindings::{ImageBindingGroups, ImageBindingUpdate, ImageBindings};
 mod mesh;

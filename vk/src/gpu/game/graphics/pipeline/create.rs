@@ -1,4 +1,5 @@
 //! Vulkan object creation and cleanup after interface/layout validation.
+use super::super::fixed::{DYNAMIC_RECTANGLES, FixedStorage, GraphicsRecipe};
 use super::*;
 
 impl GraphicsCompiler {
@@ -115,79 +116,12 @@ impl GraphicsCompiler {
                     }
                 })
                 .collect();
-            let vertex = vk::PipelineVertexInputStateCreateInfo::default()
-                .vertex_binding_descriptions(spec.vertex_bindings)
-                .vertex_attribute_descriptions(spec.vertex_attributes);
-            let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-                .topology(spec.topology)
-                .primitive_restart_enable(spec.primitive_restart);
-            let tessellation = vk::PipelineTessellationStateCreateInfo::default()
-                .patch_control_points(native.map_or(0, |n| n.patch_control_points));
-            let mut clip = vk::PipelineViewportDepthClipControlCreateInfoEXT::default()
-                .negative_one_to_one(spec.negative_one_to_one);
-            let mut viewport = vk::PipelineViewportStateCreateInfo::default()
-                .viewport_count(1)
-                .scissor_count(1);
-            if self.logical.depth_clip_control {
-                viewport = viewport.push_next(&mut clip);
-            }
-            let r = &spec.raster;
-            let bias = r.depth_bias.unwrap_or_default();
-            let mut provoking =
-                vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
-                    .provoking_vertex_mode(vk::ProvokingVertexModeEXT::LAST_VERTEX);
-            let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
-                .depth_clamp_enable(r.depth_clamp)
-                .rasterizer_discard_enable(r.discard)
-                .polygon_mode(r.polygon)
-                .cull_mode(r.cull)
-                .front_face(r.front)
-                .line_width(r.line_width)
-                .depth_bias_enable(r.depth_bias.is_some())
-                .depth_bias_constant_factor(bias[0])
-                .depth_bias_clamp(bias[1])
-                .depth_bias_slope_factor(bias[2]);
-            if r.provoking_vertex_last {
-                raster = raster.push_next(&mut provoking);
-            }
-            let sample_mask = [spec.sample_mask; 2];
-            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(samples)
-                .sample_shading_enable(sample_shading)
-                .min_sample_shading(if sample_shading { 1.0 } else { 0.0 })
-                .sample_mask(&sample_mask[..samples.as_raw().div_ceil(32) as usize])
-                .alpha_to_coverage_enable(spec.alpha_to_coverage);
-            let d = &spec.depth;
-            let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(d.test)
-                .depth_write_enable(d.write)
-                .depth_compare_op(d.compare)
-                .stencil_test_enable(d.stencil)
-                .front(d.front)
-                .back(d.back);
             let dynamic_output = dynamic_native
                 && self
                     .logical
                     .native_graphics
                     .as_ref()
                     .is_some_and(|n| n.output_supported());
-            let attachments: Vec<_> = spec
-                .colors
-                .iter()
-                .map(|c| {
-                    if dynamic_output {
-                        vk::PipelineColorBlendAttachmentState::default()
-                    } else {
-                        c.blend
-                    }
-                })
-                .collect();
-            let logic_op = (!dynamic_output).then_some(spec.logic_op).flatten();
-            let blend = vk::PipelineColorBlendStateCreateInfo::default()
-                .attachments(&attachments)
-                .blend_constants(spec.blend_constants)
-                .logic_op_enable(logic_op.is_some())
-                .logic_op(logic_op.unwrap_or(vk::LogicOp::COPY));
             let dynamic_states = if pre_raster.is_some() || dynamic_native {
                 let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
                 let mut states = native.raster_states();
@@ -206,25 +140,29 @@ impl GraphicsCompiler {
                 }
                 states
             } else {
-                vec![vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]
+                DYNAMIC_RECTANGLES.to_vec()
             };
-            let dynamic =
-                vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-            let colors: Vec<_> = spec.colors.iter().map(|c| c.format).collect();
-            let mut rendering = vk::PipelineRenderingCreateInfo::default()
-                .color_attachment_formats(&colors)
-                .depth_attachment_format(spec.depth_format)
-                .stencil_attachment_format(spec.stencil_format);
-            let mut info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
-                .viewport_state(&viewport)
-                .rasterization_state(&raster)
-                .multisample_state(&multisample)
-                .depth_stencil_state(&depth)
-                .color_blend_state(&blend)
-                .dynamic_state(&dynamic)
-                .layout(layout)
-                .push_next(&mut rendering);
+            let recipe = GraphicsRecipe::from(spec);
+            let mut fixed = FixedStorage::new(&recipe, dynamic_output);
+            if let Some((id, capture)) = capture {
+                let label = format!("pipeline-{id}");
+                capture.write(&format!("{label}-state.txt"), format!("linked_pre={} linked_fs={}\nvertex_bindings={:?}\nvertex_attributes={:?}\ntopology={:?} restart={}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={} samples={samples:?}\ncolors={:?}\nblend={:?}\nblend_constants={:?} logic_op={:?}\nformats=({:?},{:?})\nshading_rate={:?}\ndynamic={:?}\ndescriptors={:?}\n", pre_raster.is_some(),fragment.is_some(),spec.vertex_bindings,spec.vertex_attributes,spec.topology,spec.primitive_restart,spec.raster,spec.negative_one_to_one,spec.depth,spec.sample_mask,spec.alpha_to_coverage,fixed.colors,fixed.attachments,spec.blend_constants,spec.logic_op,spec.depth_format,spec.stencil_format,shading_rate,dynamic_states,spec.bindings).as_bytes())?;
+                for (index, stage) in spec.stages.iter().enumerate() {
+                    let words = heap_stages
+                        .as_ref()
+                        .map_or(stage.spirv, |s| s[index].words.as_ref());
+                    capture.words(&label, stage.stage, words)?;
+                }
+            }
+            let mut fixed = fixed.state(
+                &recipe,
+                samples,
+                sample_shading,
+                native.map_or(0, |n| n.patch_control_points),
+                self.logical.depth_clip_control,
+                &dynamic_states,
+            );
+            let mut info = fixed.info(&stages, layout, mesh);
             let mut native_shading_rate =
                 vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
                     .fragment_size(vk::Extent2D {
@@ -246,24 +184,8 @@ impl GraphicsCompiler {
                 info.flags |= vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT
                     | vk::PipelineCreateFlags::DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_EXT;
             }
-            if !mesh {
-                info = info
-                    .vertex_input_state(&vertex)
-                    .input_assembly_state(&assembly);
-                if native.is_some_and(|n| n.patch_control_points != 0) {
-                    info = info.tessellation_state(&tessellation);
-                }
-            }
             if let Some((id, capture)) = capture {
                 info.flags |= capture.flags(id);
-                let label = format!("pipeline-{id}");
-                capture.write(&format!("{label}-state.txt"), format!("linked_pre={} linked_fs={}\nvertex_bindings={:?}\nvertex_attributes={:?}\ntopology={:?} restart={}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={} samples={samples:?}\ncolors={:?}\nblend={:?}\nblend_constants={:?} logic_op={:?}\nformats=({:?},{:?})\nshading_rate={:?}\ndynamic={:?}\ndescriptors={:?}\n", pre_raster.is_some(),fragment.is_some(),spec.vertex_bindings,spec.vertex_attributes,spec.topology,spec.primitive_restart,spec.raster,spec.negative_one_to_one,spec.depth,spec.sample_mask,spec.alpha_to_coverage,colors,attachments,spec.blend_constants,spec.logic_op,spec.depth_format,spec.stencil_format,shading_rate,dynamic_states,spec.bindings).as_bytes())?;
-                for (index, stage) in spec.stages.iter().enumerate() {
-                    let words = heap_stages
-                        .as_ref()
-                        .map_or(stage.spirv, |s| s[index].words.as_ref());
-                    capture.words(&label, stage.stage, words)?;
-                }
             }
             if native.is_some_and(|options| options.cache_only) {
                 info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;

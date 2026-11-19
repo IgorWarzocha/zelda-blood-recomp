@@ -39,6 +39,10 @@ impl StageSpecialization {
         if values.len() > 80 || values.windows(2).any(|v| v[0].0 == v[1].0) {
             return Err(Error::Pipeline);
         }
+        Ok(Self::from_constants(&values))
+    }
+
+    pub(in crate::gpu::game) fn from_constants(values: &[(u32, u32)]) -> Self {
         let entries = values
             .iter()
             .enumerate()
@@ -49,10 +53,10 @@ impl StageSpecialization {
             })
             .collect();
         let data = values
-            .into_iter()
-            .flat_map(|(_, value)| value.to_ne_bytes())
+            .iter()
+            .flat_map(|&(_, value)| value.to_ne_bytes())
             .collect();
-        Ok(Self { entries, data })
+        Self { entries, data }
     }
 
     pub(in crate::gpu::game) fn info(&self) -> vk::SpecializationInfo<'_> {

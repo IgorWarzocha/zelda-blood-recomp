@@ -1,0 +1,168 @@
+//! Monolithic pipelines on a caller-owned Vulkan 1.3 device.
+use super::fixed::{DYNAMIC_RECTANGLES, FixedStorage, GraphicsRecipe};
+use crate::gpu::{game::native::StageSpecialization, shader_module::ShaderModule};
+use ash::vk;
+
+/// Prepared SPIR-V and 32-bit specialization constants for the `main` entry.
+/// A subgroup pin is supplied only for a stage that can request wave32.
+pub struct DeviceShaderStage<'a> {
+    pub stage: vk::ShaderStageFlags,
+    pub spirv: &'a [u32],
+    pub specialization: &'a [(u32, u32)],
+    pub subgroup32: bool,
+}
+
+pub struct DeviceGraphicsOptions {
+    pub layout: vk::PipelineLayout,
+    pub samples: vk::SampleCountFlags,
+    pub sample_shading: bool,
+    /// Zero for non-tessellated pipelines.
+    pub patch_control_points: u32,
+}
+
+impl Default for DeviceGraphicsOptions {
+    fn default() -> Self {
+        Self {
+            layout: vk::PipelineLayout::null(),
+            samples: vk::SampleCountFlags::TYPE_1,
+            sample_shading: false,
+            patch_control_points: 0,
+        }
+    }
+}
+
+struct Stage<'a> {
+    module: ShaderModule<'a>,
+    constants: StageSpecialization,
+    subgroup: vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo<'static>,
+    stage: vk::ShaderStageFlags,
+    subgroup32: bool,
+}
+
+impl<'a> Stage<'a> {
+    fn new(device: &'a ash::Device, s: &DeviceShaderStage<'a>) -> Result<Self, vk::Result> {
+        Ok(Self {
+            module: ShaderModule::new(device, s.spirv, false)?,
+            constants: StageSpecialization::from_constants(s.specialization),
+            subgroup: vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
+                .required_subgroup_size(32),
+            stage: s.stage,
+            subgroup32: s.subgroup32,
+        })
+    }
+
+    fn info<'b>(
+        module: &'b mut ShaderModule<'_>,
+        specialization: &'b vk::SpecializationInfo<'b>,
+        stage: vk::ShaderStageFlags,
+        subgroup: Option<&'b mut vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo<'_>>,
+    ) -> vk::PipelineShaderStageCreateInfo<'b> {
+        let mut info = module.stage(stage);
+        if specialization.map_entry_count != 0 {
+            info = info.specialization_info(specialization);
+        }
+        if let Some(subgroup) = subgroup {
+            info = info.push_next(subgroup);
+        }
+        info
+    }
+}
+
+fn pipeline_result(
+    device: &ash::Device,
+    result: Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)>,
+) -> Result<vk::Pipeline, vk::Result> {
+    match result {
+        Ok(pipelines) => Ok(pipelines[0]),
+        Err((pipelines, error)) => {
+            for handle in pipelines.into_iter().filter(|p| *p != vk::Pipeline::null()) {
+                unsafe { device.destroy_pipeline(handle, None) };
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Create a dynamic-rendering pipeline with dynamic viewport and scissor.
+/// Shader modules are transient; the caller owns the returned pipeline and layout.
+///
+/// # Safety
+/// The caller must supply Vulkan-valid, device-qualified state and prepared
+/// stages whose interface matches the live layout on `device`. Required
+/// features must be enabled, including dynamic rendering and, when requested,
+/// depth clip control, last provoking vertex, and per-stage subgroup size control.
+/// Pipeline lifetime and submission synchronization are the caller's responsibility.
+pub unsafe fn create_device_graphics(
+    device: &ash::Device,
+    recipe: &GraphicsRecipe<'_>,
+    stages: &[DeviceShaderStage<'_>],
+    options: &DeviceGraphicsOptions,
+) -> Result<vk::Pipeline, vk::Result> {
+    let mut stages = stages
+        .iter()
+        .map(|s| Stage::new(device, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mesh = stages
+        .iter()
+        .any(|s| s.stage == vk::ShaderStageFlags::MESH_EXT);
+    // Separate backing storage keeps stage pNext chains and the specialization
+    // arrays valid throughout pipeline creation.
+    let mut specs = stages
+        .iter_mut()
+        .map(|stage| {
+            (
+                &mut stage.module,
+                stage.constants.info(),
+                stage.stage,
+                stage.subgroup32.then_some(&mut stage.subgroup),
+            )
+        })
+        .collect::<Vec<_>>();
+    let stage_infos = specs
+        .iter_mut()
+        .map(|(module, spec, stage, subgroup)| {
+            Stage::info(module, spec, *stage, subgroup.as_deref_mut())
+        })
+        .collect::<Vec<_>>();
+    let mut fixed = FixedStorage::new(recipe, false);
+    let mut fixed = fixed.state(
+        recipe,
+        options.samples,
+        options.sample_shading,
+        options.patch_control_points,
+        recipe.negative_one_to_one,
+        &DYNAMIC_RECTANGLES,
+    );
+    let info = fixed.info(&stage_infos, options.layout, mesh);
+    pipeline_result(device, unsafe {
+        device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+    })
+}
+
+/// Create a compute pipeline with the same prepared shader ABI as graphics.
+///
+/// # Safety
+/// The shader must be a Vulkan-valid compute stage for the enabled device
+/// features and the live layout on `device`. The configured subgroup and
+/// shader workgroup geometry must be compatible. The caller owns pipeline
+/// lifetime and synchronization.
+pub unsafe fn create_device_compute(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    shader: &DeviceShaderStage<'_>,
+) -> Result<vk::Pipeline, vk::Result> {
+    let mut s = Stage::new(device, shader)?;
+    let spec = s.constants.info();
+    let stage = Stage::info(
+        &mut s.module,
+        &spec,
+        s.stage,
+        s.subgroup32.then_some(&mut s.subgroup),
+    );
+    let info = vk::ComputePipelineCreateInfo::default()
+        .stage(stage)
+        .layout(layout);
+    pipeline_result(device, unsafe {
+        device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+    })
+}
