@@ -211,6 +211,11 @@ impl Executor {
                 .allocated_texture_bytes()
                 .saturating_add(new_physical_bytes)
                 > budget;
+        if gpu_pressure {
+            // Resolve/protect the draw's actual alias sources before the first
+            // eviction. Reusable views under budget need no directory pass.
+            self.materialize_deferred_image_sources(runtime)?;
+        }
         // Stop at the logical low-water mark while actual retirement is pending.
         // Without retirement debt, physical pressure still needs ordinary LRU
         // candidates or the existing protected-working-set overshoot policy.

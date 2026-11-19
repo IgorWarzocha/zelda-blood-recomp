@@ -8,7 +8,7 @@ mod queue;
 pub(super) use queue::QueueState;
 
 pub(super) struct Inputs {
-    pub(super) uniforms: Vec<Range>,
+    pub(super) uniforms: Vec<crate::native::constant_window::Capture>,
     pub(super) storage: Vec<Range>,
     pub(super) root_storage: Vec<Range>,
     pub(super) fixed: Vec<Range>,

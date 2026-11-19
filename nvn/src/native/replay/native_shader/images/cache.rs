@@ -2,6 +2,8 @@
 use super::*;
 use crate::native::replay::phase_profile::Span;
 mod build;
+mod deferred;
+pub(in crate::native::replay) use deferred::DeferredSources;
 mod entries;
 mod generation;
 mod journal;
@@ -207,9 +209,15 @@ impl Executor {
             });
         }
         timing.advance("image-source-visibility");
-        let candidates = plans
-            .iter()
-            .flat_map(|plan| plan.image_plan.schedule.images().iter().copied());
+        if self.defer_native_image_sources(runtime, &plans) {
+            return Ok(plans);
+        }
+        let mut candidates = Vec::new();
+        for plan in &plans {
+            if !self.retained_image_preflight(runtime, &plan.image_plan)? {
+                candidates.extend_from_slice(plan.image_plan.schedule.images());
+            }
+        }
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.prepare_texture_source_visibility(runtime, candidates);
         self.preparing_image_consumer = previous;

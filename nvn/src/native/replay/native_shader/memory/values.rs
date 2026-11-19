@@ -288,9 +288,10 @@ impl<'a> Words<'a> {
     fn retained_bounds(
         &mut self,
         expression: &n::ScalarExpr,
+        kind: bounds::Kind,
     ) -> Result<Option<Option<(u32, u32)>>, Error> {
         let identity = expression.runtime_identity();
-        match self.bounds.get(identity) {
+        match self.bounds.get(identity, kind) {
             Some(bounds::Observation::Current(value)) => return Ok(Some(value)),
             Some(bounds::Observation::Retained(fact)) => {
                 let mut unchanged = true;
@@ -312,7 +313,15 @@ impl<'a> Words<'a> {
     }
 
     fn bounds(&mut self, expression: &n::ScalarExpr) -> Result<Option<(u32, u32)>, Error> {
-        if let Some(bounds) = self.retained_bounds(expression)? {
+        self.evaluate_bounds(expression, bounds::Kind::Exact)
+    }
+
+    fn evaluate_bounds(
+        &mut self,
+        expression: &n::ScalarExpr,
+        kind: bounds::Kind,
+    ) -> Result<Option<(u32, u32)>, Error> {
+        if let Some(bounds) = self.retained_bounds(expression, kind)? {
             return Ok(bounds);
         }
         let identity = expression.runtime_identity();
@@ -322,17 +331,20 @@ impl<'a> Words<'a> {
         let local = self.info.local_size;
         let mut evaluator =
             std::mem::replace(&mut self.evaluator, n::ScalarEvaluator::new(groups, local));
-        let bounds =
-            evaluator.evaluate(expression, &mut |bank, byte| match self.word(bank, byte) {
-                Ok(value) => {
-                    inputs.push((bank, byte, value));
-                    value
-                }
-                Err(error) => {
-                    failure = Some(error);
-                    None
-                }
-            });
+        let mut read = |bank, byte| match self.word(bank, byte) {
+            Ok(value) => {
+                inputs.push((bank, byte, value));
+                value
+            }
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        };
+        let bounds = match kind {
+            bounds::Kind::Exact => evaluator.evaluate(expression, &mut read),
+            bounds::Kind::Enclosure => evaluator.enclosing(expression, &mut read),
+        };
         self.bounds.record_domain_work(evaluator.take_domain_work());
         self.evaluator = evaluator;
         if let Some(error) = failure {
@@ -342,14 +354,20 @@ impl<'a> Words<'a> {
         // same branches. Missing words are dependencies too, not assumed zero.
         inputs.sort_unstable();
         inputs.dedup();
-        self.bounds.insert(
-            identity,
-            bounds::Fact {
-                _expression: expression.clone(),
-                inputs,
-                bounds,
-            },
-        );
+        // A total enclosure is reusable with the same observed inputs, but
+        // cannot serve exact bounds or select an image handle. A failed loose
+        // attempt keeps the ordinary exact fallback and needs no cache entry.
+        if kind == bounds::Kind::Exact || bounds.is_some() {
+            self.bounds.insert(
+                identity,
+                kind,
+                bounds::Fact {
+                    _expression: expression.clone(),
+                    inputs,
+                    bounds,
+                },
+            );
+        }
         self.bounds.record(false);
         Ok(bounds)
     }

@@ -11,7 +11,7 @@ pub struct ImageBindings(Arc<Bindings>);
 #[derive(Default)]
 struct Bindings {
     entries: Vec<ImageBinding>,
-    prepared: Mutex<Option<Arc<Prepared>>>,
+    prepared: Mutex<Option<(u64, Arc<Prepared>)>>,
 }
 
 impl From<Vec<ImageBinding>> for ImageBindings {
@@ -54,7 +54,7 @@ impl ImageBindings {
         self.len() == entries.len() && self.as_ptr() == entries.as_ptr()
     }
 
-    pub(super) fn prepared(&self) -> Option<Arc<Prepared>> {
+    pub(super) fn prepared(&self) -> Option<(u64, Arc<Prepared>)> {
         self.0
             .prepared
             .lock()
@@ -62,8 +62,8 @@ impl ImageBindings {
             .clone()
     }
 
-    pub(super) fn retain(&self, prepared: Arc<Prepared>) {
-        *self.0.prepared.lock().unwrap_or_else(|p| p.into_inner()) = Some(prepared);
+    pub(super) fn retain(&self, liveness: u64, prepared: Arc<Prepared>) {
+        *self.0.prepared.lock().unwrap_or_else(|p| p.into_inner()) = Some((liveness, prepared));
     }
 }
 

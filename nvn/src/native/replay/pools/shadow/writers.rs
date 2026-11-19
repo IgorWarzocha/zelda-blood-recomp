@@ -1,6 +1,6 @@
 //! Resident GPU dirtiness outlives a physical prefix. Only a frozen publication
 //! acquires immutable staging and may later release canonical ownership.
-use super::{Error, Publication, ReplayEpoch, Runtime, Shadow, Span, State, Writer, union};
+use super::{Error, Publication, ReplayEpoch, Runtime, Shadow, Span, union};
 use std::ops::Range;
 
 impl Shadow {
@@ -8,15 +8,15 @@ impl Shadow {
         &self,
         spans: &[Span],
     ) -> Result<(bool, Option<ReplayEpoch>), Error> {
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
         let mut snapshot = false;
         let mut frozen = None;
-        let matches = self.matching_writers(&mut state, spans);
+        let matches = self.matching_writers(&state, spans);
         for index in matches {
-            let writer = &state.writers[index];
+            let writer = state.writers.get(index);
             if let Some(id) = writer.publication {
                 let epoch = state
                     .publications
@@ -80,24 +80,20 @@ impl Shadow {
         &self,
         requested: &[Range<usize>],
     ) -> Result<Vec<Range<usize>>, Error> {
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let State {
-            writers,
-            writer_index,
-            ..
-        } = &mut *state;
+        let writers = &state.writers;
         let mut ranges = Vec::new();
         for request in requested.iter().filter(|range| !range.is_empty()) {
-            for writer in writer_index.overlapping(writers, request.clone()) {
+            writers.visit_overlapping(request.clone(), |writer| {
                 if writer.publication.is_none() {
                     ranges.push(
                         request.start.max(writer.range.start)..request.end.min(writer.range.end),
                     );
                 }
-            }
+            });
         }
         // Overlapping requests and producers may name the same bytes. Publish
         // their exact union once, keeping frozen tickets out of this new cut.
@@ -145,36 +141,7 @@ impl Shadow {
             .into_iter()
             .map(|(offset, size, version)| (offset as usize..(offset + size) as usize, version))
             .collect();
-        let mut writers = Vec::new();
-        let mut covered = false;
-        for writer in std::mem::take(&mut state.writers) {
-            let lo = range.start.max(writer.range.start);
-            let hi = range.end.min(writer.range.end);
-            if writer.publication.is_some() || lo >= hi {
-                writers.push(writer);
-                continue;
-            }
-            covered = true;
-            if writer.range.start < lo {
-                writers.push(Writer {
-                    range: writer.range.start..lo,
-                    ..writer.clone()
-                });
-            }
-            writers.push(Writer {
-                range: lo..hi,
-                publication: Some(id),
-                ..writer.clone()
-            });
-            if hi < writer.range.end {
-                writers.push(Writer {
-                    range: hi..writer.range.end,
-                    ..writer
-                });
-            }
-        }
-        state.writers = writers;
-        state.writer_index.invalidate();
+        let covered = state.writers.freeze(&range, id)?;
         if !covered {
             return Err(Error::Argument);
         }
@@ -182,6 +149,7 @@ impl Shadow {
         // turn already GPU-owned bytes into CPU-upload inputs in its prologue.
         let seeded_inputs = Self::take_seeded_inputs(&mut state, &range);
         let output_copies = state.copies.snapshot();
+        state.unsubmitted_publications.insert(id);
         state.publications.insert(
             id,
             Publication {
@@ -197,28 +165,4 @@ impl Shadow {
         );
         Ok(id)
     }
-}
-
-pub(super) fn coalesce_submitted(state: &mut State) {
-    let (mut resident, mut others): (Vec<_>, Vec<_>) = std::mem::take(&mut state.writers)
-        .into_iter()
-        .partition(|w| w.submitted && w.publication.is_none());
-    resident.sort_unstable_by_key(|w| w.range.start);
-    let mut merged: Vec<Writer> = Vec::new();
-    for writer in resident {
-        if let Some(last) = merged
-            .last_mut()
-            .filter(|last| writer.range.start <= last.range.end)
-        {
-            last.range.end = last.range.end.max(writer.range.end);
-            if writer.epoch.0 > last.epoch.0 {
-                last.epoch = writer.epoch;
-            }
-        } else {
-            merged.push(writer);
-        }
-    }
-    others.extend(merged);
-    state.writers = others;
-    state.writer_index.invalidate();
 }

@@ -241,27 +241,29 @@ impl Shadow {
             )?;
         }
         timing.advance("writer-retirement-and-page-cleanup");
-        let ids: std::collections::HashSet<_> = group.iter().map(|p| p.writer).collect();
         state
             .writers
-            .retain(|w| !w.publication.is_some_and(|id| ids.contains(&id)));
-        state.writer_index.invalidate();
+            .retire_publications(group.iter().map(|item| item.writer));
         for item in group {
             state.publications.remove(&item.writer);
+            state.unsubmitted_publications.remove(&item.writer);
         }
-        // Derived from ALL live writers after retirement, not a second ledger
-        // which freeze, splitting, input copies or transfers could leave stale.
-        let mut owned: Vec<_> = state.writers.iter().map(|w| w.range.clone()).collect();
-        union(&mut owned);
-        let mut cursor = 0;
         for (_, page, _, _) in &fragments {
-            let baseline = state.pages.get_mut(page).ok_or(Error::Argument)?;
-            let end = page + baseline.canonical.len();
-            while cursor < owned.len() && owned[cursor].end <= *page {
-                cursor += 1;
-            }
-            if cursor == owned.len() || owned[cursor].start >= end {
-                baseline.ownership_proof = None;
+            let end = page
+                + state
+                    .pages
+                    .get(page)
+                    .ok_or(Error::Argument)?
+                    .canonical
+                    .len();
+            // Query the remaining actual owners of this page. Unrelated writer
+            // ranges never need rebuilding merely because a publication ended.
+            if !state.writers.overlaps(&(*page..end)) {
+                state
+                    .pages
+                    .get_mut(page)
+                    .ok_or(Error::Argument)?
+                    .ownership_proof = None;
                 state.page_index.ownership.remove(&(*page..end));
             }
         }

@@ -58,6 +58,11 @@ impl Executor {
             .filter(|&owner| owner != serial);
         timing.advance("alias-overlap");
         for owner in owners {
+            if self.materialize_deferred_image_sources(runtime)? {
+                // Batching may protect or publish this owner. Remap and select
+                // again before any alias adoption, native handoff or readback.
+                return self.prepare_texture_residency(runtime, serial, size, allow_read_replica);
+            }
             let r = self.textures[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
                 timing.advance("alias-adoption");
@@ -94,6 +99,9 @@ impl Executor {
             .and_then(|t| t.resident.as_ref())
             .is_some_and(|r| !r.overwritten.is_empty())
         {
+            if self.materialize_deferred_image_sources(runtime)? {
+                return self.prepare_texture_residency(runtime, serial, size, allow_read_replica);
+            }
             // A cut image is stale only in superseded texels. Scatter its
             // surviving owned bytes into the same native pool as newer aliases,
             // then let ordinary view admission import that merged GPU version.
@@ -151,10 +159,6 @@ impl Executor {
         let address = resident.backing.cpu_address.ok_or(Error::Argument)?;
         let size = resident.backing.size;
         timing.resource(serial, size);
-        let unsnapshotted = resident.unsnapshotted;
-        let pending_writes = resident.pending_writes.clone();
-        let progress = self.textures[&serial].progress.clone();
-        let shadow = self.textures[&serial].shadow.clone();
         timing.advance("cpu-write-watch");
         let mut memory = runtime.memory.lock().map_err(|_| Error::Argument)?;
         if let Some(source) = &resident.cpu_source_stamp
@@ -212,6 +216,14 @@ impl Executor {
             .ok_or(Error::Argument)?;
         drop(memory);
         timing.advance("pending-coverage");
+        // Unchanged mapped owners need only their original source witness.
+        // Conflict coverage and baseline owners belong to the changed path.
+        let native = &self.textures[&serial];
+        let resident = native.resident.as_ref().ok_or(Error::Argument)?;
+        let unsnapshotted = resident.unsnapshotted;
+        let pending_writes = resident.pending_writes.clone();
+        let progress = native.progress.clone();
+        let shadow = native.shadow.clone();
         let coverage = self.texture_write_coverage(runtime, serial, &pending_writes)?;
         let texture = self
             .texture_definition(runtime, serial)

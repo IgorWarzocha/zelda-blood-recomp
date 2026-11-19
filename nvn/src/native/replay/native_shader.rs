@@ -239,10 +239,13 @@ impl Executor {
                     if range.size == 0 || range.address == 0 {
                         continue;
                     }
-                    let binding = admission.range(self, runtime, range, transients, readonly)?;
+                    let binding =
+                        admission.constant(self, runtime, range, constant, transients, readonly)?;
                     root.constants[bank] = n::ConstantBank {
                         address: self.native_use(binding, false, info.stage, &mut uses)?,
-                        bytes: u32::try_from(range.size).map_err(|_| Error::Argument)?,
+                        bytes: u32::try_from(range.size)
+                            .map_err(|_| Error::Argument)?
+                            .min(u32::try_from(binding.2).map_err(|_| Error::Argument)?),
                         flags: n::ACCESS_READ,
                     };
                     diagnostic_constants.external(

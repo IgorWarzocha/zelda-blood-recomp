@@ -9,6 +9,7 @@ mod event_attention;
 mod intervals;
 mod publication;
 mod release;
+mod sampled_receipt;
 mod suffix;
 mod timestamp_words;
 mod visibility;
@@ -108,6 +109,7 @@ fn overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
 
 #[derive(Default)]
 pub(super) struct Writers {
+    image_readers: crate::native::source_receipt::Backings,
     next_epoch: u64,
     active: Option<ReplayEpoch>,
     active_fault_limit: Option<ReplayEpoch>,
@@ -164,6 +166,8 @@ impl Writers {
     }
 
     fn insert(&mut self, epoch: ReplayEpoch, start: u64, end: u64) {
+        self.image_readers
+            .invalidate_cpu(start, end.saturating_sub(start));
         let contained = self.intervals.insert(epoch.0, start, end);
         if let Some((total, hits)) = &mut self.interval_observation {
             *total += 1;

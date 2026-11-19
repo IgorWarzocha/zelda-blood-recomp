@@ -18,6 +18,9 @@ impl Executor {
         used_at: u64,
     ) -> Result<(), Error> {
         if !self.textures.contains_key(&serial) {
+            // An earlier alias handoff may have retired an existing target.
+            // Batch/protect the remaining sources before its replacement too.
+            self.materialize_deferred_image_sources(runtime)?;
             let desc = definition.desc;
             let id = self.id()?;
             // Registered NVN views can reinterpret the same texel bits (e.g.

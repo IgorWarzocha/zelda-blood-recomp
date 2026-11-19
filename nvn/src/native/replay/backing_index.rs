@@ -137,6 +137,7 @@ impl Exact {
 
 #[derive(Default)]
 pub(super) struct BackingIndex {
+    readers: crate::native::source_receipt::Backings,
     owners: FastMap<u64, (Span, Exact)>,
     physical: FastMap<u64, Ranges>,
     exact: FastMap<Exact, Arc<Vec<u64>>>,
@@ -145,6 +146,13 @@ pub(super) struct BackingIndex {
 }
 
 impl BackingIndex {
+    pub(super) fn subscribe(
+        &mut self,
+        span: Span,
+        receipt: &crate::native::source_receipt::Receipt,
+    ) {
+        self.readers.subscribe(span, receipt);
+    }
     pub(super) fn insert(&mut self, owner: u64, span: Span, texture: &Texture) {
         let key = Exact::new(span, texture);
         if self.owners.get(&owner).is_some_and(|(old, existing)| {
@@ -156,6 +164,7 @@ impl BackingIndex {
             return;
         }
         self.additions += 1;
+        self.readers.invalidate(span);
         self.remove(&owner);
         self.physical
             .entry(span.serial)
@@ -175,6 +184,7 @@ impl BackingIndex {
         let Some((span, key)) = self.owners.remove(owner) else {
             return;
         };
+        self.readers.invalidate(span);
         let ranges = self.physical.get_mut(&span.serial).unwrap();
         ranges.remove(*owner, span.offset);
         if ranges.0.is_empty() {

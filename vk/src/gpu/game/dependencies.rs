@@ -9,8 +9,10 @@ use std::collections::HashMap;
 
 mod barriers;
 mod buffers;
+mod images;
 mod scopes;
 use barriers::{Barrier, Batch};
+pub(super) use images::{Accesses, ImageAccesses};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Resource {
@@ -21,12 +23,12 @@ pub(super) enum Resource {
 }
 
 impl Resource {
-    fn key(self) -> (u8, u64) {
+    fn key(self) -> (u8, u64, u32) {
         match self {
-            Self::Buffer(buffer) => (0, buffer.as_raw()),
-            Self::Image(image, _) => (1, image.as_raw()),
-            Self::Imported => (2, 0),
-            Self::ImmutableCopySource => (3, 0),
+            Self::Buffer(buffer) => (0, buffer.as_raw(), 0),
+            Self::Image(image, aspect) => (1, image.as_raw(), aspect.as_raw()),
+            Self::Imported => (2, 0, 0),
+            Self::ImmutableCopySource => (3, 0, 0),
         }
     }
 }
@@ -119,8 +121,16 @@ impl State {
 }
 
 #[derive(Default)]
+struct WholeState {
+    hazard: State,
+    // The renderer owns this ledger and generations never repeat. Membership
+    // is monotonic only inside this exact body; it is not completion evidence.
+    image_body: u64,
+}
+
+#[derive(Default)]
 pub(super) struct Dependencies {
-    whole: HashMap<Resource, State>,
+    whole: HashMap<Resource, WholeState>,
     buffers: HashMap<vk::Buffer, buffers::Buffer>,
     buffer_replacement: Vec<buffers::Span>,
     barriers: Batch,
@@ -152,13 +162,21 @@ impl Dependencies {
         }
     }
 
-    fn record(&mut self, mut accesses: Vec<Access>, attachments: &[vk::Image]) -> bool {
+    fn record(
+        &mut self,
+        accesses: Accesses<'_>,
+        batch: &mut super::recording::RecordingBatch,
+    ) -> bool {
+        let Accesses {
+            mut entries,
+            images,
+        } = accesses;
         // These owners are initialized before submission and can only be
         // named as transfer sources. Their physical lifetime is still tracked
         // by the consuming recording; they have no queue-local hazards.
-        let before = accesses.len();
-        accesses.retain(|access| access.resource != Resource::ImmutableCopySource);
-        let skipped = (before - accesses.len()) as u64;
+        let before = entries.len();
+        entries.retain(|access| access.resource != Resource::ImmutableCopySource);
+        let skipped = (before - entries.len()) as u64;
         if skipped != 0 {
             let previous = self.immutable_copy_reads;
             self.immutable_copy_reads += skipped;
@@ -182,12 +200,19 @@ impl Dependencies {
             };
             (access.resource.key(), range)
         };
-        if !accesses.is_sorted_by_key(key) {
-            accesses.sort_unstable_by_key(key);
+        if !entries.is_sorted_by_key(key) {
+            entries.sort_unstable_by_key(key);
         }
         self.barriers.clear();
-        for group in accesses.chunk_by_mut(|a, b| a.resource == b.resource) {
+        // Prepared images are already canonical. Merge the current operation's
+        // aliases before touching the ledger, without copying the retained
+        // geometry into a new vector or sorting it again on every draw.
+        let mut images = images.iter().copied().peekable();
+        for group in entries.chunk_by_mut(|a, b| a.resource == b.resource) {
             let resource = group[0].resource;
+            while let Some(image) = images.next_if(|image| image.resource.key() < resource.key()) {
+                self.record_whole(image, batch);
+            }
             if let Resource::Buffer(buffer) = resource {
                 self.buffers.entry(buffer).or_default().record(
                     group,
@@ -201,30 +226,49 @@ impl Dependencies {
                 access.stage |= alias.stage;
                 access.write |= alias.write;
             }
-            let state = self.whole.entry(resource).or_default();
-            let Resource::Image(image, aspect) = resource else {
-                // Imported aliases can cross VkBuffer handles; no single
-                // buffer barrier can publish this memory domain.
-                self.barriers
-                    .imported(state.record(access.stage, access.write));
-                continue;
-            };
-            // Ordered attachment operations within ONE rendering instance need
-            // no external memory dependency. Shader aliases never qualify.
-            let framebuffer = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
-                | vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
-            let ordered_attachment = access.write
-                && framebuffer.contains(access.stage | state.writer | state.readers)
-                && attachments.contains(&image);
-            let dependency = state.record(access.stage, access.write);
-            self.barriers
-                .image(image, aspect, dependency, ordered_attachment);
+            if let Some(image) = images.next_if(|image| image.resource == resource) {
+                access.stage |= image.stage;
+                access.write |= image.write;
+            }
+            self.record_whole(access, batch);
+        }
+        for image in images {
+            self.record_whole(image, batch);
         }
         // Queue submission performs the host-write memory-domain operation.
         // All mapped snapshots are flushed/published before that submission;
         // repeating HOST barriers at every resource use adds no visibility.
         self.barriers.needs_barrier()
+    }
+
+    fn record_whole(&mut self, access: Access, batch: &mut super::recording::RecordingBatch) {
+        let entry = self.whole.entry(access.resource).or_default();
+        let state = &mut entry.hazard;
+        let Resource::Image(image, aspect) = access.resource else {
+            // Imported aliases can cross VkBuffer handles; no single buffer
+            // barrier can publish this memory domain.
+            self.barriers
+                .imported(state.record(access.stage, access.write));
+            return;
+        };
+        if entry.image_body != batch.generation {
+            batch.images.insert(image);
+            entry.image_body = batch.generation;
+        }
+        // Ordered attachment operations within ONE rendering instance need
+        // no external memory dependency. Shader aliases never qualify.
+        let framebuffer = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+            | vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
+        let ordered_attachment = access.write
+            && framebuffer.contains(access.stage | state.writer | state.readers)
+            && batch
+                .rendering
+                .as_ref()
+                .is_some_and(|scope| scope.images.contains(&image));
+        let dependency = state.record(access.stage, access.write);
+        self.barriers
+            .image(image, aspect, dependency, ordered_attachment);
     }
 }
 
@@ -294,20 +338,24 @@ impl GameRenderer {
     }
 
     pub(super) fn order_accesses(&mut self, command: vk::CommandBuffer, accesses: Vec<Access>) {
-        self.note_image_uses(
-            command,
-            accesses.iter().filter_map(|access| match access.resource {
-                Resource::Image(image, _) => Some(image),
-                _ => None,
-            }),
-        );
-        let attachments = self
+        self.order_prepared_accesses(command, Accesses::local(accesses));
+    }
+
+    pub(super) fn order_prepared_accesses(
+        &mut self,
+        command: vk::CommandBuffer,
+        accesses: Accesses<'_>,
+    ) {
+        let batch = self
             .submissions
             .recording
-            .as_ref()
-            .and_then(|batch| batch.rendering.as_ref())
-            .map_or(&[][..], |scope| scope.images.as_slice());
-        if self.dependencies.record(accesses, attachments) {
+            .as_mut()
+            .expect("image use requires recording");
+        assert_eq!(
+            batch.command, command,
+            "image use belongs to its actual body"
+        );
+        if self.dependencies.record(accesses, batch) {
             self.end_rendering_scope();
             self.dependencies
                 .barriers

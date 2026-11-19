@@ -59,10 +59,12 @@ impl DrawBindings {
         }
     }
 
-    pub fn take_accesses(&mut self) -> Vec<crate::gpu::game::dependencies::Access> {
+    pub fn take_accesses(&mut self) -> crate::gpu::game::dependencies::Accesses<'_> {
         match self {
-            Self::Local(_, uses) => std::mem::take(&mut uses.accesses),
-            Self::Retained(recipe) => recipe.uses.accesses.clone(),
+            Self::Local(_, uses) => {
+                crate::gpu::game::dependencies::Accesses::local(std::mem::take(&mut uses.accesses))
+            }
+            Self::Retained(recipe) => recipe.accesses(),
         }
     }
 
@@ -183,7 +185,13 @@ impl GameRenderer {
             let resolved = resolved.ok_or(Error::Missing)?;
             let uses = self.descriptor_uses(&resolved)?;
             if let Some(owner) = owner {
-                DrawBindings::Retained(Prepared::retain(owner, pipeline, resolved, uses))
+                DrawBindings::Retained(Prepared::retain(
+                    owner,
+                    pipeline,
+                    self.graphics.descriptor_liveness,
+                    resolved,
+                    uses,
+                ))
             } else {
                 DrawBindings::Local(resolved, uses)
             }

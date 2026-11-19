@@ -256,6 +256,7 @@ impl Pools {
                 }),
             );
         }
+        self.invalidate_mapping_readers();
         let target = self.entries.get_mut(&object).unwrap();
         target.storage = Storage::Virtual(extents);
         target.info.generation = generation;

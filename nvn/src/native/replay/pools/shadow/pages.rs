@@ -62,7 +62,10 @@ impl Shadow {
         self.page_start(range.start)..self.page_end(range.end - 1)
     }
 
-    fn page_envelopes(&self, ranges: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    pub(super) fn page_envelopes(
+        &self,
+        ranges: impl IntoIterator<Item = Range<usize>>,
+    ) -> Vec<Range<usize>> {
         let mut pages: Vec<_> = ranges
             .into_iter()
             .filter(|range| !range.is_empty())
@@ -87,13 +90,7 @@ impl Shadow {
         // Ownership is page-wide but the original stamps stay in each Baseline.
         // Select only missing stamps; existing ones are never reobserved here.
         let ownership: Vec<_> = self
-            .page_envelopes(
-                state
-                    .writers
-                    .iter()
-                    .filter(|w| !w.submitted)
-                    .map(|w| w.range.clone()),
-            )
+            .page_envelopes(state.writers.unsubmitted().map(|w| w.range.clone()))
             .into_iter()
             .flat_map(|range| state.page_index.ownership.gaps(range))
             .collect();

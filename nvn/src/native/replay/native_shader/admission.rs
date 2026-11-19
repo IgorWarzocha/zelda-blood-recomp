@@ -4,11 +4,13 @@ use super::*;
 use crate::native::asynchronous::{CapturedInputPart, Declarations, NativeInputCut};
 use crate::native::fast_map::FastMap;
 use crate::native::virtual_pool::Span;
+mod constant;
 mod direct;
 mod fixed;
 mod geometry;
 mod inputs;
 mod reuse;
+mod sources;
 
 type Revision = (u64, u64, u64, usize);
 type Command = (u64, u64, usize);
@@ -20,6 +22,7 @@ const LIMIT: usize = 4096;
 pub(in crate::native::replay) struct Admission {
     ranges: FastMap<Span, Admitted>,
     direct: direct::Selections,
+    sources: sources::Sources,
     cut: Option<NativeInputCut>,
     declarations: Option<Arc<Declarations>>,
     live_geometry: geometry::Geometry,
@@ -60,6 +63,7 @@ struct Admitted {
     recorded: vk::Recorded,
     command: Command,
     inputs: inputs::Inputs,
+    source: Option<sources::SourceReceipt>,
 }
 
 struct Reused {
@@ -155,10 +159,10 @@ impl Admission {
         delta: u64,
         size: u64,
     ) -> Result<Option<Outcome>, Error> {
-        let Some(previous) = self.ranges.get(&key) else {
+        let Some(previous) = self.ranges.get_mut(&key) else {
             return Ok(None);
         };
-        match previous.reuse(executor, runtime, delta, size)? {
+        match previous.reuse(executor, runtime, delta, size, &mut self.sources)? {
             Reuse::Ready(result) => {
                 let across_commands = Some(previous.command) != executor.command_cursor;
                 let coverage = previous.inputs.coverage();
@@ -235,7 +239,7 @@ impl Admission {
         mapped: Option<(u64, Span)>,
         readonly: Option<&ReadOnlyInputs>,
         kind: InputKind,
-        original_tail: Option<Range>,
+        original_on_remap: Option<Range>,
     ) -> Result<Outcome, Error> {
         let mut timing = super::super::phase_profile::Span::begin(
             "native-input-admission",
@@ -244,7 +248,7 @@ impl Admission {
         if range.address == 0 || range.size == 0 || executor.command_cursor.is_none() {
             timing.advance("fresh-range");
             return executor
-                .range_with_queued_inputs(runtime, original_tail.unwrap_or(range), transients)
+                .range_with_queued_inputs(runtime, original_on_remap.unwrap_or(range), transients)
                 .map(|binding| Outcome {
                     binding,
                     coverage: inputs::Coverage::Unproven,
@@ -254,11 +258,11 @@ impl Admission {
         self.begin(executor, runtime)?;
         let catalog = runtime.pool_catalog()?;
         let mapping = catalog.mapping_generation();
-        if let Some(original) = original_tail
+        if let Some(original) = original_on_remap
             && mapped.is_some_and(|(generation, _)| generation != mapping)
         {
-            // A changed mapping can change the complete unsized tail. Keep
-            // the original declaration instead of admitting the old length.
+            // A changed mapping invalidates an unsized tail or a checked
+            // compiler prefix. Re-admit the original declaration in full.
             drop(catalog);
             return executor
                 .range_with_queued_inputs(runtime, original, transients)
@@ -285,9 +289,15 @@ impl Admission {
             REPORTED.call_once(|| eprintln!("nvn: coalesced mapping witness consumed directly by storage; live counter/image/alias and selected physical-consumer checks retained"));
         }
         if let Some(readonly) = readonly
-            && let Some(binding) = self
-                .direct
-                .reuse(executor, runtime, span, readonly, kind, transients)?
+            && let Some(binding) = self.direct.reuse(
+                executor,
+                runtime,
+                span,
+                readonly,
+                kind,
+                transients,
+                &mut self.sources,
+            )?
         {
             timing.resource(binding.0, binding.2);
             return Ok(Outcome {
@@ -429,6 +439,7 @@ impl Admission {
                 recorded,
                 command: executor.command_cursor.ok_or(Error::Argument)?,
                 inputs,
+                source: None,
             },
         );
         self.body = Some(recorded);

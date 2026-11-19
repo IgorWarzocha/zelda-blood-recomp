@@ -5,6 +5,12 @@ use std::sync::Arc;
 
 const LIMIT: usize = 16384;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Exact,
+    Enclosure,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     pub source: [u8; 32],
@@ -20,6 +26,7 @@ pub(super) struct Fact {
 }
 
 struct Entry {
+    kind: Kind,
     fact: Arc<Fact>,
     checked_operation: u64,
 }
@@ -110,8 +117,14 @@ impl Bounds {
         );
     }
 
-    pub(super) fn get(&self, identity: usize) -> Option<Observation> {
+    pub(super) fn get(&self, identity: usize, kind: Kind) -> Option<Observation> {
         let entry = self.entries.get(&identity)?;
+        // Exact results can answer containment too. A loose enclosure never
+        // supplies exact extrema or a singleton image handle. Both share the
+        // existing bounded slot, with no second cache or retained expression.
+        if kind == Kind::Exact && entry.kind == Kind::Enclosure {
+            return None;
+        }
         Some(if entry.checked_operation == self.operation {
             Observation::Current(entry.fact.bounds)
         } else {
@@ -140,7 +153,7 @@ impl Bounds {
         }
     }
 
-    pub(super) fn insert(&mut self, identity: usize, fact: Fact) {
+    pub(super) fn insert(&mut self, identity: usize, kind: Kind, fact: Fact) {
         if !self.entries.contains_key(&identity) {
             if self.order.len() == LIMIT {
                 self.evict();
@@ -153,6 +166,7 @@ impl Bounds {
         self.entries.insert(
             identity,
             Entry {
+                kind,
                 fact: Arc::new(fact),
                 checked_operation: self.operation,
             },

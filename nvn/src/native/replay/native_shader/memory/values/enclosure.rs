@@ -42,28 +42,9 @@ impl Words<'_> {
         &mut self,
         expression: &n::ScalarExpr,
     ) -> Result<Option<(u32, u32)>, Error> {
-        if let Some(bounds) = self.retained_bounds(expression)? {
-            return Ok(bounds);
-        }
-        let mut evaluator = std::mem::replace(
-            &mut self.evaluator,
-            n::ScalarEvaluator::new(self.groups.unwrap_or([0; 3]), self.info.local_size),
-        );
-        let mut failure = None;
-        let bounds =
-            evaluator.enclosing(expression, &mut |bank, byte| match self.word(bank, byte) {
-                Ok(value) => value,
-                Err(error) => {
-                    failure = Some(error);
-                    None
-                }
-            });
-        self.evaluator = evaluator;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        // Enclosures never become retained exact facts or singleton image
-        // handles. Their queued words and DAG memoization live for this attempt.
-        Ok(bounds)
+        // Keep the same total enclosure and validate every original queued
+        // scalar dependency before reuse. Pointer, allocation and mapping
+        // checks remain with the current consumer, as does exact fallback.
+        self.evaluate_bounds(expression, bounds::Kind::Enclosure)
     }
 }

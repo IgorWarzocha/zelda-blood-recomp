@@ -1,6 +1,6 @@
 //! Long-lived resident texture envelopes keep their address-ordered index.
 pub(super) mod pending;
-pub(super) mod tree;
+pub(super) use crate::native::interval_tree as tree;
 use std::collections::BTreeMap;
 
 #[derive(Default)]

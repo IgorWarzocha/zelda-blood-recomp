@@ -1,4 +1,4 @@
-//! Counts work elided by the recipe separately from its mandatory live pass.
+//! Counts retained work separately from owner-revision-triggered live scans.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 static CANDIDATES: AtomicU64 = AtomicU64::new(0);
@@ -15,7 +15,7 @@ pub(super) fn resolve(visited: usize, skipped: usize) {
     let candidates = CANDIDATES.fetch_add(1, Relaxed) + 1;
     if candidates >= 64 && candidates.is_power_of_two() {
         eprintln!(
-            "vk: descriptor recipes candidate_checks={candidates} structural_entries_skipped={} recipe_live_entries_visited={} weak_heap_hits={} heap_key_entries_skipped={} disjoint_target_hits={} alias_entries_skipped={}; live incarnation/init, hazard application and completion ownership retained",
+            "vk: descriptor recipes candidate_checks={candidates} structural_entries_skipped={} recipe_live_entries_visited={} weak_heap_hits={} heap_key_entries_skipped={} disjoint_target_hits={} alias_entries_skipped={}; owner revision guards incarnation/init; live scans only after resource removal; hazard application and completion ownership retained",
             SKIPPED.load(Relaxed),
             LIVE.load(Relaxed),
             HEAP_HITS.load(Relaxed),

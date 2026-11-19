@@ -5,10 +5,11 @@ mod checkpoint;
 mod epochs;
 mod generation;
 mod source;
+pub(super) mod subscribers;
 pub use checkpoint::CpuWriteCheckpoint;
 pub(super) use epochs::PageEpochs;
-pub(in crate::host) use generation::GenerationMapping;
 pub(crate) use generation::ReadGeneration;
+pub(in crate::host) use generation::{GenerationMapping, Retirements};
 pub(super) use source::CanonicalEpochs;
 pub use source::{CpuSourceStamp, CpuSourceStatus};
 
@@ -67,6 +68,7 @@ impl Mapping {
 
     pub(super) fn cpu_written_range(&mut self, first: usize, count: usize) {
         if self.native {
+            self.cpu_readers.invalidate(first, count);
             self.cpu_epochs.written_range(first, count);
             self.source_epochs.written_range(first, count);
         }
@@ -119,6 +121,7 @@ impl HostMap {
                 // An ioctl may have reset pages before failing. Poison this
                 // reservation permanently rather than permit a clean retry.
                 mapping.watch_failed = true;
+                mapping.cpu_readers.clear();
                 eprintln!("memory: native write watch scan {addr:#x}+{len:#x} failed: {error}");
                 Fail { addr, size: len }
             })
@@ -333,6 +336,7 @@ impl HostMap {
             let count = last - first;
             mapping.set_dirty(first, count, true);
             if canonical {
+                mapping.cpu_readers.invalidate(first, count);
                 mapping.cpu_epochs.written_range(first, count);
             } else {
                 mapping.cpu_written_range(first, count);

@@ -7,6 +7,7 @@ mod asynchronous;
 mod command_mode;
 mod command_store;
 mod commands;
+mod constant_window;
 mod cpu_calls;
 mod descriptor;
 mod descriptor_slot;
@@ -14,6 +15,7 @@ mod device;
 mod events;
 mod fast_map;
 mod frame_dump;
+mod interval_tree;
 mod lifecycle;
 mod lifetime;
 mod memory;
@@ -52,6 +54,7 @@ pub use asynchronous::{
     VisibilityCompletion, VisibilityWork,
 };
 mod sampler;
+mod source_receipt;
 mod state;
 mod texture;
 mod texture_region;

@@ -1,0 +1,89 @@
+{
+  "completed_utc": "2026-11-19 14:52:20 UTC",
+  "task": "Rework the seven unmerged performance proposals",
+  "accepted_main": "5540b31d57300ed9caa57f206a7b14f7ca7fc06d",
+  "local_integrated_source": "f237d12758b6f4cb88604e4678fc8e7a3341864e",
+  "pull_requests": [
+    {
+      "number": 268,
+      "head": "f1f5b5f52cf1992a27f57bc8cfd6d3c24c718ede",
+      "local": "854979161f4a33645a1a03fc1d7cecc110cf3a54"
+    },
+    {
+      "number": 270,
+      "head": "45ebc8cb685b25d792824d673e361d6cbde72939",
+      "local": "a8ea230c495d4f8d830aea573878b0e7292e126c"
+    },
+    {
+      "number": 272,
+      "head": "2b77bbd17cf19137b373f7bca5feb6e3fb3e46e9",
+      "local": "d9a7f5aa30e6d3f5ff20a055d7afd06ac2b62a54"
+    },
+    {
+      "number": 273,
+      "head": "1d42c2ef8ddf275cb47164eb719555ddd944fe52",
+      "local": "cd678022f255ea1da8bedc22a91f3a03db151080"
+    },
+    {
+      "number": 274,
+      "head": "92c832ea4765fe44efa2981d79216ee39a30842e",
+      "local": "e214942075ca11557ac1fe0acfc5cf8f3ef1119d"
+    },
+    {
+      "number": 275,
+      "head": "6ede2cb49b2d21c70578406696dada5e417888cf",
+      "local": "d04aea4b3c85c6ffb0c4859194a5d49aad1ec97d"
+    },
+    {
+      "number": 276,
+      "head": "b18156ed447e18ccc97f4f04cffd74de54eb3304",
+      "local": "0fb00d37008f951c94a1cd0d7942ac05089f23fe"
+    },
+    {
+      "number": 277,
+      "head": "77fb9a204ae460fd8ae65e25f86cf21580360880",
+      "local": "57a1dbe500a8ed87e07fcaff767a5e32426b15a7"
+    },
+    {
+      "number": 278,
+      "head": "ac21fcb482b3a2026c836c0c7230cf20b129a430"
+    },
+    {
+      "number": 279,
+      "head": "bfd2bb927f78e0c591de962bef5eb16031deb3c1"
+    },
+    {
+      "number": 280,
+      "head": "713aecbc3537324099c0728cf8ccd502dd702453",
+      "local": "47b480087bd25f617ca63b3cf663d40beed50ff6"
+    }
+  ],
+  "dependencies": {
+    "272": [
+      280
+    ]
+  },
+  "validation": {
+    "command": "cargo check --offline --release -p host",
+    "status": "passed",
+    "elapsed_seconds": 16.05,
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "linked_binary": false,
+    "gpu_available": false,
+    "gameplay_executed": false,
+    "fps_improvement_measured": false,
+    "tests_added": false,
+    "synthetic_workloads": false,
+    "largest_touched_handwritten_source_lines": 491
+  },
+  "integration_resolution": [
+    "Keep both CPU input and sampled-table receipt owners on Visibility",
+    "Expire both receipt families at packet transitions",
+    "Retain and clear both deferred image sources and retained preflight membership",
+    "Preserve deferred preflight first, then filter retained candidates on ordinary visibility preparation"
+  ],
+  "independent_followup": {
+    "277": "Move successful-stage bookkeeping to the common resource-return boundary"
+  },
+  "limits": "This records source and compilation validation only. Gameplay correctness, activation counts and displayed performance require the actual GPU workload."
+}

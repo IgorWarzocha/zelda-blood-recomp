@@ -16,6 +16,26 @@ pub(in crate::native::replay::textures) struct Proof {
     stamp: Option<::memory::CpuWriteStamp>,
 }
 
+impl Proof {
+    pub(in crate::native::replay::textures) fn retained_source(
+        &self,
+    ) -> (
+        Span,
+        u64,
+        u64,
+        &[(u64, u64, u64, u64)],
+        Option<::memory::CpuWriteStamp>,
+    ) {
+        (
+            self.backing,
+            self.native_version,
+            self.buffer,
+            &self.input_copies,
+            self.stamp.clone(),
+        )
+    }
+}
+
 impl Texture {
     pub(in crate::native::replay::textures) fn source_backing(&self) -> Option<Span> {
         self.source

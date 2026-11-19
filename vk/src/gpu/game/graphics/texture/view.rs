@@ -22,7 +22,7 @@ impl GameRenderer {
             .images
             .get_mut(&id)
             .ok_or(Error::Missing)?
-            .initialized[0] = vk::ImageAspectFlags::COLOR;
+            .initialized[0] |= vk::ImageAspectFlags::COLOR;
         self.note_texture_write(id)
     }
 

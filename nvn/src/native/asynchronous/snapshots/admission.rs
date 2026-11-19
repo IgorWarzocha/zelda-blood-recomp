@@ -1,5 +1,8 @@
 //! Exact queued-input invalidation, independent of unrelated resource writes.
 use super::*;
+mod receipt;
+pub(super) use receipt::ActiveInputs;
+pub(in crate::native) use receipt::SourceReceipt;
 
 type Revision = (u64, u64, u64, usize);
 

@@ -268,6 +268,11 @@ impl CpuAccessReservations {
                     .is_some());
         let id = state.next_access.checked_add(1).ok_or(Error::Argument)?;
         state.next_access = id;
+        for &(start, end) in &ranges {
+            state
+                .image_readers
+                .invalidate_cpu(start, end.saturating_sub(start));
+        }
         state.accesses.insert(
             id,
             Access {

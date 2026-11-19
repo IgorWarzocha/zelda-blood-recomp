@@ -107,6 +107,7 @@ impl Plan {
             .serial
             .value()]);
         self.declarations = shape.declarations.clone();
+        self.retain_sampled = true;
         self.sampled = Some(Sampled {
             shape,
             group,

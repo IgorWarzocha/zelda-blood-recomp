@@ -48,6 +48,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct Graphics {
     heap_cache: std::sync::Mutex<heap::cache::Cache>,
+    descriptor_liveness: u64,
     texture_generation: u64,
     texture_memory: std::sync::Arc<texture::AllocationTotals>,
     shading_rate: shading_rate::Converter,
@@ -66,6 +67,16 @@ pub struct Graphics {
 }
 
 impl Graphics {
+    // Installed views, samplers and texel views cannot be replaced in place.
+    // Texture initialization only grows while views are registered. A pool
+    // reset happens after their removal, which already revokes this stamp.
+    fn invalidate_descriptor_recipes(&mut self) {
+        self.descriptor_liveness = self
+            .descriptor_liveness
+            .checked_add(1)
+            .expect("descriptor liveness revision exhausted");
+    }
+
     pub(super) fn vacant_texture_id(&self) -> Option<u64> {
         (0..=u64::MAX)
             .rev()
@@ -81,6 +92,7 @@ impl Graphics {
     }
 
     pub(super) fn destroy(&mut self, device: &ash::Device) {
+        self.invalidate_descriptor_recipes();
         self.heap_cache
             .get_mut()
             .unwrap_or_else(|p| p.into_inner())

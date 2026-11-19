@@ -40,12 +40,7 @@ impl Shadow {
             // actual source and overwritten destination, not their neighbors.
             for range in [&source, &destination] {
                 if let Some(range) = shadow.cpu_copy_range(range)? {
-                    let State {
-                        writers,
-                        writer_index,
-                        ..
-                    } = &mut **state;
-                    if writer_index.overlapping(writers, range).next().is_some() {
+                    if state.writers.overlaps(&range) {
                         observe(false, 0, pending_epoch);
                         return Ok(Ok(false));
                     }

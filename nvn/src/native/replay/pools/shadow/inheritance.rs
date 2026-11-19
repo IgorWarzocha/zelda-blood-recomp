@@ -113,15 +113,14 @@ impl Shadow {
         // Unowned bytes retain their actual canonical capture. Native writers
         // transfer their own original witness instead of acknowledging a newer
         // independent canonical producer merely because we changed view type.
-        let mut owned: Vec<_> = state
-            .writers
-            .iter()
-            .filter_map(|writer| {
-                let lo = writer.range.start.max(range.start);
-                let hi = writer.range.end.min(range.end);
-                (lo < hi).then_some(lo..hi)
-            })
-            .collect();
+        let mut owned = Vec::new();
+        state.writers.visit_overlapping(range.clone(), |writer| {
+            let lo = writer.range.start.max(range.start);
+            let hi = writer.range.end.min(range.end);
+            if lo < hi {
+                owned.push(lo..hi);
+            }
+        });
         union(&mut owned);
         let selected = page_values::select(&state, &range, &owned)?;
         for part in selected.pages.as_deref().unwrap_or(&owned) {
@@ -133,11 +132,10 @@ impl Shadow {
                         - (self.span.cpu_address.unwrap_or(0) as usize + page)
                             % ::memory::PAGE_SIZE as usize;
                     let hi = part.end.min(end);
-                    if state.writers.iter().any(|writer| {
-                        (writer.sealed || writer.submitted)
-                            && writer.range.start < hi
-                            && lo < writer.range.end
-                    }) {
+                    if state
+                        .writers
+                        .any_overlapping(lo..hi, |writer| writer.sealed || writer.submitted)
+                    {
                         return Err(Error::Argument.context("sealed producer lost its baseline"));
                     }
                     // This body's initial prologue has not run yet. Its

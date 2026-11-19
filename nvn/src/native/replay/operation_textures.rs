@@ -11,6 +11,8 @@ pub(super) struct OperationTextures {
     prepared_views: FastMap<u64, ()>,
     aliases: FastMap<u64, u64>,
     pub(super) source_geometry: FastMap<u64, PreflightGeometry>,
+    pub(super) deferred_images: super::native_shader::images::DeferredSources,
+    pub(super) retained_preflight: FastMap<usize, ()>,
     continuations: continuation::Continuations,
 }
 
@@ -108,10 +110,12 @@ impl Executor {
     }
 
     pub(super) fn clear_operation_textures(&mut self) {
+        self.operation_textures.deferred_images.clear();
         self.operation_textures.members.clear();
         self.operation_textures.prepared_views.clear();
         self.operation_textures.aliases.clear();
         self.operation_textures.source_geometry.clear();
+        self.operation_textures.retained_preflight.clear();
         self.operation_textures.order.clear();
         self.texture_cache.inactive.rebalance(|_| false);
     }

@@ -25,6 +25,7 @@ impl Executor {
         canonical_generation: u64,
     ) -> Result<(), Error> {
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        self.textures.invalidate(serial);
         self.deferred_textures.owners.push(Owner {
             serial,
             image: texture.id,

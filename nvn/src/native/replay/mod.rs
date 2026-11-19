@@ -106,7 +106,7 @@ pub(super) struct Executor {
     native_bank_bytes: native_shader::BankBytes,
     storage_alignment: u32,
     faulted: bool,
-    textures: FastMap<u64, textures::Texture>,
+    textures: textures::Registry,
     texture_cache: textures::TextureCache,
     texture_coverage: FastMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
     // Only eligible physical image owners, so source binds need not scan the
