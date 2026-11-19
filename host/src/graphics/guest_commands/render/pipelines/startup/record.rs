@@ -1,0 +1,357 @@
+//! Bounded decoder for existing complete and interface-pending draw recipes.
+use super::*;
+use crate::graphics::guest_commands::graphics::Stream;
+use std::{io::Read, path::PathBuf};
+
+const COMPLETE: &[u8; 8] = b"NVNGPS01";
+const PENDING: &[u8; 8] = b"NVNGPS02";
+const NATIVE: &[u8; 8] = b"NVNGPS03";
+const MAX_BYTES: u64 = 16_384;
+
+pub(super) struct Record {
+    pub requests: Vec<[u8; 32]>,
+    pub graphics: Graphics,
+    pub fixed: Fixed,
+    pub colors: Arc<[vk::Format]>,
+    pub bindings: Vec<vk::VertexInputBindingDescription>,
+    pub attributes: Vec<vk::VertexInputAttributeDescription>,
+}
+
+impl Record {
+    pub(super) fn read(path: &Path, caps: &nvn::GpuCaps) -> Result<Option<Self>, BootFault> {
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .map_err(fault)?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(fault)?;
+        let (header, payload) = bytes.split_at_checked(40).ok_or_else(malformed)?;
+        if bytes.len() as u64 > MAX_BYTES
+            || &header[8..] != n::preparation_digest(payload).as_slice()
+        {
+            return Err(malformed());
+        }
+        let pending = &header[..8] == PENDING;
+        if !pending && &header[..8] != COMPLETE && &header[..8] != NATIVE {
+            return Ok(None);
+        }
+        let mut r = Reader(payload);
+        let count = r.count(8)?;
+        let requests = (0..count)
+            .map(|_| r.take())
+            .collect::<Result<Vec<_>, _>>()?;
+        let topology = r.word()?;
+        let mesh = r.boolean()?;
+        let samples = r.word()?;
+        let negative = r.boolean()?;
+        if !(1..=2).contains(&count) || mesh || negative && !caps.depth_clip_control {
+            return Ok(None);
+        }
+        let Ok(topology) = raster::topology(u64::from(topology)) else {
+            return Ok(None);
+        };
+        if topology == vk::PrimitiveTopology::PATCH_LIST
+            || !matches!(samples, 1 | 2 | 4 | 8 | 16 | 32 | 64)
+        {
+            return Ok(None);
+        }
+        let mask = r.word()?;
+        let coverage = r.boolean()?;
+        let mut blend = [None; 8];
+        for row in &mut blend {
+            *row = Some(r.long()?);
+        }
+        let color = r.word()?;
+        let channel_mask = r.word()?;
+        let polygon = r.word()?;
+        let depth_stencil = r.long()?;
+        let stencil_values = [r.words::<3>()?.map(Some), r.words::<3>()?.map(Some)];
+        let bias = r.words::<3>()?.map(f32::from_bits);
+        let blend_color = r.words::<4>()?.map(f32::from_bits);
+        let clamp = r.boolean()?;
+        let discard = r.boolean()?;
+        let restart = r.boolean()?;
+        let line = f32::from_bits(r.word()?);
+        let _patch_size = r.word()?;
+        let colors = (0..r.count(8)?)
+            .map(|_| r.format())
+            .collect::<Result<Arc<[_]>, _>>()?;
+        let depth = r.format()?;
+        let stencil = r.format()?;
+        let mut bindings = Vec::new();
+        for _ in 0..r.count(32)? {
+            let [binding, stride, rate] = r.words()?;
+            if rate > 1 {
+                return Ok(None);
+            }
+            bindings.push(vk::VertexInputBindingDescription {
+                binding,
+                stride,
+                input_rate: vk::VertexInputRate::from_raw(rate as i32),
+            });
+        }
+        let mut attributes = Vec::new();
+        for _ in 0..r.count(32)? {
+            let [location, binding, format, offset] = r.words()?;
+            attributes.push(vk::VertexInputAttributeDescription {
+                location,
+                binding,
+                format: vk::Format::from_raw(format as i32),
+                offset,
+            });
+        }
+        let rates = r.words::<16>()?;
+        let _combiner = r.word()?;
+        if rates.iter().any(|&n| n != 0) {
+            return Ok(None);
+        }
+        let mut graphics = Graphics {
+            sample_mask: Some(mask),
+            alpha_to_coverage: Some(coverage),
+            blend,
+            color: Some(color),
+            channel_mask: Some(channel_mask),
+            polygon: Some(polygon),
+            depth: Some(depth_stencil),
+            stencil: stencil_values,
+            depth_bias: Some(bias),
+            blend_color: Some(blend_color),
+            depth_clamp: Some(clamp),
+            raster_discard: Some(discard),
+            line_width: Some(line),
+            ..Default::default()
+        };
+        if pending {
+            if !bindings.is_empty() || !attributes.is_empty() {
+                return Err(malformed());
+            }
+            graphics.attributes = Some(r.words()?);
+            let mut streams = [Stream::default(); 16];
+            for row in &mut streams {
+                row.stride = r.word()?;
+                row.divisor = r.word()?;
+            }
+            graphics.streams = Some(streams);
+            let shading_bound = r.boolean()?;
+            let shading_viewport = r.boolean()?;
+            r.take::<128>()?;
+            if shading_bound || shading_viewport {
+                return Ok(None);
+            }
+            let Ok(fetch) = super::super::super::super::vertices::Vertices::new(
+                &graphics,
+                &mut guest_shaders::GraphicsInterface::default(),
+            ) else {
+                return Ok(None);
+            };
+            bindings = fetch.bindings;
+            attributes = fetch.attributes;
+        }
+        if !r.0.is_empty() {
+            return Err(malformed());
+        }
+        let fixed = Fixed::key(
+            &graphics,
+            topology,
+            restart,
+            vk::SampleCountFlags::from_raw(samples),
+            depth,
+            stencil,
+            negative,
+        );
+        let result = Self {
+            requests,
+            graphics,
+            fixed,
+            colors,
+            bindings,
+            attributes,
+        };
+        Ok(result.compatible(caps).then_some(result))
+    }
+
+    fn compatible(&self, caps: &nvn::GpuCaps) -> bool {
+        let p = &self.fixed;
+        let limits = &caps.limits;
+        let mut samples = if self.colors.iter().all(|&f| f == vk::Format::UNDEFINED)
+            && p.depth == vk::Format::UNDEFINED
+            && p.stencil == vk::Format::UNDEFINED
+        {
+            limits.framebuffer_no_attachments_sample_counts
+        } else {
+            vk::SampleCountFlags::from_raw(127)
+        };
+        if self.colors.iter().any(|&f| f != vk::Format::UNDEFINED) {
+            samples &= limits.framebuffer_color_sample_counts;
+        }
+        if p.depth != vk::Format::UNDEFINED {
+            samples &= limits.framebuffer_depth_sample_counts;
+        }
+        if p.stencil != vk::Format::UNDEFINED {
+            samples &= limits.framebuffer_stencil_sample_counts;
+        }
+        let line = f32::from_bits(p.line);
+        let polygon = (p.polygon >> 3) & 3;
+        samples.contains(p.samples)
+            && (p.depth == vk::Format::UNDEFINED
+                || p.stencil == vk::Format::UNDEFINED
+                || p.depth == p.stencil)
+            && self.colors.len() <= limits.max_color_attachments as usize
+            && (!p.clamp || caps.core.depth_clamp != 0)
+            && (polygon == 2 || caps.core.fill_mode_non_solid != 0)
+            && line.is_finite()
+            && line > 0.0
+            && (line == 1.0 || caps.core.wide_lines != 0)
+            && (!p.restart
+                || matches!(
+                    p.topology,
+                    vk::PrimitiveTopology::LINE_STRIP
+                        | vk::PrimitiveTopology::TRIANGLE_STRIP
+                        | vk::PrimitiveTopology::TRIANGLE_FAN
+                        | vk::PrimitiveTopology::LINE_STRIP_WITH_ADJACENCY
+                        | vk::PrimitiveTopology::TRIANGLE_STRIP_WITH_ADJACENCY
+                ))
+            && self.bindings.iter().enumerate().all(|(i, b)| {
+                b.binding < limits.max_vertex_input_bindings
+                    && b.stride <= limits.max_vertex_input_binding_stride
+                    && self.bindings[..i]
+                        .iter()
+                        .all(|other| other.binding != b.binding)
+            })
+            && self.attributes.iter().enumerate().all(|(i, a)| {
+                a.location < limits.max_vertex_input_attributes
+                    && a.offset <= limits.max_vertex_input_attribute_offset
+                    && a.format != vk::Format::UNDEFINED
+                    && self.bindings.iter().any(|b| b.binding == a.binding)
+                    && self.attributes[..i]
+                        .iter()
+                        .all(|other| other.location != a.location)
+            })
+    }
+}
+
+pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
+    root: &Path,
+    links: &[[u8; 32]],
+    key: &Key,
+) -> Result<(), BootFault> {
+    let f = &key.fixed;
+    let mut payload = Vec::new();
+    let put = |v: u32, out: &mut Vec<u8>| out.extend_from_slice(&v.to_le_bytes());
+    put(links.len() as u32, &mut payload);
+    for link in links {
+        payload.extend_from_slice(link);
+    }
+    let primitive = match f.topology {
+        vk::PrimitiveTopology::POINT_LIST => 0,
+        vk::PrimitiveTopology::LINE_LIST => 1,
+        vk::PrimitiveTopology::LINE_STRIP => 3,
+        vk::PrimitiveTopology::TRIANGLE_LIST => 4,
+        vk::PrimitiveTopology::TRIANGLE_STRIP => 5,
+        vk::PrimitiveTopology::TRIANGLE_FAN => 6,
+        vk::PrimitiveTopology::LINE_LIST_WITH_ADJACENCY => 10,
+        vk::PrimitiveTopology::LINE_STRIP_WITH_ADJACENCY => 11,
+        vk::PrimitiveTopology::TRIANGLE_LIST_WITH_ADJACENCY => 12,
+        vk::PrimitiveTopology::TRIANGLE_STRIP_WITH_ADJACENCY => 13,
+        _ => return Ok(()),
+    };
+    for v in [
+        primitive,
+        0,
+        f.samples.as_raw(),
+        f.negative as u32,
+        f.mask,
+        f.coverage as u32,
+    ] {
+        put(v, &mut payload);
+    }
+    for v in f.blend {
+        payload.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [f.color, f.channel_mask, f.polygon] {
+        put(v, &mut payload);
+    }
+    payload.extend_from_slice(&f.depth_stencil.to_le_bytes());
+    for v in f
+        .stencil_values
+        .into_iter()
+        .flatten()
+        .chain(f.bias)
+        .chain(f.blend_color)
+        .chain([
+            f.clamp as u32,
+            f.discard as u32,
+            f.restart as u32,
+            f.line,
+            0,
+            key.colors.len() as u32,
+        ])
+        .chain(key.colors.iter().map(|f| f.as_raw() as u32))
+        .chain([
+            f.depth.as_raw() as u32,
+            f.stencil.as_raw() as u32,
+            key.fetch.bindings.len() as u32,
+        ])
+        .chain(key.fetch.bindings.iter().flatten().copied())
+        .chain([key.fetch.attributes.len() as u32])
+        .chain(key.fetch.attributes.iter().flatten().copied())
+        .chain([0; 17])
+    {
+        put(v, &mut payload);
+    }
+    let digest = n::preparation_digest(&payload);
+    let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let directory = root.join("nvn-device-graphics");
+    let path: PathBuf = directory.join(format!("native-{name}.pipeline"));
+    if !path.exists() {
+        let mut record = Vec::with_capacity(40 + payload.len());
+        record.extend_from_slice(NATIVE);
+        record.extend_from_slice(&digest);
+        record.extend_from_slice(&payload);
+        n::publish_preparation_record(&path, &record).map_err(fault)?;
+    }
+    Ok(())
+}
+
+struct Reader<'a>(&'a [u8]);
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], BootFault> {
+        let (data, rest) = self.0.split_at_checked(N).ok_or_else(malformed)?;
+        self.0 = rest;
+        Ok(data.try_into().unwrap())
+    }
+    fn words<const N: usize>(&mut self) -> Result<[u32; N], BootFault> {
+        let mut words = [0; N];
+        for v in &mut words {
+            *v = self.word()?;
+        }
+        Ok(words)
+    }
+    fn word(&mut self) -> Result<u32, BootFault> {
+        Ok(u32::from_le_bytes(self.take()?))
+    }
+    fn long(&mut self) -> Result<u64, BootFault> {
+        Ok(u64::from_le_bytes(self.take()?))
+    }
+    fn format(&mut self) -> Result<vk::Format, BootFault> {
+        Ok(vk::Format::from_raw(self.word()? as i32))
+    }
+    fn count(&mut self, limit: u32) -> Result<u32, BootFault> {
+        let count = self.word()?;
+        if count > limit {
+            return Err(malformed());
+        }
+        Ok(count)
+    }
+    fn boolean(&mut self) -> Result<bool, BootFault> {
+        match self.word()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(malformed()),
+        }
+    }
+}
+
+fn malformed() -> BootFault {
+    fault("malformed retained NVN graphics recipe")
+}

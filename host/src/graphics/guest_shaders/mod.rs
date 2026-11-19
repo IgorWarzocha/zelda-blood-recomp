@@ -1,6 +1,7 @@
 //! Program installation retains original Ampere source independently of the
 //! guest program wrapper. Queue state and compiled products use these owners.
 mod banks;
+mod cold_startup;
 mod descriptors;
 mod graphics;
 mod pools;
@@ -10,6 +11,8 @@ mod roots;
 mod sampler;
 mod scene;
 mod stages;
+mod startup;
+mod startup_graphics;
 
 use super::native_backend::{Call, GuestDevice};
 use super::{BootFault, fault};
@@ -17,12 +20,14 @@ use shader::native as n;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub(super) use banks::{Banks, Bindings, Launch, Range};
+pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
 pub(super) use program::Program;
 pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
-pub(super) use scene::{SceneImage, ScenePatch, SceneSpan, SceneStage};
+pub(super) use scene::{SceneImage, ScenePatch, SceneSpan};
 pub(super) use stages::{RootWords, StageRequest};
+pub(super) use startup::{artifact_layout, device_stage};
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -37,11 +42,15 @@ pub(crate) struct State {
 struct Compilation {
     compiler: n::Compiler,
     products: HashMap<[u8; 32], Vec<Product>>,
+    startup_compute: Vec<Arc<n::Artifact>>,
+    startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
+    startup_graphics_checked: std::collections::HashSet<[u8; 32]>,
 }
 
 struct Product {
     specialization: n::Specialization,
     artifact: std::sync::Weak<n::Artifact>,
+    from_startup: bool,
 }
 
 impl State {
@@ -90,7 +99,8 @@ impl State {
         device: &nvn::Device,
         stage: &StagePacket,
     ) -> Result<nvn::Pipeline, BootFault> {
-        self.stable.compute_pipeline(device, stage)
+        self.stable
+            .compute_pipeline(device, &stage.artifact, &stage.layout, stage.stage(), false)
     }
 }
 
@@ -104,12 +114,30 @@ impl Compilation {
         let identity = source.identity();
         let products = self.products.entry(identity).or_default();
         products.retain(|product| product.artifact.strong_count() != 0);
-        if let Some(hit) = products.iter().find_map(|product| {
-            (product.specialization == *specialization)
-                .then(|| product.artifact.upgrade())
-                .flatten()
-        }) {
-            return Ok(hit);
+        for product in products
+            .iter_mut()
+            .filter(|product| product.specialization == *specialization)
+        {
+            if let Some(hit) = product.artifact.upgrade() {
+                if std::mem::take(&mut product.from_startup) {
+                    self.compiler
+                        .remember_live_request(source, specialization)
+                        .map_err(fault)?;
+                    eprintln!(
+                        "native.startup shader consumed source={} artifact={} stage={:?}",
+                        startup::hex(identity),
+                        startup::hex(hit.fingerprint),
+                        hit.stage
+                    );
+                }
+                return Ok(hit);
+            }
+        }
+        if source.info().map_err(fault)?.stage == n::Stage::Compute {
+            self.compiler.remember(source).map_err(fault)?;
+            if let Some(root) = self.compiler.source_directory() {
+                shader::compute_requests::record(root, identity, specialization).map_err(fault)?;
+            }
         }
         let artifact = self
             .compiler
@@ -119,6 +147,7 @@ impl Compilation {
         products.push(Product {
             specialization: specialization.clone(),
             artifact: Arc::downgrade(&artifact),
+            from_startup: false,
         });
         Ok(artifact)
     }

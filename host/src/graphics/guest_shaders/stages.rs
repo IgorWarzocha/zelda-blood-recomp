@@ -21,6 +21,7 @@ pub(crate) struct RootWords {
 pub(super) struct Recipe<V> {
     pub source: Arc<n::Source>,
     pub artifact: Arc<n::Artifact>,
+    pub graphics_request: Option<[u8; 32]>,
     pub banks: Banks,
     pub windows: Vec<Window>,
     pub descriptors: Descriptors<V>,
@@ -109,24 +110,14 @@ impl Cache<CheckedView> {
         let banks = Banks::new(info, input.bindings, input.launch, &analysis.constants)?;
         let descriptors =
             Descriptors::select(input.source, &analysis, &banks, input.launch, directory)?;
-        let mut specialization = n::Specialization {
-            preserved_float16: caps.preserved_float16,
-            denorm_flush_32: caps.denorm_flush_32,
-            dynamic_texture_offsets: caps.dynamic_texture_offsets,
-            subgroup_size: if caps
-                .subgroup32_stages
-                .contains(graphics::stage_flags(info.stage))
-            {
-                32
-            } else {
-                caps.subgroup_size
-            },
-            ..Default::default()
-        };
+        let mut specialization =
+            super::startup::capability_spec(info.stage, Default::default(), caps);
         if let Some(graphics) = input.graphics {
             graphics.specialize(info.stage, &mut specialization);
         }
         descriptors.specialize(&mut specialization);
+        let graphics_request = (info.stage != n::Stage::Compute && !specialization.fault_capture)
+            .then(|| n::GraphicsRequest::key(input.source.identity(), &specialization));
         let artifact = compilation.compile(input.source, &specialization, caps)?;
         let windows = roots::windows(
             &analysis,
@@ -138,6 +129,7 @@ impl Cache<CheckedView> {
         let recipe = Recipe {
             source: Arc::clone(input.source),
             artifact,
+            graphics_request,
             banks,
             windows,
             descriptors,

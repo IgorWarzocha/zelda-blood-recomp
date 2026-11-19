@@ -63,6 +63,9 @@ use std::sync::{Arc, Mutex};
 use error::Error;
 
 fn main() -> ExitCode {
+    if let Some(status) = graphics::startup_shader_worker() {
+        return status;
+    }
     if let Some(status) = nvn_old::native::native_preparation_worker() {
         return status;
     }

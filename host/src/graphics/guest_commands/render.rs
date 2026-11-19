@@ -1,4 +1,5 @@
 //! Assemble one native graphics launch from retained stage and target products.
+mod pipelines;
 use super::{
     BootFault,
     attachments::Attachments,
@@ -15,14 +16,14 @@ use crate::graphics::{
     guest_memory::Resources,
     guest_shaders::{self, GraphicsInterface, Launch, RootWords, StagePacket, StageRequest},
     native_backend::DeviceModes,
-    native_scene::{Effects, Marker},
+    native_scene::Marker,
 };
-use nvn::{BindingLayout, Device, DrawArgs, Pipeline, Recording, ShaderPacket, abi as vk};
+use nvn::{BindingLayout, Device, DrawArgs, Recording, ShaderPacket, abi as vk};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Cache {
-    pipelines: HashMap<PipelineKey, Installed>,
+    pipelines: pipelines::Cache,
     interfaces: HashMap<InterfaceKey, Arc<InputLayout>>,
     assembly: Option<Assembly>,
 }
@@ -37,30 +38,14 @@ struct InterfaceKey {
 struct InputLayout {
     vertices: Vertices,
     interface: Arc<GraphicsInterface>,
-}
-
-#[derive(Eq, PartialEq, Hash)]
-struct PipelineKey {
-    shader: [Option<[u8; 32]>; 2],
-    bindings: Arc<[BindingLayout]>,
-    inputs: InterfaceKey,
-    topology: vk::PrimitiveTopology,
-    restart: bool,
-    samples: vk::SampleCountFlags,
-    depth: vk::Format,
-    stencil: vk::Format,
-    fixed: Vec<u64>,
+    fetch: Arc<pipelines::Fetch>,
+    colors: Arc<[vk::Format]>,
 }
 
 struct Assembly {
     stages: [Option<Arc<StagePacket>>; 2],
     packet: ShaderPacket,
     layouts: Arc<[BindingLayout]>,
-}
-
-struct Installed {
-    original: Pipeline,
-    composite: Option<Effects>,
 }
 
 pub(super) enum SceneDraw {
@@ -150,9 +135,15 @@ impl Cache {
             let mut interface = GraphicsInterface::default();
             interface.color_formats(attachments.formats.iter().copied());
             let vertices = Vertices::new(graphics, &mut interface)?;
+            let fetch = Arc::new(pipelines::Fetch::new(
+                &vertices.bindings,
+                &vertices.attributes,
+            ));
             let inputs = Arc::new(InputLayout {
                 vertices,
                 interface: Arc::new(interface),
+                fetch,
+                colors: attachments.formats.as_ref().into(),
             });
             self.interfaces.insert(input_key.clone(), inputs.clone());
             inputs
@@ -225,94 +216,17 @@ impl Cache {
         } else {
             false
         };
-        let key = PipelineKey {
-            shader: std::array::from_fn(|i| {
-                assembly.stages[i]
-                    .as_ref()
-                    .map(|stage| stage.artifact.fingerprint)
-            }),
-            bindings: assembly.layouts.clone(),
-            inputs: input_key,
+        let pipeline = self.pipelines.live(
+            device,
+            graphics,
+            modes,
             topology,
             restart,
-            samples: attachments.samples,
-            depth: attachments.depth_format,
-            stencil: attachments.stencil_format,
-            fixed: fixed_key(graphics, modes),
-        };
-        let pipeline = match self.pipelines.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let words = assembly.stages[1]
-                    .as_ref()
-                    .map_or(0, |stage| stage.artifact.program.fragment_mask);
-                let outputs: [u32; 8] = std::array::from_fn(|i| words >> (4 * i) & 15);
-                let (colors, logic_op) = raster::output(graphics, &attachments.formats, &outputs)?;
-                let recipe = nvn::graphics::GraphicsRecipe {
-                    vertex_bindings: &inputs.vertices.bindings,
-                    vertex_attributes: &inputs.vertices.attributes,
-                    topology,
-                    primitive_restart: restart,
-                    raster: raster::raster(
-                        graphics,
-                        topology,
-                        assembly.stages[1].as_ref().is_some_and(|stage| {
-                            stage
-                                .artifact
-                                .interface
-                                .inputs
-                                .iter()
-                                .any(|input| input.flat)
-                        }),
-                    )?,
-                    depth: raster::depth(
-                        graphics,
-                        attachments.depth_format,
-                        attachments.stencil_format,
-                    )?,
-                    colors: &colors,
-                    depth_format: attachments.depth_format,
-                    stencil_format: attachments.stencil_format,
-                    logic_op,
-                    blend_constants: graphics.blend_color.unwrap_or_default(),
-                    sample_mask: graphics.sample_mask.unwrap_or(u32::MAX),
-                    alpha_to_coverage: graphics.alpha_to_coverage.unwrap_or_default(),
-                    negative_one_to_one: modes.negative_one_to_one,
-                };
-                let shaders = assembly
-                    .stages
-                    .iter()
-                    .flatten()
-                    .map(|stage| stage.stage())
-                    .collect::<Vec<_>>();
-                let composite = if scene_enabled
-                    && assembly.stages[1]
-                        .as_ref()
-                        .and_then(|stage| stage.scene_stage())
-                        == Some(shader::native::ScenePostprocessStage::Composite)
-                {
-                    let writes = assembly.stages.iter().flatten().any(|stage| {
-                        stage.artifact.interface.global_access & shader::native::ACCESS_WRITE != 0
-                    });
-                    Some(Effects::from_pipeline(&recipe, writes))
-                } else {
-                    None
-                };
-                entry.insert(Installed {
-                    original: device
-                        .graphics(
-                            &recipe,
-                            &shaders,
-                            &assembly.layouts,
-                            attachments.samples,
-                            false,
-                            0,
-                        )
-                        .map_err(fault)?,
-                    composite,
-                })
-            }
-        };
+            &inputs,
+            &attachments,
+            assembly,
+            scene_enabled,
+        )?;
         let (viewport, scissor) =
             raster::viewport_and_scissor(graphics, attachments.extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
@@ -449,42 +363,4 @@ fn physical_args(
             ));
         }
     })
-}
-
-fn fixed_key(g: &Graphics, modes: DeviceModes) -> Vec<u64> {
-    let mut key = Vec::with_capacity(32);
-    key.extend(g.blend.map(|v| v.unwrap_or(super::state_objects::BLEND)));
-    key.extend([
-        u64::from(g.color.unwrap_or(COLOR)),
-        u64::from(g.channel_mask.unwrap_or(u32::MAX)),
-        u64::from(g.polygon.unwrap_or(super::state_objects::POLYGON)),
-        g.depth.unwrap_or(super::state_objects::DEPTH),
-        u64::from(g.sample_mask.unwrap_or(u32::MAX)),
-        u64::from(g.line_width.unwrap_or(1.).to_bits()),
-        u64::from(g.alpha_to_coverage.unwrap_or_default())
-            | u64::from(g.depth_clamp.unwrap_or_default()) << 1
-            | u64::from(g.raster_discard.unwrap_or_default()) << 2
-            | u64::from(modes.negative_one_to_one) << 3,
-    ]);
-    key.extend(
-        g.blend_color
-            .unwrap_or_default()
-            .map(|v| u64::from(v.to_bits())),
-    );
-    key.extend(
-        g.depth_bias
-            .unwrap_or_default()
-            .map(|v| u64::from(v.to_bits())),
-    );
-    for [read, write, reference] in g.stencil {
-        key.extend(
-            [
-                read.unwrap_or(u32::MAX),
-                write.unwrap_or(u32::MAX),
-                reference.unwrap_or(0),
-            ]
-            .map(u64::from),
-        );
-    }
-    key
 }

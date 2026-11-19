@@ -16,6 +16,7 @@ use access::{state, try_state, wait_on, wait_until};
 mod procs;
 mod worker;
 pub(crate) use guest_commands::Worker as NativeQueueWorker;
+pub(crate) use guest_shaders::startup_shader_worker;
 pub(crate) use invoke::drive_cpu_access;
 use invoke::invoke;
 pub(crate) use progress::Progress;
@@ -127,7 +128,38 @@ impl State {
                 let mut guest = device.lock().map_err(|_| BootFault::Poisoned {
                     what: "native NVN device",
                 })?;
-                guest.shaders.set_directory(&cache.join("native-source"));
+                let guest = &mut *guest;
+                let root = cache.join("native-source");
+                guest
+                    .device
+                    .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
+                    .map_err(fault)?;
+                let mut preparation = native_window::Preparation::new(&mut guest.device)?;
+                guest.shaders.prepare_startup(
+                    &mut guest.device,
+                    &root,
+                    |device, phase, done, total| preparation.update(device, phase, done, total),
+                )?;
+                guest.commands.prepare_graphics_startup(
+                    &mut guest.shaders,
+                    &mut guest.device,
+                    &root,
+                    |device, done, total| {
+                        preparation.update(device, "Known graphics pipelines", done, total)
+                    },
+                )?;
+                guest.shaders.prepare_graphics_inventory(
+                    &mut guest.device,
+                    &root,
+                    |device, done, total| {
+                        preparation.update(device, "Known graphics shaders", done, total)
+                    },
+                )?;
+                preparation.finish(&mut guest.window)?;
+                eprintln!(
+                    "nvn: pipeline preparation finished native=true compiler={}; known executable products only",
+                    shader::native::compiler_identity()
+                );
                 if let Some(scene) = scene {
                     guest.scene = Some(native_scene::State::new(
                         &mut guest.device,

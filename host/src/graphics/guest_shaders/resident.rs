@@ -18,34 +18,53 @@ use std::collections::VecDeque;
 pub(super) struct StableCache {
     constants: VecDeque<([u8; 32], PhysicalSlice)>,
     samplers: VecDeque<([u8; 44], Sampler)>,
-    compute: HashMap<[u8; 32], Vec<(Arc<[BindingLayout]>, Pipeline)>>,
+    compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
     installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
+}
+
+struct InstalledCompute {
+    layout: Arc<[BindingLayout]>,
+    pipeline: Pipeline,
+    startup: bool,
 }
 
 impl StableCache {
     pub(super) fn compute_pipeline(
         &mut self,
         device: &Device,
-        stage: &StagePacket,
+        artifact: &n::Artifact,
+        stage_layout: &Arc<[BindingLayout]>,
+        stage: nvn::graphics::DeviceShaderStage<'_>,
+        startup: bool,
     ) -> Result<Pipeline, BootFault> {
-        let identity = stage.artifact.fingerprint;
+        let identity = artifact.fingerprint;
         let entries = self.compute.entry(identity).or_default();
-        if let Some((_, pipeline)) = entries
-            .iter()
-            .find(|(layout, _)| Arc::ptr_eq(layout, &stage.layout) || *layout == stage.layout)
+        if let Some(installed) = entries
+            .iter_mut()
+            .find(|entry| Arc::ptr_eq(&entry.layout, stage_layout) || &entry.layout == stage_layout)
         {
-            return Ok(pipeline.clone());
+            if !startup && std::mem::take(&mut installed.startup) {
+                eprintln!(
+                    "native.startup compute PSO consumed artifact={}",
+                    super::startup::hex(identity)
+                );
+            }
+            return Ok(installed.pipeline.clone());
         }
         let pipeline = device
-            .compute_stage(&stage.stage(), &stage.layout)
+            .compute_artifact(&stage, stage_layout, &artifact.fingerprint)
             .map_err(fault)?;
-        entries.push((Arc::clone(&stage.layout), pipeline.clone()));
+        entries.push(InstalledCompute {
+            layout: Arc::clone(stage_layout),
+            pipeline: pipeline.clone(),
+            startup,
+        });
         self.installed_compute
-            .push_back((identity, Arc::clone(&stage.layout)));
+            .push_back((identity, Arc::clone(stage_layout)));
         if self.installed_compute.len() > CACHE_ENTRIES {
             let (identity, layout) = self.installed_compute.pop_front().unwrap();
             let entries = self.compute.get_mut(&identity).unwrap();
-            entries.retain(|(entry, _)| !Arc::ptr_eq(entry, &layout));
+            entries.retain(|entry| !Arc::ptr_eq(&entry.layout, &layout));
             if entries.is_empty() {
                 self.compute.remove(&identity);
             }
@@ -75,6 +94,7 @@ fn cached<K: Eq, V: Clone>(
 
 pub(crate) struct StagePacket {
     pub artifact: Arc<n::Artifact>,
+    graphics_request: Option<[u8; 32]>,
     pub root: u64,
     pub uses: Arc<[PhysicalUse]>,
     pub layout: Arc<[BindingLayout]>,
@@ -88,6 +108,10 @@ pub(crate) struct StagePacket {
 }
 
 impl StagePacket {
+    pub fn graphics_request(&self) -> Option<[u8; 32]> {
+        self.graphics_request
+    }
+
     pub fn descriptor_witnesses(&self) -> &[DescriptorWitness] {
         &self.witnesses
     }
@@ -293,6 +317,7 @@ impl Recipe<CheckedView> {
             && self.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
         Ok(StagePacket {
             artifact: Arc::clone(&self.artifact),
+            graphics_request: self.graphics_request,
             root: address,
             uses: uses.into(),
             layout: layout.into(),
