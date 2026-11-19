@@ -3,7 +3,8 @@ name: zelda-runtime-performance
 description: "Read before investigating Zelda runtime performance or integrating performance PRs."
 ---
 
-Locate the delayed displayed frame's dependency before choosing an optimisation.
+Compare contrasting real phases, such as movie playback and gameplay, to find
+which producers, dependencies and repeated work distinguish a slow display.
 Use `tools/AGENTS.md` for execution and capture boundaries. Load an applicable
 machine-routing skill before offloading builds or accessing another machine.
 
@@ -11,7 +12,9 @@ machine-routing skill before offloading builds or accessing another machine.
 
 - Use official `perf` CPU samples before attributing high process CPU to native
   guest execution. Source-analysis workers previously dominated that aggregate.
-  Nested replay wall spans include waits and cannot be added as CPU busy time.
+  The replay HUD sums elapsed command replay slices between presents. It
+  includes stalls inside a slice and excludes time parked between slices.
+  Neither the HUD nor nested replay spans measure CPU busy time.
 - Join frame, enqueue, native submit and physical completion timestamps. A GPU
   gap before enqueue belongs to its producer chain. An already-queued gap needs
   replay attribution. Completion waiting is not completion-thread CPU work.
@@ -24,17 +27,14 @@ machine-routing skill before offloading builds or accessing another machine.
   type sizes. Do not scan arbitrary stack words or trust nearest-symbol labels.
   A rare enum variant inflated every ordinary admission result to almost 58 KiB.
 
-## Change the representation or repeated work
+## Change the owning path
 
-- Box a large uniquely owned executor once and move its handle through loans.
-  Box rare large enum variants separately so common results stay compact. Inspect
-  wrapper sizes too, not just the payload's own size. Avoid per-loan allocation.
-- Share immutable payloads across proven consumers instead of cloning bytes.
-  Retain allocation witnesses against identity reuse. Repaint only uniquely owned
-  overlay buffers; reuse an uploaded version only in a physically retired slot.
-- Index remaining work rather than repeatedly walking completed work. Pending
-  COW pages, exact ownership runs, immutable-source indexes and gap-only fallback
-  queries must retain their original generation and coordinate system.
+- Separate more unique guest commands from amplification per command and
+  waits between commands. Choose an architecture that can remove the dominant
+  cost: retain command products through replay, change where a resource becomes
+  ready, or replace an unnecessary CPU dependency with device ordering.
+  Follow the change from producer through the actual draw or present. A
+  cheaper helper or lower counter does not by itself shorten this chain.
 - Narrow compiler-proven access windows before expensive admission, then coalesce
   exact compatible unions. Preserve permission, logical generation, physical
   identity, affine offsets and every hole. Smaller bindings alone can increase
@@ -53,11 +53,11 @@ the merged runtime tree matches the measured candidate. Rebuild the host and
 query the actual shader compiler identity. Shader-source changes require their
 normal new cache identity; lifter changes additionally require fresh guest code.
 
-Separate diagnostic captures from normal runs. Check successful display deltas,
-visibility and scene progression, not host redraw counts or movie deliveries
-alone. A rejected-WSI baseline cannot establish a displayed-FPS speedup ratio.
-Compare matched scene windows and do not assign a combined gain to one patch.
-Intro throughput does not accept forest rendering, input, audio or pacing.
+Separate diagnostic captures from normal runs. Compare actual displays in
+matched scenes. If presentation is interrupted, use only the shared initial
+displayed intervals and label the result as a prefix comparison. Do not assign
+a combined gain to one patch. Intro throughput does not accept forest
+rendering, input, audio or pacing.
 
 Keep receipts with the run, not in a growing root narrative. Worked examples are
 in `analysis/2026-11-15-gpu-feed/reports/`: `memcpy-representation-findings.json`,

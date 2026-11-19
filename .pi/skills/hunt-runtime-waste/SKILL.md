@@ -3,16 +3,19 @@ name: hunt-runtime-waste
 description: "Use for runtime performance investigation, implementation, review and integration."
 ---
 
-Trace one delayed user-visible result from producer to observer. Name its real completion event. Submitted work, decoded pictures and host redraws are not displayed guest frames.
+Use a representative delayed result to locate the bottleneck, then widen the
+trace to the class of operations that share it. Name the real completion
+event. Submitted work, decoded pictures and host redraws are not displayed
+guest frames.
 
 Find the first unexplained delay. Join request or frame identities across preparation, enqueue, execution and publication. Separate CPU service, waiting and runnable delay. Low GPU utilisation does not identify the missing producer. Nested wall spans cannot be added as CPU time.
 
-At that delay, look for work the runtime has already done. Trace one recurring
-call: what fact does its caller need, who last established it, and what changed
-since then? Count preparations per logical operation. A command list seen only
-once can still have its remaining writes resolved hundreds of times as replay
-yields and resumes. Prefer carrying the existing result to making the rebuild
-faster or adding a cache keyed on the whole list.
+At that delay, find the policy that makes the work mandatory. Ask what the
+consumer needs, who already established it, and what changed since then.
+Count preparations per logical operation. A command list seen only once can
+still have its remaining writes resolved hundreds of times as replay yields
+and resumes. Change where that result is produced and owned before making a
+rebuild cheaper.
 
 Trace hits and expected misses from the operation's entry. A hit can still
 walk every binding to reconstruct its key. A speculative miss can scan the
@@ -34,7 +37,11 @@ is incomplete. Binding alone is not proof of use.
 
 Follow the implicated boundary into an applicable skill for proof reuse, GPU dataflow, concurrency or generated code.
 
-A source-visible redundant copy or scan is enough to try a substantial reversible fix. Use targeted measurement to resolve uncertainty about frequency or the critical path, not as a prerequisite for every edit. Change the owning policy and every interface that would otherwise discard its benefit. Prefer a semantic class predicate over a scene, address or shader hash.
+Rank interventions by how much work or waiting they could remove from a real
+frame. If the bottleneck spans owners, change the handoffs as part of one
+experiment. Target a semantic class, not a scene, address or shader hash.
+Source evidence can justify trying a credible mechanism before profiling every
+branch. Measure uncertainties that change which intervention to try.
 
 Before expanding prediction or a cache, join actual cold requests to the exact missing identity. A seen program can miss because a live resource count changed executable shape. Find the changing key field first; prediction hits and compiled candidates are not installed or executed work.
 

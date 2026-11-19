@@ -3,10 +3,12 @@ The goal is full-speed 60 FPS movies and playable 60 FPS gameplay with correct
 audio, frame pacing and responsive input on Igor's normal desktop. Local
 correctness and benchmark wins are not game acceptance.
 
-- Move fast. Go bold. Try substantial, reversible architecture experiments.
-  Explorers supply evidence and constraints, not permission to act. Spend memory
-  and concurrency where they improve the game; state experimental coherency risks
-  without demanding universal proof before trying a credible mechanism.
+- Choose the scale of the fix by the game's deficit, not the size of the diff.
+  Try reversible architecture changes that can remove a whole class of work or
+  break the dependency holding up frames. Change the ownership boundaries and
+  interfaces the fix needs. Spend memory and concurrency where they help. Name the guest
+  semantics the experiment must preserve and keep a fallback for unsupported
+  cases. A useful local cut is no substitute for fixing what still limits throughput.
 - Promote demonstrated significant real-game improvements to the normal path.
   Remove experimental switches and labels, retaining visible capability fallbacks.
   Keep worthwhile overhead cuts even when another bottleneck masks their FPS gain.
@@ -22,10 +24,9 @@ correctness and benchmark wins are not game acceptance.
   software emulation and CPU fallbacks rather than inheriting a reference emulator's
   historical ceiling. Trace the relevant working C or upstream boundary briefly,
   then implement and run; avoid exhaustive audits and isolated address patches.
-- Make checks cheaper and round trips less frequent. Eliminate repeated translation,
-  dispatch and memory-access overhead, reuse specialisations and compiled results,
-  and invalidate changed dependencies only. Combine AOT, JIT and background
-  preparation where useful instead of introducing gameplay compilation stalls.
+- Remove checks, translations, dispatches and round trips at their source.
+  Retain established results and invalidate only changed dependencies. Combine
+  AOT, JIT and background preparation rather than compiling on the gameplay path.
 - Carry diagnosis through to implementation and validation when the evidence
   supports a safe change. Challenge existing structure while working in it:
   remove redundant work, amortise necessary checks, and fix adjacent defects
@@ -36,8 +37,8 @@ correctness and benchmark wins are not game acceptance.
   not global completion. Keep resources alive until actual completion. Preserve CPU
   access, aliases and guest-visible events; native guest loads/stores bypass some
   host hooks, so deferred visibility needs a concrete coherency path.
-- Profile the actual game path. Remove demonstrated serialisation before adding
-  workers or tuning affinity. Preserve guest semantics, invalidation and visible
+- Profile the actual game path. Break demonstrated serial dependencies rather
+  than adding workers behind the same bottleneck. Preserve invalidation and visible
   failures. Never fake completion, discard guest operations or invent successful
   service replies or frames. Conservative fallbacks must be visible and bounded.
 - Use the repository performance skills as the default approach to performance
@@ -80,7 +81,7 @@ correctness and benchmark wins are not game acceptance.
   not append the fix first and promise a later split. Generated code is exempt,
   not an excuse to relabel handwritten logic. Check touched file sizes before
   handing off a change.
-- Keep narrow interfaces between translation, resource ownership, scheduling and
+- Keep distinct interfaces between translation, resource ownership, scheduling and
   diagnostics. Arbitrary file chunks, include fragments and giant shared contexts
   do not satisfy the size limit.
 - Commit each coherent runnable change, including experiments, with validation
@@ -93,8 +94,9 @@ correctness and benchmark wins are not game acceptance.
 - Use `explorer` for sustained investigation and `general` for implementation,
   switching the informed agent when its work changes. Keep Fast off. No reviewer
   agents or review cycles unless Igor asks.
-- Delegate distinct scopes when useful. Keep codebase and reference investigation
-  separate when delegated, reuse informed agents, and coordinate shared findings.
+- Delegate outcomes with enough ownership to fix their cause. Split concurrent
+  ownership, not the solution into tiny patches. Keep codebase and reference
+  investigation separate, reuse informed agents, and coordinate shared findings.
   Activate CPU/recompiler, kernel/scheduling, shader, NVN/resources and
   Vulkan/presentation owners for concrete work. Audio changes require a dedicated
   owner, not implementation by the integrating agent.
