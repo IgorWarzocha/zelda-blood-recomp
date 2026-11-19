@@ -33,25 +33,12 @@ impl SourceRange {
             .filter(|pool| pool.id == self.id)
             .ok_or(Error::Object(self.id))?;
         if executor.command_cursor.is_some() {
+            let cut = runtime.queued_native_input_cut()?;
             let scope = executor
                 .queued_input_scope
                 .get_or_insert_with(Default::default);
-            // Writer retirement does not authorize a later prologue to replace
-            // this command's already-admitted native producer bytes.
             pool.shadow
-                .protect_gpu_read(span.offset, span.size, scope)?;
-            if let Some(cut) = runtime.queued_native_input_cut()? {
-                pool.shadow
-                    .protect_packet_sources(runtime, &cut, span.offset, span.size, scope)?;
-            }
-            let resident = pool.shadow.resident_ranges(runtime, &[span])?;
-            if !resident.is_empty() {
-                let scope = executor
-                    .queued_input_scope
-                    .get_or_insert_with(Default::default);
-                pool.shadow
-                    .protect_resident(span.offset, &resident, scope)?;
-            }
+                .materialize_native_input(runtime, span, cut.as_ref(), scope)?;
         }
         // The shader's guarded span can cover every byte of this range, not
         // only its queued CPU fragments. Unknown dynamic tails stay fully backed.

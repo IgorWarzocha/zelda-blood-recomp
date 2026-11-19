@@ -250,6 +250,8 @@ impl Executor {
         timing.advance("source-reuse-validation");
         let reuse = if write || overwrite {
             false
+        } else if self.admit_resident_view_source(runtime, serial, &texture)? {
+            true
         } else if let Some(reusable) = source_reusable {
             reusable
         } else {

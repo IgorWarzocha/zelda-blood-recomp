@@ -258,26 +258,6 @@ impl Shadow {
         Ok(facts)
     }
 
-    pub(in crate::native::replay) fn protect_packet_sources(
-        &self,
-        runtime: &Runtime,
-        cut: &NativeInputCut,
-        offset: u64,
-        size: u64,
-        scope: &InputScope,
-    ) -> Result<(), Error> {
-        let ranges = self.packet_source_ranges(runtime, cut, &[offset..offset + size])?;
-        let ranges = ranges
-            .into_iter()
-            .map(|range| self.range(range.start, range.end - range.start))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
-        if state.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
-        state.queued_inputs.protect(scope, &ranges)
-    }
-
     pub(in crate::native::replay) fn remember_packet_sources(
         &self,
         runtime: &Runtime,
@@ -324,6 +304,19 @@ impl Shadow {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
+        }
+        self.packet_source_ranges_locked(runtime, cut, ranges, &state)
+    }
+
+    pub(super) fn packet_source_ranges_locked(
+        &self,
+        runtime: &Runtime,
+        cut: &NativeInputCut,
+        ranges: &[Range<u64>],
+        state: &State,
+    ) -> Result<Vec<Range<u64>>, Error> {
+        if !state.packet_sources.cuts.contains_key(&cut.key()) || ranges.is_empty() {
+            return Ok(Vec::new());
         }
         let current = Observed::new(
             self.span.serial,

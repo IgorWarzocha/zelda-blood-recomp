@@ -11,6 +11,7 @@ mod entry_inputs;
 mod generations;
 pub(in crate::native) use generations::{GpuGeneration, GpuGenerationFacts};
 mod inheritance;
+mod input_materialization;
 mod inputs;
 mod packet_sources;
 mod pages;

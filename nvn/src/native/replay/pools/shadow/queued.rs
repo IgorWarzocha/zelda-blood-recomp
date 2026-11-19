@@ -61,6 +61,17 @@ impl Protection {
         self.ranges.covers(range)
     }
 
+    pub(super) fn append_intersections(
+        &self,
+        scope: &InputScope,
+        range: &Range<usize>,
+        output: &mut Vec<Range<usize>>,
+    ) {
+        if self.scope.as_ptr() == Arc::as_ptr(&scope.0) {
+            output.extend(self.ranges.intersections(range));
+        }
+    }
+
     pub(super) fn block_prologue(&self, blocked: &mut Vec<Range<usize>>) {
         if let Some(scope) = self.scope.upgrade() {
             // The recorded copy, not a GPU-writer claim, owns these exact bytes.

@@ -115,6 +115,15 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
+        self.resident_ranges_locked(runtime, spans, &state)
+    }
+
+    pub(super) fn resident_ranges_locked(
+        &self,
+        runtime: &Runtime,
+        spans: &[Span],
+        state: &State,
+    ) -> Result<Vec<Range<u64>>, Error> {
         let mut result: Vec<Candidate> = Vec::new();
         let mut base = 0;
         for span in spans {
@@ -190,20 +199,6 @@ impl Shadow {
             source_miss,
         );
         Ok(result.into_iter().map(|part| part.0).collect())
-    }
-
-    pub(in crate::native::replay) fn protect_resident(
-        &self,
-        offset: u64,
-        ranges: &[Range<u64>],
-        scope: &InputScope,
-    ) -> Result<(), Error> {
-        let ranges = ranges
-            .iter()
-            .map(|r| self.range(offset + r.start, r.end - r.start))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
-        state.queued_inputs.protect(scope, &ranges)
     }
 }
 
