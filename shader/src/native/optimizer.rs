@@ -1,5 +1,6 @@
 //! Maintained SPIRV-Tools performance pipeline with complete artifact reuse.
 use super::{Artifact, CompileFailure};
+pub(super) mod bounded;
 pub(super) mod policy;
 mod process;
 mod slots;

@@ -42,6 +42,7 @@ pub fn identity() -> String {
             "src/native/optimizer/slots.rs",
             "src/native/optimizer/process.rs",
             "src/native/optimizer/policy.rs",
+            "src/native/optimizer/bounded.rs",
         ]
         .iter()
         .any(|excluded| path == Path::new(excluded))

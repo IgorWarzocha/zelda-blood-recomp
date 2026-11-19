@@ -246,6 +246,38 @@ fn artifact_bytes(artifact: &Artifact) -> usize {
 }
 
 impl Compiler {
+    /// A supervised startup compiler has already observed an optimizer
+    /// allocation failure for this exact source and specialization.
+    pub fn compile_allocation_fallback(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<Arc<Artifact>, CompileFailure> {
+        self.remember(source)?;
+        let canonical = artifact_store::specialization(source, specialization)?;
+        let normal = artifact_store::key(source, &canonical, true);
+        let key = optimizer::bounded::key(&normal);
+        let mut receipt = ColdCompilation::begin(source, &key, source.info()?.stage);
+        let (mut artifact, _) = super::emit(source, &canonical, false)?;
+        optimizer::bounded::optimize(&mut artifact, canonical.dynamic_texture_offsets)?;
+        let root = self.directory.as_ref().ok_or_else(|| {
+            CompileFailure::SourcePersistence(
+                "startup allocation fallback has no artifact store".into(),
+            )
+        })?;
+        artifact_store::remember(root, &key, &artifact)
+            .map_err(CompileFailure::SourcePersistence)?;
+        let artifact = self.publish_artifact(key, Arc::new(artifact))?;
+        receipt.success = true;
+        eprintln!(
+            "native optimizer: bounded allocation fallback source={} exact_key={} product_key={}; Vulkan input/output validated",
+            crate::identity::hex_encode(&source.identity()),
+            crate::identity::hex_encode(&normal),
+            crate::identity::hex_encode(&key),
+        );
+        Ok(artifact)
+    }
+
     pub(super) fn compile_remembered(
         &mut self,
         source: &Source,
@@ -285,5 +317,11 @@ impl Compiler {
         let artifact = self.publish_artifact(key, artifact)?;
         receipt.success = true;
         Ok(artifact)
+    }
+}
+
+impl CompileFailure {
+    pub fn optimizer_allocation_exhausted(&self) -> bool {
+        optimizer::bounded::exhausted(self)
     }
 }

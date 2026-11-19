@@ -11,13 +11,19 @@ impl Compiler {
         let canonical = artifact_store::specialization(source, specialization)?;
         let normal = artifact_store::key(source, &canonical, optimize);
         let large = optimizer::policy::cache_key(&normal);
-        let keys = [large, normal];
-        for key in keys.into_iter().skip(usize::from(!optimize)) {
+        let bounded = optimizer::bounded::key(&normal);
+        let keys = [large, normal, bounded];
+        let variants = if optimize {
+            &keys[..]
+        } else {
+            std::slice::from_ref(&normal)
+        };
+        for &key in variants {
             if let Some(artifact) = self.cached_artifact(&key)? {
                 return Ok(Some((key, artifact)));
             }
         }
-        for key in keys.into_iter().skip(usize::from(!optimize)) {
+        for &key in variants {
             let Some(artifact) = self.stored_artifact(&key, source, optimize && key == normal)?
             else {
                 continue;
