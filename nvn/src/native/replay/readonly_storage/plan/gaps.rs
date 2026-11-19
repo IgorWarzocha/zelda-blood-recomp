@@ -69,21 +69,31 @@ impl Gaps {
         output: &mut Vec<Interval<u64>>,
     ) -> Result<(), Error> {
         for range in ranges {
-            if range.start > range.end || range.end > self.size {
-                return Err(Error::Argument);
-            }
-            let first = self
-                .projection
-                .partition_point(|part| part.compact.end <= range.start);
-            for part in self.projection[first..]
-                .iter()
-                .take_while(|part| part.compact.start < range.end)
-            {
-                let lo = range.start.max(part.compact.start) - part.compact.start;
-                let hi = range.end.min(part.compact.end) - part.compact.start;
-                if lo < hi {
-                    output.push(part.original + lo..part.original + hi);
-                }
+            self.project(range, |range, _| output.push(range))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn project(
+        &self,
+        range: &Interval<u64>,
+        mut append: impl FnMut(Interval<u64>, u64),
+    ) -> Result<(), Error> {
+        if range.start > range.end || range.end > self.size {
+            return Err(Error::Argument);
+        }
+        let first = self
+            .projection
+            .partition_point(|part| part.compact.end <= range.start);
+        for part in self.projection[first..]
+            .iter()
+            .take_while(|part| part.compact.start < range.end)
+        {
+            let lo = range.start.max(part.compact.start);
+            let hi = range.end.min(part.compact.end);
+            if lo < hi {
+                let start = part.original + (lo - part.compact.start);
+                append(start..start + (hi - lo), lo - range.start);
             }
         }
         Ok(())

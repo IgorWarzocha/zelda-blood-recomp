@@ -1,5 +1,6 @@
 //! Queue generations for exact CPU leaves selected later by real GPU pointers.
 mod gpu;
+pub(in crate::native) use gpu::PacketGpuInputs;
 mod history;
 use super::*;
 use crate::native::{

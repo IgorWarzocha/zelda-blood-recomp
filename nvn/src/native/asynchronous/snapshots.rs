@@ -1,6 +1,7 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
 mod admission;
 mod checkpoint;
+pub(in crate::native) use checkpoint::PacketGpuInputs;
 mod closure;
 mod content;
 mod event_metadata;

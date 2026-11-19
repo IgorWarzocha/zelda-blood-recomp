@@ -20,7 +20,7 @@ pub use prepare::{
 pub use shutdown::{ShutdownCompletion, ShutdownWork};
 pub(in crate::native) use snapshots::root_receipt;
 pub(in crate::native) use snapshots::{
-    CapturedInputPart, InputGeometry, NativeInputCut, NativeRoot, NativeRootFallback,
+    CapturedInputPart, InputGeometry, NativeInputCut, NativeRoot, NativeRootFallback, PacketGpuInputs,
     NativeRootProof, NativeRootSelection, NativeRootSnapshot, StorageFailures, cpu_owned_root_bank,
 };
 use std::collections::{BTreeSet, HashMap, VecDeque};

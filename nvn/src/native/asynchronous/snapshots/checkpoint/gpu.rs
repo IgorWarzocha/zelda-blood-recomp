@@ -1,6 +1,9 @@
 //! Original pending GPU generations bridge CPU-history exclusions and retirement.
 use super::*;
-use crate::native::{asynchronous::CapturedInputPart, replay::pools::GpuGeneration};
+use crate::native::{
+    asynchronous::{CapturedInputPart, InputGeometry},
+    replay::pools::GpuGeneration,
+};
 pub(super) type Generations = HashMap<u64, Vec<Arc<GpuGeneration>>>;
 
 pub(super) struct Cut {
@@ -92,9 +95,9 @@ impl Runtime {
     pub(in crate::native) fn captured_gpu_generation_inputs(
         &self,
         range: Range,
-    ) -> Result<Vec<CapturedInputPart>, Error> {
-        let pool = self.gpu_pool(range.address)?;
-        let spans = self.gpu_spans(range.address, range.size)?;
+        geometry: &InputGeometry,
+        gaps: &[Span],
+    ) -> Result<PacketGpuInputs, Error> {
         let checkpoint = {
             let visibility = self
                 .asynchronous
@@ -107,31 +110,36 @@ impl Runtime {
                 .and_then(|packet| packet.target_checkpoint.clone())
         };
         let Some(checkpoint) = checkpoint else {
-            return Ok(Vec::new());
+            return Ok(PacketGpuInputs::Gaps(Vec::new()));
+        };
+        let Some(pool) = self.checkpoint_input_pool(geometry)? else {
+            return Ok(PacketGpuInputs::Gaps(Vec::new()));
         };
         if !checkpoint.contains(pool) {
-            return Ok(Vec::new());
+            return Ok(PacketGpuInputs::Gaps(Vec::new()));
         }
+        // A single generation has disjoint output fragments. Clipping cannot
+        // reorder them. Competing generations keep original output positions
+        // and arbitration, including ties, before the planner claims holes.
+        let project = !geometry.spans().iter().any(|span| {
+            checkpoint
+                .gpu
+                .get(&span.serial)
+                .is_some_and(|generations| generations.len() > 1)
+        });
+        let spans = if project { gaps } else { geometry.spans() };
         let mut parts = Vec::new();
-        for (i, span) in spans.iter().enumerate() {
-            if spans[..i]
-                .iter()
-                .any(|previous| previous.serial == span.serial)
-            {
-                continue;
-            }
+        let mut selected = crate::native::fast_map::FastMap::default();
+        for span in spans {
             if let Some(generations) = checkpoint.gpu.get(&span.serial) {
-                for generation in generations {
-                    parts.extend(generation.inputs(self, &spans)?);
+                if selected.insert(span.serial, ()).is_none() {
+                    for generation in generations {
+                        parts.extend(generation.inputs(self, spans)?);
+                    }
                 }
             }
         }
-        if !self
-            .gpu_pool(pool.base)
-            .is_ok_and(|current| checkpoint.contains(current))
-        {
-            return Ok(Vec::new());
-        }
+        // The planner closes this mapping witness after all fallback tiers.
         parts.sort_unstable_by_key(|part| part.output.start);
         if !parts.is_empty() {
             use std::sync::atomic::{AtomicU64, Ordering};
@@ -146,6 +154,15 @@ impl Runtime {
                 );
             }
         }
-        Ok(parts)
+        Ok(if project {
+            PacketGpuInputs::Gaps(parts)
+        } else {
+            PacketGpuInputs::Original(parts)
+        })
     }
+}
+
+pub(in crate::native) enum PacketGpuInputs {
+    Gaps(Vec<CapturedInputPart>),
+    Original(Vec<CapturedInputPart>),
 }

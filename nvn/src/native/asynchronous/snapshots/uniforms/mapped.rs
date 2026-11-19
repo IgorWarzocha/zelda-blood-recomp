@@ -1,6 +1,6 @@
 //! Call-local mapping geometry; every source and ownership observation stays fresh.
 use super::*;
-use crate::native::virtual_pool::{ResolvedRange, Span};
+use crate::native::virtual_pool::{PoolInfo, ResolvedRange, Span};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub(in crate::native) struct InputGeometry {
@@ -95,6 +95,33 @@ impl Runtime {
         Ok(geometry)
     }
 
+    pub(in crate::native) fn input_geometry_current(
+        &self,
+        geometry: &InputGeometry,
+    ) -> Result<bool, Error> {
+        Ok(self.pool_catalog()?.mapping_generation() == geometry.generation)
+    }
+
+    pub(in crate::native::asynchronous) fn checkpoint_input_pool(
+        &self,
+        geometry: &InputGeometry,
+    ) -> Result<Option<PoolInfo>, Error> {
+        let catalog = self.pool_catalog()?;
+        if catalog.mapping_generation() != geometry.generation {
+            return Ok(None);
+        }
+        let (_, pool) = catalog.find(geometry.address)?;
+        // Preserve the checkpoint's original unambiguous base-owner gate.
+        if geometry.address != pool.base
+            && !catalog
+                .find(pool.base)
+                .is_ok_and(|(_, base)| base.serial == pool.serial)
+        {
+            return Ok(None);
+        }
+        Ok(Some(pool))
+    }
+
     pub(in crate::native) fn reuse_paired_input_geometry(
         &self,
         address: u64,
@@ -118,7 +145,7 @@ impl Runtime {
         // CPU selection and its live writer mask must share physical geometry.
         // The caller restarts both observations after a remap.
         // No catalogue guard crosses the following visibility observation.
-        if self.pool_catalog()?.mapping_generation() != geometry.generation {
+        if !self.input_geometry_current(geometry)? {
             return Ok(None);
         }
         self.captured_input_parts_in_spans(geometry.spans(), Some(owners))

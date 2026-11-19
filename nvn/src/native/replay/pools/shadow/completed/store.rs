@@ -66,20 +66,37 @@ impl Cache {
         Ok(())
     }
 
-    pub(super) fn sources(&self, pages: Range<usize>) -> Result<Vec<&Source>, Error> {
-        let ids: BTreeSet<_> = self
+    pub(super) fn visit_fragments<'a>(
+        &'a self,
+        pages: Option<Range<usize>>,
+        mut visit: impl FnMut(&'a Source, &'a Fragment),
+    ) -> Result<(), Error> {
+        let Some(pages) = pages else {
+            for entry in self.entries.values().rev() {
+                for fragment in &entry.source.fragments {
+                    visit(&entry.source, fragment);
+                }
+            }
+            return Ok(());
+        };
+        // The page index already identifies exact fragments. Keep newest
+        // envelope first and original fragment order within one envelope.
+        let mut keys: Vec<_> = self
             .pages
             .range(pages)
-            .flat_map(|(_, ids)| ids.iter().map(|&(id, _)| id))
+            .flat_map(|(_, keys)| keys.iter().copied())
             .collect();
-        ids.into_iter()
-            .rev()
-            .map(|id| {
-                self.entries
-                    .get(&id)
-                    .map(|e| &e.source)
-                    .ok_or(Error::Argument)
-            })
-            .collect()
+        keys.sort_unstable_by_key(|&(id, index)| (std::cmp::Reverse(id), index));
+        for envelope in keys.chunk_by(|a, b| a.0 == b.0) {
+            let source = &self
+                .entries
+                .get(&envelope[0].0)
+                .ok_or(Error::Argument)?
+                .source;
+            for &(_, index) in envelope {
+                visit(source, source.fragments.get(index).ok_or(Error::Argument)?);
+            }
+        }
+        Ok(())
     }
 }

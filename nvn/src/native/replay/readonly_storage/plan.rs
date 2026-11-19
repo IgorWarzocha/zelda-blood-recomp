@@ -5,6 +5,7 @@ use crate::native::replay::coverage;
 use crate::native::virtual_pool::Span;
 use std::ops::Range as Interval;
 mod gaps;
+mod retired;
 
 pub(in crate::native::replay) struct Plan {
     pub copies: Vec<CapturedInputPart>,
@@ -147,11 +148,17 @@ impl Executor {
             Some(plan) => plan,
             None => self.queued_input_plan(runtime, range)?,
         };
-        for missing in first.missing_cpu_ranges(range) {
+        let missing = first.missing_cpu_ranges(range);
+        if missing.is_empty() {
+            // Nothing invoked capture. Use the already complete observation
+            // rather than traversing all of its source tiers a second time.
+            return Ok(first.gpu_fully_owned());
+        }
+        for missing in missing {
             capture(missing)?;
         }
-        // Even with no holes, ownership and packet validity need a fresh
-        // observation. Only exact contiguous mapping geometry crosses the gap.
+        // Every actual capture attempt can alter source priority and layout.
+        // Only exact contiguous mapping geometry crosses that boundary.
         let plan = if runtime.reuse_paired_input_geometry(range.address, range.size, &geometry)? {
             match observe()? {
                 Some(plan) => plan,
@@ -204,44 +211,11 @@ impl Executor {
         // Retired output supplies only otherwise missing bytes. Unlike live
         // ownership it never masks an authoritative queued CPU capture, and
         // it cannot replace a newer still-pending native producer.
-        let mut covered = merge_coverage(&owners, &cpu);
-        let mut completed = Vec::new();
-        if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
-            // These bytes were retained for THIS packet while their original
-            // GPU producer was pending, before a later native CPU write could
-            // invalidate ordinary current-source reuse. They grant no CPU
-            // delta authority and cannot mask a newer live producer.
-            completed.extend(runtime.captured_gpu_generation_inputs(range)?);
-            for pool in self.pools.overlapping(spans) {
-                completed.extend(pool.shadow.completed_inputs(runtime, spans)?);
-            }
-        }
-        if !completed.is_empty() {
-            // Completed candidates retain their original priority. Claim only
-            // uncovered intervals without sorting the whole growing prefix
-            // after every source fragment.
-            let mut claimed = coverage::Coverage::new(covered);
-            for part in completed {
-                claimed.claim(part.output.clone(), |output| {
-                    cpu.push(CapturedInputPart {
-                        offset: part.offset + (output.start - part.output.start) as usize,
-                        output,
-                        bytes: part.bytes.clone(),
-                        cpu_changed: false,
-                        completed_gpu: true,
-                    });
-                });
-            }
-            covered = claimed.into_ranges();
-            cpu.sort_unstable_by_key(|part| part.output.start);
-        }
+        let covered = merge_coverage(&owners, &cpu);
         // Resident native bytes are a fallback source, NOT live ownership:
-        // every captured CPU interval above keeps priority, including equal
-        // values and captures without a cpu_changed claim.
-        // Earlier sources already own covered bytes. Proving their resident
-        // fallback again cannot contribute an input, even for a huge binding.
+        // live owners, CPU inputs and exact completed payloads keep priority.
         if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
-            let gaps = gaps::Gaps::new(spans, &covered)?;
+            let gaps = self.select_retired_inputs(runtime, range, geometry, covered, &mut cpu)?;
             for pool in self.pools.overlapping(&gaps.spans) {
                 let mut coverage = pool.shadow.resident_ranges(runtime, &gaps.spans)?;
                 if let Some(cut) = &cut {
@@ -256,6 +230,11 @@ impl Executor {
                 gaps.append_original(&coverage, &mut owners)?;
             }
             union(&mut owners);
+            // Retired and resident sources consumed this geometry rather than
+            // remapping the same address independently during the fallback.
+            if !runtime.input_geometry_current(geometry)? {
+                return Ok(None);
+            }
         }
         let mut gpu = Vec::new();
         let mut at = 0u64;

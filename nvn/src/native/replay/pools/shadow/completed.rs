@@ -6,13 +6,12 @@ mod renewal;
 mod store;
 pub(super) use store::Cache;
 
-type Candidate = (
-    CapturedInputPart,
-    Option<::memory::CpuSourceStamp>,
-    u64,
-    u64,
-    u64,
-);
+struct Candidate<'a> {
+    source: &'a Source,
+    fragment: &'a Fragment,
+    physical: Range<u64>,
+    output: Range<u64>,
+}
 
 #[derive(Clone)]
 pub(super) struct Fragment {
@@ -167,7 +166,7 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let mut parts: Vec<Candidate> = Vec::new();
+        let mut parts = Vec::new();
         let mut base = 0;
         for span in spans {
             let coordinates = if span.serial == self.span.serial {
@@ -181,34 +180,20 @@ impl Shadow {
             if let Some((source_base, target)) = coordinates {
                 let lo = target.saturating_sub(source_base) as usize;
                 let hi = target.saturating_add(span.size).saturating_sub(source_base) as usize;
-                for source in state.completed.sources(self.page_start(lo)..hi)? {
-                    let start = source
-                        .fragments
-                        .partition_point(|f| source_base + f.range.end as u64 <= target);
-                    for fragment in source.fragments[start..]
-                        .iter()
-                        .take_while(|f| source_base + (f.range.start as u64) < target + span.size)
-                    {
-                        let lo = target.max(source_base + fragment.range.start as u64);
-                        let hi = (target + span.size).min(source_base + fragment.range.end as u64);
-                        if lo >= hi {
-                            continue;
-                        }
-                        parts.push((
-                            CapturedInputPart {
-                                output: base + lo - target..base + hi - target,
-                                bytes: source.bytes.clone(),
-                                offset: (lo - source_base) as usize - source.range.start,
-                                cpu_changed: false,
-                                completed_gpu: true,
-                            },
-                            fragment.proof.clone(),
-                            fragment.version,
-                            lo - source_base,
-                            hi - source_base,
-                        ));
+                let pages =
+                    (lo != 0 || (hi as u64) < self.span.size).then(|| self.page_start(lo)..hi);
+                state.completed.visit_fragments(pages, |source, fragment| {
+                    let lo = target.max(source_base + fragment.range.start as u64);
+                    let hi = (target + span.size).min(source_base + fragment.range.end as u64);
+                    if lo < hi {
+                        parts.push(Candidate {
+                            source,
+                            fragment,
+                            physical: lo - source_base..hi - source_base,
+                            output: base + lo - target..base + hi - target,
+                        });
                     }
-                }
+                })?;
             }
             base += span.size;
         }
@@ -219,14 +204,18 @@ impl Shadow {
             return Ok(Vec::new());
         }
         let native = NativeObservation::new(runtime, self.span.serial)?;
-        let range_version = |p: &Candidate| (p.3, p.4, p.2);
+        let range_version =
+            |p: &Candidate<'_>| (p.physical.start, p.physical.end, p.fragment.version);
         native.retain_current(&mut parts, range_version)?;
         // Event handling takes visibility before AddressSpace. Never hold the
         // memory lock while querying mutation versions in the other direction.
         if let BackingLease::Guest { memory, base, .. } = &self.backing {
             let mut memory = memory.lock().map_err(|_| Error::Argument)?;
             let mut observation = ::memory::CpuWriteObservation::default();
-            let mut coverage: Vec<_> = parts.iter().map(|p| p.3 as usize..p.4 as usize).collect();
+            let mut coverage: Vec<_> = parts
+                .iter()
+                .map(|p| p.physical.start as usize..p.physical.end as usize)
+                .collect();
             union(&mut coverage);
             for range in coverage {
                 memory
@@ -239,12 +228,12 @@ impl Shadow {
             }
             let mut validated = Vec::new();
             for part in parts {
-                if let Some(proof) = &part.1
+                if let Some(proof) = &part.fragment.proof
                     && memory
                         .cpu_source_unchanged_range_observed(
                             proof,
-                            ::memory::GuestAddr::new(*base + part.3),
-                            part.4 - part.3,
+                            ::memory::GuestAddr::new(*base + part.physical.start),
+                            part.physical.end - part.physical.start,
                             &mut observation,
                         )
                         .map_err(|_| Error::Argument)?
@@ -257,7 +246,18 @@ impl Shadow {
         native.recheck(runtime, &mut parts, range_version)?;
         let valid: Vec<_> = parts
             .into_iter()
-            .map(|(part, _, version, _, _)| (part, version))
+            .map(|part| {
+                (
+                    CapturedInputPart {
+                        output: part.output,
+                        bytes: part.source.bytes.clone(),
+                        offset: part.physical.start as usize - part.source.range.start,
+                        cpu_changed: false,
+                        completed_gpu: true,
+                    },
+                    part.fragment.version,
+                )
+            })
             .collect();
         if !valid.is_empty() {
             report(

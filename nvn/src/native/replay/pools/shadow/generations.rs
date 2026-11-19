@@ -15,7 +15,7 @@ pub(in crate::native) struct GpuGeneration {
     span: Span,
     original: Vec<(u64, u64, u64)>,
     copies: crate::native::range_versions::Versions,
-    parts: Mutex<Vec<Part>>,
+    parts: Mutex<Arc<Vec<Part>>>,
 }
 
 /// Error-only metadata. These observations confer no source authority.
@@ -160,7 +160,7 @@ impl GpuGeneration {
                 );
             }
         }
-        *parts = merged;
+        *parts = Arc::new(merged);
         Ok(())
     }
 
@@ -169,43 +169,46 @@ impl GpuGeneration {
         runtime: &Runtime,
         spans: &[Span],
     ) -> Result<Vec<CapturedInputPart>, Error> {
+        // Carry one immutable publication root across the version check.
+        // Until it passes, the query borrows candidate payloads and does not
+        // clone an Arc for every retained fragment it examines.
+        let parts = self.parts.lock().map_err(|_| Error::Argument)?.clone();
         let mut candidates = Vec::new();
-        {
-            let parts = self.parts.lock().map_err(|_| Error::Argument)?;
-            let mut base = 0;
-            for span in spans {
-                if span.serial == self.span.serial {
-                    let first = parts.partition_point(|part| part.range.end as u64 <= span.offset);
-                    for part in parts[first..]
-                        .iter()
-                        .take_while(|part| (part.range.start as u64) < span.offset + span.size)
-                    {
-                        let lo = span.offset.max(part.range.start as u64);
-                        let hi = (span.offset + span.size).min(part.range.end as u64);
-                        if lo < hi {
-                            candidates.push((
-                                lo,
-                                hi - lo,
-                                part.version,
-                                CapturedInputPart {
-                                    output: base + lo - span.offset..base + hi - span.offset,
-                                    bytes: part.bytes.clone(),
-                                    offset: part.offset + (lo as usize - part.range.start),
-                                    cpu_changed: false,
-                                    completed_gpu: true,
-                                },
-                            ));
-                        }
+        let mut ranges = Vec::new();
+        let mut base = 0;
+        for span in spans {
+            if span.serial == self.span.serial {
+                let first = parts.partition_point(|part| part.range.end as u64 <= span.offset);
+                for part in parts[first..]
+                    .iter()
+                    .take_while(|part| (part.range.start as u64) < span.offset + span.size)
+                {
+                    let lo = span.offset.max(part.range.start as u64);
+                    let hi = (span.offset + span.size).min(part.range.end as u64);
+                    if lo < hi {
+                        ranges.push((lo, hi - lo));
+                        candidates.push((
+                            part,
+                            lo,
+                            base + lo - span.offset..base + hi - span.offset,
+                        ));
                     }
                 }
-                base += span.size;
             }
+            base += span.size;
         }
-        let ranges: Vec<_> = candidates.iter().map(|part| (part.0, part.1)).collect();
         Ok(candidates
             .into_iter()
             .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
-            .filter_map(|(part, version)| (part.2 == version).then_some(part.3))
+            .filter_map(|((part, lo, output), version)| {
+                (part.version == version).then(|| CapturedInputPart {
+                    output,
+                    bytes: part.bytes.clone(),
+                    offset: part.offset + (lo as usize - part.range.start),
+                    cpu_changed: false,
+                    completed_gpu: true,
+                })
+            })
             .collect())
     }
 }
@@ -329,7 +332,7 @@ impl Shadow {
             span: self.span,
             original,
             copies: state.copies.snapshot(),
-            parts: Mutex::new(parts),
+            parts: Mutex::new(Arc::new(parts)),
         });
         state
             .generations
