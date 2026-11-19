@@ -13,8 +13,10 @@ correctness and benchmark wins are not game acceptance.
   to find defects and remaining costs, not to vote on keeping the refactor.
 - Brief every NVN owner on the work their boundary must remove. Link retained
   native commands, resource bindings and producer receipts across the guest SDK
-  and device. Do not rebuild the old per-command walk, readback or wait in an
-  adapter. Test Zelda with the new backend selected and no legacy GPU fallback.
+  and device. Validate a fact at its owning boundary and pass the typed result;
+  consumers must not reconstruct it. Reopen only the dependency that changed.
+  Do not rebuild the old per-command walk, readback or wait in an adapter.
+  Test Zelda with the new backend selected and no legacy GPU fallback.
 - Promote material reductions in required work on real workloads to the normal
   path. Remove experimental switches and labels, retaining visible capability
   fallbacks. Keep a verified work reduction when FPS is flat or inconclusive.
