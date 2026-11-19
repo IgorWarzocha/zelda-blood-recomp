@@ -151,10 +151,6 @@ impl Executor {
         let address = resident.backing.cpu_address.ok_or(Error::Argument)?;
         let size = resident.backing.size;
         timing.resource(serial, size);
-        let unsnapshotted = resident.unsnapshotted;
-        let pending_writes = resident.pending_writes.clone();
-        let progress = self.textures[&serial].progress.clone();
-        let shadow = self.textures[&serial].shadow.clone();
         timing.advance("cpu-write-watch");
         let mut memory = runtime.memory.lock().map_err(|_| Error::Argument)?;
         if let Some(source) = &resident.cpu_source_stamp
@@ -212,6 +208,14 @@ impl Executor {
             .ok_or(Error::Argument)?;
         drop(memory);
         timing.advance("pending-coverage");
+        // Unchanged mapped owners need only their original source witness.
+        // Conflict coverage and baseline owners belong to the changed path.
+        let native = &self.textures[&serial];
+        let resident = native.resident.as_ref().ok_or(Error::Argument)?;
+        let unsnapshotted = resident.unsnapshotted;
+        let pending_writes = resident.pending_writes.clone();
+        let progress = native.progress.clone();
+        let shadow = native.shadow.clone();
         let coverage = self.texture_write_coverage(runtime, serial, &pending_writes)?;
         let texture = self
             .texture_definition(runtime, serial)
