@@ -80,7 +80,12 @@ impl Raw {
         Ok(writes)
     }
 
-    fn read(&self, device: &mut nvn::Device, bytes: usize) -> Result<RawRead, BootFault> {
+    fn read(
+        &self,
+        resources: &mut Resources,
+        device: &mut nvn::Device,
+        bytes: usize,
+    ) -> Result<RawRead, BootFault> {
         let mut sorted = vec![0; bytes];
         let mut sources = Vec::new();
         let mut destinations = Vec::new();
@@ -107,6 +112,7 @@ impl Raw {
         let readback = if sources.is_empty() {
             None
         } else {
+            resources.prepare_texel_read(device, &sources, None)?;
             Some(device.begin_read_physical_ranges(&sources).map_err(fault)?)
         };
         Ok(RawRead {
@@ -191,11 +197,13 @@ impl Resources {
                 })
                 .map_err(fault)?;
             raw.write_cpu(&sorted)?;
-            device.submit(&[work]).map_err(fault)?;
+            self.submit_texels(device, work)?;
         } else if read {
             if let Some(surface) = surface {
+                let regions = region.regions(aspects);
+                self.prepare_texel_read(device, &[], Some((&surface, &regions)))?;
                 let readback = device
-                    .begin_read_texture_regions(&surface, &region.regions(aspects))
+                    .begin_read_texture_regions(&surface, &regions)
                     .map_err(fault)?;
                 call.defer_host(move || {
                     let packed = readback.finish().map_err(fault)?;
@@ -204,7 +212,7 @@ impl Resources {
                 })?;
             } else {
                 let raw = raw.unwrap();
-                let staged = raw.read(device, region.bytes()?)?;
+                let staged = raw.read(self, device, region.bytes()?)?;
                 if staged.readback.is_some() {
                     call.defer_host(move || {
                         let sorted = staged.finish()?;
@@ -240,7 +248,7 @@ impl Resources {
                         "mixed CPU and device-only backing",
                     ));
                 }
-                let staged = raw.read(device, region.bytes()?)?;
+                let staged = raw.read(self, device, region.bytes()?)?;
                 let packed = raw.decode(&staged.sorted);
                 let surface = texture.texel_destination(device, region.covers_all(&texture))?;
                 let uploads = uploads(&region, aspects, &packed)?;

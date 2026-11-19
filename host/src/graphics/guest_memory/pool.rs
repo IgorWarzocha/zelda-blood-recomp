@@ -89,6 +89,7 @@ pub(super) struct Pools {
     serial: u64,
     next_va: u64,
     descriptor_map_revision: u64,
+    device_only: BTreeMap<u64, u64>,
 }
 
 impl Pools {
@@ -215,6 +216,9 @@ impl Pools {
             self.next_va = end;
         }
         self.addresses.insert(address, pool.clone());
+        if let Some(range) = pool.device_only_range() {
+            self.device_only.insert(range.start, range.end);
+        }
         self.entries.insert(object, pool);
         Ok(true)
     }
@@ -253,6 +257,9 @@ impl Pools {
             device.unmap(pool.address).map_err(fault)?;
         }
         self.addresses.remove(&pool.address);
+        if let Some(range) = pool.device_only_range() {
+            self.device_only.remove(&range.start);
+        }
         Ok(self.entries.remove(&object))
     }
 

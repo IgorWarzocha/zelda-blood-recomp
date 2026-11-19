@@ -12,8 +12,12 @@ use std::{
     ops::Range,
     sync::{Arc, Mutex, Weak},
 };
+mod alias_geometry;
+mod aliases;
+mod intervals;
 mod packing;
 mod storage_identity;
+pub(super) use aliases::{AliasPoint, Aliases};
 pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
@@ -34,6 +38,7 @@ struct Owner {
     pool: Arc<Pool>,
     geometry: HashMap<RegionKey, Arc<Geometry>>,
     scene_key: Option<(u64, Option<SceneImageKey>)>,
+    aliases: alias_geometry::Cache,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -110,6 +115,7 @@ impl Registry {
                 pool,
                 geometry: HashMap::new(),
                 scene_key: None,
+                aliases: Default::default(),
             },
         );
         Ok(())

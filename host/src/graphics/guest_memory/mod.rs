@@ -17,6 +17,7 @@ pub(super) struct Resources {
     textures: texture::Textures,
     descriptors: descriptor::Descriptors,
     images: residency::Registry,
+    aliases: residency::Aliases,
 }
 
 pub(super) use descriptor::{DescriptorPool, DescriptorWitness};

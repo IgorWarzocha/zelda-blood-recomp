@@ -11,6 +11,7 @@ struct Plan {
     reads: Reads,
     writes: Writes,
     images: ImageWrites,
+    aliases: Vec<residency::AliasPoint>,
     map_revision: Option<u64>,
     pools: Vec<u64>,
 }
@@ -48,6 +49,7 @@ impl Plans {
             reads: Vec::new(),
             writes: BTreeMap::new(),
             images: BTreeMap::new(),
+            aliases: Vec::new(),
             map_revision: None,
             pools: Vec::new(),
         };
@@ -82,6 +84,11 @@ impl Plans {
         )? {
             plan.map_revision = Some(revision);
         }
+        let (aliases, virtual_alias) = images.alias_points(pools, program)?;
+        plan.aliases = aliases;
+        if virtual_alias {
+            plan.map_revision = Some(revision);
+        }
         plan.pools.sort_unstable();
         plan.pools.dedup();
         let plan = Arc::new(plan);
@@ -101,11 +108,16 @@ impl Resources {
             .iter()
             .map(|p| self.coherence.plans.select(&self.pools, &self.images, p))
             .collect::<Result<_, _>>()?;
+        let aliases =
+            self.aliases
+                .prepare(device, programs, plans.iter().map(|p| p.aliases.as_slice()))?;
         if plans
             .iter()
             .all(|p| p.reads.is_empty() && p.writes.is_empty() && p.images.is_empty())
         {
-            return device.submit(programs).map_err(fault);
+            let receipt = device.submit(&aliases.programs).map_err(fault)?;
+            self.aliases.commit(aliases);
+            return Ok(receipt);
         }
         let mut reads: Reads = Vec::new();
         let mut writes: Writes = BTreeMap::new();
@@ -165,14 +177,14 @@ impl Resources {
         })();
         let submit = prepare.and_then(|()| {
             if let Some(seed) = Coherence::seed(device, staged)? {
-                let mut batch = Vec::with_capacity(programs.len() + 1);
+                let mut batch = Vec::with_capacity(aliases.programs.len() + 1);
                 batch.push(seed.work);
-                batch.extend_from_slice(programs);
+                batch.extend_from_slice(&aliases.programs);
                 let receipt = device.submit(&batch).map_err(fault)?;
                 self.coherence.commit_seed(seed.stamps);
                 Ok(receipt)
             } else {
-                device.submit(programs).map_err(fault)
+                device.submit(&aliases.programs).map_err(fault)
             }
         });
         let receipt = match submit {
@@ -182,6 +194,7 @@ impl Resources {
                 return Err(e);
             }
         };
+        self.aliases.commit(aliases);
         for (page, mut ranges) in writes {
             let row = self.coherence.writer(page, &armed, &receipt);
             row.ranges.append(&mut ranges);

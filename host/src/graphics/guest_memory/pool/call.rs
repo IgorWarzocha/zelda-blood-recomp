@@ -62,6 +62,9 @@ impl Resources {
                 if let Some(p) = self.pools.remove(device, call, obj)? {
                     self.descriptors.retire(p.serial);
                     self.coherence.retire(p.serial);
+                    if let Some(range) = p.device_only_range() {
+                        self.aliases.retire(range);
+                    }
                 }
                 None
             }
