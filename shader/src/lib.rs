@@ -4,6 +4,7 @@
 
 pub mod ampere;
 pub mod archive;
+pub mod compute_requests;
 pub mod native;
 pub mod scene;
 
