@@ -42,6 +42,7 @@ pub use presentation::{
 };
 mod readback;
 mod resource_read;
+pub mod scene;
 pub use footprint::BufferAccess;
 pub use readback::Readback;
 pub use resource_read::ReadResource;

@@ -173,6 +173,9 @@ impl Device {
                 .chain(lists)
                 .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd)),
         );
+        for program in lists {
+            program.0.claim_scene()?;
+        }
         let receipt = match self.enqueue(
             Cow::Owned(buffers),
             None,

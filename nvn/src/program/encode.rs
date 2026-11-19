@@ -1,7 +1,7 @@
 //! Encode ordered native Vulkan commands and their in-list dependencies.
 use super::TRANSFER;
 use crate::{
-    commands::Op, context::Context, hazards::Hazards, surface::Transfer, timestamp::Batch,
+    Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer, timestamp::Batch,
 };
 use ash::vk;
 use std::collections::HashMap;
@@ -34,14 +34,14 @@ pub(super) fn record_op(
     seen: &mut Hazards,
     images: &mut HashMap<vk::Image, Transfer>,
     timestamps: Option<&Batch>,
-) {
+) -> Result<(), Error> {
     if let Op::Timestamp(report) = op {
         // Sample TOP before synchronization for the destination write.
         timestamps
             .expect("retained timestamp batch")
             .report(cmd, report);
         seen.record(&report.dst, true);
-        return;
+        return Ok(());
     }
     let conflict = match op {
         Op::Astc(d) => {
@@ -69,6 +69,20 @@ pub(super) fn record_op(
     }
     match op {
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
+        Op::Scene(scene) => {
+            scene.record(cmd)?;
+            scene.spans(|span| seen.record(span, false));
+            scene.images(|surface, _, write| {
+                images.insert(
+                    surface.0.handle,
+                    if write {
+                        Transfer::Write
+                    } else {
+                        Transfer::Read
+                    },
+                );
+            });
+        }
         Op::TileTransfer(t) => {
             t.record(cmd);
             images.insert(
@@ -192,4 +206,5 @@ pub(super) fn record_op(
             }
         }
     }
+    Ok(())
 }

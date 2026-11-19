@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) enum Op {
     Timestamp(crate::timestamp::Report),
+    Scene(Arc<crate::scene::SceneOp>),
     TileTransfer(Arc<crate::tiling::Transfer>),
     Astc(Arc<crate::astc::Decode>),
     CopyImage(crate::texture_copy::ImageCopy),

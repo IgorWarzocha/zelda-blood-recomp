@@ -35,6 +35,7 @@ pub struct GpuCaps {
     pub index8: bool,
     /// Nonzero only when DEVICE calibration is enabled on the graphics device.
     pub timestamp_bits: u32,
+    pub fsr: Option<native_vk::scene::FsrFacts>,
 }
 pub(crate) struct Adapter {
     pub physical: vk::PhysicalDevice,
@@ -93,6 +94,7 @@ impl Adapter {
             let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
             let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default();
             let mut offsets = native_vk::maintenance8::Features::default();
+            let mut scene = crate::scene::features::Query::new(available);
             let mut features = vk::PhysicalDeviceFeatures2::default()
                 .push_next(&mut a)
                 .push_next(&mut b)
@@ -112,6 +114,12 @@ impl Adapter {
             if available(native_vk::maintenance8::NAME) {
                 features = features.push_next(&mut offsets);
             }
+            if scene.supported[1] {
+                features = features.push_next(&mut scene.derivatives);
+            }
+            if scene.supported[2] {
+                features = features.push_next(&mut scene.mixed);
+            }
             if window.is_some() {
                 features = features
                     .push_next(&mut id)
@@ -119,7 +127,8 @@ impl Adapter {
                     .push_next(&mut maintenance)
             }
             unsafe { instance.get_physical_device_features2(physical, &mut features) };
-            let core = features.features;
+            let mut core = features.features;
+            let mut fsr = scene.enabled(&core, &b, &c, &p11, &p12);
             let mut mp = vk::PhysicalDeviceMeshShaderPropertiesEXT::default();
             if mesh.mesh_shader != 0 {
                 unsafe {
@@ -197,6 +206,7 @@ impl Adapter {
                 } else {
                     0
                 },
+                fsr: fsr.as_ref().map(|f| f.facts.clone()),
             };
             // The query pNext pointers above must not survive into a new chain.
             let mut a = vk::PhysicalDeviceVulkan11Features::default()
@@ -242,12 +252,22 @@ impl Adapter {
             if window.is_some() {
                 names.extend(required.map(CStr::as_ptr));
             }
+            if let Some(fsr) = &fsr {
+                fsr.enable(&mut core, &mut b, &mut c)
+                    .map_err(crate::scene::feature_error)?;
+                names.extend(native_vk::scene::features::EXTENSIONS.map(CStr::as_ptr));
+            }
             let mut info = vk::DeviceCreateInfo::default()
                 .enabled_features(&core)
                 .queue_create_infos(&queue_infos)
                 .push_next(&mut a)
                 .push_next(&mut b)
                 .push_next(&mut c);
+            if let Some(fsr) = &mut fsr {
+                info = info
+                    .push_next(&mut fsr.mixed)
+                    .push_next(&mut fsr.derivatives);
+            }
             let mut clip =
                 vk::PhysicalDeviceDepthClipControlFeaturesEXT::default().depth_clip_control(true);
             let mut provoking =

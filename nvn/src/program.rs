@@ -45,6 +45,7 @@ pub(crate) struct Compiled {
     _clears: Vec<Arc<crate::clear::Clear>>,
     _decodes: Vec<Arc<crate::astc::Decode>>,
     _tiles: Vec<Arc<crate::tiling::Transfer>>,
+    scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: Option<crate::timestamp::Batch>,
     pub ctx: Arc<Context>,
     pool: vk::CommandPool,
@@ -72,7 +73,17 @@ impl Compiled {
         self.timestamps.is_some()
     }
 
+    pub fn claim_scene(&self) -> Result<(), Error> {
+        for scene in &self.scene {
+            scene.claim()?;
+        }
+        Ok(())
+    }
+
     pub fn accepted(&self, value: u64) {
+        for scene in &self.scene {
+            scene.accepted(value);
+        }
         for target in &self.writes {
             target.0.writer.store(value, Ordering::Release)
         }
@@ -120,6 +131,7 @@ impl Compiled {
             let mut clears = Vec::new();
             let mut decodes = Vec::new();
             let mut tiles = Vec::new();
+            let mut scene_ops = Vec::new();
             for op in &r.ops {
                 footprint.op(op);
                 let mut add = |s: &Span| {
@@ -131,6 +143,15 @@ impl Compiled {
                 };
                 match op {
                     Op::Timestamp(t) => add(&t.dst),
+                    Op::Scene(scene) => {
+                        scene.spans(add);
+                        scene.images(|s, _, write| {
+                            (if write { &mut writes } else { &mut surfaces })
+                                .entry(s.0.handle)
+                                .or_insert_with(|| s.clone());
+                        });
+                        scene_ops.push(scene.clone());
+                    }
                     Op::TileTransfer(t) => {
                         let s = t.image();
                         if t.to_image() {
@@ -234,8 +255,11 @@ impl Compiled {
             unsafe {
                 ctx.vk.begin_command_buffer(
                     cmd,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::SIMULTANEOUS_USE),
+                    &vk::CommandBufferBeginInfo::default().flags(if scene_ops.is_empty() {
+                        vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
+                    } else {
+                        vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+                    }),
                 )?;
                 if !entry.is_empty() {
                     ctx.vk.cmd_pipeline_barrier2(
@@ -250,7 +274,7 @@ impl Compiled {
                 batch.begin(cmd);
             }
             for op in &r.ops {
-                record_op(ctx, cmd, op, &mut seen, &mut images, timestamps.as_ref());
+                record_op(ctx, cmd, op, &mut seen, &mut images, timestamps.as_ref())?;
             }
             unsafe { ctx.vk.end_command_buffer(cmd) }?;
             Ok((
@@ -262,24 +286,36 @@ impl Compiled {
                 clears,
                 decodes,
                 tiles,
+                scene_ops,
                 footprint.finish(),
             ))
         };
-        let (cmd, keep, surfaces, writes, launches, clears, decodes, tiles, texture_accesses) =
-            match record() {
-                Ok(v) => v,
-                Err(e) => {
-                    unsafe { ctx.vk.destroy_command_pool(pool, None) };
-                    return Err(e);
-                }
-            };
+        let (
+            cmd,
+            keep,
+            surfaces,
+            writes,
+            launches,
+            clears,
+            decodes,
+            tiles,
+            scene,
+            texture_accesses,
+        ) = match record() {
+            Ok(v) => v,
+            Err(e) => {
+                unsafe { ctx.vk.destroy_command_pool(pool, None) };
+                return Err(e);
+            }
+        };
         Ok(Program(Arc::new(Self {
             texture_accesses,
-            has_shaders: !launches.is_empty(),
+            has_shaders: !launches.is_empty() || !scene.is_empty(),
             _launches: launches,
             _clears: clears,
             _decodes: decodes,
             _tiles: tiles,
+            scene,
             timestamps,
             ctx: ctx.clone(),
             pool,

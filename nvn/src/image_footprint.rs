@@ -133,6 +133,9 @@ impl ImageFootprint {
     }
     pub fn op(&mut self, op: &Op) {
         match op {
+            Op::Scene(scene) => {
+                scene.images(|s, region, write| self.add(s, region, !write, write, write))
+            }
             Op::TileTransfer(t) => {
                 for (r, overwrite) in t.regions() {
                     self.add(t.image(), r, !overwrite, t.to_image(), overwrite)
