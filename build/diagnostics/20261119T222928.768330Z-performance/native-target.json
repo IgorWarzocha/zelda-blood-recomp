@@ -1,0 +1,30 @@
+{
+  "revision": "04a36671b7d7ad7d1116497d0c2c038a590a7f8d",
+  "host_sha256": "384361f0fec7b5c7d7f1a3db20e284c00849cd1dfec11f067ba0ce5b485a6a4d",
+  "producer_sha256": "606168703bf58272d668a76efb85678b9d0987cdec480ae71b360f402e30d5f5",
+  "native_guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "shader_compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+  "offline": {
+    "target_source": "v7 native desktop request captured from enabled device features",
+    "target_sha256": "eef23988b3ac5a6509dcbd7f71c4b9e4218732cbe9a63a2af046de6ea9287bf5",
+    "cold_rebuilds_matching_native_record_bytes": ["non-HMMA compute", "movie fragment"],
+    "checked_existing_native_record": "movie hardware HMMA compute",
+    "implicit_and_explicit_legacy_keys_match": true,
+    "full_archive_or_remote_run": false
+  },
+  "desktop": {
+    "backend": "nvn",
+    "preset": "Quality",
+    "warm_gui_complete_s": 4.073,
+    "compute_artifact_hits": 127,
+    "compute_pipelines_installed": 127,
+    "guest_present_s": 14.080,
+    "visible_scene": "dark moonlit field in opening movie",
+    "last_reported_movie_pts_s": 6.133,
+    "recent_movie_delivery_fps": [18.5, 18.4, 19.4],
+    "exit_code": 1,
+    "stop": "unsupported nvnCommandBufferClearTexture",
+    "acceptance": "Past the previous command pool failure with native movie frames. Neither the full movie nor 60 FPS gameplay is accepted."
+  }
+}
