@@ -31,7 +31,10 @@ impl Hasher for FastHasher {
     }
 
     fn finish(&self) -> u64 {
-        self.0
+        // Maps index buckets by the low bits. The multiply leaves those bits
+        // zero for a 64-byte-aligned key, so one such map used 64 of 4096
+        // buckets. The high bits are mixed; bring them down.
+        self.0.rotate_left(26)
     }
 }
 
