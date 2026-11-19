@@ -120,7 +120,12 @@ impl Batch {
                             Some(Block::Poll)
                         } else {
                             match action.observe(gpu.space)? {
-                                Some(true) => None,
+                                Some(true) => {
+                                    if matches!(action, super::events::Action::Signal { .. }) {
+                                        gpu.wake.notify();
+                                    }
+                                    None
+                                }
                                 Some(false) => Some(Block::Poll),
                                 None => Some(Block::Publish(action.word().address())),
                             }
@@ -183,9 +188,10 @@ pub(super) struct Gpu<'a> {
 
 impl Gpu<'_> {
     fn publish(&self, issue: &Issue, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
-        issue.publish(receipt)?;
-        self.progress.guest.notify();
-        self.wake.notify();
+        if issue.publish(receipt)? {
+            self.progress.guest.notify();
+            self.wake.notify();
+        }
         Ok(())
     }
 

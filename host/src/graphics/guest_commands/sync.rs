@@ -22,13 +22,15 @@ impl Issue {
             .map(|receipt| receipt.clone())
             .map_err(|_| fault("poisoned NVN issue"))
     }
-    pub fn publish(&self, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
+    pub fn publish(&self, receipt: Option<nvn::Submission>) -> Result<bool, BootFault> {
         let mut issue = self.0.lock().map_err(|_| fault("poisoned NVN issue"))?;
         if issue.is_some() {
             return Err(fault("duplicate native NVN receipt"));
         }
         *issue = Some(receipt);
-        Ok(())
+        // New observers acquire the SDK owner before cloning the issue. With
+        // that owner held, an issue with no outside owner cannot have a waiter.
+        Ok(Arc::strong_count(&self.0) > 1)
     }
     pub fn defer_issue(&self, call: &mut Call<'_>) -> Result<(), BootFault> {
         let issue = self.clone();
