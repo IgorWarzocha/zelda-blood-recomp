@@ -17,6 +17,7 @@ impl GameRenderer {
         crop: vk::Rect2D,
         window: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
+        spacing: std::time::Duration,
         validate: impl FnOnce() -> Result<(), Error> + Send + 'static,
         publish: impl FnOnce(Result<PresentOutcome<PresentTimings>, Error>) -> Result<(), Error>
         + Send
@@ -86,6 +87,7 @@ impl GameRenderer {
             overlay,
             false,
             true,
+            spacing,
             Some(Box::new(validate)),
             Box::new(publish),
         )

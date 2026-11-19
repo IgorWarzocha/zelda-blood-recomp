@@ -81,15 +81,22 @@ fn drive(
     owner: &SharedDevice,
     space: &SharedSpace,
     progress: &Progress,
-    wake: &Wake,
+    wake: &Arc<Wake>,
     stop: &AtomicBool,
 ) -> Result<(), BootFault> {
     let mut addresses = Vec::new();
-    let (mut physical_waits, mut ready) = (0u64, 0u64);
+    let gate = Arc::new(lock_device(owner)?.device.progress_wait().map_err(fault)?);
+    let interrupt = gate.clone();
+    let _subscription = wake.subscribe_callback(move || interrupt.interrupt());
+    let (mut physical_waits, mut word_rechecks) = (0u64, 0u64);
     while !stop.load(Ordering::Acquire) {
         let observed = wake.snapshot();
-        let mut physical = None;
-        let (pending, publication) = {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let mut physical: Option<nvn::Submission> = None;
+        let mut guest_word = false;
+        let publication = {
             let mut guest = lock_device(owner)?;
             addresses.clear();
             addresses.extend(guest.commands.pending.iter().copied());
@@ -99,9 +106,14 @@ fn drive(
                     Some(Block::Publish(word)) => {
                         publish.get_or_insert(word);
                     }
-                    Some(Block::Physical(receipt)) if addresses.len() == 1 => {
+                    Some(Block::Physical(receipt))
+                        if physical
+                            .as_ref()
+                            .is_none_or(|prior| receipt.value() < prior.value()) =>
+                    {
                         physical = Some(receipt);
                     }
+                    Some(Block::GuestWord) => guest_word = true,
                     _ => {}
                 }
             }
@@ -115,24 +127,34 @@ fn drive(
             } else {
                 None
             };
-            (!guest.commands.pending.is_empty(), work)
+            if publish.is_some() && work.is_none() {
+                return Err(fault("NVN event guard has no publication owner"));
+            }
+            work
         };
         if let Some((address, publication)) = publication {
             Resources::finish_cpu_publication(publication, owner, space, address, 4)?;
             continue;
         }
+        // A native CPU store into an ordinary guest event word bypasses
+        // SDK notification. Only that predicate needs a bounded recheck.
+        let timeout = guest_word.then(|| Duration::from_millis(1));
+        word_rechecks += u64::from(guest_word);
         if let Some(receipt) = physical {
-            // Wake on the exact GPU dependency, outside SDK state. Bound
-            // the wait so another queue or shutdown still gets attention.
             physical_waits += 1;
-            ready += u64::from(receipt.wait_timeout(1_000_000).map_err(fault)?);
-            continue;
+            gate.wait(
+                &receipt,
+                || wake.snapshot() != observed,
+                timeout.map_or(u64::MAX, |t| t.as_nanos() as u64),
+            )
+            .map_err(fault)?;
+        } else {
+            wake.wait(observed, timeout);
         }
-        // Native guest stores bypass SDK notifications. Test the retained
-        // exact predicate at a bounded interval only while a queue is parked.
-        wake.wait(observed, pending.then(|| Duration::from_millis(1)));
     }
-    eprintln!("nvn: queue progress physical waits={physical_waits} ready={ready}");
+    eprintln!(
+        "nvn: queue progress interruptible GPU waits={physical_waits} native word recheck arms={word_rechecks}"
+    );
     Ok(())
 }
 

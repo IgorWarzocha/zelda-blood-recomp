@@ -68,12 +68,27 @@ impl Timeline {
     }
 
     pub(super) fn wait_value(&self, device: &ash::Device, value: u64) -> Result<(), Error> {
+        self.wait_value_for(device, value, WAIT_NS)?
+            .then_some(())
+            .ok_or_else(|| fence_err(vk::Result::TIMEOUT))
+    }
+
+    pub(super) fn wait_value_for(
+        &self,
+        device: &ash::Device,
+        value: u64,
+        ns: u64,
+    ) -> Result<bool, Error> {
         let semaphores = [self.semaphore];
         let values = [value];
         let info = vk::SemaphoreWaitInfo::default()
             .semaphores(&semaphores)
             .values(&values);
-        unsafe { device.wait_semaphores(&info, WAIT_NS) }.map_err(fence_err)
+        match unsafe { device.wait_semaphores(&info, ns) } {
+            Ok(()) => Ok(true),
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(e) => Err(fence_err(e)),
+        }
     }
 
     pub(super) fn destroy(&self, device: &ash::Device) {

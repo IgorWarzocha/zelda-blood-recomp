@@ -8,6 +8,32 @@ pub struct CompletionWaiter {
 }
 
 impl CompletionWaiter {
+    pub(in crate::gpu::game) fn ready_within(
+        &self,
+        submitted: Submitted,
+        timeout: std::time::Duration,
+    ) -> Result<bool, Error> {
+        let (timeline, value) = self.queue_dependency(submitted)?;
+        let owner = &self.lifetime;
+        owner.check_device_faults()?;
+        if owner.observed.load(Ordering::Acquire) < value {
+            let ns = timeout.as_nanos().try_into().unwrap_or(u64::MAX);
+            if !timeline
+                .wait_value_for(&owner.logical.device, value, ns)
+                .map_err(|error| {
+                    let error = owner.check_device_faults().err().unwrap_or(error);
+                    owner.faulted.store(true, Ordering::Release);
+                    error
+                })?
+            {
+                return Ok(false);
+            }
+            owner.observed.fetch_max(value, Ordering::AcqRel);
+        }
+        owner.check_device_faults()?;
+        Ok(true)
+    }
+
     pub(in crate::gpu::game) fn queue_dependency(
         &self,
         submitted: Submitted,

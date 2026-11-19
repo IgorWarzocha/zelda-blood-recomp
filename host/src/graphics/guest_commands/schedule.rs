@@ -9,7 +9,8 @@ use crate::map::SharedSpace;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub(super) enum Block {
-    Poll,
+    Issue,
+    GuestWord,
     Physical(nvn::Submission),
     Publish(u64),
 }
@@ -94,7 +95,7 @@ impl Batch {
                         if ready {
                             self.syncs.pop_front();
                         }
-                        (!ready).then_some(Block::Poll)
+                        (!ready).then_some(Block::Issue)
                     }
                     Point::Engine(engine) => {
                         if *engine != queue.engine {
@@ -129,7 +130,7 @@ impl Batch {
                                     }
                                     None
                                 }
-                                Some(false) => Some(Block::Poll),
+                                Some(false) => Some(Block::GuestWord),
                                 None => Some(Block::Publish(action.word().address())),
                             }
                         }
@@ -207,7 +208,7 @@ impl Gpu<'_> {
                         self.publish(end, queue.tail.clone())?;
                         None
                     } else {
-                        Some(Block::Poll)
+                        Some(Block::Issue)
                     }
                 }
             };

@@ -25,6 +25,7 @@ type Reply = Box<dyn FnOnce(Outcome) -> Result<(), Error> + Send>;
 type Validate = Box<dyn FnOnce() -> Result<(), Error> + Send>;
 
 struct Frame {
+    spacing: std::time::Duration,
     texture: Texture,
     crop: vk::Rect2D,
     extent: vk::Extent2D,
@@ -91,6 +92,7 @@ impl GameRenderer {
             overlay,
             frame_boundary,
             owned_source,
+            std::time::Duration::ZERO,
             None,
             Box::new(move |outcome| send.send(outcome).map_err(|_| Error::Device)),
         )?;
@@ -105,6 +107,7 @@ impl GameRenderer {
         overlay: Option<&PresentOverlay>,
         frame_boundary: bool,
         owned_source: bool,
+        spacing: std::time::Duration,
         validate: Option<Validate>,
         reply: Reply,
     ) -> Result<(), Error> {
@@ -161,6 +164,7 @@ impl GameRenderer {
             }))
         });
         let frame = Frame {
+            spacing,
             texture,
             crop,
             extent,

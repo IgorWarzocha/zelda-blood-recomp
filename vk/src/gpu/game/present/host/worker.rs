@@ -24,6 +24,7 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
     let mut current: Option<Display> = None;
     let started = Instant::now();
     let mut next = started + REFRESH;
+    let mut next_guest = started;
     let mut availability = Availability {
         started,
         guest: [0; 5],
@@ -40,11 +41,21 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
             }
+            // Only the WSI owner paces guest presents. Respect the host UI
+            // deadline even when a requested interval delays the next image.
+            if pending.is_some() && Instant::now() < next_guest {
+                std::thread::sleep(
+                    next_guest
+                        .min(next)
+                        .saturating_duration_since(Instant::now()),
+                );
+            }
             if let Some(frame) = pending.as_ref()
-                && frame
-                    .producer
-                    .poll()?
-                    .is_some_and(|done| done.covers(frame.submitted))
+                && Instant::now() >= next_guest
+                && frame.producer.ready_within(
+                    frame.submitted,
+                    next.saturating_duration_since(Instant::now()),
+                )?
             {
                 if let Some(check) = pending.as_mut().and_then(|f| f.validate.take()) {
                     check()?;
@@ -63,6 +74,7 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                     needs_redraw: true,
                 });
                 let display = current.as_mut().ok_or(Error::Phase)?;
+                next_guest = Instant::now() + frame.spacing;
                 let outcome = renderer.present_host_image_overlay(
                     IMAGE,
                     display.crop,
@@ -84,9 +96,6 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                 if let Some(error) = error {
                     return Err(error);
                 }
-            } else if pending.is_some() {
-                // Keep later handoffs in the bounded channel until the head is ready.
-                std::thread::sleep(Duration::from_millis(1));
             }
             if Instant::now() >= next {
                 // Rearm before trying WSI, including an unavailable surface.

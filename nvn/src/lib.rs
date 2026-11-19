@@ -35,6 +35,8 @@ pub mod graphics {
     };
 }
 mod program;
+mod progress;
+pub use progress::ProgressWait;
 mod readback;
 mod renderer;
 mod resource_read;

@@ -9,6 +9,7 @@ impl Device {
         crop: Option<[u32; 4]>,
         window: [u32; 2],
         overlay: Option<&native_vk::PresentOverlay>,
+        spacing: std::time::Duration,
         publish: impl FnOnce(
             Result<native_vk::PresentOutcome<native_vk::PresentTimings>, native_vk::Error>,
         ) -> Result<(), native_vk::Error>
@@ -59,6 +60,7 @@ impl Device {
                     height: window[1],
                 },
                 overlay,
+                spacing,
                 move || match dependency {
                     None => Ok(()),
                     Some(dep) => match dep.completed() {
