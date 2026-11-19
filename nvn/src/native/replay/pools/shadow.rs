@@ -27,6 +27,7 @@ mod transfer;
 pub(in crate::native::replay) use transfer::OrderedTextureRead;
 mod writer_batch;
 mod writer_index;
+mod writer_ledger;
 mod writers;
 use super::{Error, Runtime};
 use crate::native::replay::comparison::Comparison;
@@ -104,11 +105,11 @@ struct State {
     // Latest actual write clock per byte, independent of writer retirement.
     // Seeds retain their original threshold; no version snapshots are needed.
     write_versions: crate::native::range_versions::Versions,
-    writers: Vec<Writer>,
-    writer_index: writer_index::Index,
+    writers: writer_ledger::Ledger,
     copies: content::Copies,
     packet_sources: packet_sources::Sources,
     publications: BTreeMap<u64, Publication>,
+    unsubmitted_publications: std::collections::BTreeSet<u64>,
     completed: completed::Cache,
     resident: resident::Lineage,
     generations: Vec<std::sync::Weak<GpuGeneration>>,
@@ -197,11 +198,11 @@ impl Shadow {
                 input_generation: 0,
                 write_generation: 0,
                 write_versions: Default::default(),
-                writers: Vec::new(),
-                writer_index: Default::default(),
+                writers: Default::default(),
                 copies: Default::default(),
                 packet_sources: Default::default(),
                 publications: BTreeMap::new(),
+                unsubmitted_publications: Default::default(),
                 completed: completed::Cache::default(),
                 resident: Default::default(),
                 generations: Vec::new(),
@@ -252,8 +253,7 @@ impl Shadow {
             sealed: false,
             submitted: false,
             publication: None,
-        });
-        // Existing writer ordinals and ranges remain an indexable prefix.
+        })?;
         self.note_source_change()?;
         Ok(())
     }

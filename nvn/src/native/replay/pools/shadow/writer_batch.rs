@@ -79,8 +79,7 @@ impl Shadow {
                 sealed: false,
                 submitted: false,
                 publication: None,
-            }));
-        // Existing writer ordinals and ranges remain an indexable prefix.
+            }))?;
         drop(state);
         observed(count);
         Ok(())

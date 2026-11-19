@@ -280,11 +280,7 @@ pub(super) fn sealed_input_ranges(state: &mut State, range: Range<usize>) -> Vec
     // A new body's own producer still needs its initial CPU prologue.
     // Preserve older sealed bytes even if their writer retires before
     // this read's prologue is recorded; do not claim guest writer ownership.
-    let State {
-        writers,
-        writer_index,
-        ..
-    } = state;
+    let State { writers, .. } = state;
     let sealed = |w: &Writer| {
         if !(w.sealed || w.submitted) {
             return None;
@@ -294,10 +290,13 @@ pub(super) fn sealed_input_ranges(state: &mut State, range: Range<usize>) -> Vec
         (lo < hi).then_some(lo..hi)
     };
     let mut cuts = if writers.len() > 8 {
-        writer_index
-            .overlapping(writers, range.clone())
-            .filter_map(sealed)
-            .collect()
+        let mut cuts = Vec::new();
+        writers.visit_overlapping(range.clone(), |writer| {
+            if let Some(range) = sealed(writer) {
+                cuts.push(range);
+            }
+        });
+        cuts
     } else {
         writers.iter().filter_map(sealed).collect()
     };

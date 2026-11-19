@@ -29,21 +29,11 @@ impl Shadow {
             (lo < hi).then_some(lo..hi)
         };
         let mut occupied = Vec::new();
-        if state.writers.len() > 8 {
-            occupied.extend(
-                state
-                    .writer_index
-                    .overlapping(&state.writers, extent.clone())
-                    .filter_map(|writer| clip(&writer.range)),
-            );
-        } else {
-            occupied.extend(
-                state
-                    .writers
-                    .iter()
-                    .filter_map(|writer| clip(&writer.range)),
-            );
-        }
+        state.writers.visit_overlapping(extent.clone(), |writer| {
+            if let Some(range) = clip(&writer.range) {
+                occupied.push(range);
+            }
+        });
         occupied.extend(
             state
                 .publications

@@ -18,9 +18,15 @@ impl Shadow {
             .checked_add(1)
             .ok_or(Error::Argument)?;
         let mut uploads = Vec::new();
+        // CPU comparison observes complete touched pages. Select all original
+        // sealed owners crossing those pages, including neighbouring bytes,
+        // without collecting every retained writer in the allocation.
+        let candidates = self.page_envelopes(touched.iter().chain(&reads).cloned());
         let mut owned: Vec<_> = state
             .writers
-            .iter()
+            .matching(candidates)
+            .into_iter()
+            .map(|id| state.writers.get(id))
             .filter(|w| w.sealed || w.submitted)
             .map(|w| w.range.clone())
             .collect();
@@ -366,11 +372,7 @@ impl vk::BufferPublication for Shadow {
         if state.faulted {
             return Err(vk::Error::Device);
         }
-        for writer in &mut state.writers {
-            if last.covers(writer.recorded) {
-                writer.sealed = true;
-            }
-        }
+        state.writers.seal(last);
         Ok(())
     }
     fn submitted(&self, batch: vk::SubmittedBatch) -> Result<(), vk::Error> {
@@ -378,28 +380,36 @@ impl vk::BufferPublication for Shadow {
         if state.faulted {
             return Err(vk::Error::Device);
         }
-        for writer in &mut state.writers {
-            if batch.covers(writer.recorded) {
-                writer.submitted = true;
-            }
-        }
-        for publication in state.publications.values_mut() {
+        state.writers.submit(batch);
+        let State {
+            publications,
+            unsubmitted_publications,
+            prepared_uploads,
+            ..
+        } = &mut *state;
+        unsubmitted_publications.retain(|id| {
+            let publication = publications
+                .get_mut(id)
+                .expect("pending publication is live");
             if batch.covers(publication.recorded) {
                 publication.submitted = true;
+                false
+            } else {
+                true
             }
-        }
-        super::writers::coalesce_submitted(&mut state);
-        for (recorded, copies, bytes) in std::mem::take(&mut state.prepared_uploads) {
+        });
+        prepared_uploads.retain(|&(recorded, copies, bytes)| {
             if batch.covers(recorded) {
                 crate::native::replay::textures::traffic::shadow_uploads(
                     batch.submitted(),
                     copies,
                     bytes,
                 );
+                false
             } else {
-                state.prepared_uploads.push((recorded, copies, bytes));
+                true
             }
-        }
+        });
         Ok(())
     }
 }

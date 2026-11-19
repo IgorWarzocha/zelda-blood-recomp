@@ -60,11 +60,10 @@ pub(super) fn select<'a>(
     // complete page. Uncovered values retain the ordinary per-page check.
     for part in &covered {
         for missing in state.page_index.complete.gaps(part.clone()) {
-            if state.writers.iter().any(|writer| {
-                (writer.sealed || writer.submitted)
-                    && writer.range.start < missing.end
-                    && missing.start < writer.range.end
-            }) {
+            if state
+                .writers
+                .any_overlapping(missing, |writer| writer.sealed || writer.submitted)
+            {
                 return Err(Error::Argument.context("sealed producer lost its baseline"));
             }
         }

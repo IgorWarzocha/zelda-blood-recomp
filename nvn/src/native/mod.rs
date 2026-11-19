@@ -14,6 +14,7 @@ mod device;
 mod events;
 mod fast_map;
 mod frame_dump;
+mod interval_tree;
 mod lifecycle;
 mod lifetime;
 mod memory;
