@@ -5,6 +5,58 @@ use std::ops::Range;
 
 mod transfer;
 
+pub(in crate::graphics) struct CopyRegions {
+    pub regions: Vec<nvn::TextureRegion>,
+    pub row_bytes: u64,
+    pub image_bytes: u64,
+    pub span_bytes: u64,
+    pub full_texture: bool,
+}
+
+impl TextureBinding {
+    pub(in crate::graphics) fn copy_regions(
+        &self,
+        raw: &[u8; 24],
+        row_stride: u64,
+        image_stride: u64,
+    ) -> Result<CopyRegions, BootFault> {
+        let region = Region::new(self, raw)?;
+        let strides = region.cpu_rows(0, row_stride, image_stride)?;
+        let aspect = transfer_aspect(self, "NVN texture copy")?;
+        let span = add(
+            add(
+                mul(strides.image, u64::from(region.extent[2] - 1))?,
+                mul(strides.row, u64::from(region.rows - 1))?,
+            )?,
+            region.row,
+        )?;
+        Ok(CopyRegions {
+            regions: region.regions(aspect),
+            row_bytes: strides.row,
+            image_bytes: strides.image,
+            span_bytes: span,
+            full_texture: region.covers_all(self),
+        })
+    }
+}
+
+fn transfer_aspect(texture: &TextureBinding, name: &str) -> Result<Aspect, BootFault> {
+    let info = layout::format_info(texture.desc.format).map_err(fault)?;
+    if info.conversion != layout::Conversion::None
+        || info.expand_rgb
+        || (info.depth && info.stencil)
+    {
+        return Err(unsupported(name, "converted texel transfer"));
+    }
+    Ok(if info.depth {
+        Aspect::DEPTH
+    } else if info.stencil {
+        Aspect::STENCIL
+    } else {
+        Aspect::COLOR
+    })
+}
+
 struct Region {
     level: u32,
     layer: u32,
@@ -18,10 +70,10 @@ struct Region {
 }
 
 #[derive(Clone, Copy)]
-struct Run {
-    storage: u64,
-    packed: usize,
-    bytes: usize,
+pub(in crate::graphics::guest_memory) struct Run {
+    pub storage: u64,
+    pub packed: usize,
+    pub bytes: usize,
 }
 
 struct CpuRows {
@@ -178,8 +230,11 @@ impl Region {
     }
 
     fn raw_runs(&self, texture: &TextureBinding) -> Result<Vec<Run>, BootFault> {
+        self.raw_geometry(&texture.desc, &texture.layout)
+    }
+
+    fn raw_geometry(&self, desc: &TexDesc, layout: &Layout) -> Result<Vec<Run>, BootFault> {
         let mut runs = Vec::new();
-        let desc = &texture.desc;
         let stride = if desc.is_linear() {
             layout::linear_stride(desc).map_err(fault)?
         } else {
@@ -194,8 +249,7 @@ impl Region {
             } else {
                 (self.layer + i, 0)
             };
-            let g = texture
-                .layout
+            let g = layout
                 .level_geometry(desc, self.level, layer)
                 .map_err(fault)?;
             for r in 0..self.rows {
@@ -223,7 +277,7 @@ impl Region {
                         .map_err(fault)?
                     };
                     let storage = add(g.base, block_offset)?;
-                    fit(storage, n.into(), texture.layout.size)?;
+                    fit(storage, n.into(), layout.size)?;
                     runs.push(Run {
                         storage,
                         packed: length(packed + u64::from(inner))?,
@@ -236,6 +290,29 @@ impl Region {
         runs.sort_unstable_by_key(|r| r.storage);
         Ok(runs)
     }
+}
+
+pub(in crate::graphics::guest_memory) fn native_raw_layout(
+    desc: &TexDesc,
+    layout: &Layout,
+    native: nvn::TextureRegion,
+) -> Result<(Vec<Run>, usize), BootFault> {
+    let block = layout::block_geometry(desc.format).map_err(fault)?;
+    let row = u64::from(native.extent[0].div_ceil(block.width)) * u64::from(block.bytes);
+    let rows = native.extent[1].div_ceil(block.height);
+    let region = Region {
+        level: native.level,
+        layer: native.layer,
+        offset: native.offset,
+        extent: native.extent,
+        volume: desc.target == 2,
+        block,
+        row,
+        rows,
+        packed_image: mul(row, rows.into())?,
+    };
+    let bytes = length(mul(region.packed_image, u64::from(region.extent[2]))?)?;
+    Ok((region.raw_geometry(desc, layout)?, bytes))
 }
 
 fn mul(a: u64, b: u64) -> Result<u64, BootFault> {

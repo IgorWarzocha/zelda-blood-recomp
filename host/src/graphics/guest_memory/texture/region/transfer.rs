@@ -148,23 +148,7 @@ impl Resources {
         let x = call.cpu.x;
         let texture = self.texture(x[0], x[1])?;
         let region = Region::new(&texture, &call.read_array::<24>(x[2])?)?;
-        let info = layout::format_info(texture.desc.format).map_err(fault)?;
-        if info.conversion != layout::Conversion::None
-            || info.expand_rgb
-            || (info.depth && info.stencil)
-        {
-            return Err(unsupported(
-                &format!("nvnTexture{op}"),
-                "converted CPU texel transfer",
-            ));
-        }
-        let aspects = if info.depth {
-            Aspect::DEPTH
-        } else if info.stencil {
-            Aspect::STENCIL
-        } else {
-            Aspect::COLOR
-        };
+        let aspects = transfer_aspect(&texture, op)?;
         let write = op.starts_with("Write");
         let read = op.starts_with("Read");
         let inverse = op == "InvalidateTexels";

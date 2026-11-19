@@ -1,10 +1,12 @@
 //! Guest RAM remains canonical for CPU writes. Submitted GPU writes keep
 //! ownership of exact buffer bytes, protecting their enclosing native pages.
 mod plan;
+mod publication;
 use super::super::native_backend::{SharedDevice, lock_device, publish_native_cpu_range};
-use super::{pool::Pool, *};
+use super::{pool::Pool, residency::ImagePage, *};
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
+use publication::{PagePublication, ReadyPage};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
@@ -18,6 +20,7 @@ struct Writer {
     generation: u64,
     submission: u64,
     ranges: Vec<CpuSpan>,
+    images: Vec<ImagePage>,
 }
 
 #[derive(Clone)]
@@ -194,97 +197,6 @@ impl Coherence {
         }
         Ok(())
     }
-
-    fn begin_publication(
-        &mut self,
-        device: &mut nvn::Device,
-        address: u64,
-        size: u64,
-    ) -> Result<Option<PagePublication>, BootFault> {
-        if size == 0 {
-            return Ok(None);
-        }
-        let first = address & !(PAGE_SIZE - 1);
-        let end = add(address, size)?;
-        let mut pages = Vec::new();
-        let mut reads: Vec<CpuSpan> = Vec::new();
-        let mut offset = 0usize;
-        for (&address, pending) in self.pending.range(first..end) {
-            let mut destinations = Vec::new();
-            for r in &pending.ranges {
-                let size = r.size();
-                let end = offset
-                    .checked_add(length(size)?)
-                    .ok_or_else(|| fault("NVN publication size"))?;
-                destinations.push((r.range.start, offset..end));
-                if let Some(prev) = reads.last_mut()
-                    && prev.pool.serial == r.pool.serial
-                    && prev.range.end == r.range.start
-                {
-                    prev.range.end = r.range.end;
-                } else {
-                    reads.push(r.clone());
-                }
-                offset = end;
-            }
-            pages.push(PublishPage {
-                address,
-                generation: pending.generation,
-                submission: pending.submission,
-                destinations,
-            });
-        }
-        if pages.is_empty() {
-            return Ok(None);
-        }
-        let sources = reads
-            .into_iter()
-            .map(|r| r.pool.cpu_slice(r.range.start, r.size()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let readback = device.begin_read_physical_ranges(&sources).map_err(fault)?;
-        Ok(Some(PagePublication {
-            pages,
-            readback,
-            scope: first..end,
-        }))
-    }
-
-    fn commit_publication(
-        &mut self,
-        space: &SharedSpace,
-        ready: ReadyPage,
-    ) -> Result<bool, BootFault> {
-        let mut memory = locked_space(space)?;
-        let guard = memory
-            .cpu_guard()
-            .ok_or_else(|| fault("missing armed NVN CPU guard"))?;
-        let mut complete = true;
-        for page in ready.pages {
-            let Some(row) = self.pending.get(&page.address) else {
-                continue;
-            };
-            if row.generation != page.generation || row.submission != page.submission {
-                complete = false;
-                continue;
-            }
-            for (address, bytes) in page.destinations {
-                memory
-                    .canonical_write(GuestAddr::new(address), &ready.bytes[bytes])
-                    .map_err(mem)?;
-            }
-            if !guard
-                .release(page.address, PAGE_SIZE, page.generation)
-                .map_err(fault)?
-            {
-                return Err(fault((
-                    "NVN CPU guard changed before publication",
-                    page.address,
-                )));
-            }
-            self.pending.remove(&page.address);
-        }
-        Ok(complete && self.pending.range(ready.scope).next().is_none())
-    }
 }
 
 type SourceRange = (u64, u64, u64);
@@ -308,35 +220,6 @@ impl Staging {
             self.runs.push((pool.clone(), start, Vec::new()));
         }
         &mut self.runs.last_mut().unwrap().2
-    }
-}
-
-struct PublishPage {
-    address: u64,
-    generation: u64,
-    submission: u64,
-    destinations: Vec<(u64, Range<usize>)>,
-}
-
-pub(in crate::graphics) struct PagePublication {
-    pages: Vec<PublishPage>,
-    readback: nvn::Readback,
-    scope: Range<u64>,
-}
-
-pub(in crate::graphics) struct ReadyPage {
-    pages: Vec<PublishPage>,
-    bytes: Vec<u8>,
-    scope: Range<u64>,
-}
-
-impl PagePublication {
-    pub(in crate::graphics) fn finish(self) -> Result<ReadyPage, BootFault> {
-        Ok(ReadyPage {
-            pages: self.pages,
-            bytes: self.readback.finish().map_err(fault)?,
-            scope: self.scope,
-        })
     }
 }
 

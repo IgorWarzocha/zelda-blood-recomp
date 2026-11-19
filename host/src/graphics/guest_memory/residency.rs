@@ -1,0 +1,258 @@
+//! Texture layout receipts follow the renderer surface incarnation, not SDK
+//! object addresses. No image bytes are read until a real CPU observer.
+use super::{
+    pool::{Pool, Pools},
+    texture::native_raw_layout,
+    *,
+};
+use memory::PAGE_SIZE;
+use nvn::guest_layout::{self, Layout, TexDesc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::{Arc, Mutex, Weak},
+};
+
+#[derive(Clone, Default)]
+pub(super) struct Registry(Arc<Mutex<Entries>>);
+
+#[derive(Default)]
+struct Entries {
+    owners: HashMap<u64, Owner>,
+    installs: u64,
+}
+
+struct Owner {
+    life: Weak<dyn Send + Sync>,
+    desc: TexDesc,
+    layout: Layout,
+    storage: u64,
+    pool: Arc<Pool>,
+    geometry: HashMap<RegionKey, Arc<Geometry>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct RegionKey {
+    pub surface: u64,
+    mip: u32,
+    layer: u32,
+    aspects: u32,
+    offset: [u32; 3],
+    extent: [u32; 3],
+}
+
+impl RegionKey {
+    fn new(id: u64, r: nvn::TextureRegion) -> Self {
+        Self {
+            surface: id,
+            mip: r.level,
+            layer: r.layer,
+            aspects: r.aspects.as_raw(),
+            offset: r.offset,
+            extent: r.extent,
+        }
+    }
+}
+
+struct Geometry {
+    map_revision: u64,
+    bytes: usize,
+    pages: Vec<(u64, Arc<[ImagePart]>)>,
+}
+
+pub(super) struct ImagePart {
+    pub cpu: Range<u64>,
+    pub packed: usize,
+}
+
+pub(super) struct ImageRead {
+    pub surface: nvn::Surface,
+    pub region: nvn::TextureRegion,
+    pub key: RegionKey,
+    pub bytes: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct ImagePage {
+    pub read: Arc<ImageRead>,
+    pub parts: Arc<[ImagePart]>,
+}
+
+impl Registry {
+    pub fn install(
+        &self,
+        surface: &nvn::Surface,
+        desc: TexDesc,
+        layout: Layout,
+        storage: u64,
+        pool: Arc<Pool>,
+    ) -> Result<(), BootFault> {
+        let (id, life) = surface.lifetime_key();
+        let mut set = self.0.lock().map_err(fault)?;
+        set.installs = set.installs.wrapping_add(1);
+        if set.installs % 64 == 0 {
+            set.owners.retain(|_, owner| owner.life.strong_count() != 0);
+        }
+        set.owners.insert(
+            id,
+            Owner {
+                life,
+                desc,
+                layout,
+                storage,
+                pool,
+                geometry: HashMap::new(),
+            },
+        );
+        Ok(())
+    }
+
+    pub fn append_writes(
+        &self,
+        pools: &Pools,
+        accesses: &[nvn::TextureAccess],
+        targets: &mut BTreeMap<u64, Vec<ImagePage>>,
+        owners: &mut Vec<u64>,
+    ) -> Result<bool, BootFault> {
+        if accesses.is_empty() {
+            return Ok(false);
+        }
+        let mut by_surface = self.0.lock().map_err(fault)?;
+        let mut virtual_owner = false;
+        for access in accesses.iter().filter(|a| a.write) {
+            let id = access.surface.identity();
+            let Some(owner) = by_surface.owners.get_mut(&id) else {
+                continue;
+            };
+            let pool = pools.lookup(owner.storage, owner.layout.size)?;
+            if pool.serial != owner.pool.serial {
+                return Err(fault(("retired NVN image allocation", id)));
+            }
+            owners.push(owner.pool.serial);
+            let map_revision = if pool.is_virtual() {
+                virtual_owner = true;
+                pools.descriptor_map_revision()
+            } else {
+                0
+            };
+            let region = access.region;
+            let key = RegionKey::new(id, region);
+            let geometry = if let Some(ready) = owner
+                .geometry
+                .get(&key)
+                .filter(|g| g.map_revision == map_revision)
+            {
+                ready.clone()
+            } else {
+                let ready = Arc::new(owner.prepare(pools, region, map_revision)?);
+                owner.geometry.insert(key, ready.clone());
+                ready
+            };
+            if geometry.pages.is_empty() {
+                continue;
+            }
+            let source = Arc::new(ImageRead {
+                surface: access.surface.clone(),
+                region,
+                key,
+                bytes: geometry.bytes,
+            });
+            for (page, parts) in &geometry.pages {
+                targets.entry(*page).or_default().push(ImagePage {
+                    read: source.clone(),
+                    parts: parts.clone(),
+                });
+            }
+        }
+        Ok(virtual_owner)
+    }
+}
+
+impl Owner {
+    fn prepare(
+        &self,
+        pools: &Pools,
+        region: nvn::TextureRegion,
+        map_revision: u64,
+    ) -> Result<Geometry, BootFault> {
+        let mut aliases = Vec::new();
+        pools.cpu_aliases(
+            self.storage,
+            self.storage + self.layout.size,
+            |_, a, b, cpu| {
+                aliases.push((a - self.storage..b - self.storage, cpu));
+            },
+        );
+        if aliases.is_empty() {
+            return Ok(Geometry {
+                map_revision,
+                bytes: 0,
+                pages: Vec::new(),
+            });
+        }
+        if self.desc.samples > 1 {
+            return Err(unsupported(
+                "GPU-produced CPU-visible NVN texture",
+                "multisample publication",
+            ));
+        }
+        let info = guest_layout::format_info(self.desc.format).map_err(fault)?;
+        if info.depth && info.stencil
+            || info.expand_rgb
+            || info.conversion != guest_layout::Conversion::None
+        {
+            return Err(unsupported(
+                "GPU-produced CPU-visible NVN texture",
+                "converted aspect publication",
+            ));
+        }
+        let (runs, bytes) = native_raw_layout(&self.desc, &self.layout, region)?;
+        let mut pages: BTreeMap<u64, Vec<ImagePart>> = BTreeMap::new();
+        let mut first = 0;
+        for run in runs {
+            let end = run.storage + run.bytes as u64;
+            while aliases
+                .get(first)
+                .is_some_and(|(alias, _)| alias.end <= run.storage)
+            {
+                first += 1;
+            }
+            for (alias, cpu) in aliases[first..]
+                .iter()
+                .take_while(|(alias, _)| alias.start < end)
+            {
+                let start = run.storage.max(alias.start);
+                let last = end.min(alias.end);
+                let mut cpu = cpu + start - alias.start;
+                let cpu_end = cpu + last - start;
+                let mut packed = run.packed + (start - run.storage) as usize;
+                while cpu < cpu_end {
+                    let page = cpu & !(PAGE_SIZE - 1);
+                    let stop = cpu_end.min(page + PAGE_SIZE);
+                    let parts = pages.entry(page).or_default();
+                    if let Some(prev) = parts.last_mut()
+                        && prev.cpu.end == cpu
+                        && prev.packed + (prev.cpu.end - prev.cpu.start) as usize == packed
+                    {
+                        prev.cpu.end = stop;
+                    } else {
+                        parts.push(ImagePart {
+                            cpu: cpu..stop,
+                            packed,
+                        });
+                    }
+                    packed += (stop - cpu) as usize;
+                    cpu = stop;
+                }
+            }
+        }
+        Ok(Geometry {
+            map_revision,
+            bytes,
+            pages: pages
+                .into_iter()
+                .map(|(page, parts)| (page, parts.into()))
+                .collect(),
+        })
+    }
+}

@@ -3,11 +3,12 @@ mod image;
 mod region;
 mod view;
 
-use super::{pool::Pool, *};
+use super::{pool::Pool, residency, *};
 use nvn::guest_layout::{self as layout, Layout, TexDesc};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage};
+pub(super) use region::native_raw_layout;
 use view::View;
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ struct Texture {
     swizzle: [u8; 4],
     depth_stencil: u32,
     image: std::sync::Mutex<image::State>,
+    registry: residency::Registry,
 }
 
 #[derive(Clone)]
@@ -143,6 +145,7 @@ impl Resources {
                         swizzle,
                         depth_stencil,
                         image: std::sync::Mutex::new(image::State::new(initial)),
+                        registry: self.images.clone(),
                     }),
                 );
                 self.textures.serial = serial;

@@ -2,6 +2,7 @@
 mod coherency;
 mod descriptor;
 mod pool;
+mod residency;
 mod texture;
 
 use super::{
@@ -15,6 +16,7 @@ pub(super) struct Resources {
     coherence: coherency::Coherence,
     textures: texture::Textures,
     descriptors: descriptor::Descriptors,
+    images: residency::Registry,
 }
 
 pub(super) use descriptor::{DescriptorPool, DescriptorWitness};

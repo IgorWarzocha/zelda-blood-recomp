@@ -1,7 +1,11 @@
 mod call;
+mod storage;
 
 use super::*;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const PAGE: u64 = 65536;
 const GPU_BASE: u64 = 0x80_0000_0000;
@@ -77,77 +81,13 @@ pub(super) struct Pools {
     addresses: BTreeMap<u64, Arc<Pool>>,
     buffers: BTreeMap<u64, Buffer>,
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
+    cpu_pages: BTreeSet<u64>,
     serial: u64,
     next_va: u64,
     descriptor_map_revision: u64,
 }
 
 impl Pools {
-    pub fn storage_spans(&self, start: u64, size: u64) -> Result<Vec<StorageSpan>, BootFault> {
-        let owner = self.lookup(start, size)?;
-        if !owner.is_virtual() {
-            return Ok(vec![StorageSpan {
-                pool: owner.clone(),
-                offset: start - owner.address,
-                bytes: size,
-            }]);
-        }
-        let end = start + size;
-        let mut cursor = start;
-        let mut spans: Vec<StorageSpan> = Vec::new();
-        while cursor < end {
-            let page = cursor & !(PAGE - 1);
-            let (pool, offset) = self
-                .pages
-                .get(&page)
-                .ok_or_else(|| fault(("unmapped virtual texture storage", cursor)))?;
-            let offset = offset + cursor - page;
-            let bytes = end.min(page + PAGE) - cursor;
-            if let Some(prev) = spans.last_mut()
-                && prev.pool.serial == pool.serial
-                && prev.offset + prev.bytes == offset
-            {
-                prev.bytes += bytes;
-            } else {
-                spans.push(StorageSpan {
-                    pool: pool.clone(),
-                    offset,
-                    bytes,
-                });
-            }
-            cursor += bytes;
-        }
-        Ok(spans)
-    }
-    pub fn descriptor_map_revision(&self) -> u64 {
-        self.descriptor_map_revision
-    }
-
-    pub fn descriptor_spans(
-        &self,
-        pool: &Pool,
-        offset: u64,
-        size: u64,
-    ) -> Vec<(u64, u64, u64, u64)> {
-        let address = pool.address + offset;
-        if !pool.is_virtual() {
-            return vec![(address, pool.serial, offset, size)];
-        }
-        let end = address + size;
-        self.pages
-            .range((address & !(PAGE - 1))..end)
-            .map(|(&va, (p, backing))| {
-                let start = va.max(address);
-                (
-                    start,
-                    p.serial,
-                    backing + start - va,
-                    end.min(va + PAGE) - start,
-                )
-            })
-            .collect()
-    }
-
     pub fn get(&self, object: u64) -> Result<&Arc<Pool>, BootFault> {
         self.entries
             .get(&object)
@@ -165,50 +105,6 @@ impl Pools {
                     && size <= p.size - (address - p.address)
             })
             .ok_or_else(|| fault(("NVN GPU address outside a live pool", address, size)))
-    }
-
-    /// Native validation establishes complete mappings, including virtual
-    /// aliases. Coherency only selects independently CPU-backed intersections.
-    pub fn cpu_spans(&self, start: u64, end: u64, mut visit: impl FnMut(&Arc<Pool>, u64, u64)) {
-        let from = self
-            .addresses
-            .range(..=start)
-            .next_back()
-            .map_or(start, |(&a, _)| a);
-        for (_, pool) in self.addresses.range(from..end) {
-            let lo = start.max(pool.address);
-            let hi = end.min(pool.address + pool.size);
-            if lo >= hi {
-                continue;
-            }
-            if pool.is_virtual() {
-                for (&va, (backing, offset)) in self.pages.range((lo & !(PAGE - 1))..hi) {
-                    if let Some(cpu) = backing.source {
-                        let base = cpu + offset;
-                        let start = base + lo.max(va) - va;
-                        let end = base + hi.min(va + PAGE) - va;
-                        visit(backing, start, end);
-                    }
-                }
-            } else if pool.source.is_some() && pool.directly_mapped {
-                visit(pool, lo, hi);
-            }
-        }
-    }
-
-    /// Descriptor slots alias by physical backing identity, never a wrapper address.
-    pub fn slot(&self, address: u64) -> Result<(u64, u64), BootFault> {
-        let p = self.lookup(address, 32)?;
-        if p.flags & VIRTUAL != 0 {
-            let base = address & !(PAGE - 1);
-            let (source, offset) = self
-                .pages
-                .get(&base)
-                .ok_or_else(|| fault(("unmapped NVN descriptor slot", address)))?;
-            Ok((source.serial, offset + address - base))
-        } else {
-            Ok((p.serial, address - p.address))
-        }
     }
 
     fn install(
@@ -344,6 +240,7 @@ impl Pools {
         for va in aliases {
             device.unmap(va).map_err(fault)?;
             self.pages.remove(&va);
+            self.cpu_pages.remove(&va);
             self.descriptor_map_revision = add(self.descriptor_map_revision, 1)?;
         }
         if pool.directly_mapped {
@@ -406,12 +303,16 @@ impl Pools {
                     }
                     device.unmap(va).map_err(fault)?;
                     self.pages.remove(&va);
+                    self.cpu_pages.remove(&va);
                 }
                 if let Some(p) = &source {
                     device
                         .map(va, p.native.as_ref().unwrap(), at, PAGE)
                         .map_err(fault)?;
                     self.pages.insert(va, (p.clone(), at));
+                    if p.source.is_some() {
+                        self.cpu_pages.insert(va);
+                    }
                 }
                 self.descriptor_map_revision = add(self.descriptor_map_revision, 1)?;
             }

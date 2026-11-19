@@ -4,11 +4,14 @@ use std::{collections::HashMap, sync::Weak};
 
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
 type Writes = BTreeMap<u64, Vec<CpuSpan>>;
+type ImageWrites = BTreeMap<u64, Vec<ImagePage>>;
 
 struct Plan {
     lifetime: Weak<dyn Send + Sync>,
     reads: Reads,
     writes: Writes,
+    images: ImageWrites,
+    map_revision: Option<u64>,
     pools: Vec<u64>,
 }
 
@@ -23,10 +26,18 @@ impl Plans {
         self.entries.retain(|_, p| !p.pools.contains(&serial));
     }
 
-    fn select(&mut self, pools: &Pools, program: &nvn::Program) -> Arc<Plan> {
+    fn select(
+        &mut self,
+        pools: &Pools,
+        images: &residency::Registry,
+        program: &nvn::Program,
+    ) -> Result<Arc<Plan>, BootFault> {
         let (key, lifetime) = program.lifetime_key();
-        if let Some(plan) = self.entries.get(&key) {
-            return plan.clone();
+        let revision = pools.descriptor_map_revision();
+        if let Some(plan) = self.entries.get(&key)
+            && plan.map_revision.is_none_or(|r| r == revision)
+        {
+            return Ok(plan.clone());
         }
         self.inserted = self.inserted.wrapping_add(1);
         if self.inserted % 128 == 0 {
@@ -36,6 +47,8 @@ impl Plans {
             lifetime,
             reads: Vec::new(),
             writes: BTreeMap::new(),
+            images: BTreeMap::new(),
+            map_revision: None,
             pools: Vec::new(),
         };
         for access in program.buffer_accesses() {
@@ -61,11 +74,19 @@ impl Plans {
                 },
             );
         }
+        if images.append_writes(
+            pools,
+            program.texture_accesses(),
+            &mut plan.images,
+            &mut plan.pools,
+        )? {
+            plan.map_revision = Some(revision);
+        }
         plan.pools.sort_unstable();
         plan.pools.dedup();
         let plan = Arc::new(plan);
         self.entries.insert(key, plan.clone());
-        plan
+        Ok(plan)
     }
 }
 
@@ -77,33 +98,44 @@ impl Resources {
     ) -> Result<nvn::Submission, BootFault> {
         let plans: Vec<_> = programs
             .iter()
-            .map(|p| self.coherence.plans.select(&self.pools, p))
-            .collect();
+            .map(|p| self.coherence.plans.select(&self.pools, &self.images, p))
+            .collect::<Result<_, _>>()?;
         if plans
             .iter()
-            .all(|p| p.reads.is_empty() && p.writes.is_empty())
+            .all(|p| p.reads.is_empty() && p.writes.is_empty() && p.images.is_empty())
         {
             return device.submit(programs).map_err(fault);
         }
         let space = shared_space();
         let mut reads: Reads = Vec::new();
         let mut writes: Writes = BTreeMap::new();
+        let mut images: ImageWrites = BTreeMap::new();
         for plan in plans {
             reads.extend_from_slice(&plan.reads);
             for (&page, at) in &plan.writes {
                 writes.entry(page).or_default().extend_from_slice(at);
             }
+            for (&page, at) in &plan.images {
+                images.entry(page).or_default().extend_from_slice(at);
+            }
         }
+        self.coherence.check_planes(&reads, &writes, &images)?;
         let mut armed = BTreeMap::new();
         let mut staged = Staging::default();
         let prepare = (|| {
             let mut memory = locked_space(&space)?;
-            for (&page, r) in &writes {
+            let sources = writes
+                .iter()
+                .map(|(&page, r)| (page, &r[0].range))
+                .chain(images.iter().map(|(&page, r)| (page, &r[0].parts[0].cpu)));
+            for (page, r) in sources {
                 if !self.coherence.pending.contains_key(&page) {
-                    let generation = memory
-                        .arm_gpu_write(GuestAddr::new(r[0].range.start), r[0].size())
-                        .map_err(mem)?;
-                    armed.insert(page, generation);
+                    if let std::collections::btree_map::Entry::Vacant(owner) = armed.entry(page) {
+                        let generation = memory
+                            .arm_gpu_write(GuestAddr::new(r.start), r.end - r.start)
+                            .map_err(mem)?;
+                        owner.insert(generation);
+                    }
                 }
             }
             reads.sort_unstable_by_key(|(_, r)| r.start);
@@ -151,20 +183,113 @@ impl Resources {
             }
         };
         for (page, mut ranges) in writes {
-            let row = self
-                .coherence
-                .pending
-                .entry(page)
-                .or_insert_with(|| Writer {
-                    generation: armed[&page],
-                    submission: receipt.value(),
-                    ranges: Vec::new(),
-                });
-            row.submission = receipt.value();
+            let row = self.coherence.writer(page, &armed, &receipt);
             row.ranges.append(&mut ranges);
             coalesce(&mut row.ranges);
         }
+        for (page, recorded) in images {
+            let row = self.coherence.writer(page, &armed, &receipt);
+            for image in recorded {
+                if !row
+                    .images
+                    .iter()
+                    .any(|previous| previous.read.key == image.read.key)
+                {
+                    row.images.push(image);
+                }
+            }
+        }
         Ok(receipt)
+    }
+}
+
+impl Coherence {
+    fn writer(
+        &mut self,
+        page: u64,
+        armed: &BTreeMap<u64, u64>,
+        receipt: &nvn::Submission,
+    ) -> &mut Writer {
+        let row = self.pending.entry(page).or_insert_with(|| Writer {
+            generation: armed[&page],
+            submission: receipt.value(),
+            ranges: Vec::new(),
+            images: Vec::new(),
+        });
+        row.submission = receipt.value();
+        row
+    }
+
+    fn check_planes(
+        &self,
+        reads: &Reads,
+        writes: &Writes,
+        images: &ImageWrites,
+    ) -> Result<(), BootFault> {
+        let incompatible = || {
+            unsupported(
+                "NVN physical storage alias",
+                "simultaneous buffer/image authority without resident retile",
+            )
+        };
+        let overlaps = |a: &Range<u64>, b: &Range<u64>| a.start < b.end && b.start < a.end;
+        let overlaps_image = |range: &Range<u64>, images: &[ImagePage]| {
+            images
+                .iter()
+                .any(|image| image.parts.iter().any(|p| overlaps(range, &p.cpu)))
+        };
+        for (_, range) in reads {
+            let pages = (range.start & !(PAGE_SIZE - 1))..range.end;
+            if self
+                .pending
+                .range(pages.clone())
+                .any(|(_, row)| overlaps_image(range, &row.images))
+                || images
+                    .range(pages)
+                    .any(|(_, active)| overlaps_image(range, active))
+            {
+                return Err(incompatible());
+            }
+        }
+        for (&page, ranges) in writes {
+            let prior = self
+                .pending
+                .get(&page)
+                .map_or(&[][..], |row| row.images.as_slice());
+            let planned = images
+                .get(&page)
+                .map_or(&[][..], |active| active.as_slice());
+            if ranges
+                .iter()
+                .any(|r| overlaps_image(&r.range, prior) || overlaps_image(&r.range, planned))
+            {
+                return Err(incompatible());
+            }
+        }
+        for (&page, planned) in images {
+            let Some(prior) = self.pending.get(&page) else {
+                continue;
+            };
+            if prior
+                .ranges
+                .iter()
+                .any(|r| overlaps_image(&r.range, planned))
+            {
+                return Err(incompatible());
+            }
+            for a in planned {
+                for b in &prior.images {
+                    if a.read.key.surface != b.read.key.surface
+                        && a.parts
+                            .iter()
+                            .any(|x| b.parts.iter().any(|y| overlaps(&x.cpu, &y.cpu)))
+                    {
+                        return Err(incompatible());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 

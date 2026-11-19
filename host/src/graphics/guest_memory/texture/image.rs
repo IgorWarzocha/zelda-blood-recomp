@@ -179,7 +179,7 @@ impl TextureBinding {
             .cloned())
     }
 
-    pub(super) fn texel_destination(
+    pub(in crate::graphics) fn texel_destination(
         &self,
         device: &mut nvn::Device,
         complete_overwrite: bool,
@@ -317,6 +317,13 @@ impl TextureBinding {
         if let Some(bytes) = initial {
             self.upload(device, &surface, &bytes, info)?;
         }
+        self.owner.registry.install(
+            &surface,
+            self.desc,
+            self.layout,
+            self.storage,
+            self.owner.pool.clone(),
+        )?;
         state.initial = None;
         state.surface = Some(surface.clone());
         Ok(surface)
