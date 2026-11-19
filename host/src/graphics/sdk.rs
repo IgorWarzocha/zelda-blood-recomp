@@ -1,5 +1,5 @@
 use super::{fault, name, run, state};
-use crate::fault::BootFault;
+use crate::{active, fault::BootFault};
 
 pub(super) extern "C" fn bootstrap(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| lookup(cpu, cpu.x[0]));
@@ -9,14 +9,13 @@ pub(super) extern "C" fn get_proc(cpu: *mut cpu::Cpu) {
 }
 
 fn lookup(cpu: &mut cpu::Cpu, address: u64) -> Result<(), BootFault> {
-    let name = if address == 0 {
-        "(null)".into()
-    } else {
-        name(address)?
-    };
-    cpu.x[0] = state(cpu, |state, _| {
-        Ok(state.procedures.get(name.as_str()).copied().unwrap_or(0))
-    })?;
+    if address == 0 {
+        cpu.x[0] = 0;
+        return Ok(());
+    }
+    let mut bytes = [0; 128];
+    let procedure = name(address, &mut bytes)?;
+    cpu.x[0] = active::with_rest(|rest| rest.procedures.get(procedure).copied().unwrap_or(0));
     Ok(())
 }
 

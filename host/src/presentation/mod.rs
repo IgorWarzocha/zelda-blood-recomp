@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::fault::BootFault;
 
-pub(crate) use focus::bind_system;
+pub(crate) use focus::{bind_system, check as check_focus};
 pub(crate) use vsync::{Vsync, event_id};
 
 pub(crate) fn install(
@@ -42,7 +42,7 @@ fn host_overlay() -> Result<(Option<nvn_old::native::PresentOverlay>, [u32; 2]),
 }
 
 pub(crate) fn before() -> Result<Option<nvn_old::native::PresentOverlay>, String> {
-    focus::check()?;
+    check_focus()?;
     player::prepare_frame()
         .map(|frame| {
             frame.map(|frame| nvn_old::native::PresentOverlay {

@@ -45,7 +45,7 @@ fn changed(focus: Focus) {
     }
 }
 
-pub(super) fn check() -> Result<(), String> {
+pub(crate) fn check() -> Result<(), String> {
     let failure = FAILURE
         .get_or_init(|| Mutex::new(None))
         .lock()

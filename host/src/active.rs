@@ -43,6 +43,8 @@ pub(crate) struct Rest {
     pub network: Arc<crate::network_calls::State>,
     pub system: Arc<Mutex<crate::system_calls::State>>,
     pub graphics: Arc<Mutex<crate::graphics::State>>,
+    pub procedures: Arc<crate::graphics::Procedures>,
+    pub native_graphics: Option<crate::graphics::native_backend::SharedDevice>,
     pub legacy_graphics: Option<crate::graphics::LegacyCpu>,
     pub fibers: Arc<Mutex<crate::native_fibers::State>>,
     pub native: Arc<compiled_guest::NativeGuest>,

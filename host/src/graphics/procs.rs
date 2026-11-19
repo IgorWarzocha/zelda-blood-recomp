@@ -8,7 +8,10 @@ macro_rules! procedures {
         pub(super) const PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
         pub(super) mod native {
             use crate::graphics::{native_backend, run};
-            $(extern "C" fn $name(cpu: *mut cpu::Cpu) { run(cpu, |cpu| native_backend::invoke(stringify!($name), cpu)); })*
+            $(extern "C" fn $name(cpu: *mut cpu::Cpu) {
+                const OWNER: native_backend::Owner = native_backend::owner(stringify!($name));
+                run(cpu, |cpu| native_backend::invoke(OWNER, stringify!($name), cpu));
+            })*
             pub(crate) const PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
         }
     };

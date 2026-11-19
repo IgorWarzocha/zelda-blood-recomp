@@ -27,6 +27,7 @@ pub(crate) struct Process {
     pub native: Arc<compiled_guest::NativeGuest>,
     pub bindings: crate::bindings::Bindings,
     pub graphics: Arc<Mutex<crate::graphics::State>>,
+    pub procedures: crate::graphics::Procedures,
     pub media: crate::media_calls::State,
     pub network: Arc<crate::network_calls::State>,
 }
@@ -40,6 +41,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         native,
         bindings,
         graphics,
+        procedures,
         media,
         network,
     } = process;
@@ -53,10 +55,12 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         mut cpu,
     } = scheduled;
     let workers = crate::native_threads::Workers::new()?;
-    let legacy_graphics = graphics
-        .lock()
-        .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-        .legacy_cpu();
+    let (legacy_graphics, native_graphics) = {
+        let state = graphics
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
+        (state.legacy_cpu(), state.native_device())
+    };
     let legacy = legacy_graphics.is_some();
     let mut ipc = ipc::SessionStore::new();
     ipc.register_runtime_services()
@@ -78,6 +82,10 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
                 workers.graphics_progress().clone(),
             )
         })
+        .transpose()?;
+    let page_broker = native_graphics
+        .as_ref()
+        .map(|device| crate::graphics::native_guard::start_native(space.clone(), device.clone()))
         .transpose()?;
     let native_guard = legacy
         .then(|| {
@@ -107,6 +115,8 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             media: Arc::new(Mutex::new(media)),
             network,
             graphics,
+            procedures: Arc::new(procedures),
+            native_graphics,
             legacy_graphics,
             fibers: Arc::new(Mutex::new(crate::native_fibers::State::default())),
             native,
@@ -126,6 +136,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     // No native instruction can fault after the main call and workers return.
     // Keep the replay/completion owners alive through the broker's final join.
     drop(native_guard);
+    drop(page_broker);
     // Guest continuations cannot outlive their renderer. Join it before any
     // graphics/window/mapping owner is released, without holding its mutex.
     drop(replay);

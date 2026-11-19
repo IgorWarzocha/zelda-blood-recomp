@@ -12,11 +12,9 @@ pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault>
             call.write(object, &(arg as u32).to_le_bytes())?;
             None
         }
-        "nvnDeviceBuilderGetFlags" => Some(u64::from(u32::from_le_bytes(
-            call.read(object, 4)?.try_into().unwrap(),
-        ))),
+        "nvnDeviceBuilderGetFlags" => Some(u64::from(u32::from_le_bytes(call.read_array(object)?))),
         "nvnDeviceInitialize" => {
-            let flags = call.read(arg, 4)?;
+            let flags: [u8; 4] = call.read_array(arg)?;
             let mut bytes = [0u8; 32];
             bytes[..4].copy_from_slice(b"DEV\0");
             bytes[4..8].copy_from_slice(&flags);
@@ -79,7 +77,7 @@ pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault>
             let ticks = if name == "nvnDeviceGetCurrentTimestampInNanoseconds" {
                 crate::ticks::now()
             } else {
-                let data = call.read(arg, 16)?;
+                let data = call.observe_array::<16>(arg)?;
                 u64::from_le_bytes(data[8..].try_into().unwrap())
             };
             Some(
@@ -93,7 +91,11 @@ pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault>
         "nvnDeviceRegisterFastClearColor"
         | "nvnDeviceRegisterFastClearColori"
         | "nvnDeviceRegisterFastClearColorui"
-        | "nvnDeviceRegisterFastClearDepth" => Some(0),
+        | "nvnDeviceRegisterFastClearColorIndex"
+        | "nvnDeviceRegisterFastClearColoriIndex"
+        | "nvnDeviceRegisterFastClearColoruiIndex"
+        | "nvnDeviceRegisterFastClearDepth"
+        | "nvnDeviceRegisterFastClearStencil" => Some(0),
         _ => return Ok(false),
     };
     if let Some(result) = result {
@@ -102,8 +104,8 @@ pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault>
     Ok(true)
 }
 
-fn require_device(call: &Call<'_>, address: u64) -> Result<Vec<u8>, BootFault> {
-    let bytes = call.read(address, 16)?;
+fn require_device(call: &Call<'_>, address: u64) -> Result<[u8; 16], BootFault> {
+    let bytes = call.read_array::<16>(address)?;
     if &bytes[..4] != b"DEV\0" {
         return Err(fault(format_args!(
             "uninitialized NVN device at {address:#x}"

@@ -1,9 +1,13 @@
 //! NVN bootstrap and graphics SDK callbacks. The runtime mutex is released
 //! before executing guest memory callbacks, which may reenter NVN.
 mod access;
+mod guest_commands;
+mod guest_memory;
+mod guest_shaders;
 mod invoke;
-mod native_backend;
+pub(crate) mod native_backend;
 pub(crate) mod native_guard;
+mod native_window;
 mod preparation;
 mod progress;
 mod visibility;
@@ -26,8 +30,10 @@ pub(crate) use table::OVERRIDES;
 
 pub(crate) use native_backend::Selection;
 
+pub(crate) type Procedures = BTreeMap<&'static str, u64>;
+
 enum Backend {
-    Native(Box<native_backend::GuestDevice>),
+    Native(native_backend::SharedDevice),
     Legacy(Box<nvn_old::native::Runtime>),
 }
 
@@ -41,7 +47,6 @@ pub(crate) struct State {
     backend: Backend,
     pub(super) nv: ipc::graphics::Nv,
     pub(super) identities: Option<[u64; 3]>,
-    pub(super) procedures: BTreeMap<&'static str, u64>,
     pub(super) event_functions: Option<(u64, u64)>,
     pub(super) vsync: Option<crate::presentation::Vsync>,
     pub(super) vsync_address: Option<u64>,
@@ -53,23 +58,21 @@ impl State {
         space: Arc<Mutex<memory::AddressSpace>>,
     ) -> Result<Self, BootFault> {
         let backend = match selection {
-            Selection::Native => Backend::Native(Box::new(native_backend::GuestDevice::open()?)),
+            Selection::Native => {
+                Backend::Native(Arc::new(Mutex::new(native_backend::GuestDevice::open()?)))
+            }
             Selection::Legacy => Backend::Legacy(Box::new(nvn_old::native::Runtime::new(space))),
         };
         Ok(Self {
             backend,
             nv: ipc::graphics::Nv::install(),
             identities: None,
-            procedures: BTreeMap::new(),
             event_functions: None,
             vsync: None,
             vsync_address: None,
         })
     }
 
-    pub(crate) fn set_procedures(&mut self, procedures: BTreeMap<&'static str, u64>) {
-        self.procedures = procedures;
-    }
     pub(crate) fn legacy_cpu(&self) -> Option<LegacyCpu> {
         match &self.backend {
             Backend::Legacy(runtime) => Some(LegacyCpu {
@@ -80,10 +83,10 @@ impl State {
         }
     }
 
-    fn native(&mut self) -> Result<&mut native_backend::GuestDevice, BootFault> {
-        match &mut self.backend {
-            Backend::Native(device) => Ok(device),
-            Backend::Legacy(_) => Err(fault("native callback registered with legacy graphics")),
+    pub(crate) fn native_device(&self) -> Option<native_backend::SharedDevice> {
+        match &self.backend {
+            Backend::Native(device) => Some(device.clone()),
+            Backend::Legacy(_) => None,
         }
     }
 
@@ -115,15 +118,25 @@ impl State {
     pub(crate) fn open_renderer(
         &mut self,
         cache: &std::path::Path,
-        scene: Option<nvn_old::native::SceneSettings>,
+        scene: Option<crate::resolution::Scene>,
     ) -> Result<(), BootFault> {
-        let Backend::Legacy(runtime) = &mut self.backend else {
-            if scene.is_some() {
-                return Err(BootFault::Graphics {
-                    detail: "nvn FSR presentation unavailable; set TOTK_FSR411_PRESET=off for early boot diagnostics".into(),
-                });
+        let runtime = match &mut self.backend {
+            Backend::Native(device) => {
+                if scene.is_some() {
+                    return Err(BootFault::Graphics {
+                        detail: "nvn FSR presentation unavailable; set TOTK_FSR411_PRESET=off for early boot diagnostics".into(),
+                    });
+                }
+                device
+                    .lock()
+                    .map_err(|_| BootFault::Poisoned {
+                        what: "native NVN device",
+                    })?
+                    .shaders
+                    .set_directory(&cache.join("native-source"));
+                return Ok(());
             }
-            return Ok(());
+            Backend::Legacy(runtime) => runtime,
         };
         eprintln!("graphics: guest NVN backend = nvn-old");
         runtime.set_present_hooks(crate::presentation::before, crate::presentation::after);
@@ -157,7 +170,15 @@ impl State {
             )
             .map_err(fault)?;
         let fsr_enabled = scene.is_some();
-        runtime.configure_scene(scene).map_err(fault)?;
+        runtime
+            .configure_scene(scene.map(|scene| nvn_old::native::SceneSettings {
+                assets: scene.assets,
+                output_width: scene.output[0],
+                output_height: scene.output[1],
+                sharpness: scene.sharpness,
+                sharpen: true,
+            }))
+            .map_err(fault)?;
         if fsr_enabled {
             player::register_scene_consumer();
         }
@@ -168,7 +189,7 @@ impl State {
 pub(crate) fn register_procs(
     registry: &host_cb::HostRegistry,
     selection: Selection,
-) -> Result<BTreeMap<&'static str, u64>, BootFault> {
+) -> Result<Procedures, BootFault> {
     let mut table = BTreeMap::new();
     let groups = match selection {
         Selection::Native => procs::NATIVE_GROUPS,
@@ -225,19 +246,27 @@ pub(super) fn write(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
         .map_err(|detail| BootFault::Memory { detail })
 }
 
-fn name(address: u64) -> Result<String, BootFault> {
-    let mut bytes = Vec::new();
-    for offset in 0..128 {
-        let byte = read(
-            address
-                .checked_add(offset)
-                .ok_or_else(|| fault("procedure name overflow"))?,
-            1,
-        )?[0];
-        if byte == 0 {
-            return String::from_utf8(bytes).map_err(fault);
+fn name(address: u64, bytes: &mut [u8; 128]) -> Result<&str, BootFault> {
+    let len = active::with_space(|space| {
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let Some(position) = address.checked_add(offset as u64) else {
+                return Ok(None);
+            };
+            // Do not check the next page unless the string actually crosses
+            // it. Within a page, the same mapping and permissions apply.
+            let page_left = memory::PAGE_SIZE - (position % memory::PAGE_SIZE);
+            let end = (offset + page_left as usize).min(bytes.len());
+            let chunk = &mut bytes[offset..end];
+            space.read(memory::GuestAddr::new(position), chunk)?;
+            if let Some(nul) = chunk.iter().position(|byte| *byte == 0) {
+                return Ok(Some(offset + nul));
+            }
+            offset = end;
         }
-        bytes.push(byte);
-    }
-    Err(fault("unterminated NVN procedure name"))
+        Ok(None)
+    })
+    .map_err(|detail| BootFault::Memory { detail })?
+    .ok_or_else(|| fault("unterminated NVN procedure name"))?;
+    std::str::from_utf8(&bytes[..len]).map_err(fault)
 }

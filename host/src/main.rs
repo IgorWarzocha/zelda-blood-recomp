@@ -158,7 +158,7 @@ fn run(
     drop(out);
     let space = map::reserve(&layout)?;
     let mut entries = Vec::new();
-    entries.extend_from_slice(copy_calls::OVERRIDES);
+    entries.extend_from_slice(copy_calls::overrides(selection));
     entries.extend_from_slice(fs_calls::OVERRIDES);
     entries.extend_from_slice(media_calls::OVERRIDES);
     entries.extend_from_slice(media_calls::VIDEO_OVERRIDES);
@@ -171,7 +171,6 @@ fn run(
     let mut graphics = graphics::State::new(selection, space.clone()).map_err(Error::Boot)?;
     let procedures =
         graphics::register_procs(&bindings.registry, selection).map_err(Error::Boot)?;
-    graphics.set_procedures(procedures);
     presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;
     graphics
         .open_renderer(&profile.join("shader-cache"), scene)
@@ -214,6 +213,7 @@ fn run(
         native,
         bindings,
         graphics,
+        procedures,
         media: media_calls::State::with_symbols(&symbols).map_err(Error::Boot)?,
         network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
     };

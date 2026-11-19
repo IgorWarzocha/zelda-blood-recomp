@@ -6,8 +6,14 @@ use compiled_guest::NativeGuest;
 
 pub(crate) struct Configuration {
     pub settings: cfg::Settings,
-    pub scene: Option<nvn_old::native::SceneSettings>,
+    pub scene: Option<Scene>,
     pub parameters: Option<cfg::SceneParams>,
+}
+
+pub(crate) struct Scene {
+    pub assets: std::path::PathBuf,
+    pub output: [u32; 2],
+    pub sharpness: f32,
 }
 
 pub(crate) fn configure(
@@ -62,16 +68,14 @@ pub(crate) fn configure(
         preset.name(),
     );
     let scene = if preset.enabled() {
-        Some(nvn_old::native::SceneSettings {
+        Some(Scene {
             assets: assets.to_path_buf(),
-            output_width: sizes.output.width,
-            output_height: sizes.output.height,
+            output: [sizes.output.width, sizes.output.height],
             sharpness: (settings
                 .double("TOTK_SHARPNESS")
                 .map_err(|error| fault(error.to_string()))? as f32
                 / 100.0)
                 .clamp(0.0, 1.0),
-            sharpen: true,
         })
     } else {
         None
