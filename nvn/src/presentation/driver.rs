@@ -82,6 +82,9 @@ pub(super) struct Job {
     pub fence: vk::Fence,
     pub index: u32,
     pub id: u64,
+    pub window: u64,
+    pub source: u64,
+    pub copy: u64,
     pub acquire_ns: u64,
     pub interval: u32,
     pub producer: Option<Submission>,
@@ -302,6 +305,9 @@ impl Worker {
                     .try_send(Accepted {
                         sample: PresentSample {
                             id: job.id,
+                            window: job.window,
+                            source: job.source,
+                            copy: job.copy,
                             acquire_ns: job.acquire_ns,
                             present_ns,
                             verdict_ns,

@@ -18,6 +18,7 @@ impl Display {
         &mut self,
         device: &mut nvn::Device,
         source: &nvn::Surface,
+        guest_window: u64,
         crop: Option<[u32; 4]>,
         interval: u32,
     ) -> Result<Option<nvn::Submission>, BootFault> {
@@ -43,11 +44,27 @@ impl Display {
             rgba: &p.rgba,
         });
         let outcome = presenter
-            .present(device, source, size, crop, interval, overlay, observed)
+            .present(
+                device,
+                source,
+                guest_window,
+                size,
+                crop,
+                interval,
+                overlay,
+                observed,
+            )
             .map_err(fault)?;
         match outcome {
             nvn::PresentOutcome::Scheduled(copy) => Ok(Some(copy)),
             nvn::PresentOutcome::Skipped(reason) => {
+                platform::frame_trace::event(
+                    "wsi_unavailable",
+                    format_args!(
+                        "reason={reason:?} window={guest_window} source={}",
+                        source.identity()
+                    ),
+                );
                 let reason_bit = 1 << (reason as u8);
                 if self.unavailable & reason_bit == 0 {
                     self.unavailable |= reason_bit;
@@ -74,13 +91,6 @@ fn observed(sample: nvn::PresentSample) -> Result<(), String> {
             sample.id
         );
     }
-    platform::frame_trace::event(
-        "native_wsi_observed",
-        format_args!(
-            "frame={frame} present_id={} acquire_ns={} present_ns={} verdict_ns={}",
-            sample.id, sample.acquire_ns, sample.present_ns, sample.verdict_ns
-        ),
-    );
     player::presented(player::PresentSample {
         now_ns,
         acquire_ns: sample.acquire_ns,
@@ -92,5 +102,20 @@ fn observed(sample: nvn::PresentSample) -> Result<(), String> {
         native_pipelines: None,
         preparation_capture_only: false,
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    let ticket = Some(sample.copy);
+    platform::frame_trace::guest_presented(sample.window, frame, sample.source, true, ticket);
+    platform::frame_trace::event(
+        "present_publication",
+        format_args!(
+            "backend=nvn window={} frame={frame} source={} ticket={ticket:?} present_id={} acquire_ns={} present_ns={} completion_wait_ns={}",
+            sample.window,
+            sample.source,
+            sample.id,
+            sample.acquire_ns,
+            sample.present_ns,
+            sample.verdict_ns
+        ),
+    );
+    Ok(())
 }

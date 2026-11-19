@@ -193,10 +193,11 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
         .filter(|slot| slot.acquired)
         .ok_or_else(|| fault(("NVN QueuePresentTexture: texture not acquired", window, i)))?;
     let source = slot.binding.present_source()?;
-    let consumer = guest
-        .window
-        .display
-        .present(&mut guest.device, &source, w.crop, w.interval)?;
+    let consumer =
+        guest
+            .window
+            .display
+            .present(&mut guest.device, &source, window, w.crop, w.interval)?;
     if let Some(submission) = consumer {
         *tail = Some(submission.clone());
         slot.consumer = Some(submission);

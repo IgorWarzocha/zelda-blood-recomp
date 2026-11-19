@@ -42,6 +42,9 @@ pub enum PresentUnavailable {
 #[derive(Clone, Copy, Debug)]
 pub struct PresentSample {
     pub id: u64,
+    pub window: u64,
+    pub source: u64,
+    pub copy: u64,
     pub acquire_ns: u64,
     pub present_ns: u64,
     pub verdict_ns: u64,
@@ -85,6 +88,7 @@ impl Presenter {
         &mut self,
         device: &mut Device,
         source: &Surface,
+        window: u64,
         size: [u32; 2],
         crop: Option<[u32; 4]>,
         interval: u32,
@@ -255,6 +259,9 @@ impl Presenter {
                 fence: frame.present_fence,
                 index,
                 id,
+                window,
+                source: source.identity(),
+                copy: receipt.value(),
                 acquire_ns,
                 interval,
                 producer,
