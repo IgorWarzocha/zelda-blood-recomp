@@ -13,6 +13,10 @@ pub(in crate::gpu::game) struct DrawState {
     scissor: Option<vk::Rect2D>,
     blend: Option<[u32; 4]>,
     output: Option<NativeOutputState>,
+    /// Vertex bindings this command buffer already holds. A pipeline bind does
+    /// not clear them; a new body and `recording_command` start from empty.
+    vertices: Vec<(u32, vk::Buffer, u64)>,
+    index: Option<(vk::Buffer, u64, vk::IndexType)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -110,10 +114,52 @@ impl DrawState {
             return;
         }
         // A pipeline with static state can invalidate previously set dynamic
-        // values. Restart all keys at a bind, including portable/native changes.
-        *self = Self::default();
+        // values. Vertex and index bindings are command-buffer state and stay.
+        self.heap = None;
+        self.raster = None;
+        self.fragment = None;
+        self.viewport = None;
+        self.scissor = None;
+        self.blend = None;
+        self.output = None;
         self.pipeline = Some(pipeline);
         unsafe { device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline) };
+    }
+
+    pub(in crate::gpu::game) fn bind_vertex(
+        &mut self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        binding: u32,
+        buffer: vk::Buffer,
+        offset: u64,
+    ) {
+        if self.vertices.iter().any(|&(bound, old, old_offset)| {
+            bound == binding && old == buffer && old_offset == offset
+        }) {
+            return;
+        }
+        unsafe { device.cmd_bind_vertex_buffers(command, binding, &[buffer], &[offset]) };
+        if let Some(slot) = self.vertices.iter_mut().find(|slot| slot.0 == binding) {
+            *slot = (binding, buffer, offset);
+        } else {
+            self.vertices.push((binding, buffer, offset));
+        }
+    }
+
+    pub(in crate::gpu::game) fn bind_index(
+        &mut self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        buffer: vk::Buffer,
+        offset: u64,
+        kind: vk::IndexType,
+    ) {
+        if self.index == Some((buffer, offset, kind)) {
+            return;
+        }
+        unsafe { device.cmd_bind_index_buffer(command, buffer, offset, kind) };
+        self.index = Some((buffer, offset, kind));
     }
 
     pub(in crate::gpu::game) fn raster(
