@@ -1,10 +1,15 @@
 use super::{BootFault, GameWindow, fault};
-use std::{sync::OnceLock, time::Instant};
+use std::{
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 
 #[derive(Default)]
 pub(super) struct Display {
     presenter: Option<nvn::Presenter>,
-    observed: u64,
     unavailable: u8,
 }
 
@@ -37,37 +42,33 @@ impl Display {
             height: p.height,
             rgba: &p.rgba,
         });
-        let mut callback = Ok(());
         let outcome = presenter
-            .present(device, source, size, crop, interval, overlay, |sample| {
-                if callback.is_ok() {
-                    callback = observed(&mut self.observed, sample);
-                }
-            })
+            .present(device, source, size, crop, interval, overlay, observed)
             .map_err(fault)?;
-        callback?;
         match outcome {
-            nvn::PresentOutcome::Queued { copy, .. } => Ok(Some(copy)),
-            nvn::PresentOutcome::Skipped(reason, copy) => {
+            nvn::PresentOutcome::Scheduled(copy) => Ok(Some(copy)),
+            nvn::PresentOutcome::Skipped(reason) => {
                 let reason_bit = 1 << (reason as u8);
                 if self.unavailable & reason_bit == 0 {
                     self.unavailable |= reason_bit;
                     eprintln!("nvn: native image not displayed: {reason:?} (first occurrence)");
                 }
-                Ok(copy)
+                Ok(None)
             }
         }
     }
 }
 
-fn observed(frame: &mut u64, sample: nvn::PresentSample) -> Result<(), BootFault> {
+fn observed(sample: nvn::PresentSample) -> Result<(), String> {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
+    static OBSERVED: AtomicU64 = AtomicU64::new(0);
     let now_ns =
         u64::try_from(EPOCH.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX);
-    *frame = frame
-        .checked_add(1)
-        .ok_or_else(|| fault("observed presentation count exhausted"))?;
-    if *frame == 1 {
+    let frame = OBSERVED
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| "observed presentation count exhausted")?
+        + 1;
+    if frame == 1 {
         eprintln!(
             "nvn: first guest image successfully presented (native WSI present id={})",
             sample.id
@@ -76,20 +77,20 @@ fn observed(frame: &mut u64, sample: nvn::PresentSample) -> Result<(), BootFault
     platform::frame_trace::event(
         "native_wsi_observed",
         format_args!(
-            "frame={frame} present_id={} acquire_ns={} present_ns={}",
-            sample.id, sample.acquire_ns, sample.present_ns
+            "frame={frame} present_id={} acquire_ns={} present_ns={} verdict_ns={}",
+            sample.id, sample.acquire_ns, sample.present_ns, sample.verdict_ns
         ),
     );
     player::presented(player::PresentSample {
         now_ns,
         acquire_ns: sample.acquire_ns,
         present_ns: sample.present_ns,
-        gpu_ns: 0,
+        gpu_ns: sample.verdict_ns,
         replay_ns: 0,
         gpu_frame_ns: None,
         vram_usage_budget: None,
         native_pipelines: None,
         preparation_capture_only: false,
     })
-    .map_err(fault)
+    .map_err(|e| e.to_string())
 }
