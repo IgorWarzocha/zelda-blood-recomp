@@ -1,5 +1,5 @@
 //! GPU texture copies consume the same qualified NVN regions as CPU texel APIs.
-use super::{BootFault, Call, fault};
+use super::{BootFault, Call, fault, texture_clear::ClearTexture};
 use crate::graphics::guest_memory::{Resources, TextureBinding};
 use nvn::{Device, PhysicalSlice, Recording, Surface, TextureRegion};
 
@@ -17,6 +17,7 @@ impl Strides {
 }
 
 pub(super) enum Transfer {
+    Clear(ClearTexture),
     BufferToTexture {
         address: u64,
         binding: TextureBinding,
@@ -48,6 +49,11 @@ impl Transfer {
             Ok::<_, BootFault>((binding, region))
         };
         Ok(Some(match name {
+            "nvnCommandBufferClearTexture"
+            | "nvnCommandBufferClearTexturei"
+            | "nvnCommandBufferClearTextureui" => {
+                Self::Clear(ClearTexture::decode(resources, call, name)?)
+            }
             "nvnCommandBufferCopyBufferToTexture" => {
                 flags(x[5])?;
                 let (binding, region) = decode(x[2], x[3], x[4])?;
@@ -82,7 +88,10 @@ impl Transfer {
     }
 
     pub fn needs_strides(&self) -> bool {
-        !matches!(self, Self::TextureToTexture { .. })
+        matches!(
+            self,
+            Self::TextureToBuffer { .. } | Self::BufferToTexture { .. }
+        )
     }
 
     pub fn encode(
@@ -92,6 +101,7 @@ impl Transfer {
         strides: Strides,
     ) -> Result<(), BootFault> {
         match self {
+            Self::Clear(clear) => clear.encode(device, recording)?,
             Self::BufferToTexture {
                 address,
                 binding,

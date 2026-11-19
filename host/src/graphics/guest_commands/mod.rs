@@ -18,6 +18,7 @@ mod requirements;
 mod schedule;
 mod state_objects;
 mod sync;
+mod texture_clear;
 mod texture_copy;
 mod transfer;
 mod vertices;

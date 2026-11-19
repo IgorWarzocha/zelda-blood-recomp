@@ -12,7 +12,50 @@ pub(in crate::graphics) struct CopyRegions {
     pub span_bytes: u64,
 }
 
+pub(in crate::graphics) struct ClearRegion {
+    pub native: nvn::TextureRegion,
+    pub layers: Range<u32>,
+    pub whole: bool,
+    pub format: u32,
+}
+
 impl TextureBinding {
+    pub(in crate::graphics) fn clear_region(
+        &self,
+        raw: &[u8; 24],
+        aspects: Aspect,
+    ) -> Result<ClearRegion, BootFault> {
+        let region = Region::resolve(self, raw, true)?;
+        let [w, h, d] = region.extent;
+        let desc = &self.desc;
+        let dim = |n: u32| (n >> region.level).max(1);
+        let whole = region.offset == [0; 3]
+            && w == dim(desc.width)
+            && h == if matches!(desc.target, 0 | 3) {
+                1
+            } else {
+                dim(desc.height)
+            }
+            && (!region.volume || d == dim(desc.depth));
+        let start = if region.volume {
+            region.offset[2]
+        } else {
+            region.layer
+        };
+        Ok(ClearRegion {
+            native: nvn::TextureRegion {
+                level: region.level,
+                layer: region.layer,
+                offset: region.offset,
+                extent: [w, h, if region.volume { d } else { 1 }],
+                aspects,
+            },
+            layers: start..start + d,
+            whole,
+            format: self.view.format(desc.format),
+        })
+    }
+
     pub(in crate::graphics) fn copy_regions(
         &self,
         raw: &[u8; 24],
@@ -95,16 +138,27 @@ impl Region {
                 "format-reinterpreting view",
             ));
         }
+        Self::resolve(texture, raw, false)
+    }
+
+    fn resolve(texture: &TextureBinding, raw: &[u8; 24], clear: bool) -> Result<Self, BootFault> {
+        let desc = &texture.desc;
+        if desc.target == 10 {
+            return Err(unsupported("NVN texture rectangle", "texel buffer"));
+        }
         let words: [u32; 6] = std::array::from_fn(|i| u32_at(raw, i * 4));
-        if words.iter().any(|&n| n > i32::MAX as u32) || words[3..].contains(&0) {
+        if words.iter().any(|&n| n > i32::MAX as u32) || (!clear && words[3..].contains(&0)) {
             return Err(fault(("invalid NVN texel rectangle", words)));
         }
-        let [x, y, z, width, height, depth] = words;
+        let [x, y, z, mut width, mut height, mut depth] = words;
         let level = texture.view.levels(desc.level_count(), 0)?.start;
         let volume = desc.target == 2;
-        let layers = texture.view.layers(texture.layout.layers)?;
-        let layer = if volume { 0 } else { layers.start + z };
         let dim = |n: u32| (n >> level).max(1);
+        let layers = if volume && clear {
+            texture.view.layers(dim(desc.depth))?
+        } else {
+            texture.view.layers(texture.layout.layers)?
+        };
         let limit = [
             dim(desc.width),
             if matches!(desc.target, 0 | 3) {
@@ -112,14 +166,25 @@ impl Region {
             } else {
                 dim(desc.height)
             },
-            if volume {
+            if volume && !clear {
                 dim(desc.depth)
             } else {
                 layers.end - layers.start
             },
         ];
+        if clear {
+            if width == 0 {
+                width = limit[0].saturating_sub(x);
+            }
+            if height == 0 {
+                height = limit[1].saturating_sub(y);
+            }
+            if depth == 0 {
+                depth = 1;
+            }
+        }
         let [xe, ye, ze] = [x + width, y + height, z + depth];
-        if xe > limit[0] || ye > limit[1] || ze > limit[2] {
+        if width == 0 || height == 0 || xe > limit[0] || ye > limit[1] || ze > limit[2] {
             return Err(fault(("NVN texel rectangle exceeds view", words, limit)));
         }
         let block = layout::block_geometry(desc.format).map_err(fault)?;
@@ -139,8 +204,16 @@ impl Region {
         mul(packed_image, depth.into())?;
         Ok(Self {
             level,
-            layer,
-            offset: [x, y, if volume { z } else { 0 }],
+            layer: if volume { 0 } else { layers.start + z },
+            offset: [
+                x,
+                y,
+                if volume {
+                    z + if clear { layers.start } else { 0 }
+                } else {
+                    0
+                },
+            ],
             extent: [width, height, depth],
             volume,
             block,

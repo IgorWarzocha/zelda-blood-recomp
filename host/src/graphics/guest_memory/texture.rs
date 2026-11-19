@@ -8,6 +8,7 @@ use nvn::guest_layout::{self as layout, Layout, TexDesc};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage};
+pub(in crate::graphics) use region::ClearRegion;
 pub(super) use region::native_raw_layout;
 use view::View;
 
