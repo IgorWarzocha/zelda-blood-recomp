@@ -7,11 +7,13 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
-mod pending;
+mod retirement;
+use retirement::Registration;
+pub(in crate::host) use retirement::Retirements;
 
 #[derive(Debug)]
 pub(in crate::host) struct GenerationMapping {
@@ -24,19 +26,23 @@ pub(in crate::host) struct GenerationMapping {
 #[derive(Debug)]
 struct SavedPages {
     pages: BTreeMap<u64, Arc<Vec<u8>>>,
-    pending: pending::PendingPages,
 }
 
 #[derive(Debug)]
 pub(crate) struct ReadGeneration {
     pub(in crate::host) mappings: Vec<GenerationMapping>,
     saved: Mutex<SavedPages>,
-    pending: AtomicBool,
+    // Dropping the last capture owner retires only its own pending intervals.
+    // The notification takes no history lock and owns no guest mappings.
+    _registration: Option<Registration>,
     retained: AtomicUsize,
 }
 
 impl ReadGeneration {
-    pub(in crate::host) fn new(mut mappings: Vec<GenerationMapping>) -> Self {
+    pub(in crate::host) fn new(
+        mut mappings: Vec<GenerationMapping>,
+        registration: Option<Registration>,
+    ) -> Self {
         // Reservations are disjoint, and each capture already normalized its
         // exact ranges. Retain address order once for every later page lookup.
         mappings.sort_unstable_by_key(|mapping| mapping.base);
@@ -46,26 +52,23 @@ impl ReadGeneration {
                 bytes.saturating_add(mapping.ranges.capacity() * size_of::<(u64, u64)>())
             },
         );
-        let pending = pending::PendingPages::new(&mappings);
-        let has_pending = !pending.is_empty();
-        let bytes = bytes.saturating_add(pending.metadata_bytes());
+        let bytes = bytes.saturating_add(
+            registration
+                .as_ref()
+                .map_or(0, Registration::metadata_bytes),
+        );
         Self {
             mappings,
             saved: Mutex::new(SavedPages {
                 pages: BTreeMap::new(),
-                pending,
             }),
-            pending: AtomicBool::new(has_pending),
+            _registration: registration,
             retained: AtomicUsize::new(bytes),
         }
     }
 
     pub(crate) fn retained_len(&self) -> usize {
         self.retained.load(Ordering::Relaxed)
-    }
-
-    pub(in crate::host) fn needs_preservation(&self) -> bool {
-        self.pending.load(Ordering::Relaxed)
     }
 
     pub(crate) fn covered_ranges(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
@@ -116,19 +119,6 @@ impl ReadGeneration {
         (lo < page + PAGE_SIZE).then_some(mapping.canonical + page - mapping.base)
     }
 
-    pub(in crate::host) fn pending_ranges(
-        &self,
-        start: u64,
-        end: u64,
-    ) -> io::Result<Vec<(u64, u64)>> {
-        Ok(self
-            .saved
-            .lock()
-            .map_err(|_| io::Error::other("CPU generation poisoned"))?
-            .pending
-            .intersections(start, end))
-    }
-
     pub(in crate::host) fn save(&self, page: u64, bytes: Arc<Vec<u8>>) -> io::Result<()> {
         let mut saved = self
             .saved
@@ -142,12 +132,6 @@ impl ReadGeneration {
                 Ordering::Relaxed,
             );
             entry.insert(bytes);
-            saved.pending.saved(page);
-            if saved.pending.is_empty() {
-                // All original pages now have immutable owners. This only
-                // retires pre-write work; readers retain their complete history.
-                self.pending.store(false, Ordering::Relaxed);
-            }
         }
         Ok(())
     }

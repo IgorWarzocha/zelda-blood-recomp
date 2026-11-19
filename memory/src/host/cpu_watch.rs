@@ -7,8 +7,8 @@ mod generation;
 mod source;
 pub use checkpoint::CpuWriteCheckpoint;
 pub(super) use epochs::PageEpochs;
-pub(in crate::host) use generation::GenerationMapping;
 pub(crate) use generation::ReadGeneration;
+pub(in crate::host) use generation::{GenerationMapping, Retirements};
 pub(super) use source::CanonicalEpochs;
 pub use source::{CpuSourceStamp, CpuSourceStatus};
 

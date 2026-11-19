@@ -1,16 +1,14 @@
 //! Permanent scoped synchronous-WP promotion and sparse pre-write retention.
 use super::{
-    CpuGuard, HostMap, PAGE_SIZE,
-    cpu_io::READ_BATCH_LIMIT,
+    CpuGuard, PAGE_SIZE,
     cpu_watch::{GenerationMapping, ReadGeneration},
     native_watch,
 };
-use std::{
-    io,
-    sync::{Arc, Weak},
-};
+use std::{io, sync::Arc};
 
 mod dirty;
+mod generations;
+mod preservation;
 
 #[derive(Default)]
 pub(super) struct Synchronous {
@@ -18,33 +16,7 @@ pub(super) struct Synchronous {
     dirty: dirty::DirtyRanges,
     // Conservative PTE permission state, separate from unharvested writes.
     writable: dirty::DirtyRanges,
-    generations: Vec<Weak<ReadGeneration>>,
-}
-
-struct PreservedPage<'a> {
-    page: u64,
-    source: u64,
-    bytes: Vec<u8>,
-    owners: Vec<&'a Arc<ReadGeneration>>,
-}
-
-fn preserve_batch(pages: &mut Vec<PreservedPage<'_>>) -> io::Result<()> {
-    {
-        let mut copies: Vec<_> = pages
-            .iter_mut()
-            .map(|page| (page.source, page.bytes.as_mut_slice()))
-            .collect();
-        HostMap::read_many(&mut copies)?;
-    }
-    // No partial read becomes retained history. Preserve original ownership
-    // and publish every saved page only after the complete copy succeeded.
-    for page in pages.drain(..) {
-        let bytes = Arc::new(page.bytes);
-        for owner in page.owners {
-            owner.save(page.page, bytes.clone())?;
-        }
-    }
-    Ok(())
+    generations: generations::PendingGenerations,
 }
 
 impl Synchronous {
@@ -116,85 +88,6 @@ impl Synchronous {
             }
         }
         Ok(promoted)
-    }
-
-    /// Preserving history is not a CPU store. GPU arming/publication must not
-    /// remove WP or manufacture native dirty epochs before real CPU access.
-    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<()> {
-        if size == 0 {
-            return Ok(());
-        }
-        let end = addr
-            .checked_add(size)
-            .ok_or_else(|| io::Error::other("COW write overflow"))?;
-        let start = addr & !(PAGE_SIZE - 1);
-        let end = round_end(end)?;
-        let mut generations = Vec::new();
-        let mut needed = Vec::new();
-        let mut failure = None;
-        self.generations.retain(|entry| {
-            let Some(generation) = entry.upgrade() else {
-                return false;
-            };
-            if !generation.needs_preservation() {
-                return false;
-            }
-            if failure.is_none() {
-                match generation.pending_ranges(start, end) {
-                    Ok(pending) if !pending.is_empty() => {
-                        needed.extend_from_slice(&pending);
-                        generations.push((generation, pending));
-                    }
-                    Ok(_) => {}
-                    Err(error) => failure = Some(error),
-                }
-            }
-            true
-        });
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        if needed.is_empty() {
-            return Ok(());
-        }
-        // The index changes only after a successful original-page copy under
-        // this history lock. Fully saved generations require no page walk or
-        // per-page mutex/search on later GPU arms and canonical mutations.
-        merge(&mut needed);
-        let mut copies = Vec::with_capacity(READ_BATCH_LIMIT);
-        for (first, end) in needed {
-            for (lo, hi, sync) in self.spans(first, end) {
-                if !sync {
-                    continue;
-                }
-                for page in (lo..hi).step_by(PAGE_SIZE as usize) {
-                    let mut owners = Vec::new();
-                    let mut source = None;
-                    for (generation, pending) in &generations {
-                        let next = pending.partition_point(|&(lo, _)| lo <= page);
-                        if next != 0 && page < pending[next - 1].1 {
-                            source =
-                                Some(generation.page_source(page).expect(
-                                    "pending CPU page retains its original capture mapping",
-                                ));
-                            owners.push(generation);
-                        }
-                    }
-                    if let Some(source) = source {
-                        copies.push(PreservedPage {
-                            page,
-                            source,
-                            bytes: vec![0; PAGE_SIZE as usize],
-                            owners,
-                        });
-                        if copies.len() == READ_BATCH_LIMIT {
-                            preserve_batch(&mut copies)?;
-                        }
-                    }
-                }
-            }
-        }
-        preserve_batch(&mut copies)
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
@@ -372,15 +265,7 @@ impl CpuGuard {
                 return Err(error);
             }
         }
-        let generation = Arc::new(ReadGeneration::new(mappings));
-        state.sync.generations.retain(|entry| {
-            entry
-                .upgrade()
-                .is_some_and(|owner| owner.needs_preservation())
-        });
-        if generation.needs_preservation() {
-            state.sync.generations.push(Arc::downgrade(&generation));
-        }
+        let generation = state.sync.generations.capture(mappings, &all);
         Ok((generation, promoted))
     }
 
