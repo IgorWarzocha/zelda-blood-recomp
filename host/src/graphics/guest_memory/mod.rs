@@ -1,0 +1,83 @@
+//! Guest builder bytes are copyable; live allocations and incarnations are not.
+mod coherency;
+mod descriptor;
+mod pool;
+mod texture;
+
+use super::{
+    BootFault, fault,
+    native_backend::{Call, GuestDevice},
+};
+
+#[derive(Default)]
+pub(super) struct Resources {
+    pools: pool::Pools,
+    coherence: coherency::Coherence,
+    textures: texture::Textures,
+    descriptors: descriptor::Descriptors,
+}
+
+pub(super) use descriptor::DescriptorPool;
+pub(super) use pool::BufferRange;
+pub(super) use texture::{PreparedTextureView, TextureBinding, TextureUsage};
+
+pub(super) fn invoke(
+    guest: &mut GuestDevice,
+    call: &mut Call<'_>,
+    name: &str,
+) -> Result<bool, BootFault> {
+    let state = &mut guest.resources;
+    if state.pool_call(&mut guest.device, call, name)? {
+        return Ok(true);
+    }
+    if state.texture_call(&mut guest.device, call, name)? {
+        return Ok(true);
+    }
+    state.descriptor_call(call, name)
+}
+
+fn unsupported(name: &str, feature: impl std::fmt::Display) -> BootFault {
+    fault(format!("{name}: unsupported {feature}"))
+}
+
+fn add(address: u64, offset: u64) -> Result<u64, BootFault> {
+    address
+        .checked_add(offset)
+        .ok_or_else(|| fault(("NVN address overflow", address, offset)))
+}
+
+fn fit(offset: u64, size: u64, limit: u64) -> Result<(), BootFault> {
+    if offset.checked_add(size).is_none_or(|end| end > limit) {
+        return Err(fault((
+            "NVN storage range out of bounds",
+            offset,
+            size,
+            limit,
+        )));
+    }
+    Ok(())
+}
+
+fn length(bytes: u64) -> Result<usize, BootFault> {
+    usize::try_from(bytes).map_err(fault)
+}
+
+fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn put64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
