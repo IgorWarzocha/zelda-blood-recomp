@@ -26,10 +26,8 @@ impl GameRenderer {
         if let Some((buffer, offset)) = resident {
             self.note_buffer_ranges([(buffer, offset, source_size)])?;
         }
-        let set = self.astc_binding(resources, direct)?;
+        self.astc_binding(resources, direct)?;
         let device = self.logical.device.clone();
-        let pipeline = self.graphics.astc.pipeline;
-        let layout = self.graphics.astc.layout;
         let handle = self.graphics.images[&image].handle;
         let compute = vk::PipelineStageFlags2::COMPUTE_SHADER;
         let copy = vk::PipelineStageFlags2::COPY;
@@ -47,16 +45,13 @@ impl GameRenderer {
             unsafe { device.cmd_update_buffer(command, resources.tables.buffer, 0, &TABLES) };
         }
         unsafe {
-            device.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
-            device.cmd_bind_descriptor_sets(
-                command,
-                vk::PipelineBindPoint::COMPUTE,
-                layout,
-                0,
-                &[set],
-                &[],
-            );
-        }
+            self.graphics
+                .astc
+                .pipeline
+                .as_ref()
+                .unwrap()
+                .bind(command, resources.binding())
+        };
         for chunk in chunks {
             let source_offset = chunk.source + resident.map_or(0, |(_, offset)| offset);
             let source_access = if direct.is_some() {
@@ -121,31 +116,16 @@ impl GameRenderer {
                     ),
                 ],
             );
-            let bx = chunk.width.div_ceil(bw);
-            let by = chunk.height.div_ceil(bh);
-            // Direct windows fit maxStorageBufferRange (u32); every block is
-            // 16-byte aligned and the complete source extent was validated.
             let input_base =
                 direct.map_or(0, |source| ((source_offset - source.offset) / 16) as u32);
-            let params = [
-                input_base,
-                0,
-                chunk.width,
-                chunk.height,
-                bw,
-                bh,
-                bx,
-                bx * by,
-                u32::from(srgb),
-            ];
-            let mut push = [0u8; 36];
-            for (bytes, value) in push.chunks_exact_mut(4).zip(params) {
-                bytes.copy_from_slice(&value.to_ne_bytes());
-            }
-            let bpw = if bw * bh <= 64 { 64 / (bw * bh) } else { 1 };
             unsafe {
-                device.cmd_push_constants(command, layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
-                device.cmd_dispatch(command, bx.div_ceil(bpw), by, 1);
+                self.graphics.astc.pipeline.as_ref().unwrap().dispatch(
+                    command,
+                    input_base,
+                    [chunk.width, chunk.height],
+                    [bw, bh],
+                    srgb,
+                );
             }
             self.order_accesses(
                 command,

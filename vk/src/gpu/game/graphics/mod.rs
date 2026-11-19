@@ -4,6 +4,7 @@
 //! ownership and physical-completion boundaries. Uploads/readbacks are tightly
 //! packed; NVN owns guest tiling and descriptor-backed resource lifetimes.
 mod astc;
+pub use astc::{ASTC_TABLES, AstcBinding, AstcPipeline, create_astc_pipeline};
 mod blit;
 mod clear;
 pub(super) mod command;

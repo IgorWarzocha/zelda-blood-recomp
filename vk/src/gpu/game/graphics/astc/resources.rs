@@ -1,5 +1,5 @@
 //! Decoder scratch and immutable bindings to the current physical source.
-use super::tables::TABLES;
+use super::{AstcBinding, AstcPipeline, tables::TABLES};
 use crate::{
     Error,
     gpu::{
@@ -63,60 +63,22 @@ impl Source {
 
 struct Binding {
     source: Source,
-    pool: vk::DescriptorPool,
-    set: vk::DescriptorSet,
+    native: AstcBinding,
 }
 
 impl Binding {
     fn create(
-        device: &ash::Device,
-        layout: vk::DescriptorSetLayout,
+        pipeline: &AstcPipeline,
         source: Source,
         resources: &Resources,
     ) -> Result<Self, Error> {
-        let pool = unsafe {
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(1)
-                    .pool_sizes(&[vk::DescriptorPoolSize::default()
-                        .ty(vk::DescriptorType::STORAGE_BUFFER)
-                        .descriptor_count(3)]),
-                None,
-            )
-        }
-        .map_err(|_| Error::Memory)?;
-        let set = unsafe {
-            device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(pool)
-                    .set_layouts(&[layout]),
-            )
-        };
-        let set = match set {
-            Ok(sets) => sets[0],
-            Err(_) => {
-                unsafe { device.destroy_descriptor_pool(pool, None) };
-                return Err(Error::Memory);
-            }
-        };
         let infos = [
             source.info(),
             Source::scratch(&resources.pixels).info(),
             Source::scratch(&resources.tables).info(),
         ];
-        let writes = std::array::from_fn::<_, 3, _>(|i| {
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(i as u32)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .buffer_info(std::slice::from_ref(&infos[i]))
-        });
-        unsafe { device.update_descriptor_sets(&writes, &[]) };
-        Ok(Self { source, pool, set })
-    }
-
-    fn destroy(self, device: &ash::Device) {
-        unsafe { device.destroy_descriptor_pool(self.pool, None) };
+        let native = unsafe { pipeline.binding(&infos) }.map_err(|_| Error::Memory)?;
+        Ok(Self { source, native })
     }
 }
 
@@ -130,6 +92,10 @@ pub(super) struct Resources {
 }
 
 impl Resources {
+    pub(super) fn binding(&self) -> &AstcBinding {
+        &self.binding.as_ref().unwrap().native
+    }
+
     pub(super) fn create(
         device: &ash::Device,
         memory: &vk::PhysicalDeviceMemoryProperties,
@@ -191,9 +157,7 @@ impl Resources {
     }
 
     pub(super) fn destroy(self, device: &ash::Device) {
-        if let Some(binding) = self.binding {
-            binding.destroy(device);
-        }
+        drop(self.binding);
         for buffer in [self.pixels, self.tables]
             .into_iter()
             .chain(self.blocks)
@@ -209,24 +173,26 @@ impl GameRenderer {
         &mut self,
         resources: &mut Resources,
         direct: Option<Source>,
-    ) -> Result<vk::DescriptorSet, Error> {
+    ) -> Result<(), Error> {
         let source = direct.unwrap_or_else(|| Source::scratch(resources.blocks.as_ref().unwrap()));
-        if let Some(binding) = resources.binding.as_ref().filter(|b| b.source == source) {
-            return Ok(binding.set);
+        if resources
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.source == source)
+        {
+            return Ok(());
         }
         let binding = Binding::create(
-            &self.logical.device,
-            self.graphics.astc.descriptors,
+            self.graphics.astc.pipeline.as_ref().unwrap(),
             source,
             resources,
         )?;
-        let set = binding.set;
         if let Some(old) = resources.binding.replace(binding) {
             // The source incarnation/window changed. Never rewrite a set that
             // an earlier body can still consume, even when its handles match.
-            self.defer_release(move |device| old.destroy(device));
+            self.defer_release(move |_| drop(old));
         }
-        Ok(set)
+        Ok(())
     }
 
     pub(super) fn retire_astc_resources(&mut self, resources: Resources) {
