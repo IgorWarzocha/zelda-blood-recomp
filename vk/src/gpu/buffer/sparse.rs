@@ -117,11 +117,9 @@ impl Pages {
             .filter(|&end| page < end)
     }
 
-    fn include_page(&mut self, page: u64) {
-        let mut start = page;
-        let mut end = page + 1;
-        if let Some((&before, &until)) = self.coverage.range(..=page).next_back() {
-            if until == page {
+    fn include_run(&mut self, mut start: u64, mut end: u64) {
+        if let Some((&before, &until)) = self.coverage.range(..=start).next_back() {
+            if until == start {
                 start = before;
                 self.coverage.remove(&before);
             }
@@ -138,6 +136,7 @@ impl Pages {
         properties: &vk::PhysicalDeviceMemoryProperties,
         offset: u64,
         size: u64,
+        allocation_limit: u64,
     ) -> Result<Vec<vk::SparseMemoryBind>, Error> {
         let end = offset
             .checked_add(size)
@@ -148,42 +147,109 @@ impl Pages {
         }
         let mut binds = Vec::new();
         let mut page = offset / self.chunk;
-        let last = (end - 1) / self.chunk;
-        while page <= last {
+        let end_page = (end - 1) / self.chunk + 1;
+        let limit = if allocation_limit == 0 {
+            u64::MAX
+        } else {
+            allocation_limit
+        };
+        while page < end_page {
             if let Some(covered) = self.covered_until(page) {
                 page = covered;
                 continue;
             }
-            let at = page * self.chunk;
-            let bytes = self.chunk.min(self.requirements.size - at);
-            let requirements = vk::MemoryRequirements {
-                size: bytes,
-                ..self.requirements
+            let next_coverage = self
+                .coverage
+                .range(page..)
+                .next()
+                .map_or(end_page, |(&start, _)| start.min(end_page));
+            let at = page.checked_mul(self.chunk).ok_or(Error::Memory)?;
+            let available_bytes = next_coverage
+                .saturating_mul(self.chunk)
+                .min(self.requirements.size)
+                - at;
+            let run_end = if available_bytes <= limit {
+                next_coverage
+            } else {
+                next_coverage.min(page.saturating_add((limit / self.chunk).max(1)))
             };
-            let memory = memory::allocate_preferred(
-                device,
-                properties,
-                requirements,
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                vk::MemoryPropertyFlags::empty(),
-                "sparse-pool-buffer",
-                true,
-            )?;
-            // Keep even a failed bind's allocations owned until device teardown;
-            // the caller latches the renderer fault instead of reusing this map.
-            self.allocations.insert(page, (memory, bytes));
-            self.include_page(page);
-            self.physical += bytes;
-            self.statistics.physical.fetch_add(bytes, Ordering::Relaxed);
-            binds.push(
-                vk::SparseMemoryBind::default()
-                    .resource_offset(at)
-                    .size(bytes)
-                    .memory(memory),
-            );
-            page += 1;
+            let run_bytes = run_end
+                .saturating_mul(self.chunk)
+                .min(self.requirements.size)
+                - at;
+            if run_bytes > limit || run_bytes == 0 {
+                return Err(Error::Memory);
+            }
+            match self.admit_run(device, properties, page, run_end, run_bytes) {
+                Ok(bind) => binds.push(bind),
+                Err(memory::AllocationFailure::Vulkan(result))
+                    if run_end > page + 1
+                        && matches!(
+                            result,
+                            vk::Result::ERROR_OUT_OF_HOST_MEMORY
+                                | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                        ) =>
+                {
+                    static REPORTED: std::sync::Once = std::sync::Once::new();
+                    REPORTED.call_once(|| eprintln!("vk sparse pool: large allocation refused ({result:?}); falling back to per-chunk allocation"));
+                    for chunk in page..run_end {
+                        let at = chunk * self.chunk;
+                        let bytes = self.chunk.min(self.requirements.size - at);
+                        binds.push(
+                            self.admit_run(device, properties, chunk, chunk + 1, bytes)
+                                .map_err(allocation_error)?,
+                        );
+                    }
+                }
+                Err(error) => return Err(allocation_error(error)),
+            }
+            page = run_end;
         }
         Ok(binds)
+    }
+
+    fn admit_run(
+        &mut self,
+        device: &ash::Device,
+        properties: &vk::PhysicalDeviceMemoryProperties,
+        start: u64,
+        end: u64,
+        bytes: u64,
+    ) -> Result<vk::SparseMemoryBind, memory::AllocationFailure> {
+        let requirements = vk::MemoryRequirements {
+            size: bytes,
+            ..self.requirements
+        };
+        let memory = memory::allocate_bound_raw(
+            device,
+            properties,
+            requirements,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            vk::MemoryPropertyFlags::empty(),
+            "sparse-pool-buffer",
+            true,
+            None,
+        )?;
+        // Allocations remain owned if a later allocation or bind fails.
+        self.allocations.insert(start, (memory, bytes));
+        self.include_run(start, end);
+        self.physical += bytes;
+        self.statistics.physical.fetch_add(bytes, Ordering::Relaxed);
+        if end - start > 1 {
+            static RUNS: AtomicU64 = AtomicU64::new(0);
+            static AVOIDED: AtomicU64 = AtomicU64::new(0);
+            let avoided = AVOIDED.fetch_add(end - start - 1, Ordering::Relaxed) + end - start - 1;
+            let runs = RUNS.fetch_add(1, Ordering::Relaxed) + 1;
+            if runs.is_power_of_two() {
+                eprintln!(
+                    "vk sparse pool: coalesced_allocations={runs} allocations_avoided={avoided} prepared_bind_entries_avoided={avoided}"
+                );
+            }
+        }
+        Ok(vk::SparseMemoryBind::default()
+            .resource_offset(start * self.chunk)
+            .size(bytes)
+            .memory(memory))
     }
 
     pub(in crate::gpu) fn destroy(self, device: &ash::Device) {
@@ -197,5 +263,12 @@ impl Pages {
             .logical
             .fetch_sub(self.logical, Ordering::Relaxed);
         self.statistics.buffers.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn allocation_error(failure: memory::AllocationFailure) -> Error {
+    match failure {
+        memory::AllocationFailure::Vulkan(vk::Result::ERROR_DEVICE_LOST) => Error::DeviceLost,
+        _ => Error::Memory,
     }
 }

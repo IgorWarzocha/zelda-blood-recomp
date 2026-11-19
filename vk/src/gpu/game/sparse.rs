@@ -170,7 +170,13 @@ impl GameRenderer {
             if pages.covers(offset, size) {
                 return Ok(());
             }
-            let prepared = pages.prepare(&self.logical.device, &self.adapter.memory, offset, size);
+            let prepared = pages.prepare(
+                &self.logical.device,
+                &self.adapter.memory,
+                offset,
+                size,
+                self.logical.max_readback_size,
+            );
             buffer.allocation_size = pages.physical_bytes();
             buffer
                 .accounting

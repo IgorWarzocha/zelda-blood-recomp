@@ -53,10 +53,40 @@ pub(super) fn allocate_bound(
     device_address: bool,
     dedicated_buffer: Option<vk::Buffer>,
 ) -> Result<vk::DeviceMemory, Error> {
+    allocate_bound_raw(
+        device,
+        props,
+        requirements,
+        flags,
+        preferred,
+        resource,
+        device_address,
+        dedicated_buffer,
+    )
+    .map_err(|_| Error::Memory)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum AllocationFailure {
+    NoMemoryType,
+    Vulkan(vk::Result),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn allocate_bound_raw(
+    device: &ash::Device,
+    props: &vk::PhysicalDeviceMemoryProperties,
+    requirements: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+    preferred: vk::MemoryPropertyFlags,
+    resource: &str,
+    device_address: bool,
+    dedicated_buffer: Option<vk::Buffer>,
+) -> Result<vk::DeviceMemory, AllocationFailure> {
     // Fall back only during compatible-type selection, never after allocation fails.
     let index = memory_type(props, requirements.memory_type_bits, flags | preferred)
         .or_else(|| memory_type(props, requirements.memory_type_bits, flags))
-        .ok_or(Error::Memory)?;
+        .ok_or(AllocationFailure::NoMemoryType)?;
     let mut address =
         vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
     let mut info = vk::MemoryAllocateInfo::default()
@@ -73,7 +103,7 @@ pub(super) fn allocate_bound(
     let memory = unsafe { device.allocate_memory(&info, None) }.map_err(|result| {
         eprintln!("vk allocate: {result:?}");
         super::buffer::accounting::report("memory-allocation-error");
-        Error::Memory
+        AllocationFailure::Vulkan(result)
     })?;
     // Log actual selected properties, not an inference from aggregate VRAM use.
     // Once per type/class keeps the audit bounded even for transient uploads.
