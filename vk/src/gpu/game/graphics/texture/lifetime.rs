@@ -11,6 +11,7 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let sampler = self.graphics.samplers.remove(&id).ok_or(Error::Missing)?;
+        self.graphics.invalidate_descriptor_recipes();
         self.defer_release(move |device| unsafe { device.destroy_sampler(sampler.handle, None) });
         Ok(())
     }
@@ -20,6 +21,7 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let view = self.graphics.views.remove(&id).ok_or(Error::Missing)?;
+        self.graphics.invalidate_descriptor_recipes();
         self.graphics.image_view_owners.remove(view.image);
         let image = self.graphics.images[&view.image].handle;
         self.defer_image_release(image, move |device| unsafe {

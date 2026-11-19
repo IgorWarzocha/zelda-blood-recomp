@@ -1,4 +1,4 @@
-//! Reuse immutable declaration resolution; admit mutable resource state every draw.
+//! Retain descriptor validity until a resource owner can revoke it.
 mod metrics;
 use super::super::{ImageBindings, heap, pipeline::Pipeline};
 use super::*;
@@ -15,8 +15,8 @@ pub(in crate::gpu::game::graphics) struct Prepared {
     pipeline: Identity,
     resolved: ResolvedDescriptors,
     // Logical texture/texel views keep their backing registration in place.
-    // Recheck view incarnations and initialization before consuming this
-    // template. The actual draw still applies and retains every access.
+    // The owner stamp covers view incarnations and monotonic initialization.
+    // The actual draw still applies and retains every access.
     pub uses: Uses,
     disjoint_targets: Mutex<Option<AttachmentKey>>,
     heap: Mutex<Option<(Vec<u64>, heap::WeakBound)>>,
@@ -116,9 +116,17 @@ impl GameRenderer {
         pipeline: &Pipeline,
         owner: Option<&ImageBindings>,
     ) -> Option<Arc<Prepared>> {
-        let prepared = owner
-            .and_then(ImageBindings::prepared)
-            .filter(|p| p.pipeline == pipeline.identity)?;
+        let owner = owner?;
+        let (liveness, prepared) = owner
+            .prepared()
+            .filter(|(_, p)| p.pipeline == pipeline.identity)?;
+        let current = self.graphics.descriptor_liveness;
+        if liveness == current {
+            metrics::resolve(0, prepared.resolved.images.len());
+            return Some(prepared);
+        }
+        // An unrelated removal only costs one exact recheck. Keep the same
+        // resolved descriptors, uses and heap owner when all targets survived.
         let (live, visited) = prepared.live(self);
         metrics::resolve(
             visited,
@@ -128,9 +136,13 @@ impl GameRenderer {
                 0
             },
         );
-        // Missing/replaced resources and changed initialization go through
-        // the ordinary validators, preserving their errors and diagnostics.
-        live.then_some(prepared)
+        if !live {
+            // Missing/replaced resources use the ordinary validator and keep
+            // its original failure and diagnostics.
+            return None;
+        }
+        owner.retain(current, prepared.clone());
+        Some(prepared)
     }
 }
 
@@ -138,6 +150,7 @@ impl Prepared {
     pub(in crate::gpu::game::graphics) fn retain(
         owner: &ImageBindings,
         pipeline: &Pipeline,
+        liveness: u64,
         resolved: ResolvedDescriptors,
         uses: Uses,
     ) -> Arc<Self> {
@@ -148,7 +161,7 @@ impl Prepared {
             disjoint_targets: Mutex::default(),
             heap: Mutex::default(),
         });
-        owner.retain(prepared.clone());
+        owner.retain(liveness, prepared.clone());
         prepared
     }
 }

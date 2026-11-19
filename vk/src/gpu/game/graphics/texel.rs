@@ -152,6 +152,7 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let view = self.graphics.texels.remove(&id).ok_or(Error::Missing)?;
+        self.graphics.invalidate_descriptor_recipes();
         self.graphics.texel_view_owners.remove(view.buffer);
         self.defer_release(move |device| unsafe { device.destroy_buffer_view(view.handle, None) });
         Ok(())

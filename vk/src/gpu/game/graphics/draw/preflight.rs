@@ -183,7 +183,13 @@ impl GameRenderer {
             let resolved = resolved.ok_or(Error::Missing)?;
             let uses = self.descriptor_uses(&resolved)?;
             if let Some(owner) = owner {
-                DrawBindings::Retained(Prepared::retain(owner, pipeline, resolved, uses))
+                DrawBindings::Retained(Prepared::retain(
+                    owner,
+                    pipeline,
+                    self.graphics.descriptor_liveness,
+                    resolved,
+                    uses,
+                ))
             } else {
                 DrawBindings::Local(resolved, uses)
             }
