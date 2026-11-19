@@ -28,11 +28,9 @@ impl Progress {
         self.queue_changed();
     }
 
-    pub(super) fn replay_committed(&self, renderer_returned: bool) {
+    pub(super) fn replay_committed(&self) {
         self.completion.notify();
-        if renderer_returned {
-            self.visibility.notify();
-        }
+        self.visibility.notify();
         self.guest.notify();
     }
 

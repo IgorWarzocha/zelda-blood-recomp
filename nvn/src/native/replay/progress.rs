@@ -237,7 +237,7 @@ impl Executor {
                             return Ok(ReplayProgress::Yielded("queued-input-tail"));
                         }
                         if let Some(reason) =
-                            self.recording_slice_reason(runtime, pending.cursor - first)
+                            self.recording_slice_reason(runtime, pending.cursor - first)?
                         {
                             return Ok(ReplayProgress::Yielded(reason));
                         }
@@ -376,7 +376,9 @@ impl Executor {
                 if release {
                     return Ok(ReplayProgress::Yielded("event-release"));
                 }
-                if let Some(reason) = self.recording_slice_reason(runtime, pending.cursor - first) {
+                if let Some(reason) =
+                    self.recording_slice_reason(runtime, pending.cursor - first)?
+                {
                     return Ok(ReplayProgress::Yielded(reason));
                 }
             }

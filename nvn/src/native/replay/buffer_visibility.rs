@@ -25,8 +25,12 @@ impl Executor {
     /// All driver submission/binding happens in the owned loan, never State.
     #[track_caller]
     pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
-        let staged = self.detach_recording(Some("synchronous-prefix"))?;
-        self.flush_staged_replays("synchronous-prefix")?;
+        self.submit_owned_prefix("synchronous-prefix")
+    }
+
+    pub(super) fn submit_owned_prefix(&mut self, reason: &'static str) -> Result<(), Error> {
+        let staged = self.detach_recording(Some(reason))?;
+        self.flush_staged_replays(reason)?;
         let parts = staged.bind(self)?;
         self.publications = parts.publications;
         self.storage_faults = parts.faults;

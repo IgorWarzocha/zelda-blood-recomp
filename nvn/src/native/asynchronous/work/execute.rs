@@ -58,14 +58,13 @@ impl ReplayWork {
             let trace = platform::frame_trace::Span::begin(
                 "replay_job",
                 format_args!(
-                    "queue={} ticket={} epoch={} write_plan={} write_ranges={} write_ledger={} feed_continued={}",
+                    "queue={} ticket={} epoch={} write_plan={} write_ranges={} write_ledger={}",
                     entry.queue,
                     entry.job.ticket,
                     epoch.0,
                     admission.plan,
                     admission.ranges,
                     admission.ledger,
-                    self.selection_end == "feed-continuation",
                 ),
             );
             let recorded: Result<_, Error> = (|| {
@@ -160,15 +159,10 @@ impl ReplayWork {
         timing.advance("bind-receipts");
         let mut finished = Vec::with_capacity(staged.len());
         for (progress, prefix, presentation) in staged {
-            let gpu_feed_cut = matches!(progress, ReplayProgress::Yielded("feed-time"))
-                && prefix.recorded().is_some()
-                && !prefix.has_cpu_results()
-                && presentation.is_none();
             finished.push(Finished {
                 progress,
                 parts: prefix.bind(renderer)?,
                 presentation,
-                gpu_feed_cut,
             });
         }
         timing.advance("completion-metadata");

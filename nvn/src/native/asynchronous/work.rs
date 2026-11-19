@@ -4,7 +4,6 @@ use crate::native::DeviceSession;
 use crate::native::{ReplayProgress, replay::SubmittedReplayParts};
 mod admission;
 mod commit;
-mod continuation;
 mod execute;
 mod writes;
 pub(super) use writes::ReplayWrites;
@@ -35,14 +34,12 @@ pub struct ReplayWork {
     first_epoch: ReplayEpoch,
     jobs: Vec<ReplayJob>,
     selection_end: &'static str,
-    continuations_left: u8,
 }
 
 struct Finished {
     progress: ReplayProgress,
     parts: SubmittedReplayParts,
     presentation: Option<crate::native::present::Pending>,
-    gpu_feed_cut: bool,
 }
 
 #[must_use = "return the renderer and retain submitted ownership"]

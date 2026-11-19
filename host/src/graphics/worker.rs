@@ -172,28 +172,20 @@ fn pump(graphics: &Mutex<State>, stop: &AtomicBool, progress: &Progress) -> Resu
                     .order_done(graphics.runtime.issued_ticket()),
             )
         };
-        let admitted = work.is_some();
-        let mut next = work;
-        while let Some(work) = next {
+        if let Some(work) = work {
             // This returns submitted work, not fabricated GPU completion. No
             // frontend guard or guest TLS may cross the execution boundary.
             let completion = work.execute();
             let mut graphics = graphics
                 .lock()
                 .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-            // Publish every accepted prefix before continuing. Stop always
-            // returns the renderer so shutdown can drain submitted owners.
-            let result = graphics
+            graphics
                 .runtime
-                .commit_replay_work(completion, !stop.load(Ordering::Acquire))
-                .map_err(fault);
+                .commit_replay_work(completion)
+                .map_err(fault)?;
             drop(graphics);
             // Even a suspended logical job can submit a physical prefix.
-            let (_, continuation) = result?;
-            progress.replay_committed(continuation.is_none());
-            next = continuation;
-        }
-        if admitted {
+            progress.replay_committed();
             // A suspended head can expose other queues, so rescan once after
             // committing; publishing the prefix does not notify replay itself.
             std::thread::yield_now();

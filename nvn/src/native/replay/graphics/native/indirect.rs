@@ -138,7 +138,7 @@ impl Executor {
                 self.note_guest_launch();
                 self.active.graphics.mesh_indirect = Some((*draw, index + 1, max, bounded));
                 if let Some(reason) =
-                    self.recording_slice_reason(runtime, (index - first + 1) as usize)
+                    self.recording_slice_reason(runtime, (index - first + 1) as usize)?
                 {
                     self.recording_budget_yield = Some(reason);
                     return Err(Error::blocked_on_replay(runtime.active_replay_epoch()?));

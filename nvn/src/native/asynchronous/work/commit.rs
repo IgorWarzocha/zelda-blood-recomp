@@ -2,11 +2,7 @@
 use super::*;
 
 impl Runtime {
-    pub fn commit_replay_work(
-        &mut self,
-        completion: ReplayCompletion,
-        allow_continuation: bool,
-    ) -> Result<(bool, Option<Box<ReplayWork>>), Error> {
+    pub fn commit_replay_work(&mut self, completion: ReplayCompletion) -> Result<(), Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("replay-commit", "return-renderer");
         let ReplayCompletion { work, result } = completion;
@@ -52,27 +48,7 @@ impl Runtime {
         timing.advance("return-unused-jobs");
         let unused = work.jobs.split_off(finished.len());
         self.return_loan_jobs(unused);
-        if allow_continuation
-            && work.continuations_left != 0
-            && finished.len() == 1
-            && finished[0].gpu_feed_cut
-            && !finished[0].parts.canonical
-        {
-            timing.advance("retain-feed-prefix");
-            let done = finished.into_iter().next().ok_or(Error::Argument)?;
-            let entry = &work.jobs[0];
-            if let Err(error) = self.register_prefix(entry, &done) {
-                self.return_loan_jobs(work.jobs);
-                self.fault_replay_with(&error);
-                return Err(error);
-            }
-            let epoch = entry.admission.ok_or(Error::Argument)?.epoch;
-            self.retain_prefix(entry.queue, entry.job.ticket, epoch, None, done);
-            timing.advance("continue-feed-prefix");
-            return self.continue_replay_feed(work).map(|next| (true, next));
-        }
         let mut pending: VecDeque<_> = work.jobs.into_iter().zip(finished).collect();
-        let mut progress = false;
         while let Some((mut entry, done)) = pending.pop_front() {
             timing.advance("register-prefix");
             if let Err(error) = self.register_prefix(&entry, &done) {
@@ -84,7 +60,6 @@ impl Runtime {
             }
             timing.advance("retain-submitted");
             let complete = matches!(done.progress, ReplayProgress::Complete);
-            progress |= complete || matches!(done.progress, ReplayProgress::Yielded(_));
             let epoch = entry.admission.ok_or(Error::Argument)?.epoch;
             let source_ticket = entry.job.ticket;
             if complete {
@@ -101,7 +76,7 @@ impl Runtime {
             };
             self.retain_prefix(entry.queue, source_ticket, epoch, job, done);
         }
-        Ok((progress, None))
+        Ok(())
     }
 
     fn retain_prefix(

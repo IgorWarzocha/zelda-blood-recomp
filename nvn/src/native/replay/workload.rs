@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 
 const FEED_SLICE: Duration = Duration::from_millis(2);
 const PREFILLED_SLICE: Duration = Duration::from_millis(6);
+const LOAN_SLICE: Duration = Duration::from_millis(12);
 pub(super) const COMMAND_LIMIT: usize = 2048;
 
 impl Executor {
     pub(in crate::native) fn begin_recording_loan(&mut self, event_attention: u64) {
         self.workload.event_attention = event_attention;
+        self.workload.loan_started = Instant::now();
     }
 
     pub(in crate::native) fn recording_attention_pending(&self, runtime: &DeviceSession) -> bool {
@@ -20,9 +22,9 @@ impl Executor {
         &mut self,
         runtime: &DeviceSession,
         commands: usize,
-    ) -> Option<&'static str> {
+    ) -> Result<Option<&'static str>, Error> {
         self.workload.observe_submission(self.gpu.submitted());
-        if commands >= COMMAND_LIMIT {
+        let reason = if commands >= COMMAND_LIMIT {
             Some("command-budget")
         } else if self.pending_readback_bytes() >= 32 * 1024 * 1024 {
             Some("readback-budget")
@@ -32,7 +34,30 @@ impl Executor {
             self.workload.slice_reason(self.gpu.recorded(), || {
                 self.gpu.graphics_has_unobserved_work()
             })
+        };
+        // Feeding the physical queue is not a publication or a new guest
+        // admission. Keep this packet, writer epoch and cursor while its GPU
+        // receipts accumulate. Hand off on real demand or the fairness limit.
+        if reason == Some("feed-time")
+            && self.workload.loan_started.elapsed() < LOAN_SLICE
+            && self.gpu.recorded().is_some()
+            && self.queued_input_scope.is_none()
+            && self.recording_batch_allowed()
+            && runtime.frame_dump.is_none()
+            && !self.cpu_release_required(&super::ReplayProgress::Yielded("feed-time"))
+            && self.recorded_publications.is_empty()
+            && self.publications.is_empty()
+            && !self
+                .submitted_counters
+                .iter()
+                .any(|c| !c.reports.is_empty())
+        {
+            self.submit_owned_prefix("inline-gpu-feed")?;
+            return Ok(self
+                .recording_attention_pending(runtime)
+                .then_some("event-attention"));
         }
+        Ok(reason)
     }
 
     pub(super) fn note_guest_command(&mut self, command: &Body) {
@@ -63,6 +88,7 @@ pub(super) struct Workload {
     submitted: Option<vk::Submitted>,
     recording_started: Option<Instant>,
     event_attention: u64,
+    loan_started: Instant,
     yields: u64,
 }
 
@@ -85,7 +111,7 @@ impl Workload {
             Err(error) => return Err(Error::Unsupported(error.to_string())),
         };
         eprintln!(
-            "nvn: queue-only recording budget operations={limit} guest_draws_dispatches={draw_limit} (0=disabled), feed slice=2ms or up to 6ms with unobserved graphics work; hard limits 2048 commands/mesh launches and 32 MiB readback"
+            "nvn: GPU feed every 2–6ms under the admitted packet; hand off at a feed boundary after 12ms or on publication/attention. Budgets: operations={limit} launches={draw_limit} (0=disabled), 2048 commands/mesh launches, 32 MiB readback"
         );
         Ok(Self {
             limit,
@@ -94,6 +120,7 @@ impl Workload {
             submitted: None,
             recording_started: None,
             event_attention: 0,
+            loan_started: Instant::now(),
             yields: 0,
         })
     }

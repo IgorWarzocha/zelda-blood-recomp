@@ -107,7 +107,6 @@ impl Runtime {
                 first_epoch: admission.epoch,
                 jobs,
                 selection_end,
-                continuations_left: (MAX_JOBS - 1) as u8,
             });
             self.mark_replay_loan(&work);
             return Ok(Some(work));
