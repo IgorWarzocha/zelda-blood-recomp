@@ -99,6 +99,9 @@ correctness and benchmark wins are not game acceptance.
 - Use `explorer` for sustained investigation and `general` for implementation,
   switching the informed agent when its work changes. Keep Fast off. No reviewer
   agents or review cycles unless Igor asks.
+  Explorers name where a mechanism can apply and the strongest experiment to
+  try. State uncertainties that change its design or validation. Missing
+  universal equivalence is not a reason to stop at objections.
 - Delegate outcomes with enough ownership to fix their cause. Split concurrent
   ownership, not the solution into tiny patches. Keep codebase and reference
   investigation separate, reuse informed agents, and coordinate shared findings.
