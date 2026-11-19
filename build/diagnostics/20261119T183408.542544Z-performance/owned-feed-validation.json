@@ -1,0 +1,89 @@
+{
+  "before": {
+    "run": "20261119T181916.392792Z-performance",
+    "revision": "93e588023d3599bf1e70ca7d5236b8baeab55ee0",
+    "host_sha256": "8183896078489c1573bc759b2bdab9d3f476440eea9eb181ac0f7b59b24f79a9",
+    "intervals": 17,
+    "seconds": 15.33765771,
+    "displayed_fps": 1.1083830609230618,
+    "median_replay_ms": 710.960376,
+    "cpu_samples": 2251,
+    "sampling_hz": 199,
+    "packet_capture_wall_ms_per_interval": 87.781708,
+    "counts": {
+      "cpu_visibility_stage": 1370,
+      "native_accept": 7589,
+      "job_enqueue": 118,
+      "cpu_native_fault_prefix": 1769,
+      "replay_result": 6254,
+      "feed_time_with_cpu_results": 2578
+    },
+    "boundaries": {
+      "event-wait": 87,
+      "event-release": 323,
+      "event-attention": 2216,
+      "canonical-dependency": 452,
+      "bodyless-progress": 68,
+      "feed-time": 3023,
+      "complete/no-boundary": 51,
+      "counter-publication": 17,
+      "present-source-captured": 17
+    },
+    "peak_cgroup_bytes": 14593564672,
+    "image_plans_at_same_cumulative_use_count": {
+      "uses": 262144,
+      "reused": 230580,
+      "rebuilt": 31564,
+      "cached": 128,
+      "lru_evicted": 30492
+    }
+  },
+  "after": {
+    "run": "20261119T183408.542544Z-performance",
+    "revision": "b261060b62a2a9023de4972af1ff75926ca0fb21",
+    "host_sha256": "5801c4303a44a774569d95a0a779b795a9e77f10167399815f5b061b74b85461",
+    "intervals": 17,
+    "seconds": 15.400272561,
+    "displayed_fps": 1.1038765666427999,
+    "median_replay_ms": 722.954799,
+    "cpu_samples": 2252,
+    "sampling_hz": 199,
+    "packet_capture_wall_ms_per_interval": 89.46488041176471,
+    "counts": {
+      "cpu_visibility_stage": 1361,
+      "native_accept": 7529,
+      "replay_result": 5901,
+      "job_enqueue": 119,
+      "cpu_native_fault_prefix": 1785,
+      "inline_gpu_feed_submits": 330,
+      "feed_time_with_cpu_results": 2605
+    },
+    "boundaries": {
+      "bodyless-progress": 68,
+      "event-wait": 86,
+      "event-release": 323,
+      "event-attention": 2214,
+      "canonical-dependency": 498,
+      "feed-time": 2627,
+      "complete/no-boundary": 51,
+      "counter-publication": 17,
+      "present-source-captured": 17
+    },
+    "peak_cgroup_bytes": 14096326656,
+    "image_plans_at_same_cumulative_use_count": {
+      "uses": 262144,
+      "reused": 240810,
+      "rebuilt": 21334,
+      "cached": 2048,
+      "lru_evicted": 18388
+    }
+  },
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "guest_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "release_build_seconds": 39.15,
+  "runner_exit": 0,
+  "method": "One matched Kokiri Forest release run with the baseline warm profile, guest code, FSR, automatic inputs, compiler identity and instrumentation. Both 16-second traces had uninterrupted display coverage, no dropped trace records or missing GPU results. Counts and packet-capture spans are clipped to the displayed intervals. Image plan counts are cumulative at the same reported use count, not per-frame or the same sequence of keys. Peak memory is for the whole run cgroup.",
+  "scene": "Owned window at 173 seconds shows Kokiri Forest, Link, the NPC and the Talk prompt. No manual input, pacing or audio acceptance claimed.",
+  "cause": "Baseline CPU samples inside texture Catalog::get identified 42 callers in the typed candidate builder over the full perf recording. Leaf assembly of the matched host (get +7 through +246) reserves 40 bytes; its exact RSP+40 return address 0x8bb435 (ELF relative) immediately follows the call to Catalog::get. Registered geometry now removes that catalog access from both exact and single-sampled plan construction, while live descriptor and mapping prerequisites remain.",
+  "result": "330 actual inline GPU-feed submissions kept the packet and writer epoch. Scheduler handoffs fell by 353; 2605 of 2627 remaining feed-time handoffs contained CPU results. At 262144 plan uses there were 10230 fewer rebuilds. Physical bodies and sampled replay CPU per frame barely changed, and displayed FPS stayed at about 1.10. These are overhead reductions, not a gameplay speedup."
+}
