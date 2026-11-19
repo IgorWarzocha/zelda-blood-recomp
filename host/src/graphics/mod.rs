@@ -62,9 +62,7 @@ impl State {
         cache: &std::path::Path,
     ) -> Result<Self, BootFault> {
         let backend = match selection {
-            Selection::Native => Backend::Native(Arc::new(Mutex::new(
-                native_backend::GuestDevice::open(cache)?,
-            ))),
+            Selection::Native => Backend::Native(native_backend::Owners::open(cache)?),
             Selection::Legacy => Backend::Legacy(Box::new(nvn_old::native::Runtime::new(space))),
         };
         Ok(Self {
@@ -126,9 +124,7 @@ impl State {
     ) -> Result<(), BootFault> {
         let runtime = match &mut self.backend {
             Backend::Native(device) => {
-                let mut guest = device.lock().map_err(|_| BootFault::Poisoned {
-                    what: "native NVN device",
-                })?;
+                let mut guest = native_backend::lock_device(device)?;
                 let guest = &mut *guest;
                 let root = cache.join("native-source");
                 guest

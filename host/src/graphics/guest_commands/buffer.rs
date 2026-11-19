@@ -10,6 +10,8 @@ use super::{
     transfer::Transfer,
 };
 use std::sync::Arc;
+mod local;
+pub(in crate::graphics) use local::record_local;
 
 const COMMAND_MIN: u64 = 512;
 const CONTROL_MIN: u64 = 256;
@@ -125,7 +127,12 @@ pub(super) fn invoke(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
-    let state = &mut guest.commands;
+    let mut book = guest
+        .commands
+        .recorders
+        .lock()
+        .map_err(|_| fault("poisoned NVN recorders"))?;
+    let state = &mut *book;
     let device = &mut guest.device;
     let x = call.cpu.x;
     let address = x[0];
@@ -153,7 +160,7 @@ pub(super) fn invoke(
         name,
         "nvnCommandBufferWaitEvent" | "nvnCommandBufferSignalEvent"
     ) {
-        Some(events::Action::decode(state, call, name)?)
+        Some(events::Action::decode(&guest.commands, call, name)?)
     } else {
         None
     };
@@ -178,19 +185,6 @@ pub(super) fn invoke(
         return Ok(true);
     }
     let result = match name {
-        "nvnCommandBufferFinalize" => {
-            if buffer.open.is_some() {
-                return Err(fault(("finalizing an open NVN command buffer", address)));
-            }
-            call.write(address, &[0; 4])?;
-            state.buffers.remove(&address);
-            None
-        }
-        "nvnCommandBufferSetMemoryCallback" => {
-            call.write(add(address, 0x30)?, &x[1].to_le_bytes())?;
-            buffer.callback = x[1];
-            None
-        }
         "nvnCommandBufferSetRecordingMode" => {
             let engine = super::count(x[1], 4)? as u8;
             call.write(add(address, 0x18)?, &u32::from(engine).to_le_bytes())?;
@@ -204,33 +198,7 @@ pub(super) fn invoke(
             }
             None
         }
-        "nvnCommandBufferSetCopyRowStride" | "nvnCommandBufferSetCopyImageStride" => {
-            let stride =
-                u64::try_from(x[1] as i64).map_err(|_| fault("negative NVN texture copy pitch"))?;
-            charge!(16);
-            let strides = &mut buffer.list()?.context.strides;
-            if name.ends_with("RowStride") {
-                strides.row = Some(stride);
-            } else {
-                strides.image = Some(stride);
-            }
-            None
-        }
-        "nvnCommandBufferSetMemoryCallbackData" => {
-            call.write(add(address, 0x38)?, &x[1].to_le_bytes())?;
-            buffer.callback_data = x[1];
-            None
-        }
-        "nvnCommandBufferGetMemoryCallback" => Some(buffer.callback),
-        "nvnCommandBufferGetMemoryCallbackData" => Some(buffer.callback_data),
-        "nvnCommandBufferSetCommandMemoryCallbackEnabled" => {
-            buffer.command_callback = x[1] as u8 != 0;
-            None
-        }
-        "nvnCommandBufferSetControlMemoryCallbackEnabled" => {
-            buffer.control_callback = x[1] as u8 != 0;
-            None
-        }
+
         "nvnCommandBufferAddCommandMemory" => {
             let capacity = if x[1] != 0 {
                 if !x[2].is_multiple_of(4) {
@@ -256,36 +224,7 @@ pub(super) fn invoke(
             buffer.command_used = 0;
             None
         }
-        "nvnCommandBufferAddControlMemory" => {
-            let end = add(x[1], x[2])?;
-            // The guest owns handle lifetime through its control storage. A
-            // compiled caller retains the child program after the handle dies.
-            let keys: Vec<_> = state
-                .control_owners
-                .range(x[1]..end)
-                .map(|(&key, _)| key)
-                .collect();
-            for key in keys {
-                for handle in state.control_owners.remove(&key).unwrap() {
-                    state.lists.remove(&handle);
-                }
-            }
-            buffer.control_base = x[1];
-            buffer.control_size = x[2];
-            buffer.control_used = 0;
-            None
-        }
-        "nvnCommandBufferGetCommandMemorySize" => Some(buffer.command_size),
-        "nvnCommandBufferGetCommandMemoryUsed" => Some(buffer.command_used),
-        "nvnCommandBufferGetCommandMemoryFree" => Some(buffer.command_free()),
-        "nvnCommandBufferGetControlMemorySize" => Some(buffer.control_size),
-        "nvnCommandBufferGetControlMemoryUsed" => {
-            Some(buffer.control_used.min(buffer.control_size))
-        }
-        "nvnCommandBufferGetControlMemoryFree" => {
-            Some(buffer.control_size.saturating_sub(buffer.control_used))
-        }
-        "nvnCommandBufferIsRecording" => Some(u64::from(buffer.open.is_some())),
+
         "nvnCommandBufferSetComputeOverlapMode" | "nvnCommandBufferSetComputeWorkloadPriority" => {
             // NVN selects a hardware compute lane or its QMD scheduling group.
             // We issue both engines on one Vulkan queue with a fixed priority;
@@ -319,22 +258,7 @@ pub(super) fn invoke(
             charge!(24);
             None
         }
-        "nvnCommandBufferBeginRecording" => {
-            if buffer.open.is_some() {
-                return Err(fault(("NVN command buffer is already recording", address)));
-            }
-            call.write(add(address, 4)?, &1u32.to_le_bytes())?;
-            buffer.open = Some(Draft::default());
-            let engine = buffer.engine;
-            buffer
-                .list()?
-                .parts
-                .push(Part::Point(Point::Engine(engine)));
-            if buffer.command_size == 0 && buffer.command_callback && buffer.callback != 0 {
-                call.defer_callback(buffer.callback, buffer.callback_args(address, false))?;
-            }
-            None
-        }
+
         "nvnCommandBufferEndRecording" => {
             buffer.list()?;
             if buffer.control_size == 0 && buffer.control_callback && buffer.callback != 0 {
@@ -397,7 +321,8 @@ pub(super) fn invoke(
             None
         }
         "nvnCommandBufferFenceSync" | "nvnCommandBufferWaitSync" => {
-            let sync = state
+            let sync = guest
+                .commands
                 .syncs
                 .get(&x[1])
                 .cloned()
@@ -441,31 +366,19 @@ pub(super) fn invoke(
                     .record(recording, |record| transfer.encode(record))
                     .map_err(fault)?;
             } else {
-                let record = |context: &mut Context| {
-                    if super::bindings::owns(name) {
-                        Arc::make_mut(&mut context.registers).record(
+                return buffer.set(call, |context, call| {
+                    if name == "nvnCommandBufferSetRenderTargets" {
+                        Arc::make_mut(&mut context.graphics).set_targets(&guest.resources, call)?;
+                        Ok(true)
+                    } else {
+                        Arc::make_mut(&mut context.registers).record_owned(
                             &guest.shaders,
                             &guest.resources,
                             call,
                             name,
                         )
-                    } else {
-                        Arc::make_mut(&mut context.graphics).record(&guest.resources, call, name)
                     }
-                };
-                if !buffer.can_charge(16) {
-                    // Keep the recording unchanged before a refill. Unknown
-                    // commands still report unsupported instead of refilling.
-                    if !record(&mut buffer.list()?.context.clone())? {
-                        return Ok(false);
-                    }
-                    buffer.refill_command(call, 16)?;
-                    return Ok(true);
-                }
-                if !record(&mut buffer.list()?.context)? {
-                    return Ok(false);
-                }
-                buffer.charge(16)?;
+                });
             }
             None
         }

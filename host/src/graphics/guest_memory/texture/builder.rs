@@ -20,7 +20,10 @@ pub(super) fn selectors(bytes: &[u8]) -> [u8; 4] {
     std::array::from_fn(|i| ((bits >> (8 + i * 3)) & 7) as u8)
 }
 
-pub(super) fn sdk(call: &mut Call<'_>, op: &str) -> Result<(), BootFault> {
+pub(in crate::graphics::guest_memory) fn sdk(
+    call: &mut Call<'_>,
+    op: &str,
+) -> Result<(), BootFault> {
     let x = call.cpu.x;
     let a = x[0];
     let field = match op.trim_start_matches("Set").trim_start_matches("Get") {

@@ -34,11 +34,16 @@ use std::sync::Arc;
 pub(crate) use worker::Worker;
 
 #[derive(Default)]
-pub(crate) struct State {
+pub(crate) struct Recorders {
     buffers: BTreeMap<u64, buffer::Buffer>,
     lists: BTreeMap<u64, Arc<List>>,
     control_owners: BTreeMap<u64, BTreeSet<u64>>,
     next_handle: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub(super) recorders: Arc<std::sync::Mutex<Recorders>>,
     queues: BTreeMap<u64, queue::Queue>,
     queue_identities: BTreeMap<u32, u64>,
     next_queue_identity: u32,
@@ -73,16 +78,15 @@ pub(crate) fn invoke(
     if name.starts_with("nvnEvent") {
         return events::invoke(guest, call, name);
     }
-    if name == "nvnDeviceFinalizeCommandHandle" {
-        guest.commands.finalize_handle(call.cpu.x[1])?;
-        return Ok(true);
-    }
+
     Ok(false)
 }
 
 pub(super) use state_objects::invoke as invoke_state_object;
 
-impl State {
+pub(super) use buffer::record_local;
+
+impl Recorders {
     fn finalize_handle(&mut self, id: u64) -> Result<(), BootFault> {
         let list = self
             .lists
@@ -109,7 +113,7 @@ fn count(raw: u64, max: usize) -> Result<usize, BootFault> {
         .ok_or_else(|| fault(("invalid NVN entry count", raw, max)))
 }
 
-fn handles(state: &State, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
+fn handles(state: &Recorders, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
     let n = count(call.cpu.x[1], 65536)?;
     if n == 0 {
         return Ok(Vec::new());

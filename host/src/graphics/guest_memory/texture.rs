@@ -1,7 +1,7 @@
-mod builder;
+pub(super) mod builder;
 mod image;
 mod region;
-mod view;
+pub(super) mod view;
 
 use super::{pool::Pool, residency, *};
 use nvn::guest_layout::{self as layout, Layout, TexDesc};
@@ -81,14 +81,6 @@ impl Resources {
         call: &mut Call<'_>,
         name: &str,
     ) -> Result<bool, BootFault> {
-        if let Some(op) = name.strip_prefix("nvnTextureView") {
-            view::sdk(call, op)?;
-            return Ok(true);
-        }
-        if let Some(op) = name.strip_prefix("nvnTextureBuilder") {
-            builder::sdk(call, op)?;
-            return Ok(true);
-        }
         let Some(op) = name.strip_prefix("nvnTexture") else {
             return Ok(false);
         };

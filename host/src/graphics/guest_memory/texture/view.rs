@@ -118,7 +118,10 @@ pub(super) fn put_swizzle(
     Ok(())
 }
 
-pub(super) fn sdk(call: &mut Call<'_>, op: &str) -> Result<(), BootFault> {
+pub(in crate::graphics::guest_memory) fn sdk(
+    call: &mut Call<'_>,
+    op: &str,
+) -> Result<(), BootFault> {
     let x = call.cpu.x;
     if op == "SetDefaults" {
         return call.write(x[0], &[0; 16]);

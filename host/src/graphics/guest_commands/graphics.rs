@@ -129,18 +129,15 @@ impl Graphics {
         }
     }
 
-    pub fn record(
-        &mut self,
-        resources: &Resources,
-        call: &Call<'_>,
-        name: &str,
-    ) -> Result<bool, BootFault> {
+    pub fn set_targets(&mut self, resources: &Resources, call: &Call<'_>) -> Result<(), BootFault> {
+        self.targets = Some(Arc::new(targets(resources, call)?));
+        Ok(())
+    }
+
+    pub fn record(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {
         let x = call.cpu.x;
         let float = |index: usize| f32::from_bits(call.cpu.v[index] as u32);
         match name {
-            "nvnCommandBufferSetRenderTargets" => {
-                self.targets = Some(Arc::new(targets(resources, call)?))
-            }
             "nvnCommandBufferSetViewport" => {
                 self.viewport = Some(
                     x[1..5]

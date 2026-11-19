@@ -170,7 +170,13 @@ pub(super) fn invoke(
             device.retire().map_err(fault)?;
         }
         "nvnQueueSubmitCommands" => {
-            let lists = handles(state, call)?;
+            let lists = {
+                let book = state
+                    .recorders
+                    .lock()
+                    .map_err(|_| fault("poisoned NVN recorders"))?;
+                handles(&book, call)?
+            };
             let queue = state
                 .queues
                 .get_mut(&x[0])

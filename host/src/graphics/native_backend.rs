@@ -13,7 +13,22 @@ use std::time::Instant;
 pub(super) use devices::{DeviceModes, DeviceRef};
 pub(super) use route::{Owner, owner};
 
-pub(crate) type SharedDevice = Arc<Mutex<GuestDevice>>;
+pub(crate) type SharedDevice = Arc<Owners>;
+
+pub(crate) struct Owners {
+    gpu: Mutex<GuestDevice>,
+    recorders: Arc<Mutex<guest_commands::Recorders>>,
+}
+
+impl Owners {
+    pub(super) fn open(cache: &std::path::Path) -> Result<SharedDevice, BootFault> {
+        let gpu = GuestDevice::open(cache)?;
+        Ok(Arc::new(Self {
+            recorders: gpu.commands.recorders.clone(),
+            gpu: Mutex::new(gpu),
+        }))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Selection {
@@ -79,7 +94,11 @@ impl GuestDevice {
             Owner::Shader => guest_shaders::invoke(self, call, name)?,
             Owner::Window => native_window::invoke(self, call, name)?,
             Owner::Unsupported => false,
-            Owner::Device | Owner::Sampler | Owner::StateObject => {
+            Owner::Device
+            | Owner::Sampler
+            | Owner::StateObject
+            | Owner::ResourceAbi
+            | Owner::Recorder => {
                 unreachable!("CPU-only NVN device ABI does not use graphics ownership")
             }
         };
@@ -259,7 +278,10 @@ pub(super) fn invoke(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(),
 }
 
 fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-    if matches!(owner, Owner::Device | Owner::Sampler | Owner::StateObject) {
+    if matches!(
+        owner,
+        Owner::Device | Owner::Sampler | Owner::StateObject | Owner::ResourceAbi
+    ) {
         let mut call = Call {
             cpu,
             deferred: None,
@@ -269,6 +291,7 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
             Owner::Device => abi::invoke(name, &mut call)?,
             Owner::Sampler => guest_shaders::invoke_sampler(&mut call, name)?,
             Owner::StateObject => guest_commands::invoke_state_object(&mut call, name)?,
+            Owner::ResourceAbi => guest_memory::invoke_abi(&mut call, name)?,
             _ => unreachable!(),
         };
         return handled.then_some(()).ok_or_else(unsupported);
@@ -280,15 +303,23 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
         .ok_or_else(|| fault("native callback registered without native NVN device"))?;
     let mut retry = false;
     loop {
-        let deferred = with_device(cpu, &device, |device, cpu| {
-            let mut call = Call {
+        let deferred = if matches!(owner, Owner::Recorder) {
+            admit(
                 cpu,
-                deferred: None,
-                can_retry: !retry,
-            };
-            device.dispatch(owner, name, &mut call)?;
-            Ok(call.deferred)
-        })?;
+                &device.recorders,
+                "NVN recorder book",
+                !retry,
+                |book, call| guest_commands::record_local(book, call, name),
+            )?
+        } else {
+            admit(
+                cpu,
+                &device.gpu,
+                "native NVN device",
+                !retry,
+                |gpu, call| gpu.dispatch(owner, name, call),
+            )?
+        };
         match deferred {
             None => return Ok(()),
             Some(Deferred::Callback {
@@ -359,28 +390,44 @@ pub(super) fn publish_native_cpu_range(address: u64, size: u64) -> Result<(), Bo
 }
 
 pub(super) fn lock_device(
-    owner: &Mutex<GuestDevice>,
+    owner: &SharedDevice,
 ) -> Result<std::sync::MutexGuard<'_, GuestDevice>, BootFault> {
-    owner.lock().map_err(|_| BootFault::Poisoned {
+    owner.gpu.lock().map_err(|_| BootFault::Poisoned {
         what: "native NVN device",
     })
 }
 
-fn with_device<T>(
+fn admit<S>(
     cpu: &mut cpu::Cpu,
-    device: &Mutex<GuestDevice>,
-    body: impl FnOnce(&mut GuestDevice, &mut cpu::Cpu) -> Result<T, BootFault>,
+    owner: &Mutex<S>,
+    what: &'static str,
+    can_retry: bool,
+    dispatch: impl FnOnce(&mut S, &mut Call<'_>) -> Result<(), BootFault>,
+) -> Result<Option<Deferred>, BootFault> {
+    with_owner(cpu, owner, what, |state, cpu| {
+        let mut call = Call {
+            cpu,
+            deferred: None,
+            can_retry,
+        };
+        dispatch(state, &mut call)?;
+        Ok(call.deferred)
+    })
+}
+
+fn with_owner<T, S>(
+    cpu: &mut cpu::Cpu,
+    device: &Mutex<S>,
+    what: &'static str,
+    body: impl FnOnce(&mut S, &mut cpu::Cpu) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
-    let poisoned = BootFault::Poisoned {
-        what: "native NVN device",
-    };
+    let poisoned = BootFault::Poisoned { what };
     match device.try_lock() {
         Ok(mut device) => return body(&mut device, cpu),
         Err(TryLockError::Poisoned(_)) => return Err(poisoned),
         Err(TryLockError::WouldBlock) => {}
     }
-    // Only the mutable NVN device domain contends; VI and SDK procedure
-    // lookup do not share its mutex. Drop the vCPU grant before blocking.
+    // Drop the vCPU grant before blocking on the actual SDK owner.
     let mut registers = cpu::Cpu::new();
     registers.x = cpu.x;
     registers.v = cpu.v;

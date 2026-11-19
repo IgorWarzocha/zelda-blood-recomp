@@ -4,8 +4,10 @@ pub(crate) enum Owner {
     Device,
     DeviceObject,
     Command,
+    Recorder,
     StateObject,
     Resource,
+    ResourceAbi,
     Shader,
     Sampler,
     Window,
@@ -16,7 +18,24 @@ pub(crate) const fn owner(name: &str) -> Owner {
     let name = name.as_bytes();
     match name {
         b"nvnQueuePresentTexture" => return Owner::Window,
-        b"nvnDeviceFinalizeCommandHandle" => return Owner::Command,
+        b"nvnMemoryPoolGetSize" | b"nvnMemoryPoolGetBufferAddress" | b"nvnMemoryPoolGetFlags" => {
+            return Owner::ResourceAbi;
+        }
+        b"nvnDeviceFinalizeCommandHandle"
+        | b"nvnCommandBufferBeginRecording"
+        | b"nvnCommandBufferAddControlMemory"
+        | b"nvnCommandBufferFinalize"
+        | b"nvnCommandBufferIsRecording" => return Owner::Recorder,
+        b"nvnCommandBufferBindProgram"
+        | b"nvnCommandBufferSetRenderTargets"
+        | b"nvnCommandBufferSetTexturePool"
+        | b"nvnCommandBufferSetSamplerPool"
+        | b"nvnCommandBufferSetRecordingMode"
+        | b"nvnCommandBufferSetShaderScratchMemory"
+        | b"nvnCommandBufferSetComputeOverlapMode"
+        | b"nvnCommandBufferSetComputeWorkloadPriority"
+        | b"nvnCommandBufferSetConservativeRasterEnable"
+        | b"nvnCommandBufferSetConservativeRasterDilate" => return Owner::Command,
         b"nvnDeviceInitialize"
         | b"nvnDeviceFinalize"
         | b"nvnDeviceGetFlags"
@@ -32,7 +51,13 @@ pub(crate) const fn owner(name: &str) -> Owner {
         | b"nvnDeviceGetTextureHandle" => return Owner::Sampler,
         _ => {}
     }
-    if prefix(name, b"nvnDevice") {
+    if prefix(name, b"nvnCommandBufferBind")
+        || prefix(name, b"nvnCommandBufferSet")
+        || prefix(name, b"nvnCommandBufferGet")
+        || prefix(name, b"nvnCommandBufferPush")
+    {
+        Owner::Recorder
+    } else if prefix(name, b"nvnDevice") {
         Owner::Device
     } else if prefix(name, b"nvnWindow") {
         Owner::Window
@@ -52,6 +77,12 @@ pub(crate) const fn owner(name: &str) -> Owner {
         || prefix(name, b"nvnVertexStreamState")
     {
         Owner::StateObject
+    } else if prefix(name, b"nvnMemoryPoolBuilder")
+        || prefix(name, b"nvnBufferBuilder")
+        || prefix(name, b"nvnTextureView")
+        || prefix(name, b"nvnTextureBuilder")
+    {
+        Owner::ResourceAbi
     } else if prefix(name, b"nvnMemoryPool")
         || prefix(name, b"nvnBuffer")
         || prefix(name, b"nvnTexture")

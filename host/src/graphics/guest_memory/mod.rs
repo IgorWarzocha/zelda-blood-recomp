@@ -1,4 +1,6 @@
 //! Guest builder bytes are copyable; live allocations and incarnations are not.
+mod abi;
+pub(super) use abi::invoke as invoke_abi;
 mod coherency;
 mod descriptor;
 mod pool;

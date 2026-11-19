@@ -127,7 +127,7 @@ impl Registers {
         }
     }
 
-    pub fn record(
+    pub fn record_owned(
         &mut self,
         shaders: &guest_shaders::State,
         resources: &Resources,
@@ -159,6 +159,14 @@ impl Registers {
                     self.set(stage, Slot::Program, Value::Program(source));
                 }
             }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub fn record_local(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {
+        let x = call.cpu.x;
+        match name {
             "nvnCommandBufferBindUniformBuffer"
             | "nvnCommandBufferBindStorageBuffer"
             | "nvnCommandBufferBindUniformBuffers"
