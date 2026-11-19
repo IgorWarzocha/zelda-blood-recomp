@@ -3,6 +3,7 @@
 mod adapter;
 mod allocation;
 mod astc;
+pub mod tiling;
 pub use adapter::GpuCaps;
 mod clear;
 mod commands;

@@ -11,6 +11,7 @@ struct Origin {
 pub struct PhysicalSlice {
     pub(crate) span: Span,
     origin: Option<Arc<Origin>>,
+    private_data: bool,
     pub(crate) writable: bool,
 }
 impl PhysicalSlice {
@@ -18,11 +19,15 @@ impl PhysicalSlice {
         Self {
             span,
             origin: None,
+            private_data: true,
             writable,
         }
     }
     pub fn address(&self) -> u64 {
         self.span.buffer.address + self.span.offset
+    }
+    pub fn is_private_data(&self) -> bool {
+        self.private_data
     }
     pub fn size(&self) -> u64 {
         self.span.len
@@ -34,6 +39,7 @@ impl PhysicalSlice {
         Ok(Self {
             span: self.span.slice(offset, size),
             origin: self.origin.clone(),
+            private_data: self.private_data,
             writable: self.writable,
         })
     }
@@ -43,14 +49,16 @@ impl Pool {
         if size == 0 || offset > self.size() || size > self.size() - offset {
             return Err(Error::Invalid("pool slice bounds"));
         }
-        Ok(PhysicalSlice::private(
-            Span {
+        Ok(PhysicalSlice {
+            span: Span {
                 buffer: self.0.clone(),
                 offset,
                 len: size,
             },
-            true,
-        ))
+            origin: None,
+            private_data: false,
+            writable: true,
+        })
     }
 }
 impl Device {
@@ -65,6 +73,7 @@ impl Device {
         Ok(PhysicalSlice {
             span,
             origin: Some(origin),
+            private_data: false,
             writable: true,
         })
     }
@@ -86,6 +95,7 @@ impl Device {
         Ok(PhysicalSlice {
             span,
             origin: Some(origin),
+            private_data: false,
             writable: true,
         })
     }

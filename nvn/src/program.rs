@@ -42,6 +42,7 @@ pub(crate) struct Compiled {
     _launches: Vec<Arc<crate::execute::Launch>>,
     _clears: Vec<Arc<crate::clear::Clear>>,
     _decodes: Vec<Arc<crate::astc::Decode>>,
+    _tiles: Vec<Arc<crate::tiling::Transfer>>,
     pub ctx: Arc<Context>,
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
@@ -102,6 +103,7 @@ impl Compiled {
             let mut launches = Vec::new();
             let mut clears = Vec::new();
             let mut decodes = Vec::new();
+            let mut tiles = Vec::new();
             for op in &r.ops {
                 footprint.op(op);
                 let mut add = |s: &Span| {
@@ -112,6 +114,13 @@ impl Compiled {
                         .insert(s.offset, s.offset + s.len)
                 };
                 match op {
+                    Op::TileTransfer(t) => {
+                        let s = t.image();
+                        if t.to_image() {
+                            writes.entry(s.0.handle).or_insert_with(|| s.clone());
+                        }
+                        tiles.push(t.clone());
+                    }
                     Op::Astc(d) => {
                         d.spans(add);
                         writes
@@ -232,10 +241,11 @@ impl Compiled {
                 launches,
                 clears,
                 decodes,
+                tiles,
                 footprint.finish(),
             ))
         };
-        let (cmd, keep, surfaces, writes, launches, clears, decodes, texture_accesses) =
+        let (cmd, keep, surfaces, writes, launches, clears, decodes, tiles, texture_accesses) =
             match record() {
                 Ok(v) => v,
                 Err(e) => {
@@ -249,6 +259,7 @@ impl Compiled {
             _launches: launches,
             _clears: clears,
             _decodes: decodes,
+            _tiles: tiles,
             ctx: ctx.clone(),
             pool,
             cmd,
@@ -316,6 +327,17 @@ fn record_op(
         seen.clear()
     }
     match op {
+        Op::TileTransfer(t) => {
+            t.record(cmd);
+            images.insert(
+                t.image().0.handle,
+                if t.to_image() {
+                    Transfer::Write
+                } else {
+                    Transfer::Read
+                },
+            );
+        }
         Op::Astc(d) => {
             d.spans(|s| seen.record(s, false));
             d.record(cmd);

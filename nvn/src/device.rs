@@ -11,6 +11,7 @@ use ash::vk;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub struct Device {
+    tiling: std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
     astc: crate::astc::Decoder,
     ctx: Arc<Context>,
     timeline: Arc<Timeline>,
@@ -41,6 +42,7 @@ impl Device {
         let fault = fault::bank(&ctx)?;
         Ok(Self {
             astc: Default::default(),
+            tiling: Default::default(),
             fault,
             faults: Default::default(),
             uploads: Default::default(),
@@ -114,6 +116,7 @@ impl Device {
             maps: &self.maps,
             uploads: &self.uploads,
             astc: &self.astc,
+            tiling: &self.tiling,
             used: &mut owned.used,
             ops: &mut owned.ops,
             footprint: &mut owned.footprint,
