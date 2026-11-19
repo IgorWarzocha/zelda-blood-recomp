@@ -66,6 +66,26 @@ pub(super) fn qualify(shader: &n::Artifact, device: &nvn::GpuCaps) -> Result<(),
     };
     let sampler_arrays = interface.samplers.iter().any(|sampler| sampler.count > 1);
     let hardware = [
+        (
+            shader.stage == n::Stage::Task,
+            device.task_shader,
+            "task stage",
+        ),
+        (
+            shader.stage == n::Stage::Mesh,
+            device.mesh_shader,
+            "mesh stage",
+        ),
+        (
+            shader.stage == n::Stage::Geometry,
+            device.core.geometry_shader != 0,
+            "geometry stage",
+        ),
+        (
+            matches!(shader.stage, n::Stage::TessControl | n::Stage::TessEval),
+            device.core.tessellation_shader != 0,
+            "tessellation stages",
+        ),
         (needs.storage8, device.storage8, "8-bit storage"),
         (needs.storage16, device.storage16, "16-bit storage"),
         (

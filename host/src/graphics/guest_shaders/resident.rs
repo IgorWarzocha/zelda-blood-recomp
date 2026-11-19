@@ -151,11 +151,12 @@ impl Recipe<CheckedView> {
                     constants[slot] = constant(slice.address(), slice.size())?;
                     continue;
                 }
-                Bank::Bytes(bytes) if slot == 0 && self.indirect_driver => {
+                Bank::Bytes(bytes) if slot == 0 && self.driver_patch.is_some() => {
                     // Buffer survives queue execution and is patched from the
                     // indirect argument on GPU before each consuming dispatch.
+                    let (offset, size) = self.driver_patch.unwrap();
                     let slice = device.private_data(bytes).map_err(fault)?;
-                    indirect_driver = Some(slice.slice(4, 12).map_err(fault)?);
+                    indirect_driver = Some(slice.slice(offset, size).map_err(fault)?);
                     slice
                 }
                 Bank::Bytes(bytes) => {

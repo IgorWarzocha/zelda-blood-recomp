@@ -93,10 +93,7 @@ impl<V: Clone> Descriptors<V> {
         let mut opaque_samplers = false;
         let mut ids = [None, None];
         let mut views = [HashMap::new(), HashMap::new()];
-        let mut read_word = |bank, byte| match launch {
-            Launch::ComputeIndirect if bank == 0 && (4..16).contains(&byte) => None,
-            _ => banks.word(source, bank, byte),
-        };
+        let mut read_word = |bank, byte| banks.word(source, launch, bank, byte);
         for &usage in &analysis.images {
             let word = match usage.handle {
                 n::ImageHandle::Constant { bank, byte } => read_word(bank, byte),

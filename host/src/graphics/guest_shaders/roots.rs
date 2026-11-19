@@ -85,10 +85,7 @@ pub(super) fn windows(
     // Only expand direct pointers when the immutable bank and full address
     // window are known. A pointer loaded from guest memory is never read here:
     // its producer can still be in this command buffer.
-    let mut word = |bank, byte| match launch {
-        Launch::ComputeIndirect if bank == 0 && (4..16).contains(&byte) => None,
-        _ => banks.word(source, bank, byte),
-    };
+    let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let mut extra = Vec::new();
     for root in &analysis.global_roots {
         if root.path.depth != 0 {

@@ -25,7 +25,7 @@ pub(super) struct Recipe<V> {
     pub windows: Vec<Window>,
     pub descriptors: Descriptors<V>,
     pub words: RootWords,
-    pub indirect_driver: bool,
+    pub driver_patch: Option<(u64, u64)>,
     pub resident: Option<(u64, Arc<StagePacket>)>,
     pub witnesses: Arc<[DescriptorWitness]>,
     descriptor_usage: [bool; 2],
@@ -112,6 +112,7 @@ impl Cache<CheckedView> {
         let mut specialization = n::Specialization {
             preserved_float16: caps.preserved_float16,
             denorm_flush_32: caps.denorm_flush_32,
+            dynamic_texture_offsets: caps.dynamic_texture_offsets,
             subgroup_size: if caps
                 .subgroup32_stages
                 .contains(graphics::stage_flags(info.stage))
@@ -141,7 +142,7 @@ impl Cache<CheckedView> {
             windows,
             descriptors,
             words: input.words,
-            indirect_driver: input.launch == Launch::ComputeIndirect,
+            driver_patch: input.launch.driver_patch(),
             resident: None,
             witnesses: witnesses.into_iter().flatten().collect(),
             descriptor_usage,

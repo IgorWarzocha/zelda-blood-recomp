@@ -37,6 +37,19 @@ pub(crate) enum Launch {
     /// argument buffer, after its writer and before the dispatch.
     ComputeIndirect,
     Graphics([u32; 6]),
+    /// Only one native draw's BaseInstance may patch this C0 value. A
+    /// multi-draw indirect caller needs independent roots or builtin lowering.
+    GraphicsIndirect([u32; 6]),
+}
+
+impl Launch {
+    pub(super) fn driver_patch(self) -> Option<(u64, u64)> {
+        match self {
+            Self::ComputeIndirect => Some((4, 12)),
+            Self::GraphicsIndirect(_) => Some((0x644, 4)),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) enum Bank {
@@ -107,7 +120,21 @@ impl Banks {
         Ok(Self { banks })
     }
 
-    pub(crate) fn word(&self, source: &n::Source, bank: u8, byte: u32) -> Option<u32> {
+    pub(crate) fn word(
+        &self,
+        source: &n::Source,
+        launch: Launch,
+        bank: u8,
+        byte: u32,
+    ) -> Option<u32> {
+        if bank == 0
+            && let Some((offset, size)) = launch.driver_patch()
+        {
+            let byte = u64::from(byte);
+            if byte < offset + size && offset < byte + 4 {
+                return None;
+            }
+        }
         let bytes = match self.banks.get(usize::from(bank))? {
             Bank::Empty | Bank::Guest(_) => return None,
             Bank::Bytes(bytes) => bytes,
@@ -148,8 +175,13 @@ impl Bindings {
             };
             return self.compute_driver(info.driver, groups);
         }
-        let Launch::Graphics(words) = launch else {
-            return Err(fault("compute launch supplied to NVN graphics"));
+        let words = match launch {
+            Launch::Graphics(words) => words,
+            Launch::GraphicsIndirect(mut words) => {
+                words[0] = 0;
+                words
+            }
+            _ => return Err(fault("compute launch supplied to NVN graphics")),
         };
         let n::DriverKind::Graphics { storage_byte } = info.driver.kind else {
             return Err(fault("invalid NVN graphics driver layout"));
