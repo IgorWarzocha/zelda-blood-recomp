@@ -73,6 +73,10 @@ impl Compiled {
         self.timestamps.is_some()
     }
 
+    pub fn has_scene(&self) -> bool {
+        !self.scene.is_empty()
+    }
+
     pub fn claim_scene(&self) -> Result<(), Error> {
         for scene in &self.scene {
             scene.claim()?;

@@ -141,6 +141,7 @@ impl Device {
         self.timeline.check_alive()?;
         let mut shaders = false;
         let mut timestamps = false;
+        let mut scene = false;
         for p in lists {
             if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
                 return Err(Error::WrongDevice);
@@ -148,6 +149,7 @@ impl Device {
             p.0.validate(&self.maps)?;
             shaders |= p.0.has_shaders;
             timestamps |= p.0.has_timestamps();
+            scene |= p.0.has_scene();
         }
         let init = if self.new_images.is_empty() {
             None
@@ -173,8 +175,10 @@ impl Device {
                 .chain(lists)
                 .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd)),
         );
-        for program in lists {
-            program.0.claim_scene()?;
+        if scene {
+            for program in lists {
+                program.0.claim_scene()?;
+            }
         }
         let receipt = match self.enqueue(
             Cow::Owned(buffers),
