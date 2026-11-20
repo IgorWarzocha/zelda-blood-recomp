@@ -56,4 +56,3 @@ def causal_environment(args, env, out):
             print(f"Manual causal trigger: {trigger}; do not create before profiler attachment acknowledgement", flush=True)
         return None
     return trigger
-
