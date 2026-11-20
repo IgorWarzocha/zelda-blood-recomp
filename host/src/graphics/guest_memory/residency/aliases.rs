@@ -1,6 +1,6 @@
 //! Resolve only mismatched live backing bytes in the native command order.
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
-use crate::graphics::guest_memory::raw_words::{SeedRange, Words};
+use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
 use std::borrow::Cow;
 mod observed;
 mod points;
@@ -70,7 +70,13 @@ impl Resources {
         self.import_guarded_images(device, work.texture_surfaces())?;
         let (points, _) = self.images.alias_points(&self.pools, &work)?;
         let programs = [work];
-        let batch = self.aliases.prepare(device, &programs, [&*points], &[])?;
+        let batch = self.aliases.prepare(
+            device,
+            &programs,
+            [&*points],
+            &[],
+            WordLoan::new(self.space.as_ref(), None),
+        )?;
         device.submit(&batch.programs).map_err(fault)?;
         self.aliases.commit(batch);
         Ok(())
@@ -221,6 +227,7 @@ impl Aliases {
         programs: &'a [nvn::Program],
         points: impl IntoIterator<Item = &'p [AliasPoint]>,
         seeds: &[SeedRange],
+        mut loan: WordLoan<'_>,
     ) -> Result<AliasBatch<'a>, BootFault> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue_aliases",
@@ -236,7 +243,8 @@ impl Aliases {
             let mut selection = selection::Stats::default();
             let mut bridges = Vec::new();
             for point in points {
-                let reachable = cut.select(point, &mut selection, audit.is_some());
+                let reachable = cut.select(point, &mut loan, &mut selection, audit.is_some());
+                loan.finish_operation();
                 let images = point.operands(reachable.as_deref());
                 let copies = if let Some(audit) = &mut audit {
                     cut.operation::<true>(&point.raw, images, &mut audit.source_visits)?

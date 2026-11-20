@@ -4,18 +4,15 @@ mod capture;
 mod image_seed;
 mod plan;
 mod publication;
+mod seed;
 mod staging;
 use super::super::native_backend::{SharedDevice, lock_device};
-use super::{pool::Pool, raw_words::SeedRange, residency::ImagePage, *};
+use super::{pool::Pool, raw_words::WordLoan, residency::ImagePage, *};
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
 use publication::{PagePublication, ReadyPage};
-use staging::{Payload, Staging};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    ops::Range,
-    sync::{Arc, Weak},
-};
+use staging::Staging;
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Coherence {
@@ -25,7 +22,7 @@ pub(super) struct Coherence {
     raw: residency::Intervals<Backing>,
     images: BTreeMap<u64, Vec<ImagePage>>,
     plans: plan::Plans,
-    small_seeds: SmallSeeds,
+    small_seeds: seed::SmallSeeds,
 }
 
 #[derive(Clone)]
@@ -89,58 +86,6 @@ impl Coherence {
     pub fn retire(&mut self, serial: u64) {
         self.stamps.retain(|(owner, _, _), _| *owner != serial);
         self.plans.retire(serial);
-    }
-
-    fn seed(
-        &mut self,
-        device: &nvn::Device,
-        space: &SharedSpace,
-        staged: Staging,
-    ) -> Result<Option<Seed>, BootFault> {
-        if staged.runs.is_empty() {
-            return Ok(None);
-        }
-        let runs = staged
-            .runs
-            .into_iter()
-            .map(|run| {
-                let dst = run.pool.cpu_slice(run.start, run.payload.len())?;
-                Ok((dst, run))
-            })
-            .collect::<Result<Vec<_>, BootFault>>()?;
-        let work = device
-            .compile(|r| {
-                for (destination, run) in &runs {
-                    match &run.payload {
-                        Payload::Small(bytes) => r.upload_physical(destination, bytes)?,
-                        Payload::Upload(source) => {
-                            r.copy_physical(source, destination, source.size())?
-                        }
-                    }
-                }
-                Ok(())
-            })
-            .map_err(fault)?;
-        Ok(Some(Seed {
-            physical: runs
-                .into_iter()
-                .enumerate()
-                .map(|(index, (s, run))| {
-                    let range = s.address()..s.address() + s.size();
-                    let upload = match work.raw_producer(index) {
-                        Some(nvn::RawProducer::Copy { dst, upload, .. }) if dst == range => upload,
-                        _ => None,
-                    };
-                    let small = match run.payload {
-                        Payload::Small(bytes) => self.small_seeds.retain(bytes),
-                        Payload::Upload(_) => None,
-                    };
-                    SeedRange::new(range, run.start, space, upload, run.proofs, small)
-                })
-                .collect(),
-            work,
-            stamps: staged.stamps,
-        }))
     }
 
     fn commit_seed(&mut self, stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>) {
@@ -212,7 +157,7 @@ impl Coherence {
             );
         }
         if let Some(seed) = self.seed(device, &space, staged)? {
-            device.submit(&[seed.work]).map_err(fault)?;
+            device.submit(&[seed.record(device)?]).map_err(fault)?;
             aliases.apply_cpu_seeds(&seed.physical);
             self.commit_seed(seed.stamps);
         }
@@ -221,32 +166,6 @@ impl Coherence {
 }
 
 type SourceRange = (u64, u64, u64);
-
-#[derive(Default)]
-struct SmallSeeds(VecDeque<Arc<Vec<u8>>>);
-
-impl SmallSeeds {
-    fn retain(&mut self, bytes: Vec<u8>) -> Option<Weak<Vec<u8>>> {
-        // Move only already-materialized scalar-sized CPU captures. The FIFO
-        // owns at most 4 MiB of payload; provenance itself cannot pin it.
-        if bytes.capacity() > 4 * 1024 {
-            return None;
-        }
-        if self.0.len() == 1024 {
-            self.0.pop_front();
-        }
-        let bytes = Arc::new(bytes);
-        let weak = Arc::downgrade(&bytes);
-        self.0.push_back(bytes);
-        Some(weak)
-    }
-}
-
-struct Seed {
-    physical: Vec<SeedRange>,
-    work: nvn::Program,
-    stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>,
-}
 
 impl Resources {
     pub(in crate::graphics) fn canonical_operand(&self, address: u64, size: u64) -> bool {

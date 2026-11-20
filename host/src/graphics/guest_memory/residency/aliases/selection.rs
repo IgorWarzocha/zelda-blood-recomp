@@ -1,7 +1,7 @@
 //! Resolve a stage's reachable image reads at this operation's byte cut.
 //! The Vulkan descriptor set and the executed guest loads are unchanged.
 use super::*;
-use crate::graphics::guest_memory::raw_words::WordMiss;
+use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
 
 pub(super) struct Rows {
     all: Box<[Access]>,
@@ -138,6 +138,7 @@ pub(super) struct Stats {
     pub unavailable: usize,
     memo_words: usize,
     small_seed_words: usize,
+    capture_loan_words: usize,
     first_miss: Option<FirstMiss>,
 }
 
@@ -173,16 +174,22 @@ impl Cut<'_> {
     pub(super) fn select<'p>(
         &self,
         point: &'p AliasPoint,
+        loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,
     ) -> Option<Vec<&'p [Access]>> {
         point.selected(
             |input, source, stats| {
                 let at = input.physical;
-                let proof = match self.accepted.words.read_checked(&self.pending.words, at) {
+                let proof = match self
+                    .accepted
+                    .words
+                    .read_checked(&self.pending.words, loan, at)
+                {
                     Ok((word, proof)) => {
                         stats.memo_words += usize::from(proof.memo);
                         stats.small_seed_words += usize::from(proof.small_seed);
+                        stats.capture_loan_words += usize::from(proof.capture_loan);
                         return Some(word);
                     }
                     Err(proof) => proof,
@@ -216,7 +223,7 @@ impl Stats {
     pub fn report(&self, program: usize) {
         if self.groups + self.fallbacks != 0 {
             eprintln!(
-                "nvn.alias_selection program={program} qualified={} candidates={} selected={} fallbacks={} writable_dependencies={} unavailable_words={} memo_words={} small_seed_words={}",
+                "nvn.alias_selection program={program} qualified={} candidates={} selected={} fallbacks={} writable_dependencies={} unavailable_words={} memo_words={} small_seed_words={} capture_loan_words={}",
                 self.groups,
                 self.candidates,
                 self.selected,
@@ -224,7 +231,8 @@ impl Stats {
                 self.writer_conflicts,
                 self.unavailable,
                 self.memo_words,
-                self.small_seed_words
+                self.small_seed_words,
+                self.capture_loan_words
             );
             if let Some(miss) = &self.first_miss {
                 eprintln!("nvn.raw_word_miss program={program} {miss}");

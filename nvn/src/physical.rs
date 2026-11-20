@@ -36,6 +36,12 @@ impl PhysicalSlice {
         }
         crate::upload_arena::Mapped::immutable_word(&self.span, offset)
     }
+    pub fn upload_witness(&self) -> Option<crate::UploadWitness> {
+        if !self.private_data || self.writable {
+            return None;
+        }
+        crate::UploadWitness::transfer(&self.span)
+    }
     pub(crate) fn is_pool_slice(&self) -> bool {
         self.origin.is_none() && !self.private_data
     }

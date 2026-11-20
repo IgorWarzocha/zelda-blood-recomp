@@ -127,6 +127,7 @@ impl Resources {
                 programs,
                 plans.iter().map(|p| p.aliases.as_slice()),
                 &[],
+                WordLoan::new(Some(space), None),
             )?;
             let receipt = device.submit(&aliases.programs).map_err(fault)?;
             self.aliases.commit(aliases);
@@ -207,9 +208,8 @@ impl Resources {
                     &mut staged,
                 )?;
             }
-            Ok(())
+            Ok(memory)
         })();
-        drop(capture);
         if platform::frame_trace::event_enabled("nvn_input_bytes") {
             platform::frame_trace::event(
                 "nvn_input_bytes",
@@ -222,19 +222,24 @@ impl Resources {
                 ),
             );
         }
-        let seed = prepare.and_then(|()| self.coherence.seed(device, space, staged));
-        let submit = seed.and_then(|seed| {
+        let submit = prepare.and_then(|memory| {
+            let seed = self.coherence.seed(device, space, staged)?;
+            drop(capture);
             let aliases = self.aliases.prepare(
                 device,
                 programs,
                 plans.iter().map(|p| p.aliases.as_slice()),
                 seed.as_ref().map_or(&[][..], |s| s.physical.as_slice()),
+                WordLoan::new(Some(space), Some(memory)),
             )?;
             let issue = platform::frame_trace::Span::begin(
                 "nvn_issue_driver",
                 format_args!("programs={}", programs.len()),
             );
-            let (work, stamps) = seed.map(|s| (s.work, s.stamps)).unzip();
+            let (work, stamps) = seed
+                .map(|s| s.record(device).map(|work| (work, s.stamps)))
+                .transpose()?
+                .unzip();
             let receipt = self.aliases.submit_observed(device, aliases, work)?;
             if let Some(stamps) = stamps {
                 self.coherence.commit_seed(stamps);

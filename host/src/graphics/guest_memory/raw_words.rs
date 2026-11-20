@@ -8,10 +8,12 @@ use std::{
     cell::RefCell,
     fmt,
     ops::Range,
-    sync::{Arc, Mutex, TryLockError, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 
+mod loan;
 mod memo;
+pub(in crate::graphics::guest_memory) use loan::WordLoan;
 use memo::Memo;
 
 #[derive(Default)]
@@ -46,12 +48,8 @@ struct CpuSeed {
 }
 
 impl CpuSeed {
-    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), CpuMiss> {
-        let owner = self.space.upgrade().ok_or(CpuMiss::Released)?;
-        let mut space = owner.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => CpuMiss::Locked,
-            TryLockError::Poisoned(_) => CpuMiss::Poisoned,
-        })?;
+    fn read(&self, loan: &mut WordLoan<'_>, offset: u64, out: &mut [u8]) -> Result<bool, CpuMiss> {
+        let (space, capture) = loan.borrow(&self.space)?;
         let address = GuestAddr::new(self.start.checked_add(offset).ok_or(CpuMiss::Overflow)?);
         let size = out.len() as u64;
         // Guest stores bypass the AddressSpace lock. Harvest independently
@@ -73,12 +71,14 @@ impl CpuSeed {
         if status != CpuSourceStatus::Unchanged {
             return Err(CpuMiss::After(status));
         }
-        Ok(())
+        Ok(capture)
     }
 }
 
+#[derive(Clone, Copy)]
 enum CpuMiss {
-    Released,
+    NoLoan,
+    WrongSpace,
     Locked,
     Poisoned,
     Overflow,
@@ -91,7 +91,8 @@ enum CpuMiss {
 impl fmt::Display for CpuMiss {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Released => f.write_str("released"),
+            Self::NoLoan => f.write_str("no_loan_owner"),
+            Self::WrongSpace => f.write_str("different_address_space"),
             Self::Locked => f.write_str("locked"),
             Self::Poisoned => f.write_str("poisoned"),
             Self::Overflow => f.write_str("overflow"),
@@ -153,6 +154,7 @@ impl fmt::Display for WordMiss {
 pub(in crate::graphics::guest_memory) struct RetainedProof {
     pub memo: bool,
     pub small_seed: bool,
+    pub capture_loan: bool,
 }
 
 impl View {
@@ -166,6 +168,7 @@ impl View {
     fn read(
         &self,
         memo: &RefCell<Memo>,
+        loan: &mut WordLoan<'_>,
         address: u64,
         out: &mut [u8],
         proof: &mut RetainedProof,
@@ -216,8 +219,9 @@ impl View {
                     small: small.is_some(),
                 };
                 if let Some(seed) = original {
-                    match seed.read(offset, out) {
-                        Ok(()) => {
+                    match seed.read(loan, offset, out) {
+                        Ok(capture) => {
+                            proof.capture_loan |= capture;
                             memo.borrow_mut().remember(&self.source, offset, out);
                             return Ok(());
                         }
@@ -268,7 +272,12 @@ impl SeedRange {
 }
 
 impl Words {
-    pub fn read_checked(&self, pending: &Self, bda: u64) -> Result<(u32, RetainedProof), WordMiss> {
+    pub fn read_checked(
+        &self,
+        pending: &Self,
+        loan: &mut WordLoan<'_>,
+        bda: u64,
+    ) -> Result<(u32, RetainedProof), WordMiss> {
         let end = bda.checked_add(4).ok_or_else(|| WordMiss {
             fragment: bda..u64::MAX,
             ..Default::default()
@@ -292,7 +301,7 @@ impl Words {
             let data = &mut bytes[(span.start - bda) as usize..(span.end - bda) as usize];
             let failure = match view {
                 Some(view) => view
-                    .read(&self.1, span.start, data, &mut proof)
+                    .read(&self.1, loan, span.start, data, &mut proof)
                     .map_err(Some),
                 None => Err(None),
             };

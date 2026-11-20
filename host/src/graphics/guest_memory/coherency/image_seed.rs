@@ -46,7 +46,7 @@ impl Coherence {
             }
         }
         if let Some(seed) = self.seed(device, space, staged)? {
-            device.submit(&[seed.work]).map_err(fault)?;
+            device.submit(&[seed.record(device)?]).map_err(fault)?;
             aliases.apply_cpu_seeds(&seed.physical);
             self.commit_seed(seed.stamps);
         }
