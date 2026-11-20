@@ -44,6 +44,12 @@ enum Target {
     },
 }
 
+#[derive(PartialEq)]
+enum FootprintOwner {
+    Recording,
+    OrderedAliasPlan,
+}
+
 impl Transfer {
     pub fn image(&self) -> &Surface {
         &self.image
@@ -73,7 +79,14 @@ impl Recorder<'_> {
         region: &Region,
         surviving: Option<&[Range<u64>]>,
     ) -> Result<(), Error> {
-        self.tile_transfer(image, raw, region, surviving, true)
+        self.tile_transfer(
+            image,
+            raw,
+            region,
+            surviving,
+            true,
+            FootprintOwner::Recording,
+        )
     }
 
     /// Upload the authoritative raw bytes, preserving old image lanes when
@@ -85,7 +98,28 @@ impl Recorder<'_> {
         region: &Region,
         authoritative: Option<&[Range<u64>]>,
     ) -> Result<(), Error> {
-        self.tile_transfer(image, raw, region, authoritative, false)
+        self.tile_transfer(
+            image,
+            raw,
+            region,
+            authoritative,
+            false,
+            FootprintOwner::Recording,
+        )
+    }
+
+    pub(crate) fn insert_alias(&mut self, t: &crate::AliasTransfer<'_>) -> Result<(), Error> {
+        if !t.raw.is_pool_slice() {
+            return Err(Error::Invalid("alias transfer needs a retained pool slice"));
+        }
+        self.tile_transfer(
+            t.image,
+            t.raw,
+            t.region,
+            Some(t.mask),
+            t.to_raw,
+            FootprintOwner::OrderedAliasPlan,
+        )
     }
 
     fn tile_transfer(
@@ -95,6 +129,7 @@ impl Recorder<'_> {
         region: &Region,
         authority: Option<&[Range<u64>]>,
         reverse: bool,
+        footprint: FootprintOwner,
     ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.ctx, &image.0.ctx) || !Arc::ptr_eq(self.ctx, &raw.span.buffer.ctx) {
             return Err(Error::WrongDevice);
@@ -107,10 +142,15 @@ impl Recorder<'_> {
             ));
         }
         // Intersect against actual texel runs, never the enclosing storage box.
-        let intersection = authority.map(|a| merge(intersection(region.ranges(), a)));
+        let intersection = authority
+            .filter(|a| *a != region.ranges())
+            .map(|a| merge(intersection(region.ranges(), a)));
         let exact = intersection.as_deref().unwrap_or_else(|| region.ranges());
         if exact.is_empty() {
             return Ok(());
+        }
+        if reverse && !raw.writable {
+            return Err(Error::Invalid("write to immutable GPU data"));
         }
         let masked = intersection
             .as_ref()
@@ -267,13 +307,15 @@ impl Recorder<'_> {
                 })
                 .collect(),
         );
-        for r in exact {
-            self.attach(
-                &raw.slice(r.start, r.end - r.start)?,
-                !reverse,
-                reverse,
-                reverse,
-            )?;
+        if footprint == FootprintOwner::Recording {
+            for r in exact {
+                self.attach(
+                    &raw.slice(r.start, r.end - r.start)?,
+                    !reverse,
+                    reverse,
+                    reverse,
+                )?;
+            }
         }
         self.ops.push(Op::TileTransfer(Arc::new(Transfer {
             addresses,

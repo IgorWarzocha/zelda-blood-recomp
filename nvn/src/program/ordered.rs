@@ -95,29 +95,11 @@ impl Device {
             let mut recording = self.begin_recording();
             self.record(&mut recording, |r| {
                 for transfer in group {
-                    if transfer.to_raw {
-                        r.retile(
-                            transfer.image,
-                            transfer.raw,
-                            transfer.region,
-                            Some(transfer.mask),
-                        )?;
-                    } else {
-                        r.detile(
-                            transfer.raw,
-                            transfer.image,
-                            transfer.region,
-                            Some(transfer.mask),
-                        )?;
-                    }
+                    r.insert_alias(transfer)?;
                 }
                 Ok(())
             })?;
-            // The host bridge uses an owner-retained pool slice, not a fresh
-            // logical alias. Never lose a mapped-origin witness here.
-            if !recording.used.is_empty() {
-                return Err(Error::Invalid("alias transfer needs a retained pool slice"));
-            }
+            debug_assert!(recording.used.is_empty() && recording.physical.is_empty());
             parts.push((group[0].before, recording.ops));
         }
         super::Compiled::build(

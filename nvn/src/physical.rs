@@ -29,6 +29,9 @@ impl PhysicalSlice {
     pub fn is_private_data(&self) -> bool {
         self.private_data
     }
+    pub(crate) fn is_pool_slice(&self) -> bool {
+        self.origin.is_none() && !self.private_data
+    }
     pub fn size(&self) -> u64 {
         self.span.len
     }
