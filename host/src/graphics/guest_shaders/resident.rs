@@ -244,10 +244,13 @@ impl Recipe<CheckedView> {
         }
         let spans = roots::disjoint(&windows);
         let memory_offset = seed.add(&roots::span_bytes(&spans));
+        let hints = roots::hint_spans(&self.hint_pointers, &spans);
+        let hint_offset = seed.add(&roots::span_bytes(&hints));
         let image_offset = seed.add(&roots::words(
             self.descriptors.map().flat_map(n::ImageMapEntry::words),
         ));
         let (mut memory, mut image) = ((0, 0), (0, 0));
+        let mut hint_address = 0;
         if !seed.bytes.is_empty() {
             let slice = device.constant(&seed.bytes).map_err(fault)?;
             for (slot, offset) in offsets
@@ -259,6 +262,9 @@ impl Recipe<CheckedView> {
             }
             if memory_offset.1 != 0 {
                 memory = (slice.address() + memory_offset.0, spans.len() as u32);
+            }
+            if hint_offset.1 != 0 {
+                hint_address = slice.address() + hint_offset.0;
             }
             if image_offset.1 != 0 {
                 image = (
@@ -316,7 +322,21 @@ impl Recipe<CheckedView> {
                 });
             }
         }
-        let state = roots::state(constants, memory, image, device.fault_address(), self.words);
+        let mut state = roots::state(constants, memory, image, device.fault_address(), self.words);
+        state.hint_address = hint_address;
+        state.hint_count = hints.len() as u32;
+        if !hints.is_empty() {
+            platform::frame_trace::event(
+                "nvn_root_hints",
+                format_args!(
+                    "stage={:?} slots={} populated={} spans={}",
+                    self.artifact.stage,
+                    hints.len(),
+                    hints.iter().filter(|h| h.bytes != 0).count(),
+                    spans.len()
+                ),
+            );
+        }
         let root = device
             .constant(&roots::words(state.words()))
             .map_err(fault)?;
