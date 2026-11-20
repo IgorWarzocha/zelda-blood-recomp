@@ -1,5 +1,4 @@
 //! Encode ordered native Vulkan commands and their in-list dependencies.
-use super::TRANSFER;
 use crate::{
     Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer, timestamp::Batch,
 };

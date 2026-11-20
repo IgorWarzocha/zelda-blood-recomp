@@ -54,7 +54,17 @@ impl Entries {
         let mut rows = Vec::new();
         let mut mapped = false;
         let mut missing = false;
-        for access in source.texture_accesses() {
+        // Ordered read rows come from the linked material, not the directory.
+        // Before selection only the already-realized writers can conflict.
+        let ordered = source.ordered_count() != 0;
+        let reads = source
+            .texture_accesses()
+            .iter()
+            .take(if ordered { 0 } else { usize::MAX });
+        let writers = source
+            .texture_writes()
+            .take(if ordered { usize::MAX } else { 0 });
+        for access in reads.chain(writers) {
             match self.collect_existing(pools, access, &mut rows)? {
                 Some(virtual_owner) => mapped |= virtual_owner,
                 None => missing = true,
@@ -105,11 +115,11 @@ impl Registry {
             for dir in point
                 .materials
                 .iter()
-                .filter(|dir| !dir.texture_accesses().is_empty() || dir.deferred_count() != 0)
+                .filter(|dir| !dir.texture_accesses().is_empty() || dir.ordered_count() != 0)
             {
                 let (rows, mapped) = entries.material(pools, dir)?;
                 virtual_owner |= mapped;
-                if rows.is_some() || dir.deferred_count() != 0 {
+                if rows.is_some() || dir.ordered_count() != 0 {
                     let qualifier = point
                         .qualifiers
                         .iter()

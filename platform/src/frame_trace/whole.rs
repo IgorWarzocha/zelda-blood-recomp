@@ -123,6 +123,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "video_acquire_result"
             | "native_accept"
             | "nvn_flush_capture"
+            | "nvn_ordered_encoding"
+            | "nvn_ordered_material"
             | "nvn_publication_bytes"
             | "native_dependencies"
             | "native_enqueue_result"

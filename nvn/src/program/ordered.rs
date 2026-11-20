@@ -89,7 +89,7 @@ impl Encodings {
         &self,
         launches: &[LaunchMaterials],
         build: impl FnOnce() -> Result<Program, Error>,
-    ) -> Result<Program, Error> {
+    ) -> Result<(Program, bool), Error> {
         let key = launches
             .iter()
             .flat_map(|launch| {
@@ -105,28 +105,29 @@ impl Encodings {
             .lock()
             .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
         if let Some(bound) = variants.get(&key).and_then(Weak::upgrade) {
-            return Ok(Program(bound));
+            return Ok((Program(bound), true));
         }
         let program = build()?;
         if variants.len() >= 16 {
             variants.retain(|_, compiled| compiled.strong_count() != 0);
         }
         variants.insert(key, Arc::downgrade(&program.0));
-        Ok(program)
+        Ok((program, false))
     }
 }
 
 impl Device {
     /// Link operation-local material receipts and alias bridges into a single
-    /// encoding. The retained logical program is not modified on replay.
+    /// encoding and report whether it was reused. The retained logical
+    /// program is not modified on replay.
     pub fn encode_ordered(
         &self,
         original: &Program,
         transfers: &[AliasTransfer<'_>],
         launches: &[LaunchMaterials],
-    ) -> Result<Program, Error> {
+    ) -> Result<(Program, bool), Error> {
         if transfers.is_empty() && launches.is_empty() && !original.needs_materials() {
-            return Ok(original.clone());
+            return Ok((original.clone(), true));
         }
         let program = &original.0;
         if !Arc::ptr_eq(self.context(), &program.ctx) {
@@ -156,6 +157,7 @@ impl Device {
             });
         }
         self.encode_variant(program, transfers, launches)
+            .map(|encoded| (encoded, false))
     }
 
     fn encode_variant(
@@ -255,7 +257,7 @@ pub(super) fn collect(
         let images = step.take();
         let materials = match op {
             Op::Launch(launch) => {
-                let late = launch.has_deferred();
+                let late = launch.needs_materials();
                 if late {
                     late_launches.push(index);
                 }
@@ -280,7 +282,7 @@ pub(super) fn collect(
         for group in materials
             .into_iter()
             .flat_map(|groups| groups.iter())
-            .filter(|g| !g.texture_accesses().is_empty() && seen_materials.insert(g.identity()))
+            .filter(|g| !g.surfaces().is_empty() && seen_materials.insert(g.identity()))
         {
             publication.materials.push(group.surfaces().clone());
             for access in group.texture_writes() {

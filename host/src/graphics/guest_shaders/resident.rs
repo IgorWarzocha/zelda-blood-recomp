@@ -360,14 +360,15 @@ impl Recipe {
             .and_then(|selector| selector.bind(self, &constants, &spans))
             .map_or_else(Arc::default, |qualifier| Arc::<[_]>::from([qualifier]));
         if let Some(material) = materials.first()
-            && material.texture_accesses().len() + material.deferred_count() >= 64
+            && material.texture_accesses().len() + material.ordered_count() >= 64
             && std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
         {
             eprintln!(
-                "nvn.stage_material material={:x} source={} rows={} deferred={} selector={} bound={}",
+                "nvn.stage_material material={:x} source={} rows={} ordered={} deferred={} selector={} bound={}",
                 material.identity(),
                 super::startup::hex(self.source.identity()),
                 material.texture_accesses().len(),
+                material.ordered_count(),
                 material.deferred_count(),
                 native.selector.is_some(),
                 !qualifiers.is_empty()

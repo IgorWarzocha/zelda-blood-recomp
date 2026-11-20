@@ -129,9 +129,12 @@ impl Material {
                                     .qualify
                                     .as_ref()
                                     .is_some_and(|q| q.may_skip(index, key))
-                                && image.can_defer_sampled()?
                             {
-                                DescriptorValue::DeferredSampled(image.clone())
+                                if image.can_defer_sampled()? {
+                                    DescriptorValue::DeferredSampled(image.clone())
+                                } else {
+                                    DescriptorValue::OrderedSampled(image.realize(device)?)
+                                }
                             } else {
                                 DescriptorValue::Texture(image.realize(device)?)
                             }

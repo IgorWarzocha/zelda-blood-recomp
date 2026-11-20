@@ -36,6 +36,7 @@ impl Device {
 pub enum DescriptorValue {
     NullSampledImage,
     DeferredSampled(Arc<dyn SampledImage>),
+    OrderedSampled(TextureView),
     Texture(TextureView),
     Sampler(Sampler),
     Combined(TextureView, Sampler),

@@ -19,11 +19,21 @@ pub trait SampledImage: Send + Sync {
 pub struct MaterialBinding {
     pub(crate) source: DescriptorMaterial,
     pub(crate) resolved: DescriptorMaterial,
+    omitted_deferred: usize,
+    reused: bool,
 }
 
 impl MaterialBinding {
     pub fn material(&self) -> &DescriptorMaterial {
         &self.resolved
+    }
+
+    pub fn omitted_deferred(&self) -> usize {
+        self.omitted_deferred
+    }
+
+    pub fn reused(&self) -> bool {
+        self.reused
     }
 }
 
@@ -37,11 +47,16 @@ struct Material {
     surfaces: Arc<[Surface]>,
     first_writer: usize,
     buffers: Vec<PhysicalUse>,
-    deferred: Vec<usize>,
-    eager: Vec<usize>,
-    deferred_counts: BTreeMap<u32, usize>,
     sparse: BTreeSet<u32>,
     ordinals: Option<Box<[usize]>>,
+    ordered: Option<Box<Ordered>>,
+}
+
+struct Ordered {
+    slots: Vec<usize>,
+    mandatory: Vec<usize>,
+    counts: BTreeMap<u32, usize>,
+    deferred: usize,
     resolved: Mutex<HashMap<Vec<usize>, Weak<Material>>>,
 }
 
@@ -58,18 +73,25 @@ impl DescriptorMaterial {
         let mut textures = ImageFootprint::default();
         let mut surfaces = HashMap::new();
         let mut buffers = Vec::new();
-        let mut deferred = Vec::new();
-        let mut deferred_counts = BTreeMap::new();
-        let mut eager = Vec::new();
+        let mut slots = Vec::new();
+        let mut counts = BTreeMap::new();
+        let mut deferred = 0;
         for (i, d) in descriptors.iter().enumerate() {
-            if let DescriptorValue::DeferredSampled(_) = &d.value {
-                deferred.push(i);
-                *deferred_counts.entry(d.binding).or_default() += 1;
-                continue;
+            if matches!(
+                d.value,
+                DescriptorValue::OrderedSampled(_) | DescriptorValue::DeferredSampled(_)
+            ) {
+                slots.push(i);
+                *counts.entry(d.binding).or_default() += 1;
+                deferred += usize::from(matches!(d.value, DescriptorValue::DeferredSampled(_)));
             }
             match &d.value {
-                DescriptorValue::Texture(view) | DescriptorValue::Combined(view, _) => {
-                    textures.view(view, None, u32::MAX, view.info().aspects, d.write, false);
+                DescriptorValue::Texture(view)
+                | DescriptorValue::OrderedSampled(view)
+                | DescriptorValue::Combined(view, _) => {
+                    if !matches!(d.value, DescriptorValue::OrderedSampled(_)) || d.write {
+                        textures.view(view, None, u32::MAX, view.info().aspects, d.write, false);
+                    }
                     surfaces
                         .entry(view.surface().identity())
                         .and_modify(|(_, w): &mut (_, bool)| *w |= d.write)
@@ -82,9 +104,17 @@ impl DescriptorMaterial {
                 _ => {}
             }
         }
-        if !deferred.is_empty() {
-            eager.extend((0..descriptors.len()).filter(|i| deferred.binary_search(i).is_err()));
-        }
+        let ordered = (!slots.is_empty()).then(|| {
+            Box::new(Ordered {
+                mandatory: (0..descriptors.len())
+                    .filter(|i| slots.binary_search(i).is_err())
+                    .collect(),
+                slots,
+                counts,
+                deferred,
+                resolved: Mutex::default(),
+            })
+        });
         let mut surfaces: Vec<_> = surfaces.into_values().collect();
         surfaces.sort_unstable_by_key(|(_, w)| *w);
         let first_writer = surfaces.partition_point(|(_, w)| !w);
@@ -101,17 +131,18 @@ impl DescriptorMaterial {
             surfaces: surfaces.into_iter().map(|(surface, _)| surface).collect(),
             first_writer,
             buffers,
-            deferred,
-            eager,
-            deferred_counts,
             sparse,
             ordinals,
-            resolved: Mutex::default(),
+            ordered,
         }))
     }
 
     pub fn deferred_count(&self) -> usize {
-        self.0.deferred.len()
+        self.0.ordered.as_ref().map_or(0, |o| o.deferred)
+    }
+
+    pub fn ordered_count(&self) -> usize {
+        self.0.ordered.as_ref().map_or(0, |o| o.slots.len())
     }
 
     pub fn texture_identity(&self, ordinal: usize) -> Option<u64> {
@@ -120,9 +151,9 @@ impl DescriptorMaterial {
             Some(ordinals) => ordinals.binary_search(&ordinal).ok()?,
         };
         match &self.0.descriptors.get(index)?.value {
-            DescriptorValue::Texture(view) | DescriptorValue::Combined(view, _) => {
-                Some(view.surface().identity())
-            }
+            DescriptorValue::Texture(view)
+            | DescriptorValue::OrderedSampled(view)
+            | DescriptorValue::Combined(view, _) => Some(view.surface().identity()),
             _ => None,
         }
     }
@@ -136,6 +167,11 @@ impl DescriptorMaterial {
         device: &mut Device,
         selected: Option<&[usize]>,
     ) -> Result<MaterialBinding, Error> {
+        let plan = self
+            .0
+            .ordered
+            .as_ref()
+            .ok_or(Error::Invalid("material does not need ordered linking"))?;
         if selected.is_some_and(|slots| {
             slots.windows(2).any(|w| w[0] >= w[1])
                 || slots.last().is_some_and(|&i| i >= self.0.descriptors.len())
@@ -146,20 +182,29 @@ impl DescriptorMaterial {
             Some(slots) => slots
                 .iter()
                 .copied()
-                .filter(|i| self.0.deferred.binary_search(i).is_ok())
+                .filter(|i| plan.slots.binary_search(i).is_ok())
                 .collect(),
-            None => self.0.deferred.clone(),
+            None => plan.slots.clone(),
         };
-        let mut cache = self
-            .0
+        let omitted_deferred = plan.deferred
+            - key
+                .iter()
+                .filter(|&&i| {
+                    matches!(
+                        self.0.descriptors[i].value,
+                        DescriptorValue::DeferredSampled(_)
+                    )
+                })
+                .count();
+        let mut cache = plan
             .resolved
             .lock()
-            .map_err(|_| Error::Invalid("deferred descriptor cache poisoned"))?;
-        let resolved = if let Some(hit) = cache.get(&key).and_then(Weak::upgrade) {
-            DescriptorMaterial(hit)
+            .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?;
+        let (resolved, reused) = if let Some(hit) = cache.get(&key).and_then(Weak::upgrade) {
+            (DescriptorMaterial(hit), true)
         } else {
-            let mut left = self.0.deferred_counts.clone();
-            let mut ordinals = self.0.eager.clone();
+            let mut left = plan.counts.clone();
+            let mut ordinals = plan.mandatory.clone();
             ordinals.extend_from_slice(&key);
             ordinals.sort_unstable();
             let descriptors = ordinals
@@ -174,8 +219,16 @@ impl DescriptorMaterial {
                                 ..d.clone()
                             })
                         }
-                        DescriptorValue::DeferredSampled(_) => {
-                            Err(Error::Invalid("deferred writable descriptor"))
+                        DescriptorValue::OrderedSampled(view) if !d.write => {
+                            *left.get_mut(&d.binding).unwrap() -= 1;
+                            Ok(Descriptor {
+                                value: DescriptorValue::Texture(view.clone()),
+                                ..d.clone()
+                            })
+                        }
+                        DescriptorValue::DeferredSampled(_)
+                        | DescriptorValue::OrderedSampled(_) => {
+                            Err(Error::Invalid("ordered writable descriptor"))
                         }
                         _ => Ok(d.clone()),
                     }
@@ -190,11 +243,13 @@ impl DescriptorMaterial {
                 cache.retain(|_, entry| entry.strong_count() != 0);
             }
             cache.insert(key, Arc::downgrade(&material.0));
-            material
+            (material, false)
         };
         Ok(MaterialBinding {
             source: self.clone(),
             resolved,
+            omitted_deferred,
+            reused,
         })
     }
 

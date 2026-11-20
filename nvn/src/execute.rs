@@ -31,11 +31,8 @@ impl Launch {
     pub(crate) fn qualifiers(&self) -> &Arc<[Arc<dyn crate::TextureQualifier>]> {
         &self.packet.qualifiers
     }
-    pub(crate) fn has_deferred(&self) -> bool {
-        self.packet
-            .materials
-            .iter()
-            .any(|m| m.deferred_count() != 0)
+    pub(crate) fn needs_materials(&self) -> bool {
+        self.packet.materials.iter().any(|m| m.ordered_count() != 0)
     }
 
     pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
@@ -46,7 +43,7 @@ impl Launch {
             .materials
             .iter()
             .map(|material| {
-                if material.deferred_count() == 0 {
+                if material.ordered_count() == 0 {
                     return Ok::<_, Error>(material.clone());
                 }
                 let binding = choices
@@ -197,7 +194,7 @@ impl Recorder<'_> {
         if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
-        let set = if packet.materials.iter().any(|m| m.deferred_count() != 0) {
+        let set = if packet.materials.iter().any(|m| m.ordered_count() != 0) {
             None
         } else {
             p.bind(&packet.materials)?

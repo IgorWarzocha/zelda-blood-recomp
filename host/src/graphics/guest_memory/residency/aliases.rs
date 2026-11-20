@@ -281,15 +281,7 @@ impl Aliases {
             if audit.is_some() {
                 selection.report(index);
             }
-            if selection.deferred != 0 {
-                platform::frame_trace::event(
-                    "nvn_ordered_material",
-                    format_args!(
-                        "deferred_slots={} omitted_slots={} full_materials={}",
-                        selection.deferred, selection.omitted, selection.full_materials
-                    ),
-                );
-            }
+            selection.emit_materials();
             if bridges.is_empty() && !programs[index].needs_materials() {
                 continue;
             }
@@ -312,9 +304,11 @@ impl Aliases {
                 })
                 .collect::<Vec<_>>();
             bridge_count += transfers.len();
-            selected.to_mut()[index] = device
+            let (encoded, reused) = device
                 .encode_ordered(&programs[index], &transfers, &launches)
                 .map_err(fault)?;
+            selection.emit_encoding(launches.len(), transfers.len(), reused);
+            selected.to_mut()[index] = encoded;
         }
         platform::frame_trace::event(
             "nvn_alias",

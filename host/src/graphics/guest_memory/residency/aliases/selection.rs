@@ -124,7 +124,7 @@ impl AliasPoint {
         if self
             .materials
             .iter()
-            .all(|m| m.qualifier.is_none() && m.material.deferred_count() == 0)
+            .all(|m| m.qualifier.is_none() && m.material.ordered_count() == 0)
         {
             return None;
         }
@@ -168,8 +168,8 @@ impl AliasPoint {
         let mut bindings = Vec::new();
         let mut groups = Vec::with_capacity(selected.len());
         for (group, selected) in self.materials.iter().zip(selected) {
-            let deferred = group.material.deferred_count();
-            let late = deferred != 0;
+            let ordered = group.material.ordered_count();
+            let late = ordered != 0;
             let mut replacement = None;
             let material = if late {
                 let binding = group
@@ -177,9 +177,13 @@ impl AliasPoint {
                     .resolve(device, selected.as_deref())
                     .map_err(fault)?;
                 replacement = images.resolve(binding.material())?;
-                stats.deferred += deferred;
+                stats.ordered += ordered;
+                stats.deferred += group.material.deferred_count();
                 stats.omitted +=
                     group.material.descriptors().len() - binding.material().descriptors().len();
+                stats.omitted_deferred += binding.omitted_deferred();
+                stats.reused_materials += usize::from(binding.reused());
+                stats.resolved_materials += 1;
                 stats.full_materials += usize::from(selected.is_none());
                 bindings.push(binding);
                 bindings.last().unwrap().material()
@@ -258,9 +262,13 @@ pub(super) struct Stats {
     small_seed_words: usize,
     projected_words: usize,
     first_miss: Option<FirstMiss>,
-    pub deferred: usize,
-    pub omitted: usize,
-    pub full_materials: usize,
+    ordered: usize,
+    deferred: usize,
+    omitted: usize,
+    omitted_deferred: usize,
+    full_materials: usize,
+    reused_materials: usize,
+    resolved_materials: usize,
 }
 
 struct FirstMiss {
@@ -375,6 +383,33 @@ impl Cut<'_> {
 }
 
 impl Stats {
+    pub fn emit_encoding(&self, launches: usize, bridges: usize, reused: bool) {
+        if launches != 0 {
+            platform::frame_trace::event(
+                "nvn_ordered_encoding",
+                format_args!("launches={launches} bridges={bridges} reused={reused}"),
+            );
+        }
+    }
+
+    pub fn emit_materials(&self) {
+        if self.ordered != 0 {
+            platform::frame_trace::event(
+                "nvn_ordered_material",
+                format_args!(
+                    "ordered_slots={} deferred_slots={} omitted_slots={} omitted_deferred_slots={} full_materials={} resolved_materials={} reused_materials={}",
+                    self.ordered,
+                    self.deferred,
+                    self.omitted,
+                    self.omitted_deferred,
+                    self.full_materials,
+                    self.resolved_materials,
+                    self.reused_materials,
+                ),
+            );
+        }
+    }
+
     pub fn report(&self, program: usize) {
         if self.groups + self.fallbacks != 0 {
             eprintln!(
