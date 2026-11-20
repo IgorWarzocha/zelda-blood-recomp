@@ -5,12 +5,16 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const LIMIT: u64 = 65_536;
-static ENABLED: LazyLock<bool> = LazyLock::new(|| {
-    let enabled = std::env::var_os("ZELDA_ROMFS_TRACE").is_some_and(|v| v == "1");
-    if enabled {
-        eprintln!("romfs.trace start scope=backend clock=CLOCK_MONOTONIC limit={LIMIT}");
+static SELECTOR: LazyLock<Option<String>> = LazyLock::new(|| {
+    let selector = std::env::var("ZELDA_ROMFS_TRACE")
+        .ok()
+        .filter(|v| !v.is_empty() && v != "0");
+    if let Some(selector) = &selector {
+        eprintln!(
+            "romfs.trace start scope=backend clock=CLOCK_MONOTONIC limit={LIMIT} selector={selector:?}"
+        );
     }
-    enabled
+    selector
 });
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -21,10 +25,24 @@ pub(super) struct Event {
 }
 
 impl Event {
-    pub(super) fn begin() -> Option<Self> {
-        if !*ENABLED {
-            return None;
-        }
+    pub(super) fn for_path(path: &str) -> Option<Self> {
+        let selector = SELECTOR.as_ref()?;
+        let selected = selector == "1"
+            || selector
+                .split(',')
+                .any(|term| !term.is_empty() && path.contains(term));
+        selected.then(Self::next).flatten()
+    }
+
+    pub(super) fn for_open(open_id: u64) -> Option<Self> {
+        (open_id != 0).then(Self::next).flatten()
+    }
+
+    pub(super) fn for_unresolved_handle() -> Option<Self> {
+        SELECTOR.as_ref().and_then(|_| Self::next())
+    }
+
+    fn next() -> Option<Self> {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         if id > LIMIT {
             if id == LIMIT + 1 {

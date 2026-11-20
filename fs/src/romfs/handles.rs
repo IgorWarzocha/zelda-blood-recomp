@@ -37,7 +37,7 @@ pub(crate) struct Located {
 
 impl RomFs {
     pub fn open(&mut self, path: &str, mode: OpenMode) -> Result<Handle, CallError> {
-        let event = Event::begin();
+        let event = Event::for_path(path);
         let result = self.open_file(path, mode, event);
         if let (Some(event), Err(error)) = (event, result) {
             event.finish(format_args!("op=open path={path:?} status={error:?}"));
@@ -83,8 +83,11 @@ impl RomFs {
     }
 
     pub fn read(&self, handle: Handle, offset: i64, buffer: &mut [u8]) -> Result<u64, CallError> {
-        let event = Event::begin();
         let open = rom_slot(handle).and_then(|slot| self.rom_ref(slot));
+        let event = match open {
+            Ok(file) => Event::for_open(file.trace_id),
+            Err(_) => Event::for_unresolved_handle(),
+        };
         let window = open.and_then(|open| {
             let invalid = CallError::Guest(FsResult::INVALID);
             let start = u64::try_from(offset).map_err(|_| invalid)?;
@@ -143,35 +146,37 @@ impl RomFs {
     }
 
     pub fn close(&mut self, handle: Handle) -> Result<(), CallError> {
-        let event = Event::begin();
         let result = self.close_file(handle);
-        if let Some(event) = event {
-            let handle = handle.raw();
-            match result {
-                Ok(open_id) => event.finish(format_args!(
-                    "op=close handle={handle:#x} open_seq={open_id} status=ok"
-                )),
-                Err(error) => {
-                    event.finish(format_args!("op=close handle={handle:#x} status={error:?}"))
-                }
-            }
+        if let Err(error) = result
+            && let Some(event) = Event::for_unresolved_handle()
+        {
+            event.finish(format_args!(
+                "op=close handle={:#x} status={error:?}",
+                handle.raw()
+            ));
         }
-        result.map(|_| ())
+        result
     }
 
-    fn close_file(&mut self, handle: Handle) -> Result<u64, CallError> {
+    fn close_file(&mut self, handle: Handle) -> Result<(), CallError> {
         let slot = rom_slot(handle)?;
         let Some(place) = self.files.get_mut(slot) else {
             return Err(CallError::Guest(FsResult::INVALID));
         };
-        let open_id = place
-            .take()
-            .ok_or(CallError::Guest(FsResult::INVALID))?
-            .trace_id;
+        let open = place.take().ok_or(CallError::Guest(FsResult::INVALID))?;
+        let open_id = open.trace_id;
+        let event = Event::for_open(open_id);
+        drop(open);
         if slot != 0 {
             self.free_files.push(slot as u32);
         }
-        Ok(open_id)
+        if let Some(event) = event {
+            event.finish(format_args!(
+                "op=close handle={:#x} open_seq={open_id} status=ok",
+                handle.raw(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn locate(&self, relative: &str) -> Option<Located> {
