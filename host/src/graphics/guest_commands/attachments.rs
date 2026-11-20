@@ -1,6 +1,9 @@
 //! Render target geometry is decided from the retained NVN view once. Only
 //! accepted native draws/clears produce texture content.
-use super::{BootFault, fault, graphics::Targets};
+use super::{
+    BootFault, fault,
+    graphics::{Graphics, Targets},
+};
 use crate::graphics::guest_memory::{PreparedTextureView, TextureBinding, TextureUsage};
 use nvn::{Device, TextureView, abi as vk};
 use std::sync::Arc;
@@ -9,7 +12,7 @@ pub(super) struct Attachments {
     pub colors: Arc<[Option<TextureView>]>,
     pub depth: Option<TextureView>,
     pub stencil: Option<TextureView>,
-    pub extent: [u32; 2],
+    extent: Option<[u32; 2]>,
     pub formats: Box<[vk::Format]>,
     pub depth_format: vk::Format,
     pub stencil_format: vk::Format,
@@ -67,8 +70,8 @@ impl Attachments {
                 stencil = Some(view);
             }
         }
-        let (extent, samples) =
-            bounds.ok_or_else(|| fault("NVN draw without an attachment extent"))?;
+        let extent = bounds.map(|(extent, _)| extent);
+        let samples = bounds.map_or(1, |(_, samples)| samples);
         Ok(Self {
             colors: colors.into(),
             depth,
@@ -81,14 +84,50 @@ impl Attachments {
         })
     }
 
-    pub fn area(&self) -> vk::Rect2D {
-        vk::Rect2D {
+    pub fn area(&self, graphics: &Graphics, caps: &nvn::GpuCaps) -> Result<vk::Rect2D, BootFault> {
+        // Without attachments, dimensions belong to this draw's raster state,
+        // not the retained target binding. Storage and vertex effects still run.
+        let [width, height] = if let Some(extent) = self.extent {
+            extent
+        } else {
+            let mut end = [1f64; 2];
+            if graphics.viewport.is_none() && graphics.scissor.is_none() {
+                return Err(fault(
+                    "attachmentless NVN draw requires viewport or scissor",
+                ));
+            }
+            if let Some([x, y, w, h]) = graphics.viewport {
+                if ![x, y, w, h].into_iter().all(f32::is_finite) || w <= 0. || h <= 0. {
+                    return Err(fault("invalid attachmentless NVN viewport"));
+                }
+                end = [
+                    end[0].max((f64::from(x) + f64::from(w)).ceil()),
+                    end[1].max((f64::from(y) + f64::from(h)).ceil()),
+                ];
+            }
+            if let Some([x, y, w, h]) = graphics.scissor {
+                if w < 0 || h < 0 {
+                    return Err(fault("negative NVN scissor dimensions"));
+                }
+                end = [
+                    end[0].max(f64::from(x) + f64::from(w)),
+                    end[1].max(f64::from(y) + f64::from(h)),
+                ];
+            }
+            if end[0] > f64::from(caps.limits.max_framebuffer_width)
+                || end[1] > f64::from(caps.limits.max_framebuffer_height)
+            {
+                return Err(fault((
+                    "attachmentless NVN draw exceeds device dimensions",
+                    end,
+                )));
+            }
+            end.map(|v| v as u32)
+        };
+        Ok(vk::Rect2D {
             offset: vk::Offset2D::default(),
-            extent: vk::Extent2D {
-                width: self.extent[0],
-                height: self.extent[1],
-            },
-        }
+            extent: vk::Extent2D { width, height },
+        })
     }
 }
 

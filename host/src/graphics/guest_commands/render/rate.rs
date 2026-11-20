@@ -42,7 +42,8 @@ impl Rates {
         device: &mut Device,
         graphics: &Graphics,
         assembly: &Assembly,
-        targets: &Attachments,
+        samples: vk::SampleCountFlags,
+        extent: [u32; 2],
         flip_y: bool,
     ) -> Result<(Primitive, Option<nvn::RateBinding>), BootFault> {
         let Some(binding) = graphics.rate_source() else {
@@ -55,7 +56,7 @@ impl Rates {
             } else {
                 assembly.selector
             },
-            samples: targets.samples,
+            samples,
             mask: assembly.stages[1]
                 .as_ref()
                 .is_some_and(|s| s.artifact.program.fragment_sample_mask),
@@ -70,7 +71,7 @@ impl Rates {
         }
         let view = binding.prepare_view(TextureUsage::Rate)?.realize(device)?;
         let rate = device
-            .rate_binding(view, *image, targets.extent, flip_y)
+            .rate_binding(view, *image, extent, flip_y)
             .map_err(fault)?;
         Ok((*primitive, Some(rate)))
     }

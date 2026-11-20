@@ -132,6 +132,8 @@ impl Cache {
             .as_ref()
             .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
         let attachments = Attachments::get(device, targets)?;
+        let area = attachments.area(graphics, device.caps())?;
+        let extent = [area.extent.width, area.extent.height];
         let input_key = InterfaceKey {
             attributes: if mesh {
                 [0; 16]
@@ -264,9 +266,14 @@ impl Cache {
         } else {
             false
         };
-        let (primitive, rate) =
-            self.rates
-                .prepare(device, graphics, assembly, &attachments, !modes.upper_left)?;
+        let (primitive, rate) = self.rates.prepare(
+            device,
+            graphics,
+            assembly,
+            attachments.samples,
+            extent,
+            !modes.upper_left,
+        )?;
         let pipeline = self.pipelines.live(
             device,
             graphics,
@@ -279,10 +286,8 @@ impl Cache {
             scene_enabled,
             primitive,
         )?;
-        let (viewport, scissor) =
-            raster::viewport_and_scissor(graphics, attachments.extent, modes.upper_left)?;
+        let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
-        let area = attachments.area();
         let draw = nvn::Draw {
             rate,
             colors: attachments.colors.clone(),
