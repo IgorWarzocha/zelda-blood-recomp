@@ -84,13 +84,26 @@ impl Output {
         let delivered_rows = luma.1.min((chroma.1 * 2).saturating_sub(y % 2));
         let mut nonblank = false;
         if delivered_cols > 0 && delivered_rows > 0 {
-            platform::frame_trace::event(
-                "video_delivered",
-                format_args!(
-                    "decoder={decoder} sequence={} pts_ns={} width={delivered_cols} height={delivered_rows}",
-                    slot.sequence, slot.pts_ns
-                ),
-            );
+            let sequence = slot.sequence;
+            let pts = slot.pts_ns;
+            // Match the phase-1 GPU probe. Describe actual row writes, not
+            // caller capacities or a contiguous range that includes padding.
+            if platform::frame_trace::native_probe_generation() == 1 {
+                platform::frame_trace::event(
+                    "video_delivered",
+                    format_args!(
+                        "decoder={decoder} sequence={sequence} pts_ns={pts} width={delivered_cols} height={delivered_rows} phase=1 movie_source={movie_source} pool={:#x} slot={index} crop_x={x} crop_y={y} y_addr={:#x} y_pitch={} y_row_bytes={} y_rows={} uv_addr={:#x} uv_pitch={} uv_row_bytes={} uv_rows={}",
+                        slot.pool, a[6], a[7], luma.0, luma.1, a[9], a[10], chroma.0, chroma.1,
+                    ),
+                );
+            } else {
+                platform::frame_trace::event(
+                    "video_delivered",
+                    format_args!(
+                        "decoder={decoder} sequence={sequence} pts_ns={pts} width={delivered_cols} height={delivered_rows}"
+                    ),
+                );
+            }
             player::movie_picture(*movie_source, u64::from(slot.sequence), slot.pts_ns);
             let capture_pending = audit
                 .as_ref()
