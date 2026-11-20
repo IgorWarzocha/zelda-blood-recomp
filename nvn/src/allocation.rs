@@ -77,29 +77,57 @@ pub(crate) struct Buffer {
     pub address: u64,
     host: bool,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Placement {
+    Device,
+    Mapped(vk::MemoryPropertyFlags),
+    RawArena,
+}
+
 impl Buffer {
     #[track_caller]
     pub fn new(ctx: &Arc<Context>, size: u64, host: bool) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, size, host, vk::MemoryPropertyFlags::empty())
+        let placement = if host {
+            Placement::Mapped(vk::MemoryPropertyFlags::empty())
+        } else {
+            Placement::Device
+        };
+        Self::create(ctx, size, placement)
+    }
+
+    #[track_caller]
+    pub(crate) fn pool(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+        // A large raw NVN arena and its native tiled textures are distinct
+        // allocations. Keep the sample/render representation in local VRAM.
+        let placement = if size >= 16 << 20 {
+            Placement::RawArena
+        } else {
+            Placement::Device
+        };
+        Self::create(ctx, size, placement)
     }
 
     #[track_caller]
     pub(crate) fn readback(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, size, true, vk::MemoryPropertyFlags::HOST_CACHED)
+        Self::create(
+            ctx,
+            size,
+            Placement::Mapped(vk::MemoryPropertyFlags::HOST_CACHED),
+        )
     }
 
     #[track_caller]
     pub(crate) fn shader_data(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, size, true, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        Self::create(
+            ctx,
+            size,
+            Placement::Mapped(vk::MemoryPropertyFlags::DEVICE_LOCAL),
+        )
     }
 
     #[track_caller]
-    fn create(
-        ctx: &Arc<Context>,
-        size: u64,
-        host: bool,
-        preferred: vk::MemoryPropertyFlags,
-    ) -> Result<Arc<Self>, Error> {
+    fn create(ctx: &Arc<Context>, size: u64, placement: Placement) -> Result<Arc<Self>, Error> {
         if size == 0 {
             return Err(Error::Invalid("empty allocation"));
         }
@@ -121,12 +149,39 @@ impl Buffer {
         let site = std::panic::Location::caller();
         let allocate = || {
             let r = unsafe { ctx.vk.get_buffer_memory_requirements(handle) };
-            let required = if host {
+            let required = if matches!(placement, Placement::Mapped(_)) {
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
             } else {
                 vk::MemoryPropertyFlags::DEVICE_LOCAL
             };
-            let mem = if !preferred.is_empty() {
+            let mem = if placement == Placement::RawArena {
+                // Never import mutable guest pages. The private BDA owner,
+                // transfer order and completion lifetime are unchanged.
+                let system = (0..ctx.heaps.memory_type_count).find(|&i| {
+                    let t = ctx.heaps.memory_types[i as usize];
+                    r.memory_type_bits & (1 << i) != 0
+                        && t.property_flags.contains(
+                            vk::MemoryPropertyFlags::HOST_VISIBLE
+                                | vk::MemoryPropertyFlags::HOST_COHERENT,
+                        )
+                        && !t.property_flags.intersects(
+                            vk::MemoryPropertyFlags::PROTECTED
+                                | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,
+                        )
+                        && !ctx.heaps.memory_heaps[t.heap_index as usize]
+                            .flags
+                            .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+                });
+                static REPORT: std::sync::Once = std::sync::Once::new();
+                REPORT.call_once(|| eprintln!("nvn: large private raw pool system memory type={system:?} (None uses device-local backing)"));
+                if let Some(i) = system {
+                    allocate_type(ctx, r.size, i, true, site)?
+                } else {
+                    allocate(ctx, r, required, true, site)?
+                }
+            } else if let Placement::Mapped(preferred) = placement
+                && !preferred.is_empty()
+            {
                 let index = memory_type(ctx, r, required | preferred)
                     .or_else(|| memory_type(ctx, r, required))
                     .ok_or(Error::NoDevice("no coherent host heap"))?;
@@ -170,7 +225,7 @@ impl Buffer {
                         &vk::BufferDeviceAddressInfo::default().buffer(handle),
                     )
                 },
-                host,
+                host: matches!(placement, Placement::Mapped(_)),
             })),
             Err(e) => {
                 unsafe { ctx.vk.destroy_buffer(handle, None) };
