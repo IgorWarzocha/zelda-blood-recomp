@@ -1,5 +1,6 @@
 mod encode;
 mod ordered;
+mod preparation;
 pub(crate) mod probe;
 mod raw;
 pub(crate) mod storage;
@@ -15,6 +16,7 @@ use crate::{
 use ash::vk;
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
+pub use preparation::RecordingPool;
 pub use raw::RawProducer;
 use std::sync::{
     Arc,
@@ -87,7 +89,7 @@ impl Program {
     }
 
     pub fn needs_materials(&self) -> bool {
-        self.0.encoding.is_none()
+        matches!(self.0.product, Product::Material(_))
     }
 }
 
@@ -106,10 +108,15 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
-    late: Option<Box<ordered::Encodings>>,
-    encoding: Option<Encoding>,
+    product: Product,
     pub ctx: Arc<Context>,
     checked: AtomicU64,
+}
+
+enum Product {
+    Ready(Encoding),
+    Material(Box<ordered::Encodings>),
+    Recording(preparation::Completion),
 }
 
 pub(crate) struct Encoding {
@@ -123,7 +130,9 @@ pub(crate) struct Encoding {
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
-        if let Some(slot) = self.encoding.as_mut().and_then(|e| e.slot.take()) {
+        if let Product::Ready(encoding) = &mut self.product
+            && let Some(slot) = encoding.slot.take()
+        {
             self.ctx.retire_program_storage(slot);
         }
     }
@@ -156,9 +165,13 @@ impl Encoding {
 
 impl Compiled {
     pub fn encoding(&self) -> Result<&Encoding, Error> {
-        self.encoding
-            .as_ref()
-            .ok_or(Error::Invalid("native program has unresolved materials"))
+        match &self.product {
+            Product::Ready(encoding) => Ok(encoding),
+            Product::Material(_) => Err(Error::Invalid("native program has unresolved materials")),
+            Product::Recording(_) => {
+                Err(Error::Invalid("native program has not finished recording"))
+            }
+        }
     }
 
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
@@ -175,6 +188,26 @@ impl Compiled {
         clock: Option<&crate::timestamp::Clock>,
         window_extent: Option<[u32; 2]>,
     ) -> Result<Program, Error> {
+        let (source, ctx, revision) = Self::seal(r, window_extent);
+        if !source.late_launches.is_empty() {
+            return Ok(Self::unencoded(
+                source,
+                ctx,
+                revision,
+                Product::Material(Box::default()),
+            ));
+        }
+        Self::build(
+            &ctx,
+            source,
+            Vec::new(),
+            Vec::new(),
+            revision,
+            clock.map(|clock| &clock.engine),
+        )
+    }
+
+    fn seal(r: Recording, window_extent: Option<[u32; 2]>) -> (Arc<Source>, Arc<Context>, u64) {
         let (points, publication, late_launches) = ordered::collect(&r.ops, r.physical);
         let source = Arc::new(Source {
             ops: r.ops,
@@ -186,18 +219,23 @@ impl Compiled {
             window_extent,
             late_launches,
         });
-        if !source.late_launches.is_empty() {
-            return Ok(Program(Arc::new(Self {
-                source,
-                _bridges: Vec::new(),
-                _launches: Vec::new(),
-                late: Some(Box::default()),
-                encoding: None,
-                ctx: r.ctx,
-                checked: AtomicU64::new(r.revision),
-            })));
-        }
-        Self::build(&r.ctx, source, Vec::new(), Vec::new(), r.revision, clock)
+        (source, r.ctx, r.revision)
+    }
+
+    fn unencoded(
+        source: Arc<Source>,
+        ctx: Arc<Context>,
+        revision: u64,
+        product: Product,
+    ) -> Program {
+        Program(Arc::new(Self {
+            source,
+            _bridges: Vec::new(),
+            _launches: Vec::new(),
+            product,
+            ctx,
+            checked: AtomicU64::new(revision),
+        }))
     }
 
     fn build(
@@ -206,16 +244,13 @@ impl Compiled {
         bridges: Vec<(usize, Vec<Op>)>,
         replacements: Vec<Op>,
         revision: u64,
-        clock: Option<&crate::timestamp::Clock>,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
     ) -> Result<Program, Error> {
         let timestamps = if source.timestamp_count == 0 {
             None
         } else {
             let clock = clock.ok_or(Error::Invalid("NVN timestamp clock not installed"))?;
-            Some(crate::timestamp::Batch::new(
-                &clock.engine,
-                source.timestamp_count,
-            )?)
+            Some(crate::timestamp::Batch::new(clock, source.timestamp_count)?)
         };
         let slot = ctx.program_storage()?;
         let stream = Stream {
@@ -235,8 +270,7 @@ impl Compiled {
             source,
             _bridges: bridges,
             _launches: replacements,
-            late: None,
-            encoding: Some(Encoding {
+            product: Product::Ready(Encoding {
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
                 timestamps,

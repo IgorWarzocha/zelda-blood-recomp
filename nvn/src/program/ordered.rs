@@ -150,7 +150,7 @@ impl Device {
         }
         program.validate(&self.maps)?;
         if transfers.is_empty()
-            && let Some(cache) = &program.late
+            && let super::Product::Material(cache) = &program.product
         {
             return cache.lend(launches, || {
                 self.encode_variant(program, transfers, launches)
@@ -200,7 +200,7 @@ impl Device {
             parts,
             replacements,
             self.maps.revision,
-            self.timestamps.as_ref(),
+            self.timestamps.as_ref().map(|clock| &clock.engine),
         )
     }
 }

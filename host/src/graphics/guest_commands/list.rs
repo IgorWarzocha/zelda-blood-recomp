@@ -153,6 +153,7 @@ pub(super) struct Realize<'a> {
     pub resources: &'a mut Resources,
     pub shaders: &'a mut guest_shaders::State,
     pub render: &'a mut render::Cache,
+    pub recording_pool: &'a nvn::RecordingPool,
     pub modes: DeviceModes,
     pub scene_enabled: bool,
 }
@@ -269,12 +270,12 @@ impl Native {
                 )?;
                 match scene {
                     Some(render::SceneDraw::Before { marker, draw }) => {
-                        self.flush(owner.device, pending)?;
+                        self.flush(owner, pending)?;
                         self.point(self.programs.len(), &Point::Scene(marker));
                         *pending = Some(draw);
                     }
                     Some(render::SceneDraw::After(marker)) => {
-                        self.flush(owner.device, pending)?;
+                        self.flush(owner, pending)?;
                         self.point(self.programs.len(), &Point::Scene(marker));
                     }
                     None => {}
@@ -291,7 +292,7 @@ impl Native {
                     owner.scene_enabled,
                 )?;
                 if let Some(marker) = marker {
-                    self.flush(owner.device, pending)?;
+                    self.flush(owner, pending)?;
                     self.point(self.programs.len(), &Point::Scene(marker));
                 }
             }
@@ -322,12 +323,16 @@ impl Native {
 
     fn flush(
         &mut self,
-        device: &nvn::Device,
+        owner: &Realize<'_>,
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
         if let Some(pending) = pending.take() {
             if matches!(pending.pipelines_ready(), Ok(true)) {
-                self.programs.push(device.finish(pending).map_err(fault)?);
+                let source = owner
+                    .device
+                    .finish_retained(pending, owner.recording_pool)
+                    .map_err(fault)?;
+                self.programs.push(source);
             } else {
                 self.point(
                     self.programs.len(),
@@ -369,7 +374,7 @@ impl List {
         let mut native = Native::default();
         let mut pending = None;
         self.encode_parts(incoming, owner, &mut native, &mut pending)?;
-        native.flush(owner.device, &mut pending)?;
+        native.flush(owner, &mut pending)?;
         if native.programs.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some()
         {
             let mut kinds = [0usize; 6];

@@ -367,6 +367,11 @@ impl Prepared {
         address: u64,
     ) -> Result<(), BootFault> {
         let state = &mut guest.commands;
+        if state.recording_pool.is_none() {
+            let wake = state.wake.clone();
+            state.recording_pool =
+                Some(nvn::RecordingPool::start(move || wake.notify()).map_err(fault)?);
+        }
         let queue = state
             .queues
             .get_mut(&address)
@@ -384,6 +389,7 @@ impl Prepared {
                 resources: &mut guest.resources,
                 shaders: &mut guest.shaders,
                 render: &mut state.render,
+                recording_pool: state.recording_pool.as_ref().unwrap(),
                 modes,
                 scene_enabled: guest.scene.is_some(),
             },

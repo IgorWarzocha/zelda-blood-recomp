@@ -53,6 +53,7 @@ pub(crate) struct State {
     syncs: BTreeMap<u64, sync::SyncPoint>,
     events: BTreeMap<u64, events::Event>,
     render: render::Cache,
+    recording_pool: Option<nvn::RecordingPool>,
     pending: BTreeSet<u64>,
     wake: Arc<crate::native_threads::Wake>,
 }

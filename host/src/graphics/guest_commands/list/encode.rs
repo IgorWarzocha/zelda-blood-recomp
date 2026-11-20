@@ -36,21 +36,21 @@ impl List {
                     }
                 }
                 Part::Native(program) => {
-                    native.flush(owner.device, pending)?;
+                    native.flush(owner, pending)?;
                     native.programs.push(program.clone());
                 }
                 Part::Point(point) => {
                     if matches!(point, Point::Engine(engine) if native.engine == Some(*engine)) {
                         continue;
                     }
-                    native.flush(owner.device, pending)?;
+                    native.flush(owner, pending)?;
                     native.point(native.programs.len(), point);
                 }
                 Part::Call { list, prefix } => {
                     if list.single_launch {
                         if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
                             // Limit re-encoding when only part of a long recording needs an alias transfer.
-                            native.flush(owner.device, pending)?;
+                            native.flush(owner, pending)?;
                         }
                         list.encode_parts(&resolve(prefix)?, owner, native, pending)?;
                         continue;
@@ -62,7 +62,7 @@ impl List {
                         .state_only
                         .is_some_and(|engine| engine.is_none() || engine == native.engine)
                     {
-                        native.flush(owner.device, pending)?;
+                        native.flush(owner, pending)?;
                     }
                     let context = resolve(prefix)?;
                     let (child, _) = list.realize(&context, owner)?;
@@ -85,12 +85,12 @@ impl List {
                             }
                     });
                     if let Some(test) = condition {
-                        native.flush(owner.device, pending)?;
+                        native.flush(owner, pending)?;
                         let mut body = Native::default();
                         let mut draw = None;
                         if let Err(error) = body
                             .encode(operation, context, owner, &mut draw)
-                            .and_then(|()| body.flush(owner.device, &mut draw))
+                            .and_then(|()| body.flush(owner, &mut draw))
                         {
                             // A disabled draw does not consume its inputs. Raise the
                             // preparation failure only on entry to this branch.

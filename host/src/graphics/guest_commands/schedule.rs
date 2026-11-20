@@ -78,8 +78,9 @@ impl Batch {
         let mut prefix = crate::graphics::guest_memory::PredicatePrefix::default();
         while let Some(list) = self.lists.get(self.list) {
             while let Some((end, point)) = list.points.get(self.point) {
-                append(&mut native, &list.programs[self.program..*end]);
-                self.program = *end;
+                if !ready_prefix(list, &mut self.program, *end, &mut native, queue, gpu)? {
+                    return Ok(Some(Block::Issue));
+                }
                 self.retiring
                     .publish(self.list, self.point, queue, gpu, &mut native)?;
                 let pending = match point {
@@ -243,7 +244,16 @@ impl Batch {
                 }
                 self.point += 1;
             }
-            append(&mut native, &list.programs[self.program..]);
+            if !ready_prefix(
+                list,
+                &mut self.program,
+                list.programs.len(),
+                &mut native,
+                queue,
+                gpu,
+            )? {
+                return Ok(Some(Block::Issue));
+            }
             self.retiring
                 .publish(self.list, self.point, queue, gpu, &mut native)?;
             self.list += 1;
@@ -352,6 +362,42 @@ fn append<'a>(batch: &mut Cow<'a, [nvn::Program]>, programs: &'a [nvn::Program])
     } else {
         batch.to_mut().extend_from_slice(programs);
     }
+}
+
+fn ready_prefix<'a>(
+    list: &'a Native,
+    program: &mut usize,
+    end: usize,
+    batch: &mut Cow<'a, [nvn::Program]>,
+    queue: &mut Queue,
+    gpu: &mut Gpu<'_>,
+) -> Result<bool, BootFault> {
+    while *program < end {
+        let start = *program;
+        *program += list.programs[start..end]
+            .iter()
+            .take_while(|p| !p.has_retained_preparation())
+            .count();
+        append(batch, &list.programs[start..*program]);
+        if *program == end {
+            break;
+        }
+        match list.programs[*program].prepared() {
+            Ok(Some(ready)) => {
+                batch.to_mut().push(ready);
+                *program += 1;
+            }
+            Ok(None) => {
+                flush(queue, gpu, batch, "recording-pending")?;
+                return Ok(false);
+            }
+            Err(error) => {
+                flush(queue, gpu, batch, "recording-error")?;
+                return Err(fault(error));
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn flush(
