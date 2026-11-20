@@ -1,6 +1,6 @@
 //! Duration-based overview: retain queue/frame edges, not per-SVC telemetry.
-use std::time::Duration;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 pub(super) fn texture_lineage() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -42,7 +42,10 @@ pub(super) fn on_trigger(
 
 pub(super) fn span(kind: &str) -> bool {
     if texture_lineage() {
-        return matches!(kind, "replay_job" | "packet_capture" | "texture_source_visibility");
+        return matches!(
+            kind,
+            "replay_job" | "packet_capture" | "texture_source_visibility"
+        );
     }
     matches!(
         kind,
@@ -121,6 +124,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "video_delivered"
             | "video_submit_result"
             | "video_acquire_result"
+            | "nvn_video_seed"
             | "native_accept"
             | "nvn_flush_capture"
             | "nvn_ordered_encoding"

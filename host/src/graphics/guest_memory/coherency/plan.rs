@@ -244,13 +244,11 @@ impl Resources {
                 "nvn_issue_driver",
                 format_args!("programs={}", programs.len()),
             );
-            let (work, stamps) = seed
-                .map(|s| s.record(device).map(|work| (work, s.stamps)))
-                .transpose()?
-                .unzip();
+            let work = seed.as_ref().map(|s| s.record(device)).transpose()?;
             let receipt = self.aliases.submit_observed(device, aliases, work)?;
-            if let Some(stamps) = stamps {
-                self.coherence.commit_seed(stamps);
+            if let Some(seed) = seed {
+                seed.trace_video(&receipt);
+                self.coherence.commit_seed(seed.stamps);
             }
             drop(issue);
             Ok(receipt)

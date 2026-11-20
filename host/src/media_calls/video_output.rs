@@ -88,7 +88,8 @@ impl Output {
             let pts = slot.pts_ns;
             // Match the phase-1 GPU probe. Describe actual row writes, not
             // caller capacities or a contiguous range that includes padding.
-            if platform::frame_trace::native_probe_generation() == 1 {
+            if super::video_trace::active() {
+                super::video_trace::remember(a, luma, chroma);
                 platform::frame_trace::event(
                     "video_delivered",
                     format_args!(

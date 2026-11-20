@@ -257,7 +257,7 @@ impl View {
 
 pub(in crate::graphics::guest_memory) struct SeedRange {
     pub range: Range<u64>,
-    start: u64,
+    pub(super) start: u64,
     space: Weak<Mutex<memory::AddressSpace>>,
     upload: Option<UploadWitness>,
     proofs: Vec<(Range<u64>, Arc<CpuSourceStamp>)>,

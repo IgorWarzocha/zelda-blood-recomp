@@ -13,6 +13,15 @@ pub(super) struct Seed {
 }
 
 impl Seed {
+    pub(super) fn trace_video(&self, receipt: &nvn::Submission) {
+        crate::media_calls::video_trace::seeds(
+            receipt.value(),
+            self.physical
+                .iter()
+                .map(|s| (s.start, s.range.start, s.range.end - s.range.start)),
+        );
+    }
+
     pub(super) fn record(&self, device: &nvn::Device) -> Result<nvn::Program, BootFault> {
         device
             .compile(|r| {
