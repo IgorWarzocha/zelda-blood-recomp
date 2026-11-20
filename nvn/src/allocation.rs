@@ -210,23 +210,19 @@ impl Buffer {
         Ok(buffer)
     }
     // Only the synchronous readback owner calls this, after its timeline value.
-    pub(super) fn published_bytes(&self) -> Result<Vec<u8>, Error> {
+    pub(super) fn map_readback(&self) -> Result<std::ptr::NonNull<u8>, Error> {
         if !self.host {
             return Err(Error::Invalid("unmappable readback"));
         }
-        let mut bytes =
-            vec![0u8; usize::try_from(self.size).map_err(|_| Error::Invalid("readback size"))?];
-        unsafe {
-            let source = self.ctx.vk.map_memory(
-                self.memory.raw,
-                0,
-                self.size,
-                vk::MemoryMapFlags::empty(),
-            )?;
-            std::ptr::copy_nonoverlapping(source.cast(), bytes.as_mut_ptr(), bytes.len());
-            self.ctx.vk.unmap_memory(self.memory.raw);
+        if self.size > isize::MAX as u64 {
+            return Err(Error::Invalid("readback size"));
         }
-        Ok(bytes)
+        let source = unsafe {
+            self.ctx
+                .vk
+                .map_memory(self.memory.raw, 0, self.size, vk::MemoryMapFlags::empty())?
+        };
+        Ok(std::ptr::NonNull::new(source.cast()).expect("successful memory mapping"))
     }
 }
 impl Drop for Buffer {

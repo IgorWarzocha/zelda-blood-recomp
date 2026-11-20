@@ -21,45 +21,84 @@ pub(in crate::graphics) struct PagePublication {
 
 struct PageBytes {
     work: PendingPage,
-    bytes: Vec<u8>,
-    ranges: Vec<Range<usize>>,
+    masked: Option<(Vec<u8>, Vec<Range<usize>>)>,
+}
+
+struct Published {
+    native: nvn::PublishedReadback,
+    decoded: Vec<u8>,
+    split: usize,
+}
+
+impl Published {
+    fn slice(&self, range: Range<usize>) -> &[u8] {
+        if range.start < self.split {
+            &self.native.bytes()[range]
+        } else {
+            &self.decoded[range.start - self.split..range.end - self.split]
+        }
+    }
 }
 
 pub(in crate::graphics) struct ReadyPage {
+    source: Published,
     pages: Vec<PageBytes>,
     scope: Vec<Range<u64>>,
 }
 
 impl PagePublication {
     pub(in crate::graphics) fn finish(self) -> Result<ReadyPage, BootFault> {
-        let packed = self.readback.finish().map_err(fault)?;
+        let native = self.readback.publish().map_err(fault)?;
         let mut decoded = Vec::new();
-        let packed = if self.codecs.iter().all(|(_, p)| p.direct()) {
-            packed.as_slice()
-        } else {
-            decoded.extend_from_slice(&packed[..self.codecs[0].0.start]);
-            for (native, packing) in self.codecs {
-                packing.append(&packed[native], &mut decoded);
-            }
-            &decoded
+        let split = self
+            .codecs
+            .iter()
+            .find(|(_, p)| !p.direct())
+            .map_or(usize::MAX, |(r, _)| r.start);
+        for (r, packing) in self.codecs.into_iter().skip_while(|(r, _)| r.start < split) {
+            packing.append(&native.bytes()[r], &mut decoded);
+        }
+        let source = Published {
+            native,
+            decoded,
+            split,
         };
         let mut pages = Vec::with_capacity(self.pages.len());
+        let mut direct = 0usize;
         for work in self.pages {
+            if let [(offset, patch)] = work.patches.as_slice() {
+                if *offset > PAGE_SIZE as usize || patch.len() > PAGE_SIZE as usize - *offset {
+                    return Err(fault("NVN publication patch exceeds page"));
+                }
+                direct += patch.len();
+                pages.push(PageBytes { work, masked: None });
+                continue;
+            }
             let mut bytes = vec![0; PAGE_SIZE as usize];
             let mut ranges = Vec::with_capacity(work.patches.len());
             for (offset, patch) in &work.patches {
                 let range = *offset..*offset + patch.len();
-                bytes[range.clone()].copy_from_slice(&packed[patch.clone()]);
+                bytes[range.clone()].copy_from_slice(source.slice(patch.clone()));
                 ranges.push(range);
             }
             merge(&mut ranges);
             pages.push(PageBytes {
                 work,
-                bytes,
-                ranges,
+                masked: Some((bytes, ranges)),
             });
         }
+        if platform::frame_trace::event_enabled("nvn_publication_bytes") {
+            platform::frame_trace::event(
+                "nvn_publication_bytes",
+                format_args!(
+                    "publication_mapped={} single_patch_bytes={direct} pages={}",
+                    source.native.bytes().len(),
+                    pages.len()
+                ),
+            );
+        }
         Ok(ReadyPage {
+            source,
             pages,
             scope: self.scope,
         })
@@ -230,9 +269,19 @@ impl Coherence {
                 complete = false;
                 continue;
             }
-            memory
-                .canonical_write_ranges(GuestAddr::new(address), &page.bytes, &page.ranges)
-                .map_err(mem)?;
+            if let Some((bytes, ranges)) = &page.masked {
+                memory
+                    .canonical_write_ranges(GuestAddr::new(address), bytes, ranges)
+                    .map_err(mem)?;
+            } else {
+                let (offset, patch) = &page.work.patches[0];
+                memory
+                    .canonical_write(
+                        GuestAddr::new(address + *offset as u64),
+                        ready.source.slice(patch.clone()),
+                    )
+                    .map_err(mem)?;
+            }
             if !guard
                 .release(address, PAGE_SIZE, generation)
                 .map_err(fault)?

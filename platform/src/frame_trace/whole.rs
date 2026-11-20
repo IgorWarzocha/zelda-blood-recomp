@@ -123,6 +123,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "video_acquire_result"
             | "native_accept"
             | "nvn_flush_capture"
+            | "nvn_publication_bytes"
             | "native_dependencies"
             | "native_enqueue_result"
             | "gpu_clock"

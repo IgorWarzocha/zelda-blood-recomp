@@ -10,15 +10,42 @@ pub struct Readback {
     pub(crate) stage: Arc<Buffer>,
     pub(crate) ticket: Submission,
 }
+
+/// Immutable coherent staging, owned independently of the device lock. No
+/// guest mapping or GPU writer can acquire this private allocation again.
+pub struct PublishedReadback {
+    stage: Arc<Buffer>,
+    data: std::ptr::NonNull<u8>,
+}
+
+impl PublishedReadback {
+    pub fn bytes(&self) -> &[u8] {
+        // The exact readback completed, including its host-read barrier, and
+        // the mapping and allocation both outlive the returned slice.
+        unsafe { std::slice::from_raw_parts(self.data.as_ptr(), self.stage.size as usize) }
+    }
+}
+
+impl Drop for PublishedReadback {
+    fn drop(&mut self) {
+        unsafe { self.stage.ctx.vk.unmap_memory(self.stage.memory.raw) };
+    }
+}
 impl Readback {
     pub fn receipt(&self) -> &Submission {
         &self.ticket
     }
     pub fn finish(self) -> Result<Vec<u8>, Error> {
+        Ok(self.publish()?.bytes().to_vec())
+    }
+    pub fn publish(self) -> Result<PublishedReadback, Error> {
         if !self.ticket.wait_timeout(u64::MAX)? {
             return Err(ash::vk::Result::TIMEOUT.into());
         }
-        self.stage.published_bytes()
+        Ok(PublishedReadback {
+            data: self.stage.map_readback()?,
+            stage: self.stage,
+        })
     }
 }
 
