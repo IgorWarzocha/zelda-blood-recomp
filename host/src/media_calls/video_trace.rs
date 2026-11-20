@@ -58,7 +58,7 @@ pub(crate) fn seeds(batch: u64, ranges: impl Iterator<Item = (u64, u64, u64)>) {
         {
             continue;
         }
-        let Ok(row) = SEED_ROWS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        let Ok(row) = SEED_ROWS.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n < LIMIT).then_some(n + 1)
         }) else {
             break;
