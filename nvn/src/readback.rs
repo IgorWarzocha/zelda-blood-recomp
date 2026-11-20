@@ -37,7 +37,7 @@ impl Device {
         let suffix = self.compile(|r| {
             for source in sources {
                 r.attach(source, true, false, false)?;
-                let stage = Buffer::new(self.context(), source.size(), true)?;
+                let stage = Buffer::readback(self.context(), source.size())?;
                 let dst = Span {
                     buffer: stage.clone(),
                     offset: 0,

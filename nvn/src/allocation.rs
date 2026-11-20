@@ -61,18 +61,22 @@ pub(crate) struct Buffer {
 }
 impl Buffer {
     pub fn new(ctx: &Arc<Context>, size: u64, host: bool) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, size, host, false)
+        Self::create(ctx, size, host, vk::MemoryPropertyFlags::empty())
+    }
+
+    pub(crate) fn readback(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, size, true, vk::MemoryPropertyFlags::HOST_CACHED)
     }
 
     pub(crate) fn shader_data(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, size, true, true)
+        Self::create(ctx, size, true, vk::MemoryPropertyFlags::DEVICE_LOCAL)
     }
 
     fn create(
         ctx: &Arc<Context>,
         size: u64,
         host: bool,
-        shader_data: bool,
+        preferred: vk::MemoryPropertyFlags,
     ) -> Result<Arc<Self>, Error> {
         if size == 0 {
             return Err(Error::Invalid("empty allocation"));
@@ -99,20 +103,26 @@ impl Buffer {
             } else {
                 vk::MemoryPropertyFlags::DEVICE_LOCAL
             };
-            let mem = if shader_data {
-                let local = required | vk::MemoryPropertyFlags::DEVICE_LOCAL;
-                let index = memory_type(ctx, r, local)
+            let mem = if !preferred.is_empty() {
+                let index = memory_type(ctx, r, required | preferred)
                     .or_else(|| memory_type(ctx, r, required))
-                    .ok_or(Error::NoDevice("no coherent shader data heap"))?;
+                    .ok_or(Error::NoDevice("no coherent host heap"))?;
                 let selected = ctx.heaps.memory_types[index as usize];
                 static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if SEEN.fetch_or(1 << index, std::sync::atomic::Ordering::Relaxed) & (1 << index)
+                static READBACK: std::sync::atomic::AtomicU32 =
+                    std::sync::atomic::AtomicU32::new(0);
+                let seen = if preferred == vk::MemoryPropertyFlags::HOST_CACHED {
+                    &READBACK
+                } else {
+                    &SEEN
+                };
+                if seen.fetch_or(1 << index, std::sync::atomic::Ordering::Relaxed) & (1 << index)
                     == 0
                 {
                     eprintln!(
-                        "nvn: mapped shader data memory type={index} heap={} device_local={} flags={:?}",
+                        "nvn: mapped buffer preferred={preferred:?} memory type={index} heap={} preferred_met={} flags={:?}",
                         selected.heap_index,
-                        selected.property_flags.contains(local),
+                        selected.property_flags.contains(preferred),
                         selected.property_flags
                     );
                 }

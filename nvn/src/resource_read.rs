@@ -71,7 +71,7 @@ impl Device {
                 .ok_or(Error::Invalid("readback size overflow"))?;
             packed += n;
         }
-        let stage = Buffer::new(self.context(), packed, true)?;
+        let stage = Buffer::readback(self.context(), packed)?;
         let dst = Span {
             buffer: stage.clone(),
             len: packed,

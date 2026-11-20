@@ -390,7 +390,7 @@ impl Device {
             n.checked_add(*size)
                 .ok_or(Error::Invalid("readback overflow"))
         })?;
-        let stage = Buffer::new(&self.ctx, bytes, true)?;
+        let stage = Buffer::readback(&self.ctx, bytes)?;
         let list = self.compile(|r| {
             let all = Span {
                 buffer: stage.clone(),
