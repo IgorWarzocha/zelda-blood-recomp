@@ -179,7 +179,9 @@ impl Cache {
                 &vertices.bindings,
                 &vertices.attributes,
             ));
-            let vertex_input = if device.caps().dynamic_vertex_input && !mesh {
+            // A mesh and a vertex draw with no attributes can share this
+            // input key. Keep the declaration even if the first user is mesh.
+            let vertex_input = if device.caps().dynamic_vertex_input {
                 Some(Arc::new(
                     nvn::VertexInput::new(device.caps(), &vertices.bindings, &vertices.attributes)
                         .map_err(fault)?,
