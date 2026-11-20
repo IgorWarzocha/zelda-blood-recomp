@@ -34,7 +34,7 @@ def inside(span, ns):
 def perf_overlap(private, windows):
     samples = {name: dict(count=0) for name in windows}
     path = private / "ips.txt"
-    lost = 0
+    lost, latest = 0, None
     if path.exists():
         with path.open() as lines:
             for line in lines:
@@ -43,13 +43,14 @@ def perf_overlap(private, windows):
                 if not match:
                     continue
                 ns = int(match[1]) * 10**9 + int(match[2])
+                latest = ns if latest is None else max(latest, ns)
                 for name, span in windows.items():
                     if inside(span, ns):
                         sample = samples[name]
                         sample["count"] += 1
                         sample["first_ns"] = min(sample.get("first_ns", ns), ns)
                         sample["last_ns"] = max(sample.get("last_ns", ns), ns)
-    return samples, lost
+    return samples, lost, latest
 
 
 def native_endpoints(result, submit, clocks):
@@ -157,18 +158,28 @@ def summarize(run, route):
     clean_close = status == 0 or (status == -signal.SIGINT and ack_disable is not None)
     if not clean_close or perf.get("forced_kill") or perf.get("ips.txt_returncode") != 0:
         issues.append("perf recording or export incomplete")
+    # perf may finish normally when the target dies before the controller can
+    # disable events. Keep actual exported samples; don't fabricate a stop ACK.
+    sampled_prefix = ack_disable is None and status == 0 and perf.get("ips.txt_returncode") == 0
+    if sampled_prefix:
+        issues.append("no perf disable acknowledgment; only the observed sample prefix is usable")
     windows, overlaps = {}, {}
     for name in NAMES:
         observed = bounds(name, phases.get(name, {}), checkpoints)
         requested = phases.get(name, {}).get("request_ns")
         windows[name] = observed
-        if observed and requested and activation and end and ack_enable and ack_disable:
+        if observed and requested and activation and end and ack_enable and (ack_disable or sampled_prefix):
             start = max(observed[0], requested, activation, ack_enable)
-            stop = min(observed[1], end, ack_disable)
+            stop = min(observed[1], end, ack_disable or end)
             overlaps[name] = (start, stop) if start < stop else None
         else:
             overlaps[name] = None
-    samples, lost = perf_overlap(run / "cpu-profile-private", overlaps)
+    samples, lost, latest = perf_overlap(run / "cpu-profile-private", overlaps)
+    if sampled_prefix:
+        for name, window in overlaps.items():
+            if window is not None:
+                start, stop = window
+                overlaps[name] = (start, min(stop, latest + 1)) if latest is not None and start <= latest else None
     if lost:
         issues.append(f"perf reported loss ({lost} records in whole export; per-window loss unknown)")
     native = native_overlap(run, events, overlaps, phases)
@@ -179,7 +190,7 @@ def summarize(run, route):
                    timing_acceptance=False, checkpoints=checkpoints,
                    trace=dict(activation_ns=activation, conservative_end_ns=end, footer=footer),
                    perf=dict(enable_ack_ns=ack_enable, disable_ack_ns=ack_disable,
-                             returncode=status, lost_records=lost),
+                             last_observed_sample_ns=latest, returncode=status, lost_records=lost),
                    phases={}, issues=issues)
     for name, window in overlaps.items():
         counts = Counter()
