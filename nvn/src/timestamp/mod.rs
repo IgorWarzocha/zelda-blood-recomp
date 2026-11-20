@@ -1,6 +1,7 @@
 //! Physical query timestamps, converted into guest ticks before GPU/CPU use.
 mod epoch;
 mod query;
+mod storage;
 
 use crate::{
     Device, Error, PhysicalSlice, Recorder,
@@ -95,6 +96,7 @@ impl Recorder<'_> {
 
 pub(crate) struct Engine {
     ctx: Arc<Context>,
+    queries: std::sync::Mutex<storage::Storage>,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     epoch: Arc<Buffer>,
@@ -114,6 +116,7 @@ impl Engine {
         }?;
         let mut result = Self {
             ctx: ctx.clone(),
+            queries: Default::default(),
             pipeline: vk::Pipeline::null(),
             layout,
             epoch,

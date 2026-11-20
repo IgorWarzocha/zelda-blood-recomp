@@ -1,33 +1,22 @@
-use super::{Engine, Report, buffer_barrier};
-use crate::{Error, allocation::Buffer};
+use super::{Engine, Report, buffer_barrier, storage::Lease};
+use crate::Error;
 use ash::vk;
 use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P, QueryResultFlags as Q};
 
-/// Query and raw output allocations are private to the sealed command list.
+/// Query and raw output *ranges* are private to the sealed command list.
 pub(crate) struct Batch {
     engine: Arc<Engine>,
-    raw: Arc<Buffer>,
-    pool: vk::QueryPool,
+    lease: Lease,
     count: u32,
 }
 
 impl Batch {
     pub fn new(engine: &Arc<Engine>, count: u32) -> Result<Self, Error> {
-        let ctx = &engine.ctx;
-        let raw = Buffer::new(ctx, u64::from(count) * 8, false)?;
-        let pool = unsafe {
-            ctx.vk.create_query_pool(
-                &vk::QueryPoolCreateInfo::default()
-                    .query_type(vk::QueryType::TIMESTAMP)
-                    .query_count(count),
-                None,
-            )
-        }?;
+        let lease = engine.queries.lock().unwrap().take(&engine.ctx, count)?;
         Ok(Self {
             engine: engine.clone(),
-            raw,
-            pool,
+            lease,
             count,
         })
     }
@@ -36,18 +25,22 @@ impl Batch {
         // Reset defines query-specific dependencies both ways with any prior
         // execution of this same list; no global wait before a TOP timestamp.
         unsafe {
-            self.engine
-                .ctx
-                .vk
-                .cmd_reset_query_pool(cmd, self.pool, 0, self.count)
+            self.engine.ctx.vk.cmd_reset_query_pool(
+                cmd,
+                self.lease.page.pool,
+                self.lease.first,
+                self.count,
+            )
         }
     }
 
     pub fn report(&self, cmd: vk::CommandBuffer, op: &Report) {
         let e = &self.engine;
         let d = &e.ctx.vk;
-        let offset = u64::from(op.slot) * 8;
-        let raw = buffer_barrier(self.raw.handle, offset, 8);
+        let slot = self.lease.first + op.slot;
+        let page = &self.lease.page;
+        let offset = u64::from(slot) * 8;
+        let raw = buffer_barrier(page.raw.handle, offset, 8);
         let dst = buffer_barrier(op.dst.buffer.handle, op.dst.offset, op.dst.len);
         let reuse = [raw
             .src_stage_mask(P::COMPUTE_SHADER)
@@ -71,7 +64,7 @@ impl Batch {
             .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)];
         let addresses = [
             e.epoch.address,
-            self.raw.address + offset,
+            page.raw.address + offset,
             op.dst.buffer.address + op.dst.offset,
         ];
         let push: [u8; 24] = std::array::from_fn(|i| addresses[i / 8].to_ne_bytes()[i % 8]);
@@ -83,8 +76,8 @@ impl Batch {
                 } else {
                     P::BOTTOM_OF_PIPE
                 },
-                self.pool,
-                op.slot,
+                page.pool,
+                slot,
             );
             d.cmd_pipeline_barrier2(
                 cmd,
@@ -92,10 +85,10 @@ impl Batch {
             );
             d.cmd_copy_query_pool_results(
                 cmd,
-                self.pool,
-                op.slot,
+                page.pool,
+                slot,
                 1,
-                self.raw.handle,
+                page.raw.handle,
                 offset,
                 8,
                 Q::TYPE_64 | Q::WAIT,
@@ -117,6 +110,6 @@ impl Batch {
 
 impl Drop for Batch {
     fn drop(&mut self) {
-        unsafe { self.engine.ctx.vk.destroy_query_pool(self.pool, None) }
+        self.engine.queries.lock().unwrap().release(&self.lease);
     }
 }
