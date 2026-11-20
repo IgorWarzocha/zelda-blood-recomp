@@ -15,7 +15,6 @@ pub(super) struct Queue {
     control_bytes: u64,
     context: Context,
     pub(super) engine: u8,
-    pub(super) engine_barrier: Option<nvn::Program>,
     pub(super) work: VecDeque<Work>,
 }
 
@@ -135,7 +134,6 @@ pub(super) fn invoke(
                     control_bytes: 0,
                     context: Context::default(),
                     engine: 0,
-                    engine_barrier: None,
                     work: VecDeque::new(),
                 },
             );

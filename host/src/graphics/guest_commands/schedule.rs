@@ -119,19 +119,9 @@ impl Batch {
                     }
                     Point::Engine(engine) => {
                         if *engine != queue.engine {
-                            let barrier = if let Some(barrier) = &queue.engine_barrier {
-                                barrier
-                            } else {
-                                queue.engine_barrier.insert(
-                                    gpu.device
-                                        .compile(|r| {
-                                            r.barrier();
-                                            Ok(())
-                                        })
-                                        .map_err(fault)?,
-                                )
-                            };
-                            native.to_mut().push(barrier.clone());
+                            native
+                                .to_mut()
+                                .push(gpu.device.barrier_program().map_err(fault)?);
                             queue.engine = *engine;
                         }
                         None

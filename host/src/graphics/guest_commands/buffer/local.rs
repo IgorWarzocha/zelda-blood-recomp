@@ -39,6 +39,20 @@ pub(in crate::graphics) fn record_local(
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN command buffer", address)))?;
     let result = match name {
+        "nvnCommandBufferBarrier" => {
+            if !buffer.can_charge(32) {
+                return buffer.refill_command(call, 32);
+            }
+            buffer.charge(32)?;
+            if x[1] as u32 != 0 {
+                if let Some(recording) = buffer.recording.as_mut() {
+                    recording.barrier();
+                } else {
+                    buffer.list()?.parts.push(Part::Barrier);
+                }
+            }
+            None
+        }
         "nvnCommandBufferFinalize" => {
             if buffer.open.is_some() {
                 return Err(fault(("finalizing an open NVN command buffer", address)));

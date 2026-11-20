@@ -42,6 +42,11 @@ pub struct Recording {
     pub(crate) physical: Vec<crate::program::Positioned>,
 }
 impl Recording {
+    /// A queue-wide memory dependency captures no guest mappings.
+    pub fn barrier(&mut self) {
+        self.ops.push(Op::Barrier);
+    }
+
     pub(crate) fn validate(&mut self, ctx: &Arc<Context>, maps: &Maps) -> Result<(), Error> {
         if !Arc::ptr_eq(ctx, &self.ctx) {
             return Err(Error::WrongDevice);
@@ -131,9 +136,6 @@ impl Recorder<'_> {
             self.copy_spans(&src, &dst)
         }
         Ok(())
-    }
-    pub fn barrier(&mut self) {
-        self.ops.push(Op::Barrier)
     }
     pub fn write_surface(&mut self, source: u64, destination: &Surface) -> Result<(), Error> {
         self.image_copy(source, destination, Transfer::Write)

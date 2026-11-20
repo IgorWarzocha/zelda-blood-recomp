@@ -22,6 +22,7 @@ pub(crate) const fn owner(name: &str) -> Owner {
             return Owner::ResourceAbi;
         }
         b"nvnDeviceFinalizeCommandHandle"
+        | b"nvnCommandBufferBarrier"
         | b"nvnCommandBufferBeginRecording"
         | b"nvnCommandBufferAddControlMemory"
         | b"nvnCommandBufferFinalize"

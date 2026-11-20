@@ -64,6 +64,7 @@ pub(super) struct Draft {
 }
 
 pub(super) enum Part {
+    Barrier,
     Native(nvn::Program),
     Call { list: Arc<List>, prefix: Context },
     Launch { operation: Launch, prefix: Context },
@@ -284,8 +285,22 @@ impl List {
         let mut native = Native::default();
         let mut pending = None;
         let mut resolved = HashMap::new();
-        for part in &*self.parts {
+        let mut parts = self.parts.iter().peekable();
+        while let Some(part) = parts.next() {
             match part {
+                Part::Barrier => {
+                    if pending.is_none()
+                        && !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier))
+                    {
+                        native
+                            .programs
+                            .push(owner.device.barrier_program().map_err(fault)?);
+                    } else {
+                        pending
+                            .get_or_insert_with(|| owner.device.begin_recording())
+                            .barrier();
+                    }
+                }
                 Part::Native(program) => {
                     native.flush(owner.device, &mut pending)?;
                     native.programs.push(program.clone());

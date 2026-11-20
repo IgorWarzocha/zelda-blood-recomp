@@ -11,6 +11,7 @@ use ash::vk;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub struct Device {
+    barrier: Option<Program>,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
     tiling: std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
     astc: crate::astc::Decoder,
@@ -38,6 +39,7 @@ impl Device {
         let timeline = Timeline::new(&ctx)?;
         let fault = fault::bank(&ctx)?;
         Ok(Self {
+            barrier: None,
             timestamps: None,
             astc: Default::default(),
             tiling: Default::default(),
@@ -97,6 +99,16 @@ impl Device {
         let mut owned = self.begin_recording();
         self.record(&mut owned, record)?;
         self.finish(owned)
+    }
+    pub fn barrier_program(&mut self) -> Result<Program, Error> {
+        if let Some(program) = &self.barrier {
+            return Ok(program.clone());
+        }
+        let mut recording = self.begin_recording();
+        recording.barrier();
+        let program = self.finish(recording)?;
+        self.barrier = Some(program.clone());
+        Ok(program)
     }
     pub fn begin_recording(&self) -> Recording {
         Recording {

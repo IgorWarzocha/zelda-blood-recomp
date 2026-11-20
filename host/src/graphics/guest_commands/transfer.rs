@@ -16,7 +16,6 @@ pub(super) enum Transfer {
         destination: u64,
         bytes: Vec<u8>,
     },
-    Barrier,
 }
 
 impl Transfer {
@@ -38,7 +37,6 @@ impl Transfer {
                 size: 4,
                 word: x[1] as u32,
             },
-            "nvnCommandBufferBarrier" => Self::Barrier,
             "nvnCommandBufferUpdateUniformBuffer" => {
                 if x[4] > (16 << 20) || add(x[3], x[4])? > x[2] {
                     return Err(fault("invalid uniform buffer update range"));
@@ -69,10 +67,6 @@ impl Transfer {
                 word,
             } => recorder.clear_buffer(destination, size, word),
             Self::Upload { destination, bytes } => recorder.upload(*destination, bytes),
-            Self::Barrier => {
-                recorder.barrier();
-                Ok(())
-            }
         }
     }
 }
