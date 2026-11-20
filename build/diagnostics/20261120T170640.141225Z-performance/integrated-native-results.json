@@ -1,0 +1,35 @@
+{
+  "host_source": "f2c2235b93ed2f43f17dce98b9e9161dde2cf2e1",
+  "build_dir": "20261120T170531Z-movie-ui-release",
+  "local_patch": "Same two inactive asset-open and wide-selection diagnostics as in the preceding integrated build",
+  "host_sha256": "923d2ef6c349981ae3834926d4bc254296dece1a39381fea5f9d7f925ca93a61",
+  "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+  "shader_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+  "route": "Native NVN, private Gamescope, FSR Quality; title Options, returned title, Load, black transition, confirmed Kokiri Forest",
+  "options": {
+    "cpu_samples": 482, "native_batches_resolved": 905, "diagnostic_display_hz": 21.617,
+    "timestamped_mixed_program_samples": 4,
+    "mixed_program_median_ms": 16.72, "sum_dispatch_envelopes_median_ms": 13.80,
+    "sum_explicit_barriers_median_ms": 1.16, "sum_tiling_transfer_median_ms": 1.76,
+    "nv12_raw_pair_upload_median_ms": 0.039,
+    "cause_boundary": "The GPU plane uploads and initial conversion are small; most measured time in this chain is downstream guest compute. The cost of this common chain alone does not explain the difference on entering the menu. Separate result in movie-options-lineage.json."
+  },
+  "forest": {
+    "interval_ns": [166879290546660, 166884428024512],
+    "cpu_samples": 1102, "native_batches_resolved": 1579, "guest_presents": 4,
+    "physical_queue_api_submits": 4773,
+    "accepted_guest_prefix_cuts_by_reason": {
+      "render_predicate": 2933, "wait_event": 63, "signal_event": 51, "scene_marker": 18, "batch_end": 12
+    },
+    "programs_in_render_predicate_prefixes": 4873,
+    "boundary": "The scheduler submits its pending prefix before each predicated draw or clear. Render predicates account for 2933 of 3077 nonempty reported scheduler cuts, not all physical API submits. This receipt does not prove individual operands waited for hardware. Four displayed completions in 5.137s, versus one in the previous warm window: not playable."
+  },
+  "storage": {
+    "guest_timestamp_query_leases_at_last_logged_power_of_two": 32768,
+    "guest_timestamp_query_and_result_pages_created_at_that_point": 191,
+    "previous_design": "one query pool and one result buffer allocation per sealed lease",
+    "profiling_endpoint_storage_created": 88, "profiling_endpoint_storage_reused": 3731,
+    "profiling_storage_pressure_skips": 0
+  },
+  "trace": "Game child exit 0. Controller exit 2: no dropped events but one missing WSI Vulkan result in the whole-trace tail after all verified phases. All admitted native samples in each named phase resolved. No physical scanout or responsiveness acceptance."
+}

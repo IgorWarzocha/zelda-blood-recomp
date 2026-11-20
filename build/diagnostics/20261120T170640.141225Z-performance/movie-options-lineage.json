@@ -1,0 +1,27 @@
+{
+  "run": "20261120T170640.141225Z-performance; products and flags in run.json",
+  "scene_bounds_ns": {
+    "options": [166795553804447, 166799846667093],
+    "title_after_b": [166806270446534, 166807936545765]
+  },
+  "delivered": {
+    "options": {"pictures":93,"hz":21.586,"sequence":[1737,1829],"displayed_guest_presents":92,"display_hz":21.617},
+    "title_after_b": {"pictures":86,"hz":51.663,"sequence":[2141,2226],"displayed_guest_presents":86,"display_hz":51.683}
+  },
+  "scope": "First-to-last event cadence. The clock-aligned whole trace reports zero drops and one missing GPU result (whole-run footer); all cited slots have retired results. Plane delivery is not presentation. No pixels were opened.",
+  "live_Options_device_lineage": {
+    "cases": 8,
+    "first_batch_example": 29854,
+    "planes": "Slot 3 ops 0 and 1 copy distinct physical buffer spans, 2073600 and 1036800 bytes, to R8 1920x1080 and RG8 960x540 color mip 0, layer 0. Source offsets and image IDs match between retained transfers and first exact selected descriptors. Two raw buffer pairs alternate; one pair of TextureSurface incarnations is reused. Queue order and actual retirement are sufficient; the probe does not imply a CPU wait for each op.",
+    "first_consumer": "Slot 5 op 0, 60x270x1, artifact 3d9db70f15ac41718f1aa50eae6f5677b254d40f14c972f29da356b9e706348b, source 0b5ed0dbfb2144a5ca8187fb9425bb641159af275d474a6e0106532c5d3bc063. Binding 1280 elements 0 and 1 are the corresponding sampled images. The encoded shader writes 1920x1080 RGBA8.",
+    "downstream": "Slot 5 op 2 consumes the same RGBA8; op 24 samples it and writes 1080p RGB10A2; op 31 samples that result and writes 2560x1440 sRGB through the linear view; op 32 reads this sRGB surface and writes the R11G11B10F background. This is the C reference topology (movie-reference-pass-lineage.json in 164606), not a separate host overlay. The four 1280x720 float retile ops and one 1440p sRGB detile are alias handling for other images, not the 1920x1080/960x540 input upload.",
+    "timing_ms": {"paired_plane_copy_min_p50_max":[0.01852,0.03884,0.05116],"paired_plane_copy_samples":53,"first_conversion_p50":0.0716,"first_conversion_samples":4,"whole_movie_compute_plus_alias_and_first_background_draw_min_p50_max":[13.19148,17.14012,20.04528],"whole_movie_envelopes":53},
+    "envelope_boundary": "These are measured ALL_COMMANDS envelopes and cannot be added to CPU work or interpreted as unsynchronised GPU utilization."
+  },
+  "missing_edges": {
+    "cpu_picture_to_raw_pair": "Zero nvn_video_seed events despite phase-active successful writes and zero trace drops. The preceding native copy slot is consistent with ordinary coherent staging but has no qualifying source-address receipt. The coherence probe only emits CPU seeds overlapping the remembered decoder destinations; this rules out claiming a proven direct seed, not a CPU relay/store to a different linear NVN allocation, a retained witness, or other producer. Alternation and equal dimensions are not provenance.",
+    "separate_Options_effects": "C modal draw lineage shows dependent 1280x720 blur/LUT passes, then a composite into the movie background, then UI. The current detailed native probe only marked the 14-dispatch packet and first background draw; no current exact shader/input IDs for separate blur or final UI. Historical C menu identity not independently attested as today's Options.",
+    "next_proof_if_needed": "Follow the actual raw transfer source backwards: emit the retained BufferToTexture source guest VA and resolved physical mapping, and every accepted seed intersecting those physical spans regardless of its CPU offset. If the source VA is not a decoder plane, capture the guest copy/writer to that exact VA before attempting media handoff."
+  },
+  "decision": "Do not prioritize decoder/plane round-trip removal as the Options speed fix. Exact plane upload and first conversion are small while common movie neural processing dominates this packet. Separate the producer from independent UI preparation, but effects that sample the background must join at the first real read. Keep CPU-visible bytes, fences, guest output dataflow and fallback. A device-resident upload handoff is a distinct work reduction, gated on proof of the CPU-plane to raw-buffer lineage and lifetime."
+}
