@@ -148,7 +148,7 @@ impl PipelineCache {
         device: &ash::Device,
         infos: &[vk::GraphicsPipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
-        self.create_graphics_traced(device, infos, None)
+        self.create_graphics_impl(device, infos, None, None)
     }
 
     pub(super) fn create_graphics_traced(
@@ -156,8 +156,29 @@ impl PipelineCache {
         device: &ash::Device,
         infos: &[vk::GraphicsPipelineCreateInfo<'_>],
         trace_id: Option<usize>,
+        cache_only: bool,
+    ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
+        self.create_graphics_impl(device, infos, trace_id, Some(cache_only))
+    }
+
+    fn create_graphics_impl(
+        &self,
+        device: &ash::Device,
+        infos: &[vk::GraphicsPipelineCreateInfo<'_>],
+        trace_id: Option<usize>,
+        cache_only: Option<bool>,
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
         use platform::frame_trace as trace;
+        let fail_on_compile = vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
+        // The retained caller owns the creation policy, including flags2.
+        // Older callers mirror all legacy bits into flags2 and may mix modes.
+        let is_probe = || {
+            cache_only.unwrap_or_else(|| {
+                infos
+                    .iter()
+                    .all(|info| info.flags.contains(fail_on_compile))
+            })
+        };
         let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
         let mut feedback_infos: Vec<_> = feedback
             .iter_mut()
@@ -190,10 +211,7 @@ impl PipelineCache {
                     hits + u32::from(hit),
                 ]
             });
-            let cache_only = infos.iter().all(|info| {
-                info.flags
-                    .contains(vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
-            });
+            let cache_only = is_probe();
             let error = result.as_ref().err().map(|(_, error)| error.as_raw());
             trace::event(
                 "nvn_graphics_pso",
@@ -202,18 +220,13 @@ impl PipelineCache {
                 ),
             );
         }
-        if result.is_ok() {
+        if result.is_ok() && cache_only != Some(true) {
             state.generation.fetch_add(
                 cache_updates(&feedback, infos.iter().map(|info| info.flags)),
                 Ordering::Relaxed,
             );
         }
-        if matches!(&result, Err((_, vk::Result::PIPELINE_COMPILE_REQUIRED)))
-            && infos.iter().all(|info| {
-                info.flags
-                    .contains(vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
-            })
-        {
+        if matches!(&result, Err((_, vk::Result::PIPELINE_COMPILE_REQUIRED))) && is_probe() {
             call.cache_probe_miss();
         } else {
             call.finish(result.is_ok());

@@ -1,6 +1,13 @@
 //! Monolithic pipelines on a caller-owned Vulkan 1.3 device.
-use super::fixed::{DYNAMIC_RECTANGLES, FixedStorage, GraphicsRecipe};
-use crate::gpu::{game::native::StageSpecialization, shader_module::ShaderModule};
+use super::{
+    GraphicsHeapPlan,
+    fixed::{DYNAMIC_RECTANGLES, FixedStorage, GraphicsRecipe},
+};
+use crate::gpu::{
+    descriptor_heap::{MappingInfo, PIPELINE_FLAG},
+    game::native::StageSpecialization,
+    shader_module::ShaderModule,
+};
 use ash::vk;
 
 /// Prepared SPIR-V and 32-bit specialization constants for the `main` entry.
@@ -13,19 +20,22 @@ pub struct DeviceShaderStage<'a> {
     pub full_subgroups: bool,
 }
 
-pub struct DeviceGraphicsOptions {
+pub struct DeviceGraphicsOptions<'a> {
     pub cache_only: bool,
     pub dynamic_vertex_input: bool,
     pub trace_id: Option<usize>,
     pub rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
+    /// Non-null only for set-backed pipelines.
     pub layout: vk::PipelineLayout,
+    /// Heap-backed pipelines use the plan and a null Vulkan pipeline layout.
+    pub heap: Option<&'a GraphicsHeapPlan>,
     pub samples: vk::SampleCountFlags,
     pub sample_shading: bool,
     /// Zero for non-tessellated pipelines.
     pub patch_control_points: u32,
 }
 
-impl Default for DeviceGraphicsOptions {
+impl Default for DeviceGraphicsOptions<'_> {
     fn default() -> Self {
         Self {
             cache_only: false,
@@ -33,6 +43,7 @@ impl Default for DeviceGraphicsOptions {
             trace_id: None,
             rate_op: None,
             layout: vk::PipelineLayout::null(),
+            heap: None,
             samples: vk::SampleCountFlags::TYPE_1,
             sample_shading: false,
             patch_control_points: 0,
@@ -97,7 +108,7 @@ fn pipeline_result(
 ///
 /// # Safety
 /// The caller must supply Vulkan-valid, device-qualified state and prepared
-/// stages whose interface matches the live layout on `device`. Required
+/// stages whose interface matches the live layout or heap plan on `device`. Required
 /// features must be enabled, including dynamic rendering and, when requested,
 /// depth clip control, last provoking vertex, and per-stage subgroup size control.
 /// Cache-only creation requires enabled pipeline creation cache control.
@@ -106,9 +117,15 @@ pub unsafe fn create_device_graphics(
     device: &ash::Device,
     recipe: &GraphicsRecipe<'_>,
     stages: &[DeviceShaderStage<'_>],
-    options: &DeviceGraphicsOptions,
+    options: &DeviceGraphicsOptions<'_>,
     artifacts: Option<&super::DeviceArtifacts>,
 ) -> Result<vk::Pipeline, vk::Result> {
+    if options.heap.is_some() != (options.layout == vk::PipelineLayout::null()) {
+        return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+    }
+    if let Some(plan) = options.heap {
+        plan.check_pipeline(device, stages)?;
+    }
     let shard = artifacts
         .map(|a| a.shaders(device, stages.iter().map(|s| (s.stage, s.spirv))))
         .transpose()?;
@@ -132,10 +149,22 @@ pub unsafe fn create_device_graphics(
             )
         })
         .collect::<Vec<_>>();
+    let mut mappings = specs
+        .iter()
+        .map(|(_, _, stage, _)| {
+            let mappings = options.heap.map_or(&[][..], |plan| plan.mappings(*stage));
+            (!mappings.is_empty()).then(|| MappingInfo::new(mappings))
+        })
+        .collect::<Vec<_>>();
     let stage_infos = specs
         .iter_mut()
-        .map(|(module, spec, stage, subgroup)| {
-            Stage::info(module, spec, *stage, subgroup.as_deref_mut())
+        .zip(&mut mappings)
+        .map(|((module, spec, stage, subgroup), mapping)| {
+            let mut info = Stage::info(module, spec, *stage, subgroup.as_deref_mut());
+            if let Some(mapping) = mapping {
+                info = info.push_next(mapping);
+            }
+            info
         })
         .collect::<Vec<_>>();
     let dynamic_vertex = [
@@ -182,12 +211,25 @@ pub unsafe fn create_device_graphics(
         info.flags |= vk::PipelineCreateFlags::RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_KHR;
         info = info.push_next(&mut rates);
     }
+    // Flags2 replaces, rather than augments, flags. Preserve cache-only and
+    // rendering flags or a cache probe can compile on the gameplay path.
+    let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
+        vk::PipelineCreateFlags2KHR::from_raw(u64::from(info.flags.as_raw()) | PIPELINE_FLAG),
+    );
+    if options.heap.is_some() {
+        info = info
+            .push_next(&mut flags2)
+            .flags(vk::PipelineCreateFlags::empty());
+    }
     pipeline_result(
         device,
         match &shard {
-            Some(job) => job
-                .cache()
-                .create_graphics_traced(device, &[info], options.trace_id),
+            Some(job) => job.cache().create_graphics_traced(
+                device,
+                &[info],
+                options.trace_id,
+                options.cache_only,
+            ),
             None => unsafe {
                 device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
             },

@@ -1,0 +1,156 @@
+//! The retained graphics ABI maps set-zero bindings to per-launch byte offsets.
+mod encode;
+mod snapshot;
+pub use encode::HeapDescriptor;
+pub use snapshot::GraphicsHeapSnapshot;
+
+use super::{
+    super::{
+        native::{NATIVE_HEAP_BASE, stage_index},
+        submission::DeviceLifetime,
+    },
+    RetainedDevice,
+};
+use crate::{
+    Error,
+    gpu::descriptor_heap::{Mapping, Properties},
+};
+use ash::vk;
+use std::{collections::BTreeMap, sync::Arc};
+
+const STAGES: usize = 8;
+const RECORD_BYTES: u32 = 8;
+
+/// Device-qualified canonical shader mappings. Counts and resource identities
+/// are launch facts; neither is part of a graphics executable's heap ABI.
+#[derive(Clone)]
+pub struct GraphicsHeapPlan(Arc<Plan>);
+
+struct Plan {
+    owner: Arc<DeviceLifetime>,
+    mappings: [Vec<Mapping>; STAGES],
+    stages: vk::ShaderStageFlags,
+    bindings: BTreeMap<u32, Binding>,
+    resources: bool,
+    samplers: bool,
+}
+
+struct Binding {
+    kind: vk::DescriptorType,
+    record: u32,
+    size: u64,
+    alignment: u64,
+}
+
+impl RetainedDevice {
+    /// Compile the SPIR-V's existing set-zero binding numbers, not an alternate
+    /// set layout. A binding shared by stages must have the same descriptor kind.
+    /// Supported kinds are separate sampled/storage images and samplers, plus
+    /// ordinary uniform/storage buffers. Combined and texel kinds are rejected.
+    pub fn graphics_heap_plan(
+        &self,
+        rows: &[(vk::ShaderStageFlags, u32, vk::DescriptorType)],
+    ) -> Result<GraphicsHeapPlan, Error> {
+        let props = &self.graphics_heap()?.properties;
+        let mut schema = BTreeMap::new();
+        let mut stages = vk::ShaderStageFlags::empty();
+        for &(stage, binding, kind) in rows {
+            stage_index(stage)?;
+            if stage == vk::ShaderStageFlags::COMPUTE {
+                return Err(Error::Unsupported);
+            }
+            let (expected_kind, users) = schema
+                .entry(binding)
+                .or_insert((kind, vk::ShaderStageFlags::empty()));
+            if *expected_kind != kind || users.contains(stage) {
+                return Err(Error::Pipeline);
+            }
+            *users |= stage;
+            stages |= stage;
+        }
+
+        let mut mappings: [Vec<_>; STAGES] = std::array::from_fn(|_| Vec::new());
+        let mut bindings = BTreeMap::new();
+        let (mut resources, mut samplers) = (false, false);
+        for (index, (binding, (kind, users))) in schema.into_iter().enumerate() {
+            let record = u32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_mul(RECORD_BYTES))
+                .ok_or(Error::Memory)?;
+            let (size, alignment) = descriptor_geometry(props, kind)?;
+            samplers |= kind == vk::DescriptorType::SAMPLER;
+            resources |= kind != vk::DescriptorType::SAMPLER;
+            let mut users = users.as_raw();
+            while users != 0 {
+                let stage = users.trailing_zeros();
+                users &= users - 1;
+                mappings[stage as usize].push(Mapping::indirect_at(
+                    binding,
+                    kind,
+                    NATIVE_HEAP_BASE + stage * 8,
+                    record,
+                    props,
+                )?);
+            }
+            bindings.insert(
+                binding,
+                Binding {
+                    kind,
+                    record,
+                    size,
+                    alignment,
+                },
+            );
+        }
+        Ok(GraphicsHeapPlan(Arc::new(Plan {
+            owner: self.owner.clone(),
+            mappings,
+            stages,
+            bindings,
+            resources,
+            samplers,
+        })))
+    }
+}
+
+impl GraphicsHeapPlan {
+    pub(super) fn check_pipeline(
+        &self,
+        device: &ash::Device,
+        stages: &[super::DeviceShaderStage<'_>],
+    ) -> Result<(), vk::Result> {
+        let mask = stages
+            .iter()
+            .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
+        if self.0.owner.logical.device.handle() != device.handle() || !mask.contains(self.0.stages)
+        {
+            return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+        }
+        for s in stages {
+            if s.stage == vk::ShaderStageFlags::COMPUTE || stage_index(s.stage).is_err() {
+                return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn mappings(&self, stage: vk::ShaderStageFlags) -> &[Mapping] {
+        &self.0.mappings[stage.as_raw().trailing_zeros() as usize]
+    }
+}
+
+fn descriptor_geometry(props: &Properties, kind: vk::DescriptorType) -> Result<(u64, u64), Error> {
+    use vk::DescriptorType as T;
+    let (size, alignment) = match kind {
+        T::SAMPLED_IMAGE | T::STORAGE_IMAGE => (props.image_size, props.image_descriptor_alignment),
+        T::SAMPLER => (props.sampler_size, props.sampler_descriptor_alignment),
+        T::UNIFORM_BUFFER | T::STORAGE_BUFFER => {
+            (props.buffer_size, props.buffer_descriptor_alignment)
+        }
+        _ => return Err(Error::Unsupported),
+    };
+    if size % alignment != 0 {
+        return Err(Error::Unsupported);
+    }
+    Ok((size, alignment))
+}

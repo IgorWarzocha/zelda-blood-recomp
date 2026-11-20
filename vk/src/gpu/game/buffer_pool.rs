@@ -8,6 +8,21 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BUFFERS: usize = 4096;
 
+fn capacity(size: u64) -> u64 {
+    // Bucket only cache-sized allocations. Preserve the exact bound range.
+    if size <= MAX_BYTES {
+        size.max(256).next_power_of_two()
+    } else {
+        size
+    }
+}
+
+fn activate(mut buffer: Buffer, size: u64) -> Buffer {
+    buffer.size = size;
+    super::super::buffer::address_ledger::refresh(&buffer, None, "active");
+    buffer
+}
+
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(super) enum Kind {
     Device,
@@ -114,6 +129,30 @@ impl BufferPool {
 }
 
 impl DeviceLifetime {
+    pub(super) fn descriptor_heap_buffer(
+        &self,
+        props: &vk::PhysicalDeviceMemoryProperties,
+        size: u64,
+    ) -> Result<Buffer, Error> {
+        let device = &self.logical.device;
+        let capacity = capacity(size);
+        let mut pool = self.buffer_pool.lock().unwrap_or_else(|p| p.into_inner());
+        let buffer = match pool.acquire(Kind::DescriptorHeap, capacity) {
+            Some(buffer) => buffer,
+            None => Buffer::descriptor_heap_in(
+                &mut pool.descriptor_heap_arena,
+                device,
+                props,
+                capacity,
+                super::super::descriptor_heap::BUFFER_USAGE
+                    | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                    | vk::BufferUsageFlags::UNIFORM_BUFFER
+                    | vk::BufferUsageFlags::STORAGE_BUFFER,
+            )?,
+        };
+        Ok(activate(buffer, size))
+    }
+
     /// Only call at the existing deferred-release boundary, or after the final
     /// readback Storage Arc dies. A submitted token alone is not sufficient.
     pub(super) fn recycle_buffer(&self, kind: Kind, buffer: Buffer) {
@@ -162,20 +201,22 @@ impl GameRenderer {
                 Error::Device
             });
         }
-        // Bucket only cache-sized allocations. Preserve the exact guest-visible
-        // size; spare capacity must never enlarge descriptor or copy ranges.
-        let capacity = if size <= MAX_BYTES {
-            size.max(256).next_power_of_two()
-        } else {
-            size
-        };
+        if kind == Kind::DescriptorHeap {
+            if self.logical.native_graphics.is_none() {
+                return Err(Error::Unsupported);
+            }
+            return self
+                .lifetime
+                .descriptor_heap_buffer(&self.adapter.memory, size);
+        }
+        let capacity = capacity(size);
         let cached = self
             .lifetime
             .buffer_pool
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .acquire(kind, capacity);
-        let mut buffer = if let Some(buffer) = cached {
+        let buffer = if let Some(buffer) = cached {
             buffer
         } else {
             let device = &self.logical.device;
@@ -235,31 +276,10 @@ impl GameRenderer {
                     props,
                     capacity,
                 )?,
-                Kind::DescriptorHeap => {
-                    if self.logical.native_graphics.is_none() {
-                        return Err(Error::Unsupported);
-                    }
-                    Buffer::descriptor_heap_in(
-                        &mut self
-                            .lifetime
-                            .buffer_pool
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .descriptor_heap_arena,
-                        device,
-                        props,
-                        capacity,
-                        super::super::descriptor_heap::BUFFER_USAGE
-                            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                            | vk::BufferUsageFlags::UNIFORM_BUFFER
-                            | vk::BufferUsageFlags::STORAGE_BUFFER,
-                    )?
-                }
+                Kind::DescriptorHeap => unreachable!(),
             }
         };
-        buffer.size = size;
-        super::super::buffer::address_ledger::refresh(&buffer, None, "active");
-        Ok(buffer)
+        Ok(activate(buffer, size))
     }
 
     pub(super) fn defer_buffer_recycle(&mut self, kind: Kind, buffer: Buffer) {

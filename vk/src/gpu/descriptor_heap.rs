@@ -206,6 +206,10 @@ pub(super) struct Mapping {
     source: i32,
     data: MappingData,
 }
+// The only constructor keeps both p_next and the embedded sampler null.
+unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
+
 impl Mapping {
     /// Each stage has one root address in push data. Each canonical binding
     /// reads a resource/sampler byte offset from its immutable per-draw table.
@@ -213,6 +217,17 @@ impl Mapping {
         binding: u32,
         kind: vk::DescriptorType,
         push_offset: u32,
+        props: &Properties,
+    ) -> Result<Self, Error> {
+        let record = binding.checked_mul(8).ok_or(Error::Memory)?;
+        Self::indirect_at(binding, kind, push_offset, record, props)
+    }
+
+    pub(super) fn indirect_at(
+        binding: u32,
+        kind: vk::DescriptorType,
+        push_offset: u32,
+        record: u32,
         props: &Properties,
     ) -> Result<Self, Error> {
         let (mask, stride) = match kind {
@@ -226,7 +241,6 @@ impl Mapping {
             vk::DescriptorType::COMBINED_IMAGE_SAMPLER => (1 << 4, props.image_size),
             _ => return Err(Error::Unsupported),
         };
-        let record = binding.checked_mul(8).ok_or(Error::Memory)?;
         Ok(Self {
             s_type: tag(5),
             p_next: std::ptr::null(),
@@ -246,7 +260,7 @@ impl Mapping {
                     combined_index: 0,
                     sampler_offset: 0,
                     sampler_push_offset: push_offset,
-                    sampler_address_offset: record + 4,
+                    sampler_address_offset: record.checked_add(4).ok_or(Error::Memory)?,
                     sampler_index_stride: 1,
                     sampler_array_stride: props
                         .sampler_size
@@ -389,31 +403,44 @@ impl Heap {
         push_offset: u32,
         roots: &[u64],
     ) {
-        let resources = BindInfo {
-            s_type: tag(3),
-            p_next: std::ptr::null(),
-            range: resource,
-            reserved_offset: 0,
-            reserved_size: self.properties.resource_reserved,
-        };
-        let samplers = BindInfo {
-            range: sampler,
-            reserved_size: self.properties.sampler_reserved,
-            ..resources
-        };
-        let push = PushInfo {
-            s_type: tag(4),
-            p_next: std::ptr::null(),
-            offset: push_offset,
-            data: HostRange {
-                address: roots.as_ptr().cast_mut().cast(),
-                size: std::mem::size_of_val(roots),
-            },
-        };
         unsafe {
-            (self.bind_resources)(command, &resources);
-            (self.bind_samplers)(command, &samplers);
-            (self.push)(command, &push);
+            self.bind_ranges(command, Some(resource), Some(sampler));
+            self.push_data(
+                command,
+                push_offset,
+                std::slice::from_raw_parts(roots.as_ptr().cast(), std::mem::size_of_val(roots)),
+            );
+        }
+    }
+
+    pub(super) unsafe fn bind_ranges(
+        &self,
+        command: vk::CommandBuffer,
+        resource: Option<AddressRange>,
+        sampler: Option<AddressRange>,
+    ) {
+        for (bind, range, reserved_size) in [
+            (
+                self.bind_resources,
+                resource,
+                self.properties.resource_reserved,
+            ),
+            (
+                self.bind_samplers,
+                sampler,
+                self.properties.sampler_reserved,
+            ),
+        ] {
+            if let Some(range) = range {
+                let info = BindInfo {
+                    s_type: tag(3),
+                    p_next: std::ptr::null(),
+                    range,
+                    reserved_offset: 0,
+                    reserved_size,
+                };
+                unsafe { bind(command, &info) };
+            }
         }
     }
 

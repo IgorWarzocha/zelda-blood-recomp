@@ -1,6 +1,7 @@
 //! Device loan for pre-encoded native command lists. The renderer remains the
 //! sole owner of queue synchronisation, device destruction and the SDL surface.
-use super::super::{GameRenderer, submission::DeviceLifetime};
+use super::super::{GameRenderer, native::NATIVE_HEAP_END, submission::DeviceLifetime};
+use crate::gpu::{descriptor_heap::Heap, logical::Logical};
 use ash::vk;
 use std::sync::{Arc, MutexGuard};
 
@@ -29,6 +30,8 @@ pub struct GpuCaps {
     pub mirror_clamp: bool,
     pub dynamic_texture_offsets: bool,
     pub pipeline_cache_control: bool,
+    /// The retained graphics ABI can use descriptor heaps instead of sets.
+    pub graphics_descriptor_heap: bool,
     pub dynamic_vertex_input: bool,
     pub cooperative_matrix: bool,
     pub depth_clip_control: bool,
@@ -49,7 +52,7 @@ pub struct GpuCaps {
 }
 #[derive(Clone)]
 pub struct RetainedDevice {
-    owner: Arc<DeviceLifetime>,
+    pub(super) owner: Arc<DeviceLifetime>,
     pub physical: vk::PhysicalDevice,
     pub caps: GpuCaps,
     pub heaps: vk::PhysicalDeviceMemoryProperties,
@@ -96,6 +99,7 @@ impl GameRenderer {
                 mirror_clamp: l.sampler_mirror_clamp_to_edge,
                 dynamic_texture_offsets: l.dynamic_texture_offsets,
                 pipeline_cache_control: l.pipeline_cache_control,
+                graphics_descriptor_heap: graphics_heap(l).is_some(),
                 dynamic_vertex_input: l.vertex_input.is_some(),
                 cooperative_matrix: l.cooperative_matrix,
                 depth_clip_control: l.depth_clip_control,
@@ -116,7 +120,24 @@ impl GameRenderer {
         }
     }
 }
+
+fn graphics_heap(logical: &Logical) -> Option<&Heap> {
+    let native = logical.native_graphics.as_ref()?;
+    (logical.native_bindless
+        && !native.diagnostic_sets
+        && native.heap.properties.max_push_data >= NATIVE_HEAP_END)
+        .then_some(&native.heap)
+}
+
 impl RetainedDevice {
+    pub fn graphics_descriptor_heap(&self) -> bool {
+        self.graphics_heap().is_ok()
+    }
+
+    pub(super) fn graphics_heap(&self) -> Result<&Heap, crate::Error> {
+        graphics_heap(&self.owner.logical).ok_or(crate::Error::Unsupported)
+    }
+
     pub fn vertex_input(&self) -> Option<&ash::ext::vertex_input_dynamic_state::Device> {
         self.owner.logical.vertex_input.as_ref()
     }
