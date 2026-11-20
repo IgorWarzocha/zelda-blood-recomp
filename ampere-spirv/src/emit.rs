@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::attribute::{self, Slot};
 use crate::blocks::Term;
-use crate::decode::{Alu, Cmp, Dest, Guard, Inst, Operand, Val};
+use crate::decode::{Alu, BranchGuard, Cmp, Dest, Guard, Inst, Operand, Val};
 use crate::error::Error;
 use crate::program::{Guest, Stage};
 use crate::spirv::Module;

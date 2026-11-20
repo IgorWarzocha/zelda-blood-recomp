@@ -45,7 +45,18 @@ pub(super) fn branch(
     if opcode == 0x947 && word.bits(32, 2) == 2 {
         return Ok(Inst::Nop);
     }
-    Ok(Inst::Branch { target, guard })
+    let condition = if opcode == 0x947 {
+        guard_field(word, 87)
+    } else {
+        Guard::always()
+    };
+    Ok(Inst::Branch {
+        target,
+        guard: BranchGuard {
+            execution: guard,
+            condition,
+        },
+    })
 }
 
 pub(super) fn special(word: Word, dest: Dest, guard: Guard, mode: Error) -> Result<Inst, Error> {

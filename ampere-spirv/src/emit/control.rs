@@ -2,6 +2,19 @@
 use super::*;
 
 impl Gen {
+    pub(super) fn branch_guard(&mut self, guard: BranchGuard) -> u32 {
+        if guard.execution.is_always() {
+            return self.guard(guard.condition);
+        }
+        let execution = self.guard(guard.execution);
+        if guard.condition.is_always() {
+            return execution;
+        }
+        let condition = self.guard(guard.condition);
+        self.module
+            .with_id(167, self.bool_ty, &[execution, condition])
+    }
+
     pub(super) fn term(&mut self, term: &Term, exit: u32, cont: u32) -> Result<(), Error> {
         match *term {
             Term::Exit {
@@ -34,7 +47,7 @@ impl Gen {
                 if guard.is_always() {
                     self.goto(target, cont, exit);
                 } else {
-                    let cond = self.guard(guard);
+                    let cond = self.branch_guard(guard);
                     let target = self.uconst(target as u32);
                     let fall = self.uconst(fall as u32);
                     let chosen = self

@@ -1,0 +1,36 @@
+{
+  "purpose": "Compare logical foliage candidates before the image-free second culling pass on the working Quality path.",
+  "identity": {
+    "host_sha256": "c298cc9f83e6fc63473087a1bd82494772637d5e9dd41b53c174b8b04a38cfb7",
+    "compiler_id": "f2214e7fe6d775672c0b1a2765a34e4a425117d518e18c05391ad7e419e2cacb",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "source_of_host_build": "20261120T203205.945417Z-performance",
+    "settings": "Native NVN, FSR Quality, 1280x720 scene to 1920x1080 output, private display, desktop reserve guard. Diagnostic readbacks armed only after two nonblank window samples following post-input black."
+  },
+  "c": {
+    "run": "20261120T193404.792273822Z-foliage-c-producer",
+    "frame": 1858,
+    "producer_fnv": "383a566958350efe",
+    "consumer_fnv": "44511d69b52282ad",
+    "first_tile_list": {"entries": 923, "distinct": 923, "zero_entries": 0}
+  },
+  "rust": {
+    "producer_source": "524b8fc720db4a785deec3f6d2f8b2f82c934bc10bc43b5dacfae591c65ecef9",
+    "producer_artifact": "647421ea91deed684935efedd894e5066d93f277736f2748447b0855b3dbd7f4",
+    "consumer_source_prefix": "d55ebdbe",
+    "first_tile_lists": [
+      {"receipt": 75944, "entries": 359, "distinct": 77, "zero_entries": 159, "distinct_shared_with_c": 68},
+      {"receipt": 76463, "entries": 358, "distinct": 78, "zero_entries": 165, "distinct_shared_with_c": 71}
+    ],
+    "consumer": "Before pass12, patched C0 and Vulkan grid agree. The first partition X agrees with its word-3 max in both Rust cuts. The mesh output heads stay zero while the pass also updates a different SSBO's counter, so dispatch was not simply skipped."
+  },
+  "method": "Read the first partition's X from its header and that many U32 candidate IDs starting at +0x40. Ignore candidate order, guest VA relocation and differences in the raw number of groups. Compare actual physical copies from the same accepted submission after its device completion and fault verdict.",
+  "controls": "Same guest source bytes on both renderers. No sampled images in draw-list or pass12. First 64 camera bytes and the projection matrix at +0xa0 match; view basis differs slightly and the full camera block is not equivalent. Two bound static draw-list option tables match byte for byte (1152 and 512 bytes), as do the captured high-data uniform tables by role. Render resolutions differ.",
+  "nested_inputs": {
+    "run": "20261120T204711.131576Z-performance",
+    "join": "The pass12 dispatch's same-receipt SSBO2/SSBO3 pointers name the physically admitted cell and tile slices. Compare by role after relocation, not by C virtual address.",
+    "tile_map": "Both live Rust buffers match all 71744 admitted bytes against the C reference (the C dump includes 1984 further allocation bytes).",
+    "cell_data": "First 1446976 admitted bytes contain exactly 84 changes: a single 0/1 flag at +24 in each affected 32-byte record. The static header matches including 4502 and 512, the actual remaining cell payload bytes match, and both Rust slots agree. Flag semantics are not assigned here."
+  },
+  "code_defect": "Native decoder dropped BRA's instruction-body predicate in bits 87..90. The exact draw-list binary contains 18 ordinary BRA sites with both a nontrivial execution predicate and a nontrivial branch predicate; e.g. 0x3de0 needs P4 AND P5. Reference newer-hardware-to-Maxwell lowering explicitly implements that conjunction. This is a source-proven bug; live effect of its repair still needs validation."
+}

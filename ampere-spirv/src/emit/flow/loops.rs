@@ -52,7 +52,7 @@ impl Gen {
         // does. Its untaken edge is the validated interval end.
         match instructions[latch] {
             Inst::Branch { guard, .. } if !guard.is_always() => {
-                let condition = self.guard(guard);
+                let condition = self.branch_guard(guard);
                 exits.record(self.false_id, continue_target);
                 self.module.branch_cond(condition, header, merge);
             }
@@ -92,7 +92,7 @@ impl Gen {
     pub(super) fn natural_loop_break(
         &mut self,
         index: usize,
-        guard: Guard,
+        guard: BranchGuard,
         alternate: bool,
         exits: &mut LoopExits,
     ) {
@@ -108,7 +108,7 @@ impl Gen {
             self.module.branch(run);
             None
         } else {
-            let condition = self.guard(guard);
+            let condition = self.branch_guard(guard);
             let keep = self.module.id();
             self.module.selection_merge(keep);
             self.module.branch_cond(condition, run, keep);

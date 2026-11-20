@@ -244,7 +244,8 @@ fn splits_lanes(term: Term, edges: &Edges) -> bool {
         Term::Exit {
             guard, condition, ..
         } => !guard.is_always() || !condition.is_always(),
-        Term::Jump { guard, .. } | Term::Kill { guard, .. } => !guard.is_always(),
+        Term::Jump { guard, .. } => !guard.is_always(),
+        Term::Kill { guard, .. } => !guard.is_always(),
         Term::Indirect { guard, .. } => many || !guard.is_always(),
     }
 }

@@ -22,6 +22,30 @@ impl Guard {
     }
 }
 
+/// BRA carries an execution predicate and a separate branch condition.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BranchGuard {
+    pub execution: Guard,
+    pub condition: Guard,
+}
+
+impl BranchGuard {
+    pub(crate) fn is_always(self) -> bool {
+        self.execution.is_always() && self.condition.is_always()
+    }
+
+    pub(crate) fn edge_fact(self, taken: bool) -> Option<(Guard, bool)> {
+        if self.condition.is_always() {
+            Some((self.execution, taken))
+        } else if self.execution.is_always() {
+            Some((self.condition, taken))
+        } else {
+            // A false conjunction does not establish which predicate failed.
+            taken.then_some((self.execution, true))
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Val {
     Reg(u8),
@@ -182,7 +206,7 @@ pub(crate) enum Inst {
     },
     Branch {
         target: usize,
-        guard: Guard,
+        guard: BranchGuard,
     },
     Indirect {
         reg: u8,

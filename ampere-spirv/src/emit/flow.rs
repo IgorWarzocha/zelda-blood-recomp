@@ -14,13 +14,13 @@ pub(super) enum Node {
     Instruction(usize),
     Skip {
         index: usize,
-        guard: Guard,
+        guard: BranchGuard,
         body: Vec<Node>,
         falls: bool,
     },
     Diamond {
         index: usize,
-        guard: Guard,
+        guard: BranchGuard,
         jump: usize,
         left: Vec<Node>,
         left_falls: bool,
@@ -44,7 +44,7 @@ pub(super) enum Node {
     },
     Break {
         index: usize,
-        guard: Guard,
+        guard: BranchGuard,
         alternate: bool,
     },
     Call {
@@ -110,7 +110,7 @@ impl Gen {
                     if self.shared_branch_barrier.contains(index) {
                         self.subgroup_shared_barrier();
                     }
-                    let condition = self.guard(*guard);
+                    let condition = self.branch_guard(*guard);
                     let merge = self.module.id();
                     let run = self.module.id();
                     self.module.selection_merge(merge);
@@ -153,7 +153,7 @@ impl Gen {
                     if self.shared_branch_barrier.contains(index) {
                         self.subgroup_shared_barrier();
                     }
-                    let condition = self.guard(*guard);
+                    let condition = self.branch_guard(*guard);
                     let left_label = self.module.id();
                     let right_label = self.module.id();
                     let merge = self.module.id();
@@ -199,7 +199,7 @@ impl Gen {
                     let merge = if guard.is_always() {
                         None
                     } else {
-                        let condition = self.guard(guard);
+                        let condition = self.branch_guard(guard);
                         let run = self.module.id();
                         let merge = self.module.id();
                         self.module.selection_merge(merge);

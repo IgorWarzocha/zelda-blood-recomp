@@ -1,4 +1,4 @@
-use crate::decode::{Guard, Inst};
+use crate::decode::{BranchGuard, Guard, Inst};
 mod constant_targets;
 pub(crate) use constant_targets::ConstantTargets;
 mod returns;
@@ -22,7 +22,7 @@ pub(crate) enum Term {
     Jump {
         target: usize,
         fall: usize,
-        guard: Guard,
+        guard: BranchGuard,
     },
     Indirect {
         reg: u8,

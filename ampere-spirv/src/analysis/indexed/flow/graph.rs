@@ -92,9 +92,9 @@ impl<'a> Graph<'a> {
         let fall_exists = fall + 1 < self.starts.len();
         match *instruction {
             Inst::Branch { target, guard } => {
-                let mut edges = vec![(self.block_at[target], Some((guard, true)))];
+                let mut edges = vec![(self.block_at[target], guard.edge_fact(true))];
                 if !guard.is_always() && fall_exists {
-                    edges.push((fall, Some((guard, false))));
+                    edges.push((fall, guard.edge_fact(false)));
                 }
                 edges
             }
