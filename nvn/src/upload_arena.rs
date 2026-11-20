@@ -145,6 +145,7 @@ impl Uploads {
         if initialized.as_ptr() != dst || initialized.len() != len {
             return Err(error(Error::Invalid("incomplete upload capture")));
         }
+        drop(_generation);
         Ok(span)
     }
 

@@ -136,7 +136,7 @@ impl RecordingPool {
     ) -> Result<Option<Arc<shader_data::Receipt>>, Error> {
         let Ok(_) = self
             .credits
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < 512).then_some(count + 1)
             })
         else {
