@@ -481,7 +481,7 @@ def main():
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
                                interrupted, budget_stopped, kill_escalated)
     publish(out, args.report_to, "exit")
-    print(f"{result['outcome']}; runner exit {proc.returncode}; artifacts: {out}")
+    print(f"{result['outcome']}; game exit {code}; artifacts: {out}")
     return exit_code
 
 
