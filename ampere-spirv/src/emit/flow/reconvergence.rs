@@ -5,6 +5,7 @@ use super::{Alu, Inst};
 use crate::{blocks::ConstantTargets, instruction::Word};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy)]
 pub(in crate::emit) struct Island {
     pub(in crate::emit) end: usize,
     pub(in crate::emit) split: usize,

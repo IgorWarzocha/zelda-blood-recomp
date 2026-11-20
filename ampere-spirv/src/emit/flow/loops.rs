@@ -18,9 +18,7 @@ impl LoopExits {
 impl Gen {
     pub(super) fn natural_loop(
         &mut self,
-        guest: &Guest,
-        instructions: &[Inst],
-        entries: &BTreeSet<usize>,
+        flow: &Flow<'_>,
         latch: usize,
         body: &[Node],
         falls: bool,
@@ -39,7 +37,7 @@ impl Gen {
             merge,
             selection: select_tail.then(Vec::new),
         };
-        self.forward_nodes(guest, instructions, body, entries, Some(&mut exits))?;
+        self.forward_nodes(flow, body, Some(&mut exits))?;
         if falls {
             self.module.branch(continue_target);
         }
@@ -50,7 +48,7 @@ impl Gen {
         // A predicated backedge is a do/while latch. Read its predicate after
         // the body and the original shared-memory barrier, just as the guest
         // does. Its untaken edge is the validated interval end.
-        match instructions[latch] {
+        match flow.instructions[latch] {
             Inst::Branch { guard, .. } if !guard.is_always() => {
                 let condition = self.branch_guard(guard);
                 exits.record(self.false_id, continue_target);

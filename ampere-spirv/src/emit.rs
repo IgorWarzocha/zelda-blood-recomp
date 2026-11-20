@@ -122,7 +122,7 @@ fn module_inner(
     }
     let forward = &prepared.flow.0;
     let dispatch = &prepared.dispatch;
-    let control_flow = if forward.is_some() {
+    let control_flow = if forward.is_some() && prepared.flow.1.is_empty() {
         crate::interface::ControlFlow::Structured
     } else if dispatch.instruction_dispatch {
         crate::interface::ControlFlow::InstructionDispatch
@@ -131,7 +131,7 @@ fn module_inner(
     };
     code.open_function(function, guest);
     if let Some((nodes, falls)) = forward {
-        code.forward_flow(guest, insts, nodes)?;
+        code.forward_flow(guest, insts, dispatch, nodes)?;
         if *falls {
             let address = code.native_u64(insts.len() as u64 * 16);
             code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);

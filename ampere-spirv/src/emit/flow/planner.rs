@@ -1,10 +1,16 @@
 //! Single-entry natural intervals, screened against the reachable guest edges.
-use super::{ExitTails, Inst, Node};
+use super::{ExitTails, Inst, Island, Node};
 use crate::blocks::{Call, edges::Edges};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 mod tails;
 type Bodies = BTreeMap<(usize, usize), Arc<Vec<Node>>>;
+
+struct Control<'a> {
+    instructions: &'a [Inst],
+    calls: &'a BTreeMap<usize, Call>,
+    islands: &'a BTreeMap<usize, Island>,
+}
 
 #[derive(Clone, Copy)]
 struct Loop {
@@ -19,15 +25,15 @@ impl Loop {
     }
 }
 
-fn successors(
-    instructions: &[Inst],
-    calls: &BTreeMap<usize, Call>,
-    index: usize,
-) -> Option<Vec<usize>> {
+fn successors(control: &Control<'_>, index: usize) -> Option<Vec<usize>> {
     let next = index + 1;
-    if calls.contains_key(&index) {
+    if let Some(island) = control.islands.get(&index) {
+        return Some(vec![island.end]);
+    }
+    if control.calls.contains_key(&index) {
         return Some(vec![next]);
     }
+    let instructions = control.instructions;
     let edges = match instructions[index] {
         Inst::Indirect { .. } => return None,
         Inst::Branch { target, guard } => {
@@ -62,22 +68,21 @@ fn successors(
 pub(in crate::emit) fn plan(
     instructions: &[Inst],
     calls: Option<&BTreeMap<usize, Call>>,
+    islands: &BTreeMap<usize, Island>,
 ) -> Option<(Vec<Node>, bool)> {
     // Unreachable unknown indirect code must not prevent structuring a
     // reachable direct region. Failed call proofs leave their real edges.
     let empty = BTreeMap::new();
-    plan_range(
+    let control = Control {
         instructions,
-        calls.unwrap_or(&empty),
-        &mut Bodies::new(),
-        0,
-        instructions.len(),
-    )
+        calls: calls.unwrap_or(&empty),
+        islands,
+    };
+    plan_range(&control, &mut Bodies::new(), 0, instructions.len())
 }
 
 fn plan_range(
-    instructions: &[Inst],
-    calls: &BTreeMap<usize, Call>,
+    control: &Control<'_>,
     bodies: &mut Bodies,
     start: usize,
     end: usize,
@@ -91,14 +96,14 @@ fn plan_range(
         if index < start || index > end {
             return None;
         }
-        let next = successors(instructions, calls, index)?;
+        let next = successors(control, index)?;
         pending.extend(next.iter().copied());
         edges.insert(index, next);
     }
     let mut loops = BTreeMap::new();
     for (&latch, next) in &edges {
         for &header in next.iter().filter(|&&target| target <= latch) {
-            if !matches!(instructions[latch], Inst::Branch { .. })
+            if !matches!(control.instructions[latch], Inst::Branch { .. })
                 || loops
                     .insert(
                         header,
@@ -148,10 +153,10 @@ fn plan_range(
                     && !outgoing.outside(interval.header..interval.end() + 1) => {}
             Some(exit) if exit > interval.end() => {
                 interval.tails = Some(ExitTails::prove(
-                    instructions,
+                    control.instructions,
                     &edges,
                     &index,
-                    calls,
+                    control.calls,
                     *interval,
                     exit,
                     end,
@@ -161,30 +166,20 @@ fn plan_range(
             _ => return None,
         }
     }
-    region(
-        instructions,
-        &edges,
-        &index,
-        &loops,
-        calls,
-        bodies,
-        start,
-        end,
-        None,
-    )
+    region(control, &edges, &index, &loops, bodies, start, end, None)
 }
 
 fn region(
-    instructions: &[Inst],
+    control: &Control<'_>,
     edges: &BTreeMap<usize, Vec<usize>>,
     index: &Edges,
     loops: &BTreeMap<usize, Loop>,
-    calls: &BTreeMap<usize, Call>,
     bodies: &mut Bodies,
     mut at: usize,
     end: usize,
     active: Option<Loop>,
 ) -> Option<(Vec<Node>, bool)> {
+    let instructions = control.instructions;
     let mut nodes = Vec::new();
     while at < end {
         if !edges.contains_key(&at) {
@@ -198,11 +193,10 @@ fn region(
                     return None;
                 }
                 let (body, falls) = region(
-                    instructions,
+                    control,
                     edges,
                     index,
                     loops,
-                    calls,
                     bodies,
                     at,
                     interval.latch,
@@ -218,13 +212,20 @@ fn region(
                 continue;
             }
         }
-        if let Some(call) = calls.get(&at) {
+        if let Some(&island) = control.islands.get(&at) {
+            if island.end > end {
+                return None;
+            }
+            nodes.push(Node::Island { start: at, island });
+            at = island.end;
+            continue;
+        }
+        if let Some(call) = control.calls.get(&at) {
             let key = (call.target, call.returned);
             let body = if let Some(body) = bodies.get(&key) {
                 Arc::clone(body)
             } else {
-                let (body, falls) =
-                    plan_range(instructions, calls, bodies, call.target, call.returned)?;
+                let (body, falls) = plan_range(control, bodies, call.target, call.returned)?;
                 if !falls {
                     return None;
                 }
@@ -276,33 +277,23 @@ fn region(
                         guard: jump_guard,
                     } = instructions[target - 1]
                     && jump_guard.is_always()
-                    && !calls.contains_key(&(target - 1))
+                    && !control.calls.contains_key(&(target - 1))
                     && join > target
                     && join <= end
                     && !index.incoming.query(at + 1..join).outside(at..join)
                 {
                     let (left, left_falls) = region(
-                        instructions,
+                        control,
                         edges,
                         index,
                         loops,
-                        calls,
                         bodies,
                         at + 1,
                         target - 1,
                         active,
                     )?;
-                    let (right, right_falls) = region(
-                        instructions,
-                        edges,
-                        index,
-                        loops,
-                        calls,
-                        bodies,
-                        target,
-                        join,
-                        active,
-                    )?;
+                    let (right, right_falls) =
+                        region(control, edges, index, loops, bodies, target, join, active)?;
                     nodes.push(Node::Diamond {
                         index: at,
                         guard,
@@ -318,17 +309,8 @@ fn region(
                     at = join;
                     continue;
                 }
-                let (body, falls) = region(
-                    instructions,
-                    edges,
-                    index,
-                    loops,
-                    calls,
-                    bodies,
-                    at + 1,
-                    target,
-                    active,
-                )?;
+                let (body, falls) =
+                    region(control, edges, index, loops, bodies, at + 1, target, active)?;
                 nodes.push(Node::Skip {
                     index: at,
                     guard,

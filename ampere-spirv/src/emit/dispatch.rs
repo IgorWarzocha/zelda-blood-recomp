@@ -122,7 +122,7 @@ impl Gen {
         Ok(())
     }
 
-    fn dispatch_island(
+    pub(super) fn dispatch_island(
         &mut self,
         guest: &Guest,
         instructions: &[Inst],

@@ -1,0 +1,41 @@
+{
+  "route": "Real saved Kokiri trail on native NVN, 1280x720 FSR Quality to 1920x1080, original fault coverage and headroom intact. Clean exit. Diagnostic run, not a performance comparison.",
+  "identity": {
+    "host_sha256": "5e849a55b9368f30fa69650cdd75691626c2ebe3ddd22566c4649b20de0138cf",
+    "compiler_id": "19c90807dcc1fb1b74d5a547ce8aa872a70a3056026249a425e9c28f1ded74e4",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "tracked_diff_sha256": "d6375d8694222e36ec7a2b44902b1736d25b533097528e99f77500d25e5f34c8",
+    "production_diff_sha256": "a62f892ec1fe0b1ceffd3bcfd5e5b65b0b383268e74f86a20bab07d7c98183ae",
+    "seed_source": "32ef13348c0e051fb5667c97d28f1d3e39ec91ce89c36eed5b525aae9d97b4aa",
+    "seed_artifact": "e7b68dbf48a212b5ac1137ba130c35ce87bcbef287180d3cef1693b8bd755250"
+  },
+  "consumed_spirv": "Vulkan 1.4 validation passed on the actual loaded artifact. The outer candidate loop now has a structured header and backedge; the three closed scopes keep only their confined dispatch. No new GPU barrier or hardware extension is required.",
+  "same_iteration_receipt": {
+    "completion_ticket": 76758,
+    "selection": "One real loop iteration per CTA, cycling iterations 1–3 across CTAs. Every sampled vote carries that iteration tag; rows cannot mix different loop instances.",
+    "warp_reservations": 373,
+    "eligible_lanes": 1815,
+    "reserved_entries": 1815,
+    "stores": 1815,
+    "distinct_store_slots": 1815,
+    "mask_count_or_shuffle_mismatches": 0
+  },
+  "queue_chain": {
+    "seed_output_records": [7735, 7734],
+    "seed_input_grid_x": [175, 175],
+    "first_cover_writer_input_x": [484, 484],
+    "first_cover_writer_c_reference_x": 467,
+    "cover_writer_chain_x": [[497, 545, 558], [497, 545, 558]],
+    "final_cover_mesh_guest_and_vulkan_x": [558, 558, 558],
+    "final_cover_mesh_previous_rust_x": [282, 282, 281],
+    "final_cover_mesh_c_reference_x": [571, 584],
+    "canopy_x": [321, 321, 321],
+    "shrubs_x": [36, 36, 36],
+    "remaining_count_boundary": "The C final writer entered at X531 and exited at X571 on 221621; Rust entered at X545 and exited at X558. Rust first-writer input has reached the C count range; the final count gap is not evidence of continuing loss in that seed ballot."
+  },
+  "visual": {
+    "matched_window": "window-249.png",
+    "private_comparison_sha256": "70c0d2ab4c6d0fa3aca70a86239b2b922c41400fa0e244d9619a9fa8665f80b6",
+    "observation": "Real Kokiri Talk with canopy, left and right trail shrubs, and dense ground cover on the right bank. Remaining placement/appearance differences are visible; exact count and pixel parity are not claimed."
+  }
+}

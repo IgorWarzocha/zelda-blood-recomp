@@ -14,6 +14,10 @@ pub(super) struct ExitTails {
 
 pub(super) enum Node {
     Instruction(usize),
+    Island {
+        start: usize,
+        island: Island,
+    },
     Skip {
         index: usize,
         guard: BranchGuard,
@@ -56,11 +60,19 @@ pub(super) enum Node {
     },
 }
 
+struct Flow<'a> {
+    guest: &'a Guest,
+    instructions: &'a [Inst],
+    dispatch: &'a crate::blocks::Plan,
+    entries: BTreeSet<usize>,
+}
+
 impl Gen {
     pub(super) fn forward_flow(
         &mut self,
         guest: &Guest,
         instructions: &[Inst],
+        dispatch: &crate::blocks::Plan,
         nodes: &[Node],
     ) -> Result<(), Error> {
         let entries = instructions
@@ -70,17 +82,27 @@ impl Gen {
                 _ => None,
             })
             .collect();
-        self.forward_nodes(guest, instructions, nodes, &entries, None)
+        let flow = Flow {
+            guest,
+            instructions,
+            dispatch,
+            entries,
+        };
+        self.forward_nodes(&flow, nodes, None)
     }
 
     fn forward_nodes(
         &mut self,
-        guest: &Guest,
-        instructions: &[Inst],
+        flow: &Flow<'_>,
         nodes: &[Node],
-        entries: &BTreeSet<usize>,
         mut exits: Option<&mut loops::LoopExits>,
     ) -> Result<(), Error> {
+        let Flow {
+            guest,
+            instructions,
+            entries,
+            ..
+        } = flow;
         let mut instruction_ends = vec![0; nodes.len()];
         for ordinal in (0..nodes.len()).rev() {
             if let Node::Instruction(index) = nodes[ordinal] {
@@ -103,6 +125,9 @@ impl Gen {
                     let available = instruction_ends[cursor - 1] - index;
                     cursor += self.guest_sequence(guest, instructions, *index, available)? - 1;
                 }
+                Node::Island { start, island } => {
+                    self.dispatch_island(guest, instructions, flow.dispatch, *start, island)?;
+                }
                 Node::Skip {
                     index,
                     guard,
@@ -118,7 +143,7 @@ impl Gen {
                     self.module.selection_merge(merge);
                     self.module.branch_cond(condition, merge, run);
                     self.module.label_id(run);
-                    self.forward_nodes(guest, instructions, body, entries, exits.as_deref_mut())?;
+                    self.forward_nodes(flow, body, exits.as_deref_mut())?;
                     if *falls {
                         self.module.branch(merge);
                     }
@@ -130,15 +155,8 @@ impl Gen {
                     falls,
                     tails,
                 } => {
-                    let selection = self.natural_loop(
-                        guest,
-                        instructions,
-                        entries,
-                        *latch,
-                        body,
-                        *falls,
-                        tails.is_some(),
-                    )?;
+                    let selection =
+                        self.natural_loop(flow, *latch, body, *falls, tails.is_some())?;
                     if let Some(tails) = tails {
                         self.loop_exit_tails(guest, instructions, *latch + 1, selection, *tails)?;
                     }
@@ -162,7 +180,7 @@ impl Gen {
                     self.module.selection_merge(merge);
                     self.module.branch_cond(condition, right_label, left_label);
                     self.module.label_id(left_label);
-                    self.forward_nodes(guest, instructions, left, entries, exits.as_deref_mut())?;
+                    self.forward_nodes(flow, left, exits.as_deref_mut())?;
                     if *left_falls {
                         if self.shared_branch_barrier.contains(jump) {
                             self.subgroup_shared_barrier();
@@ -170,7 +188,7 @@ impl Gen {
                         self.module.branch(merge);
                     }
                     self.module.label_id(right_label);
-                    self.forward_nodes(guest, instructions, right, entries, exits.as_deref_mut())?;
+                    self.forward_nodes(flow, right, exits.as_deref_mut())?;
                     if *right_falls {
                         self.module.branch(merge);
                     }
@@ -209,7 +227,7 @@ impl Gen {
                         self.module.label_id(run);
                         Some(merge)
                     };
-                    self.forward_nodes(guest, instructions, body, entries, None)?;
+                    self.forward_nodes(flow, body, None)?;
                     if self.shared_branch_barrier.contains(returned) {
                         self.subgroup_shared_barrier();
                     }
