@@ -5,7 +5,7 @@ use crate::{
     allocation::{Buffer, Span},
     context::Context,
 };
-use ash::vk::{self, Handle};
+use ash::vk::Handle;
 use std::{
     collections::BTreeMap,
     ptr::NonNull,
