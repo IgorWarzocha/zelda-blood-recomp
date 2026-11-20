@@ -1,0 +1,28 @@
+{
+  "source": "9c04da6bcfd1ccd53fbf95a698fb7078e9570a4f",
+  "other_built_sources": {
+    "host/src/graphics/guest_shaders/stages.rs": "17e805b88a27f92854e21f1219663bb4f0af9fbc44e6b76961f989a62b455dc8",
+    "host/src/fs_calls/file.rs": "13f353ab7297a049bb39683edd948f1268c00db0f0a3bfd7a5576b18a606d0b2"
+  },
+  "release_host_sha256": "6c1148fdf2b038ba63117aa71570f7e34765684482a4341f30a91b31f365dbb0",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "run": "Private native display, FSR Quality, headroom and alias guards, wide-selection trace, three A inputs, 98s limit after first present. No legacy GPU fallback.",
+  "matched_prefix": {
+    "previous_run": "20261120T132716.097120Z-performance",
+    "programs": 43, "native_commands": 1343, "stop_index": 3, "points_in_program": 18,
+    "planned_exact_bytes_before_after": [3482305456, 1241458600],
+    "planned_dispatch_bytes_before_after": [3845892416, 1328377260],
+    "planned_partial_regions_before_after": [298, 64],
+    "distinct_geometries_before_after": [34409, 34394],
+    "new_raw_to_image": 34514, "new_image_to_raw": 49
+  },
+  "first_operation": {
+    "exact_bytes": 1132413250, "regions": 34407, "acquired_surfaces": 2255,
+    "fragment_material_rows": 47299, "acquired_surfaces_in_fragment_material": 2255,
+    "fragment_source": "7e3de7d9aedd734f2954e0d81562487bf4288138f84094b8de17b1f3b247e81f",
+    "opaque_image_instructions_with_loaded_source": 7,
+    "bound_elements": 6115
+  },
+  "outcome": "Previously blocked batch still stops safely before issue. Less planned transfer work at the same command progress; not a measured speedup or a playable frame. The last visual checkpoint showed a black transition."
+}
