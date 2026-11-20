@@ -261,6 +261,7 @@ impl TextureBinding {
             binding: self.clone(),
             usage,
             info,
+            realized: Default::default(),
             extent: [w, h],
         })
     }

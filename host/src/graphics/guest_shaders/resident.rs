@@ -22,6 +22,7 @@ pub(super) use material::Material;
 
 #[derive(Default)]
 pub(super) struct StableCache {
+    pub directories: super::descriptors::Directories,
     constants: VecDeque<([u8; 32], PhysicalSlice)>,
     samplers: VecDeque<([u8; 44], Sampler)>,
     compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
@@ -293,9 +294,13 @@ impl Recipe {
         let mut memory = (0, 0);
         let mut hint_address = 0;
         let mut null_checks = Vec::new();
-        let image =
-            self.material
-                .lookup(self.runtime_directory, device, &mut uses, &mut null_checks)?;
+        let image = self.material.lookup(
+            self.runtime_directory,
+            &mut cache.directories,
+            device,
+            &mut uses,
+            &mut null_checks,
+        )?;
         has_guest_mappings |= !null_checks.is_empty();
         if !seed.bytes.is_empty() {
             let slice = device.constant(&seed.bytes).map_err(fault)?;

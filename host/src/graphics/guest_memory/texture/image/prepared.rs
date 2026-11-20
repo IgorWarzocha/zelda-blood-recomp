@@ -4,12 +4,17 @@ pub(in crate::graphics) struct PreparedTextureView {
     pub(super) binding: TextureBinding,
     pub(super) usage: TextureUsage,
     pub(super) info: nvn::TextureViewInfo,
+    pub(super) realized: std::sync::OnceLock<nvn::TextureView>,
     pub(in crate::graphics) extent: [u32; 2],
 }
 
 impl PreparedTextureView {
     pub(in crate::graphics) fn info(&self) -> &nvn::TextureViewInfo {
         &self.info
+    }
+
+    pub(in crate::graphics) fn same_view(&self, other: &Self) -> bool {
+        self.usage == other.usage && self.binding.same_descriptor(&other.binding)
     }
 
     /// Keep the original CPU acquisition cut; only creation and upload of
@@ -25,6 +30,9 @@ impl PreparedTextureView {
         if !owner.pool.is_live() {
             return Err(fault("NVN sampled image backing has retired"));
         }
+        if self.realized.get().is_some() {
+            return Ok(false);
+        }
         let mut state = owner.image.lock().map_err(fault)?;
         if state.surface.is_some() || state.initial.is_some() {
             return Ok(false);
@@ -39,7 +47,13 @@ impl PreparedTextureView {
         &self,
         device: &mut nvn::Device,
     ) -> Result<nvn::TextureView, BootFault> {
-        self.binding.realize_view(device, self.usage, &self.info)
+        if let Some(view) = self.realized.get() {
+            return Ok(view.clone());
+        }
+        // The texture incarnation never replaces an installed view. A receipt
+        // doesn't authorize selection: the descriptor generation still does.
+        let view = self.binding.realize_view(device, self.usage, &self.info)?;
+        Ok(self.realized.get_or_init(|| view).clone())
     }
 }
 

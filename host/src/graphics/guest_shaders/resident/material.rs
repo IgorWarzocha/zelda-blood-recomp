@@ -1,5 +1,5 @@
 //! One material owns its typed native descriptors and immutable lookup directory.
-use super::super::descriptors::Descriptors;
+use super::super::descriptors::{Descriptors, Directories};
 use super::*;
 use std::sync::OnceLock;
 
@@ -39,29 +39,28 @@ impl Material {
     pub(super) fn lookup(
         &self,
         runtime: bool,
+        directories: &mut Directories,
         device: &mut Device,
         uses: &mut Vec<PhysicalUse>,
         checks: &mut Vec<nvn::NullCheck>,
     ) -> Result<(u64, u32), BootFault> {
         let cell = &self.directory[usize::from(runtime)];
         if cell.get().is_none() {
-            let (headers, bytes) = self.descriptors.directory_words(runtime)?;
-            let guards: Vec<_> = self
-                .descriptors
-                .images
-                .iter()
-                .flat_map(|g| g.elements.values())
-                .enumerate()
-                .filter_map(|(i, (v, _))| match v {
-                    CheckedView::NullSlot(at) => Some((*at, ((headers + i) * 16 + 8) as u64)),
-                    _ => None,
-                })
-                .collect();
+            let (headers, map) = self.descriptors.directory_map(runtime)?;
+            let mut guards = Vec::new();
+            let mut first = headers;
+            for group in &self.descriptors.images {
+                if group.null {
+                    for (i, (view, _)) in group.elements.values().enumerate() {
+                        if let CheckedView::NullSlot(at) = view {
+                            guards.push((*at, ((first + i) * 16 + 8) as u64));
+                        }
+                    }
+                }
+                first += group.elements.len();
+            }
             let lookup = if guards.is_empty() {
-                let resident = (!bytes.is_empty())
-                    .then(|| device.constant(&bytes))
-                    .transpose()
-                    .map_err(fault)?;
+                let resident = directories.upload(map, device)?;
                 Lookup {
                     resident,
                     template: Vec::new(),
@@ -70,7 +69,7 @@ impl Material {
             } else {
                 Lookup {
                     resident: None,
-                    template: bytes,
+                    template: map.bytes(),
                     guards,
                 }
             };
@@ -115,6 +114,11 @@ impl Material {
         for (index, group) in self.descriptors.images.iter().enumerate() {
             let spec = &group.declaration;
             let defer = defer && spec.runtime_array(true);
+            let deferred = if defer {
+                self.qualify.as_ref().and_then(|q| q.deferred(index))
+            } else {
+                None
+            };
             for (element, (&key, (view, access))) in group.elements.iter().enumerate() {
                 let write = access & n::ACCESS_WRITE != 0;
                 descriptors.push(Descriptor {
@@ -123,13 +127,7 @@ impl Material {
                     element: element as u32,
                     value: match view {
                         CheckedView::Image(image) => {
-                            if defer
-                                && !write
-                                && self
-                                    .qualify
-                                    .as_ref()
-                                    .is_some_and(|q| q.may_skip(index, key))
-                            {
+                            if !write && deferred.as_ref().is_some_and(|eligible| eligible(key)) {
                                 if image.prepare_ordered_sampled(device)? {
                                     DescriptorValue::DeferredSampled(image.clone())
                                 } else {
@@ -144,17 +142,26 @@ impl Material {
                 });
             }
         }
-        if let Some((decl, entries)) = &self.descriptors.samplers {
-            for (element, &params) in entries.values().enumerate() {
-                let sampler = cached(&mut cache.samplers, params, || {
-                    let info = sampler::native(&params, device.caps())?;
-                    device.sampler(&info).map_err(fault)
-                })?;
+        if let Some((binding, rows)) = &self.descriptors.samplers {
+            if rows.native.get().is_none() {
+                let samplers = rows
+                    .entries
+                    .values()
+                    .map(|&params| {
+                        cached(&mut cache.samplers, params, || {
+                            let info = sampler::native(&params, device.caps())?;
+                            device.sampler(&info).map_err(fault)
+                        })
+                    })
+                    .collect::<Result<Arc<[Sampler]>, _>>()?;
+                let _ = rows.native.set(samplers);
+            }
+            for (element, sampler) in rows.native.get().unwrap().iter().enumerate() {
                 descriptors.push(Descriptor {
                     write: false,
-                    binding: decl.binding,
+                    binding: *binding,
                     element: element as u32,
-                    value: DescriptorValue::Sampler(sampler),
+                    value: DescriptorValue::Sampler(sampler.clone()),
                 });
             }
         }

@@ -66,7 +66,7 @@ impl Selections {
             + descriptors
                 .samplers
                 .as_ref()
-                .map_or(0, |(_, entries)| entries.len());
+                .map_or(0, |(_, rows)| rows.entries.len());
         self.builds += 1;
         self.built_rows += rows as u64;
         self.textured_builds += u64::from(!key.words.is_empty());

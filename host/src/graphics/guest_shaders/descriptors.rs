@@ -1,6 +1,14 @@
 //! Compile-time typed groups and their ordered live descriptor elements.
+use super::pools::{Catalogues, CheckedView, Pools};
 use super::*;
+use crate::graphics::guest_memory::DescriptorWitness;
 use std::collections::{BTreeMap, BTreeSet};
+mod directory_map;
+mod rows;
+pub(super) use directory_map::Directories;
+use directory_map::{Block, DirectoryMap};
+use rows::Rows;
+pub(super) use rows::{CatalogueRows, Entries, SamplerRows};
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 
@@ -21,6 +29,13 @@ pub(super) struct ImageClass {
 }
 
 impl ImageClass {
+    pub fn group(mut self, kind: n::ImageKind) -> Self {
+        if kind == n::ImageKind::Sampled && self.shape != n::ImageShape::Buffer {
+            self.format = 0;
+        }
+        self
+    }
+
     fn matches(self, usage: n::ImageUse) -> bool {
         use n::ImageShape::*;
         let Some(dim) = usage.dimension_hint() else {
@@ -53,32 +68,16 @@ impl ImageClass {
     }
 }
 
-pub(super) trait Directory {
-    type View: Clone;
-    fn image(
-        &self,
-        id: u32,
-        kind: n::ImageKind,
-    ) -> Result<Option<(ImageClass, Self::View)>, BootFault>;
-    fn null_sample(
-        &self,
-        usage: n::ImageUse,
-    ) -> Result<Option<(ImageClass, Self::View)>, BootFault>;
-    fn image_ids(&self, kind: n::ImageKind) -> Result<Vec<u32>, BootFault>;
-    fn sampler(&self, id: u32) -> Result<Option<[u8; 44]>, BootFault>;
-    fn sampler_ids(&self) -> Result<Vec<u32>, BootFault>;
-}
-
 pub(super) struct Group<V> {
     pub declaration: n::ImageBinding,
-    pub elements: BTreeMap<u32, (V, u32)>,
+    pub elements: Rows<V>,
     class: ImageClass,
     pub null: bool,
 }
 
 pub(super) struct Descriptors<V> {
     pub images: Vec<Group<V>>,
-    pub samplers: Option<(n::SamplerBinding, BTreeMap<u32, [u8; 44]>)>,
+    pub samplers: Option<(u32, Arc<SamplerRows>)>,
 }
 
 impl<V: Clone> Descriptors<V> {
@@ -114,11 +113,15 @@ impl<V: Clone> Descriptors<V> {
             })
             .collect()
     }
+}
 
-    pub fn select<D: Directory<View = V>>(
+impl Descriptors<CheckedView> {
+    pub fn select(
         analysis: &n::Analysis,
         words: &[Option<u32>],
-        directory: &D,
+        directory: &Pools<'_>,
+        catalogues: &mut Catalogues,
+        witnesses: &[Option<DescriptorWitness>; 2],
         null_supported: bool,
     ) -> Result<Self, BootFault> {
         let stage = analysis.program.stage;
@@ -132,14 +135,32 @@ impl<V: Clone> Descriptors<V> {
         let mut ordinary_sampler_zero = false;
         let mut ids = [None, None];
         let mut views = [HashMap::new(), HashMap::new()];
+        let texture_witness = witnesses[0].as_ref();
         for (&usage, &word) in analysis.images.iter().zip(words) {
+            if word.is_none()
+                && usage.kind == n::ImageKind::Sampled
+                && usage.access == n::ACCESS_READ
+            {
+                for wide in directory.wide_sampled(catalogues, texture_witness)?.iter() {
+                    let Some(group) = result.group(stage, usage, wide.class, false)? else {
+                        continue;
+                    };
+                    if group.elements.cover(&wide.rows, CheckedView::same) {
+                        catalogues.lend(group.elements.len());
+                    }
+                    group.declaration.count = group.elements.len() as u32;
+                    opaque_samplers |=
+                        wide.class.shape != n::ImageShape::Buffer && consumes_sampler(usage);
+                }
+                continue;
+            }
             let direct = word.map(|word| word & TIC_MASK);
             let kind = usize::from(usage.kind == n::ImageKind::Storage);
             let selected = match &direct {
                 Some(id) => std::slice::from_ref(id),
                 None => {
                     if ids[kind].is_none() {
-                        ids[kind] = Some(directory.image_ids(usage.kind)?);
+                        ids[kind] = Some(directory.image_ids(catalogues, texture_witness));
                     }
                     ids[kind].as_deref().unwrap()
                 }
@@ -177,62 +198,72 @@ impl<V: Clone> Descriptors<V> {
                 }
             }
         }
-        if opaque_samplers {
-            sampler_ids.extend(directory.sampler_ids()?);
-        }
-        let mut elements = BTreeMap::new();
-        let mut address_modes = Vec::new();
-        for id in sampler_ids {
-            let params = match directory.sampler(id)? {
-                Some(p) => p,
-                None if id == 0 && null_sampler && !opaque_samplers && !ordinary_sampler_zero => {
-                    // A real VkSampler is required, but a null image cannot observe its state.
-                    let mut p = [0u8; 44];
-                    p[2..5].fill(7);
-                    p[6] = 1;
-                    p
-                }
-                None => continue,
-            };
-            let modes = [params[2], params[3], params[4]];
-            if modes.iter().any(|&mode| mode > 7) {
-                return Err(fault(format!(
-                    "invalid NVN sampler {id} wrap modes {modes:?}"
-                )));
+        let samplers = if opaque_samplers {
+            // In this route all valid explicitly named samplers are already
+            // in the directory. An unregistered ID never adds a null sampler.
+            directory.wide_samplers(catalogues, witnesses[1].as_ref())?
+        } else {
+            let mut entries = BTreeMap::new();
+            let mut modes = Vec::new();
+            for id in sampler_ids {
+                let params = match directory.sampler(id)? {
+                    Some(p) => p,
+                    None if id == 0 && null_sampler && !ordinary_sampler_zero => {
+                        // A real VkSampler is required but a null image cannot observe it.
+                        let mut p = [0u8; 44];
+                        p[2..5].fill(7);
+                        p[6] = 1;
+                        p
+                    }
+                    None => continue,
+                };
+                modes.push(SamplerRows::modes(id, &params)?);
+                entries.insert(id, params);
             }
-            elements.insert(id, params);
-            address_modes.push(modes);
-        }
-        if !elements.is_empty() {
-            result.samplers = Some((
-                n::SamplerBinding {
-                    binding: stage.native_index() as u32 * n::IMAGE_BINDING_STRIDE + 255,
-                    count: elements.len() as u32,
-                    address_modes,
-                },
-                elements,
-            ));
-        }
+            (!entries.is_empty()).then(|| Arc::new(SamplerRows::direct(entries, modes)))
+        };
+        result.samplers = samplers
+            .filter(|rows| !rows.entries.is_empty())
+            .map(|rows| {
+                (
+                    stage.native_index() as u32 * n::IMAGE_BINDING_STRIDE + 255,
+                    rows,
+                )
+            });
         Ok(result)
     }
+}
 
+impl<V: Clone> Descriptors<V> {
     fn add(
         &mut self,
         stage: n::Stage,
         usage: n::ImageUse,
         id: u32,
-        mut class: ImageClass,
+        class: ImageClass,
         view: &V,
         null: bool,
     ) -> Result<bool, BootFault> {
-        if !class.matches(usage) {
+        let Some(group) = self.group(stage, usage, class, null)? else {
             return Ok(false);
+        };
+        group.elements.insert(id, usage.access, view);
+        group.declaration.count = group.elements.len() as u32;
+        Ok(true)
+    }
+
+    fn group(
+        &mut self,
+        stage: n::Stage,
+        usage: n::ImageUse,
+        class: ImageClass,
+        null: bool,
+    ) -> Result<Option<&mut Group<V>>, BootFault> {
+        if !class.matches(usage) {
+            return Ok(None);
         }
         let format = class.format;
-        if usage.kind == n::ImageKind::Sampled && class.shape != n::ImageShape::Buffer {
-            // Ordinary sampled OpTypeImage carries no declared storage format.
-            class.format = 0;
-        }
+        let class = class.group(usage.kind);
         let mut spec = n::ImageBinding {
             binding: 0,
             count: 0,
@@ -248,7 +279,7 @@ impl<V: Clone> Descriptors<V> {
             texel_swizzle: class.texel_swizzle,
         };
         if !usage.accepts_binding(&spec) {
-            return Ok(false);
+            return Ok(None);
         }
         let group = if let Some(i) = self
             .images
@@ -267,7 +298,7 @@ impl<V: Clone> Descriptors<V> {
             self.images.push(Group {
                 declaration: spec,
                 null,
-                elements: BTreeMap::new(),
+                elements: Rows::narrow(),
                 class,
             });
             self.images.last_mut().unwrap()
@@ -275,51 +306,25 @@ impl<V: Clone> Descriptors<V> {
         if group.declaration.instructions.last() != Some(&usage.instruction) {
             group.declaration.instructions.push(usage.instruction);
         }
-        group
-            .elements
-            .entry(id)
-            .and_modify(|(_, access)| *access |= usage.access)
-            .or_insert_with(|| (view.clone(), usage.access));
         group.declaration.access |= usage.access;
-        group.declaration.count = group.elements.len() as u32;
-        Ok(true)
+        Ok(Some(group))
     }
 
     pub fn specialize(&self, spec: &mut n::Specialization) {
         spec.images = self.images.iter().map(|g| g.declaration.clone()).collect();
-        spec.samplers = self.samplers.iter().map(|(decl, _)| decl.clone()).collect();
-    }
-
-    pub fn map(&self) -> impl Iterator<Item = n::ImageMapEntry> + '_ {
-        self.images
+        spec.samplers = self
+            .samplers
             .iter()
-            .flat_map(|group| {
-                group
-                    .elements
-                    .keys()
-                    .enumerate()
-                    .map(|(i, &guest_handle)| n::ImageMapEntry {
-                        guest_handle,
-                        binding: group.declaration.binding,
-                        element: i as u32,
-                        sampler_policy: 0,
-                    })
+            .map(|(binding, rows)| n::SamplerBinding {
+                binding: *binding,
+                count: rows.entries.len() as u32,
+                address_modes: rows.modes.clone(),
             })
-            .chain(self.samplers.iter().flat_map(|(decl, entries)| {
-                entries
-                    .keys()
-                    .enumerate()
-                    .map(|(i, &guest_handle)| n::ImageMapEntry {
-                        guest_handle,
-                        binding: decl.binding,
-                        element: i as u32,
-                        sampler_policy: n::SamplerBinding::encode_policy(decl.address_modes[i]),
-                    })
-            }))
+            .collect();
     }
 
-    pub fn directory_words(&self, runtime: bool) -> Result<(usize, Vec<u8>), BootFault> {
-        let mut words = Vec::new();
+    pub fn directory_map(&self, runtime: bool) -> Result<(usize, DirectoryMap), BootFault> {
+        let mut blocks = Vec::new();
         let mut headers = 0;
         if runtime {
             // Groups are assigned bindings in insertion order; the sampler
@@ -329,12 +334,17 @@ impl<V: Clone> Descriptors<V> {
                 .images
                 .iter()
                 .map(|g| (g.declaration.binding, g.declaration.count))
-                .chain(self.samplers.iter().map(|(s, _)| (s.binding, s.count)));
+                .chain(
+                    self.samplers
+                        .iter()
+                        .map(|(binding, rows)| (*binding, rows.entries.len() as u32)),
+                );
             let total = counts
                 .clone()
                 .try_fold(headers as u32, |n, (_, count)| n.checked_add(count))
                 .ok_or_else(|| fault("NVN image directory overflow"))?;
             let mut first = headers as u32;
+            let mut words = Vec::with_capacity(headers * 16);
             for (binding, count) in counts {
                 let end = first + count;
                 words.extend(
@@ -350,12 +360,14 @@ impl<V: Clone> Descriptors<V> {
                 );
                 first = end;
             }
+            blocks.push(Block::Inline(words));
         }
-        words.extend(
-            self.map()
-                .flat_map(n::ImageMapEntry::words)
-                .flat_map(u32::to_le_bytes),
-        );
-        Ok((headers, words))
+        for group in &self.images {
+            blocks.push(group.elements.block(group.declaration.binding));
+        }
+        if let Some((binding, samplers)) = &self.samplers {
+            blocks.push(samplers.block(*binding));
+        }
+        Ok((headers, DirectoryMap::new(blocks)))
     }
 }

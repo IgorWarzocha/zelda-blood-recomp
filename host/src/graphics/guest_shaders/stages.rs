@@ -1,7 +1,7 @@
 //! Install source/binding recipes once per unchanged queue-state witness.
 use super::{
     descriptors::Descriptors,
-    pools::{CheckedView, Pools},
+    pools::{Catalogues, CheckedView, Pools},
     resident::{StableCache, StagePacket},
     roots::Window,
     *,
@@ -66,6 +66,7 @@ struct Entry {
 pub(super) struct Cache {
     entries: [VecDeque<Entry>; n::STAGE_COUNT],
     selections: materials::Selections,
+    catalogues: Catalogues,
     pointers: crate::graphics::guest_memory::PointerHistory,
     requests: u64,
     recipe_hits: u64,
@@ -83,10 +84,12 @@ impl Cache {
         self.requests += 1;
         if self.requests % 1024 == 0 {
             let (selections, builds, rows) = self.selections.totals();
+            let (classified, lent) = self.catalogues.row_totals();
+            let (map_reused, map_bytes) = stable.directories.totals();
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows}",
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes}",
                     self.requests - 1,
                     self.recipe_hits,
                 ),
@@ -157,9 +160,16 @@ impl Cache {
             words,
             null_descriptor: device.caps().null_descriptor,
         };
+        let catalogues = &mut self.catalogues;
         let material = self.selections.select(key, &witnesses, |words| {
-            let descriptors =
-                Descriptors::select(&analysis, words, directory, device.caps().null_descriptor)?;
+            let descriptors = Descriptors::select(
+                &analysis,
+                words,
+                directory,
+                catalogues,
+                &witnesses,
+                device.caps().null_descriptor,
+            )?;
             Ok(resident::Material::new(descriptors, &analysis, words))
         })?;
         let mut specialization = n::Specialization::default();

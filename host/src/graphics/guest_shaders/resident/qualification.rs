@@ -21,13 +21,10 @@ struct Pick {
 }
 
 impl Plan {
-    pub(super) fn may_skip(&self, group: usize, key: u32) -> bool {
-        !self.whole.contains(&group)
-            && !self
-                .fixed
-                .get(&group)
-                .is_some_and(|keys| keys.contains(&key))
-            && self.picks.iter().any(|pick| pick.groups.contains(&group))
+    pub(super) fn deferred(&self, group: usize) -> Option<impl Fn(u32) -> bool + '_> {
+        let fixed = self.fixed.get(&group);
+        (!self.whole.contains(&group) && self.picks.iter().any(|pick| pick.groups.contains(&group)))
+            .then_some(move |key| !fixed.is_some_and(|keys| keys.contains(&key)))
     }
 
     pub(super) fn compile(
@@ -94,38 +91,49 @@ impl Plan {
         material: &DescriptorMaterial,
     ) -> Option<Arc<Selector>> {
         let mut groups = Vec::with_capacity(descriptors.images.len());
-        let mut fixed = BTreeSet::new();
-        let mut slots = material.descriptors().iter().enumerate();
+        let mut fixed = Vec::new();
+        let mut first = 0;
         for (index, group) in descriptors.images.iter().enumerate() {
-            let mut keys = Vec::with_capacity(group.elements.len());
-            for (element, &key) in group.elements.keys().enumerate() {
-                let (slot, descriptor) = slots.next()?;
-                if descriptor.binding != group.declaration.binding
-                    || descriptor.element as usize != element
-                {
-                    return None;
+            // Material::native emits these exact groups in row order before
+            // the samplers. Borrow the original key-to-ordinal proof.
+            let keys = group.elements.ordinal_keys();
+            let end = first + keys.len();
+            if self.whole.contains(&index) {
+                fixed.extend(first..end);
+            } else {
+                if group.declaration.access & n::ACCESS_WRITE != 0 {
+                    fixed.extend(
+                        material
+                            .descriptors()
+                            .get(first..end)?
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, d)| d.write)
+                            .map(|(i, _)| first + i),
+                    );
                 }
-                if descriptor.write
-                    || self.whole.contains(&index)
-                    || self
-                        .fixed
-                        .get(&index)
-                        .is_some_and(|keys| keys.contains(&key))
-                {
-                    fixed.insert(slot);
+                if let Some(required) = self.fixed.get(&index) {
+                    fixed.extend(
+                        required
+                            .iter()
+                            .filter_map(|key| keys.binary_search(key).ok())
+                            .map(|i| first + i),
+                    );
                 }
-                keys.push((key, slot));
             }
-            groups.push(keys.into_boxed_slice());
+            groups.push(GroupSlots { first, keys });
+            first = end;
         }
-        if groups.iter().map(|g| g.len()).sum::<usize>() == fixed.len() {
+        fixed.sort_unstable();
+        fixed.dedup();
+        if first == fixed.len() {
             return None;
         }
         Some(Arc::new(Selector {
             plan: self.clone(),
             material: material.identity(),
             groups,
-            fixed: fixed.into_iter().collect(),
+            fixed,
         }))
     }
 }
@@ -179,8 +187,13 @@ fn uniform_origin(
 pub(super) struct Selector {
     plan: Arc<Plan>,
     material: usize,
-    groups: Vec<Box<[(u32, usize)]>>,
+    groups: Vec<GroupSlots>,
     fixed: Vec<usize>,
+}
+
+struct GroupSlots {
+    first: usize,
+    keys: Arc<[u32]>,
 }
 
 enum Input {
@@ -266,9 +279,9 @@ impl nvn::TextureQualifier for BoundSelector {
             let mut matched = false;
             for &index in &pick.groups {
                 let group = &self.selector.groups[index];
-                if let Ok(index) = group.binary_search_by_key(&key, |&(id, _)| id) {
+                if let Ok(index) = group.keys.binary_search(&key) {
                     matched = true;
-                    selected.push(group[index].1);
+                    selected.push(group.first + index);
                 }
             }
             if !matched {
