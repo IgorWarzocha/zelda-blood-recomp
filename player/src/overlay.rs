@@ -37,7 +37,7 @@ pub fn text(timing: &Timing, window: &WindowRate, metrics: &Metrics) -> String {
     match timing.overlay() {
         Overlay::Off => String::new(),
         Overlay::Fps => window.line(),
-        Overlay::Full => full(timing, window, metrics),
+        Overlay::Full => full(window, metrics),
     }
 }
 
@@ -76,7 +76,7 @@ pub fn live(window: &WindowRate, metrics: &Metrics) -> String {
     line.replace('\t', ": ")
 }
 
-fn full(timing: &Timing, window: &WindowRate, metrics: &Metrics) -> String {
+fn full(window: &WindowRate, metrics: &Metrics) -> String {
     let mut lines = vec![window.line()];
     if let Some(movie) = metrics.movie.line() {
         lines.push(movie);
@@ -87,10 +87,10 @@ fn full(timing: &Timing, window: &WindowRate, metrics: &Metrics) -> String {
     if let Some(rss) = metrics.system.rss_kib {
         lines.push(format!("RAM\t{:.2} GiB", rss as f64 / 1048576.0));
     }
-    if let Some(frame) = timing.last_frame() {
+    if let Some(gap) = window.recent.worst_gap() {
         lines.push(format!(
-            "Last guest interval\t{:.1} ms",
-            frame.interval.get() as f64 / 1e6
+            "Worst present gap (2s)\t{:.1} ms",
+            gap.as_secs_f64() * 1000.0
         ));
     }
     if let Some([used, budget]) = metrics.vram {
@@ -103,16 +103,17 @@ fn full(timing: &Timing, window: &WindowRate, metrics: &Metrics) -> String {
     if let Some(ns) = metrics.wsi_ns {
         lines.push(format!("Last acquire + present\t{:.1} ms", ns as f64 / 1e6));
     }
-    if let Some(work) = metrics.native_work.as_ref().and_then(|sample| sample()) {
-        lines.push(format!(
-            "NVN work\t{} ops sealed / {} programs sent",
-            work.ops, work.programs,
-        ));
-        lines.push(format!(
-            "NVN timeline\t#{} sent / #{} GPU done (observed)",
-            work.submitted, work.completed,
-        ));
-    } else if let Some(legacy) = &metrics.legacy {
+    if let Some(work) = metrics.native_work.as_ref().and_then(|sample| sample())
+        && work.submitted > 0
+    {
+        let pending = work.submitted.saturating_sub(work.completed);
+        lines.push(if pending == 0 {
+            "GPU queue\tCaught up".into()
+        } else {
+            format!("GPU queue\tUp to {pending} pending")
+        });
+    }
+    if let Some(legacy) = &metrics.legacy {
         let span = legacy.gpu_frame_ns.map_or_else(
             || "Unavailable".into(),
             |ns| format!("{:.1} ms", ns as f64 / 1e6),

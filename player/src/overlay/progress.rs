@@ -27,6 +27,21 @@ impl Recent {
             .map(|(at, _, _)| at.elapsed().as_secs_f64())
     }
 
+    /// Full gaps ending in the window, plus the open gap since the last event.
+    pub fn worst_gap(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let mut later = self.samples.iter().rev();
+        let &(last, _, _) = later.next()?;
+        let mut worst = now.duration_since(last);
+        for (&(end, _, _), &(start, _, _)) in self.samples.iter().rev().zip(later) {
+            if now.duration_since(end) >= WINDOW {
+                break;
+            }
+            worst = worst.max(end.duration_since(start));
+        }
+        Some(worst)
+    }
+
     pub fn rate(&self) -> Option<(f64, f64)> {
         let now = Instant::now();
         let &(last, last_value, last_count) = self.samples.back()?;

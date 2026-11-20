@@ -41,7 +41,7 @@ impl Session {
     pub fn new(settings: Settings, log_path: PathBuf, fsr_assets: PathBuf) -> Result<Self, Error> {
         let fsr_preset = cfg::FsrPreset::from_settings(&settings)?;
         eprintln!(
-            "hud: guest presents count WSI acceptance, not host redraws or scanout; movie delivery counts distinct pictures copied to guest memory. Native NVN totals are independent of guest FPS; GPU completion is the latest observed timeline point, not GPU time. CPU is process share of total logical CPU capacity; F10 cycles full/off/fps"
+            "hud: guest presents count WSI acceptance, not host redraws or scanout. Worst gap includes the current gap and gaps ending in the last 2s. GPU pending is an upper bound from observed NVN completion, not GPU busy time. CPU is process share of total logical CPU capacity; F10 cycles full/off/fps"
         );
         let mode = settings
             .value("TOTK_PERF_OVERLAY")
