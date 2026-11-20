@@ -88,7 +88,7 @@ impl Retirement {
         }
         if self
             .outstanding
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |prior| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |prior| {
                 prior.checked_add(count).filter(|&sum| sum <= OWNER_LIMIT)
             })
             .is_err()
