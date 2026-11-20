@@ -176,10 +176,16 @@ impl Recorder<'_> {
                 len: size,
             }
         };
-        if direct || !overwrite {
-            self.note_image_copy(&spans, overwrite);
-        }
-        if !direct && transfer != Transfer::Read {
+        if direct {
+            crate::program::note(
+                self.physical,
+                self.ops.len(),
+                &linear,
+                !overwrite,
+                overwrite,
+                overwrite,
+            );
+        } else if !overwrite {
             self.copy_spans(&spans, std::slice::from_ref(&linear))
         }
         self.ops.push(Op::Image(ImageCopy {
@@ -187,23 +193,10 @@ impl Recorder<'_> {
             buffer: linear.clone(),
             transfer,
         }));
-        if !direct && transfer == Transfer::Read {
-            self.note_image_copy(&spans, true);
+        if !direct && overwrite {
             self.copy_spans(&[linear], &spans)
         }
         Ok(())
-    }
-    fn note_image_copy(&mut self, spans: &[Span], overwrite: bool) {
-        for span in spans {
-            crate::program::note(
-                self.physical,
-                self.ops.len(),
-                span,
-                !overwrite,
-                overwrite,
-                overwrite,
-            );
-        }
     }
     pub(crate) fn download(&mut self, source: u64, target: Span) -> Result<(), Error> {
         let src = self.resolve_access(source, target.len, true, false, false)?;
