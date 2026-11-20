@@ -1,0 +1,628 @@
+{
+  "schema_version": 1,
+  "run": "20261120T170640.141225Z-performance",
+  "identity": {
+    "launch_source": {
+      "revision": "f2c2235b93ed2f43f17dce98b9e9161dde2cf2e1",
+      "tracked_diff_sha256": null,
+      "provenance": "historical run manifest"
+    },
+    "build": {
+      "source": {
+        "revision": "f2c2235b93ed2f43f17dce98b9e9161dde2cf2e1"
+      },
+      "tracked_source_unchanged": null,
+      "provenance": "historical integrator attestation matched to executable"
+    },
+    "host_sha256": "923d2ef6c349981ae3834926d4bc254296dece1a39381fea5f9d7f925ca93a61",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "active_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+    "expected_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+    "expected_compiler_id_verified": true,
+    "controller_sha256": "08fe28014bf4ca180777fc8e2d0905a5d8f9a7851526910c6cad966fa9bf8346",
+    "input_events_sha256": "ba60aa202358ebe6f6e2d3ecc05997b0ab673e040dbe2b017865d613f5d1df00"
+  },
+  "clock": "CLOCK_MONOTONIC",
+  "process": {
+    "status": "ended",
+    "outcome": "ended",
+    "runner_exit": 0,
+    "controller_runner_status": 0,
+    "runner_escalated_stop": false
+  },
+  "capture": {
+    "route_failed": false,
+    "missed_window": false,
+    "diagnostic_issue_count": 1,
+    "load_input_request_ns": 166810868463241,
+    "trace_activation_ns": 166795553804447,
+    "trace_observed_end_ns": 166915553804447
+  },
+  "phases": {
+    "options": {
+      "checkpoint_bracket_ns": [
+        166795367749470,
+        166799846667093
+      ],
+      "joined_interval_ns": [
+        166795553804447,
+        166799846667093
+      ],
+      "cpu": {
+        "count": 482,
+        "first_ns": 166795602996034,
+        "last_ns": 166799846654363
+      },
+      "guest_presents": {
+        "true": 92
+      },
+      "native_probe": {
+        "admitted_batches": 905,
+        "admitted_marks": 4096,
+        "physically_reported_batches": 905,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 905,
+        "calibrated_in_window_programs": 3191,
+        "generation": 1,
+        "host_phase_ack_ns": 166795605568314
+      }
+    },
+    "black-load": {
+      "checkpoint_bracket_ns": [
+        166820581780753,
+        166869645419493
+      ],
+      "joined_interval_ns": [
+        166820717724211,
+        166869645419493
+      ],
+      "cpu": {
+        "count": 21172,
+        "first_ns": 166820721697427,
+        "last_ns": 166869640772179
+      },
+      "guest_presents": {
+        "true": 852
+      },
+      "native_probe": {
+        "admitted_batches": 1335,
+        "admitted_marks": 4096,
+        "physically_reported_batches": 1335,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 1335,
+        "calibrated_in_window_programs": 2761,
+        "generation": 2,
+        "host_phase_ack_ns": 166820736900632
+      },
+      "black_checkpoints": {
+        "count": 7,
+        "loading_indicator_count": 3
+      }
+    },
+    "visible-forest": {
+      "checkpoint_bracket_ns": [
+        166879136699145,
+        166884428024512
+      ],
+      "joined_interval_ns": [
+        166879290546660,
+        166884428024512
+      ],
+      "cpu": {
+        "count": 1102,
+        "first_ns": 166879291693334,
+        "last_ns": 166884426110610
+      },
+      "guest_presents": {
+        "true": 4
+      },
+      "native_probe": {
+        "admitted_batches": 1579,
+        "admitted_marks": 4096,
+        "physically_reported_batches": 1579,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 1579,
+        "calibrated_in_window_programs": 2517,
+        "generation": 3,
+        "host_phase_ack_ns": 166879290908995
+      }
+    }
+  },
+  "phase_metrics": {
+    "scope": "Observed events only. An absent counter or empty population is not a capability or completion claim. FPS uses first-to-last actual displayed guest completions, not host redraws; gaps outside those edges are unmeasured.",
+    "windows": {
+      "options": {
+        "window_seconds": 4.292862646,
+        "guest_display": {
+          "events": 92,
+          "first_to_last_hz": 21.616998899276908,
+          "observed_interval_ms": {
+            "n": 91,
+            "p50": 48.024744,
+            "p95": 60.224494,
+            "maximum": 91.231263
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [
+          {
+            "events": 93,
+            "first_to_last_hz": 21.586000712704045,
+            "observed_interval_ms": {
+              "n": 92,
+              "p50": 44.3288465,
+              "p95": 69.001726,
+              "maximum": 77.698206
+            }
+          }
+        ],
+        "media_completed_spans_ms": {
+          "video_decoder_acquire": {
+            "n": 93,
+            "p50": 0.00477,
+            "p95": 0.00921,
+            "maximum": 0.01345
+          },
+          "video_plane_copy": {
+            "n": 93,
+            "p50": 0.505606,
+            "p95": 0.83394,
+            "maximum": 0.985202
+          }
+        },
+        "native_queue_calls": {
+          "accepted": 1718
+        },
+        "fully_timed_calls": 1718,
+        "queue_lock_ms_sum": 0.109573,
+        "queue_api_ms_sum": 65.359828,
+        "issue_cuts": {
+          "batch-end": 279,
+          "wait-event": 279,
+          "signal-event": 93,
+          "render-predicate": 517
+        },
+        "prefix_programs_by_cut": {
+          "batch-end": 2291,
+          "wait-event": 558,
+          "signal-event": 93,
+          "render-predicate": 1360
+        },
+        "publication_routes": {
+          "producer_copy": 436,
+          "detached": 271
+        },
+        "publication_bytes": {
+          "raw_bytes": 21600,
+          "image_bytes": 0,
+          "proved_bytes": 0
+        },
+        "graphics_pipeline_events": {},
+        "shader_stage_interior": {
+          "snapshots": 35,
+          "elapsed_ms": 4114.66266,
+          "delta": {
+            "catalogue_classified_rows": 0,
+            "catalogue_lent_rows": 0,
+            "directory_reused": 7785,
+            "directory_upload_bytes": 38080,
+            "material_builds": 8886,
+            "material_hits": 25930,
+            "material_rows_built": 18837,
+            "previous_requests": 34816,
+            "recipe_hits": 0
+          }
+        }
+      },
+      "black-load": {
+        "window_seconds": 48.927695282,
+        "guest_display": {
+          "events": 852,
+          "first_to_last_hz": 17.8027573055238,
+          "observed_interval_ms": {
+            "n": 851,
+            "p50": 14.584908,
+            "p95": 23.011895,
+            "maximum": 9196.41312
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [],
+        "media_completed_spans_ms": {},
+        "native_queue_calls": {
+          "accepted": 43637
+        },
+        "fully_timed_calls": 43637,
+        "queue_lock_ms_sum": 2.038196,
+        "queue_api_ms_sum": 1133.998006,
+        "issue_cuts": {
+          "batch-end": 2592,
+          "wait-event": 2940,
+          "signal-event": 1210,
+          "render-predicate": 9836,
+          "scene-marker": 132
+        },
+        "prefix_programs_by_cut": {
+          "batch-end": 10254,
+          "wait-event": 6155,
+          "signal-event": 3452,
+          "render-predicate": 16606,
+          "scene-marker": 355
+        },
+        "publication_routes": {
+          "producer_copy": 1727,
+          "detached": 4046
+        },
+        "publication_bytes": {
+          "raw_bytes": 248153376,
+          "image_bytes": 0,
+          "proved_bytes": 0
+        },
+        "graphics_pipeline_events": {
+          "resident_selected": 681,
+          "request": 246,
+          "driver_return": 246,
+          "cache_probe": 246
+        },
+        "shader_stage_interior": {
+          "snapshots": 105,
+          "elapsed_ms": 46984.057328,
+          "delta": {
+            "catalogue_classified_rows": 157378,
+            "catalogue_lent_rows": 23158628,
+            "directory_reused": 5178,
+            "directory_upload_bytes": 18538064,
+            "material_builds": 11760,
+            "material_hits": 82861,
+            "material_rows_built": 23626448,
+            "previous_requests": 106496,
+            "recipe_hits": 11875
+          }
+        }
+      },
+      "visible-forest": {
+        "window_seconds": 5.137477852,
+        "guest_display": {
+          "events": 4,
+          "first_to_last_hz": 0.608977726738299,
+          "observed_interval_ms": {
+            "n": 3,
+            "p50": 1649.835584,
+            "p95": 1947.405318,
+            "maximum": 1947.405318
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [],
+        "media_completed_spans_ms": {},
+        "native_queue_calls": {
+          "accepted": 4773
+        },
+        "fully_timed_calls": 4773,
+        "queue_lock_ms_sum": 0.230464,
+        "queue_api_ms_sum": 155.968094,
+        "issue_cuts": {
+          "batch-end": 12,
+          "wait-event": 63,
+          "signal-event": 51,
+          "render-predicate": 2933,
+          "scene-marker": 18
+        },
+        "prefix_programs_by_cut": {
+          "batch-end": 33,
+          "wait-event": 206,
+          "signal-event": 275,
+          "render-predicate": 4873,
+          "scene-marker": 63
+        },
+        "publication_routes": {
+          "detached": 1384,
+          "producer_copy": 7
+        },
+        "publication_bytes": {
+          "raw_bytes": 35906528,
+          "image_bytes": 0,
+          "proved_bytes": 0
+        },
+        "graphics_pipeline_events": {
+          "request": 17,
+          "driver_return": 19,
+          "cache_probe": 17,
+          "admission": 2,
+          "driver_start": 2,
+          "published": 2
+        },
+        "shader_stage_interior": {
+          "snapshots": 16,
+          "elapsed_ms": 3981.973181,
+          "delta": {
+            "catalogue_classified_rows": 40825,
+            "catalogue_lent_rows": 5996937,
+            "directory_reused": 831,
+            "directory_upload_bytes": 7184112,
+            "material_builds": 2541,
+            "material_hits": 11183,
+            "material_rows_built": 6100571,
+            "previous_requests": 15360,
+            "recipe_hits": 1636
+          }
+        }
+      }
+    },
+    "gpu": {
+      "phases": {
+        "options": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "barrier": 13,
+                "detile": 1,
+                "dispatch": 14,
+                "draw": 1,
+                "retile": 4
+              },
+              "programs": 53,
+              "median_ms": 17.14012,
+              "sum_ms": 909.53368
+            },
+            {
+              "ops": {
+                "barrier": 2,
+                "draw": 176
+              },
+              "programs": 25,
+              "median_ms": 4.83808,
+              "sum_ms": 144.18476
+            },
+            {
+              "ops": {
+                "barrier": 4,
+                "detile": 1,
+                "draw": 178,
+                "retile": 1
+              },
+              "programs": 26,
+              "median_ms": 5.1489,
+              "sum_ms": 136.56276
+            },
+            {
+              "ops": {
+                "barrier": 1,
+                "detile": 1,
+                "draw": 1,
+                "retile": 1
+              },
+              "programs": 54,
+              "median_ms": 0.53786,
+              "sum_ms": 31.06384
+            },
+            {
+              "ops": {
+                "barrier": 1,
+                "draw": 1
+              },
+              "programs": 475,
+              "median_ms": 0.03648,
+              "sum_ms": 18.92748
+            }
+          ],
+          "complete_detailed_programs": [
+            {
+              "ops": {
+                "barrier": 13,
+                "detile": 1,
+                "dispatch": 14,
+                "draw": 1,
+                "retile": 4
+              },
+              "programs": 4,
+              "median_outer_ms": 16.72368,
+              "median_sum_op_ms": {
+                "barrier": 1.1551,
+                "detile": 0.94652,
+                "dispatch": 13.79964,
+                "draw": 0.0261,
+                "retile": 0.80936
+              }
+            }
+          ],
+          "incomplete_or_invalid_details": 0
+        },
+        "black-load": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "draw": 4
+              },
+              "programs": 91,
+              "median_ms": 0.19896,
+              "sum_ms": 18.03376
+            },
+            {
+              "ops": {
+                "copy": 1
+              },
+              "programs": 764,
+              "median_ms": 0.00772,
+              "sum_ms": 6.2484
+            },
+            {
+              "ops": {
+                "barrier": 1
+              },
+              "programs": 1047,
+              "median_ms": 0.00484,
+              "sum_ms": 6.19476
+            },
+            {
+              "ops": {
+                "draw": 1
+              },
+              "programs": 95,
+              "median_ms": 0.06492,
+              "sum_ms": 6.01252
+            },
+            {
+              "ops": {
+                "timestamp": 1
+              },
+              "programs": 285,
+              "median_ms": 0.01592,
+              "sum_ms": 4.57076
+            }
+          ],
+          "complete_detailed_programs": [],
+          "incomplete_or_invalid_details": 0
+        },
+        "visible-forest": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "draw": 1
+              },
+              "programs": 653,
+              "median_ms": 0.23228,
+              "sum_ms": 218.27676
+            },
+            {
+              "ops": {
+                "barrier": 7,
+                "copy": 7,
+                "dispatch_indirect": 7
+              },
+              "programs": 1,
+              "median_ms": 35.08292,
+              "sum_ms": 35.08292
+            },
+            {
+              "ops": {
+                "draw": 6
+              },
+              "programs": 2,
+              "median_ms": 7.71522,
+              "sum_ms": 15.43044
+            },
+            {
+              "ops": {
+                "copy": 1,
+                "fill": 1,
+                "timestamp": 1
+              },
+              "programs": 850,
+              "median_ms": 0.01524,
+              "sum_ms": 13.36016
+            },
+            {
+              "ops": {
+                "barrier": 2,
+                "copy": 2,
+                "dispatch_indirect": 2
+              },
+              "programs": 1,
+              "median_ms": 11.7214,
+              "sum_ms": 11.7214
+            }
+          ],
+          "complete_detailed_programs": [],
+          "incomplete_or_invalid_details": 0
+        }
+      },
+      "last_reported_run_storage": {
+        "nvn.timestamp_storage": {
+          "sealed_leases": 32768,
+          "native_pages_created": 191
+        },
+        "nvn.probe_storage": {
+          "created": 88,
+          "reused": 3731,
+          "cache_full_drops": 56,
+          "pressure_skips": 0,
+          "peak_pending": 30,
+          "peak_pending_marks": 170,
+          "idle": 32,
+          "idle_marks": 114
+        }
+      },
+      "boundary": "Captured GPU envelopes include dependencies, not whole-phase utilization. Detailed operation medians are over complete matching marked programs only."
+    }
+  },
+  "perf": {
+    "enable_ack_ns": 166795525074235,
+    "disable_ack_ns": 166885018969440,
+    "last_observed_sample_ns": 166885013427616,
+    "returncode": -2,
+    "lost_records": 0,
+    "export_returncode": 0,
+    "forced_kill": false
+  },
+  "vulkan_query_tail": {
+    "footer_present": true,
+    "collection_cap_reached": true,
+    "dropped": 0,
+    "missing_reported": 1,
+    "by_record_phase": {
+      "options": {
+        "records": 185,
+        "resolved": 185,
+        "missing": 0,
+        "unavailable": 0
+      },
+      "black-load": {
+        "records": 2056,
+        "resolved": 2056,
+        "missing": 0,
+        "unavailable": 0
+      },
+      "visible-forest": {
+        "records": 58,
+        "resolved": 58,
+        "missing": 0,
+        "unavailable": 0
+      }
+    },
+    "recorded_outside_phases": {
+      "records": 2467,
+      "resolved": 2466,
+      "missing": 1,
+      "unavailable": 0
+    },
+    "malformed_or_duplicate_records": 0,
+    "unmatched_result_rows": 0
+  },
+  "scene_answers": {
+    "after-load": {
+      "start_ns": 166812408431017,
+      "end_ns": 166812773178895,
+      "scene": "Load confirmation for Kokiri Forest autosave",
+      "provenance": "historical scene attestation"
+    },
+    "forest-end": {
+      "start_ns": 166884428024512,
+      "end_ns": 166884883319595,
+      "scene": "Rendered Kokiri Forest, same in-world viewpoint",
+      "provenance": "historical scene attestation"
+    },
+    "forest-start": {
+      "start_ns": 166878711795503,
+      "end_ns": 166879136699145,
+      "scene": "Rendered Kokiri Forest, Link facing a child and Navi on the trail",
+      "provenance": "historical scene attestation"
+    },
+    "options-end": {
+      "start_ns": 166799846667093,
+      "end_ns": 166800211426691,
+      "scene": "Options, same amiibo row selected",
+      "provenance": "historical scene attestation"
+    },
+    "options-start": {
+      "start_ns": 166795002952922,
+      "end_ns": 166795367749470,
+      "scene": "Options, amiibo row selected",
+      "provenance": "historical scene attestation"
+    }
+  },
+  "boundary": "Joined diagnostic samples and optional scene attestations, not gameplay, audio or timing acceptance."
+}
