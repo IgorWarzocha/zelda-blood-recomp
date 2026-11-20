@@ -41,10 +41,10 @@ pub(super) fn open_renderer(cache: &std::path::Path) -> Result<vk::GameRenderer,
     if names.is_empty() {
         return Err(fault("SDL game window is not available"));
     }
-    vk::GameRenderer::open_with_surface_cache(
+    vk::GameRenderer::open_retained_presenter(
         names,
         create_surface,
-        Some(&cache.join("vulkan-pipelines")),
+        &cache.join("vulkan-pipelines"),
     )
     .map_err(fault)
 }

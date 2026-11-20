@@ -14,7 +14,7 @@ use diag::perf::Timing;
 use diag::{HostNanos, PresentFrame};
 use input::{GameWindow, Sampler};
 
-use crate::frame::{Error, OverlayFrame, PresentSample};
+use crate::frame::{Error, NativeWork, OverlayFrame, PresentSample};
 use crate::log::PerfLog;
 use crate::menu::apply;
 use crate::menu::{Menu, paint};
@@ -41,7 +41,7 @@ impl Session {
     pub fn new(settings: Settings, log_path: PathBuf, fsr_assets: PathBuf) -> Result<Self, Error> {
         let fsr_preset = cfg::FsrPreset::from_settings(&settings)?;
         eprintln!(
-            "hud: independent host redraws refresh metrics over retained real guest output; HUD refresh never counts as a guest frame. Guest presents = completed guest presents, not scanout; Movie delivery = guest-memory PTS progress, not rendered cadence, shown only while decoder active/draining. Rates include stalled wall time over 2s; age >=2s means stalled. Renderer sample age applies to GPU span, waits, VRAM and pipeline counts. GPU span includes queue idle, not GPU busy. CPU = process share of total logical CPU capacity; RAM = RSS; F10 cycles full/off/fps"
+            "hud: guest presents count WSI acceptance, not host redraws or scanout; movie delivery counts distinct pictures copied to guest memory. Native NVN totals are independent of guest FPS; GPU completion is the latest observed timeline point, not GPU time. CPU is process share of total logical CPU capacity; F10 cycles full/off/fps"
         );
         let mode = settings
             .value("TOTK_PERF_OVERLAY")
@@ -125,7 +125,7 @@ impl Session {
                 );
             }
         }
-        let mut overlay = overlay::text(&self.timing, &self.rate, &self.metrics, self.frame);
+        let mut overlay = overlay::text(&self.timing, &self.rate, &self.metrics);
         if let Some(notice) = &self.notice {
             if !overlay.is_empty() {
                 overlay.push('\n');
@@ -144,7 +144,6 @@ impl Session {
 
     /// A real presented frame. Does not open FSR and does not present again.
     pub fn presented(&mut self, sample: PresentSample) -> Result<(), Error> {
-        self.metrics.presented(&sample);
         let now_ns = sample.now_ns;
         if self.frame != 0 && now_ns <= self.last_present_ns {
             return Err(Error::Clock);
@@ -155,26 +154,37 @@ impl Session {
             now_ns.saturating_sub(self.last_present_ns)
         };
         self.last_present_ns = now_ns;
+        let (gpu, replay) = sample
+            .legacy
+            .as_ref()
+            .map_or((0, 0), |legacy| (legacy.gpu_ns, legacy.replay_ns));
         self.frame = self.frame.saturating_add(1);
         Sampler::new().set_present_frame(self.frame);
         if self.frame == 1 {
             eprintln!("player: first guest presentation completed");
         }
         self.rate.push();
-        // Only these sources are instrumented. The log explicitly identifies
-        // the other categories as unavailable, not as measured zero waits.
         let mut waits = [HostNanos::new(0); diag::perf::WAIT_KINDS];
         waits[diag::perf::WaitKind::Pace.index()] =
             HostNanos::new(sample.acquire_ns.saturating_add(sample.present_ns));
-        waits[diag::perf::WaitKind::Fence.index()] = HostNanos::new(sample.gpu_ns);
+        waits[diag::perf::WaitKind::Fence.index()] = HostNanos::new(gpu);
         self.timing.note_present(diag::perf::FrameWaits {
             frame: PresentFrame::new(self.frame),
             interval: HostNanos::new(interval),
             waits,
-            replay: HostNanos::new(sample.replay_ns),
+            replay: HostNanos::new(replay),
         });
+        self.metrics.presented(sample);
         self.log.note(&self.timing);
         Ok(())
+    }
+
+    pub(crate) fn register_native_work(
+        &mut self,
+        sample: impl Fn() -> Option<NativeWork> + Send + 'static,
+    ) {
+        self.metrics.native_work = Some(Box::new(sample));
+        self.log.native = true;
     }
 
     pub fn movie_picture(&mut self, source: u64, sequence: u64, pts_ns: i64) {

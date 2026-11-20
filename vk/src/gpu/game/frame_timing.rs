@@ -55,7 +55,7 @@ impl Timer {
     }
 
     pub fn completed_ns(&self) -> Option<u64> {
-        if self.interleaved_present {
+        if !self.enabled || self.interleaved_present {
             return None;
         }
         *self
@@ -166,7 +166,7 @@ impl GameRenderer {
                     );
                 }
                 *completed = Some(elapsed.round() as u64);
-            } else if !valid {
+            } else {
                 *completed.lock().unwrap_or_else(|error| error.into_inner()) = None;
             }
             unsafe { device.destroy_query_pool(pool, None) };

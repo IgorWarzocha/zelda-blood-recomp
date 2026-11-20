@@ -47,6 +47,9 @@ impl Timeline {
         self.check_alive()?;
         Ok(self.observed.load(Ordering::Acquire) >= value)
     }
+    pub(crate) fn observed(&self) -> u64 {
+        self.observed.load(Ordering::Acquire)
+    }
     pub fn check_alive(&self) -> Result<(), Error> {
         self.ctx
             .renderer

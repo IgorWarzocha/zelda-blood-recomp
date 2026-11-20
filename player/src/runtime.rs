@@ -15,7 +15,7 @@ pub(crate) fn scene_consumer_registered() -> bool {
     SCENE_CONSUMER.load(Ordering::Acquire)
 }
 
-use crate::{Error, OverlayFrame, PresentSample, Session};
+use crate::{Error, NativeWork, OverlayFrame, PresentSample, Session};
 
 struct Runtime {
     session: Option<Session>,
@@ -76,6 +76,15 @@ pub fn prepare_frame() -> Result<Option<OverlayFrame>, Error> {
 
 pub fn presented(sample: PresentSample) -> Result<(), Error> {
     with_session(|session| session.presented(sample))
+}
+
+pub fn register_native_work(
+    sample: impl Fn() -> Option<NativeWork> + Send + 'static,
+) -> Result<(), Error> {
+    with_session(|session| {
+        session.register_native_work(sample);
+        Ok(())
+    })
 }
 
 /// Source is a monotonic decoder incarnation token, shared with movie_picture.

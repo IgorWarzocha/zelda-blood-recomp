@@ -39,6 +39,22 @@ fn host_overlay() -> Result<(Option<vk::PresentOverlay>, [u32; 2]), String> {
     ))
 }
 
+pub(crate) fn observe_native_work(device: &nvn::Device) -> Result<(), BootFault> {
+    let progress = device.work_progress();
+    player::register_native_work(move || {
+        let sample = progress()?;
+        Some(player::NativeWork {
+            ops: sample.ops,
+            programs: sample.programs,
+            submitted: sample.submitted,
+            completed: sample.completed,
+        })
+    })
+    .map_err(|error| BootFault::Media {
+        detail: error.to_string(),
+    })
+}
+
 pub(crate) fn before() -> Result<Option<vk::PresentOverlay>, String> {
     check_focus()?;
     player::prepare_frame()
@@ -52,18 +68,32 @@ pub(crate) fn before() -> Result<Option<vk::PresentOverlay>, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn after(timings: vk::PresentTimings) -> Result<(), String> {
+pub(crate) fn after_native(timings: vk::PresentTimings) -> Result<(), String> {
+    after(timings, None)
+}
+
+#[cfg(feature = "legacy-nvn")]
+pub(crate) fn after_legacy(timings: vk::PresentTimings) -> Result<(), String> {
+    after(
+        timings,
+        Some(player::LegacyPresent {
+            replay_ns: timings.replay_ns,
+            gpu_ns: timings.gpu_ns,
+            native_pipelines: timings.native_pipelines,
+            preparation_capture_only: timings.preparation_capture_only,
+            gpu_frame_ns: timings.gpu_frame_ns,
+        }),
+    )
+}
+
+fn after(timings: vk::PresentTimings, legacy: Option<player::LegacyPresent>) -> Result<(), String> {
     FIRST_DISPLAY.get_or_init(Instant::now);
     player::presented(player::PresentSample {
         now_ns: now_ns(),
         acquire_ns: timings.acquire_ns,
-        gpu_ns: timings.gpu_ns,
         present_ns: timings.present_ns,
-        replay_ns: timings.replay_ns,
         vram_usage_budget: timings.vram_usage_budget,
-        native_pipelines: timings.native_pipelines,
-        preparation_capture_only: timings.preparation_capture_only,
-        gpu_frame_ns: timings.gpu_frame_ns,
+        legacy,
     })
     .map_err(|error| error.to_string())
 }

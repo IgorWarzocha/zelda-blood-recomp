@@ -9,6 +9,7 @@ use diag::perf::{FrameSummary, Timing};
 use crate::overlay;
 
 pub struct PerfLog {
+    pub native: bool,
     active: bool,
     lines: Vec<String>,
     path: PathBuf,
@@ -19,6 +20,7 @@ pub struct PerfLog {
 impl PerfLog {
     pub fn new(path: PathBuf) -> Self {
         Self {
+            native: false,
             active: false,
             lines: Vec::new(),
             path,
@@ -34,7 +36,11 @@ impl PerfLog {
     pub fn start(&mut self) {
         self.active = true;
         self.lines.clear();
-        self.lines.push("Measured: swapchain acquisition + presentation, GPU completion, command replay. Other wait categories are not instrumented.".into());
+        self.lines.push(if self.native {
+            "Measured: guest present intervals and swapchain acquisition + presentation."
+        } else {
+            "Measured: guest present intervals, swapchain acquisition + presentation, legacy GPU wait and command replay."
+        }.into());
         self.seen_summary = None;
         self.status = "recording".into();
     }
@@ -71,7 +77,8 @@ impl PerfLog {
 
     fn push_summary(&mut self, tag: &str, summary: &FrameSummary) {
         self.lines.push(overlay::summary_line(tag, summary));
-        self.lines.extend(overlay::worst_lines(summary));
+        self.lines
+            .extend(overlay::worst_lines(summary, self.native));
     }
 }
 

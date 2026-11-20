@@ -145,6 +145,7 @@ impl State {
             Backend::Native(device) => {
                 let mut guest = native_backend::lock_device(device)?;
                 let guest = &mut *guest;
+                crate::presentation::observe_native_work(&guest.device)?;
                 let root = cache.join("native-source");
                 guest
                     .device

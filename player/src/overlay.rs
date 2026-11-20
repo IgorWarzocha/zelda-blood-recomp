@@ -3,19 +3,16 @@
 use diag::perf::{FrameSummary, Overlay, Timing};
 mod progress;
 mod system;
-use crate::PresentSample;
-use std::time::Instant;
+use crate::{LegacyPresent, NativeWork, PresentSample};
 
 #[derive(Default)]
 pub struct Metrics {
     system: system::System,
     movie: progress::Progress,
     vram: Option<[u64; 2]>,
-    pipelines: Option<[u64; 2]>,
-    capture_only: bool,
-    gpu_frame_ms: Option<f64>,
-    renderer_at: Option<Instant>,
-    waits_ms: [f64; 3],
+    legacy: Option<LegacyPresent>,
+    wsi_ns: Option<u64>,
+    pub native_work: Option<Box<dyn Fn() -> Option<NativeWork> + Send>>,
 }
 
 impl Metrics {
@@ -29,26 +26,18 @@ impl Metrics {
         self.system.sample();
     }
 
-    pub fn presented(&mut self, sample: &PresentSample) {
-        self.renderer_at = Some(Instant::now());
-        self.waits_ms = [
-            sample.replay_ns,
-            sample.acquire_ns.saturating_add(sample.present_ns),
-            sample.gpu_ns,
-        ]
-        .map(|ns| ns as f64 / 1e6);
+    pub fn presented(&mut self, sample: PresentSample) {
+        self.wsi_ns = Some(sample.acquire_ns.saturating_add(sample.present_ns));
         self.vram = sample.vram_usage_budget;
-        self.pipelines = sample.native_pipelines;
-        self.capture_only = sample.preparation_capture_only;
-        self.gpu_frame_ms = sample.gpu_frame_ns.map(|ns| ns as f64 / 1e6);
+        self.legacy = sample.legacy;
     }
 }
 
-pub fn text(timing: &Timing, window: &WindowRate, metrics: &Metrics, frames: u64) -> String {
+pub fn text(timing: &Timing, window: &WindowRate, metrics: &Metrics) -> String {
     match timing.overlay() {
         Overlay::Off => String::new(),
         Overlay::Fps => window.line(),
-        Overlay::Full => full(timing, window, metrics, frames),
+        Overlay::Full => full(timing, window, metrics),
     }
 }
 
@@ -87,26 +76,20 @@ pub fn live(window: &WindowRate, metrics: &Metrics) -> String {
     line.replace('\t', ": ")
 }
 
-fn full(timing: &Timing, window: &WindowRate, metrics: &Metrics, frames: u64) -> String {
+fn full(timing: &Timing, window: &WindowRate, metrics: &Metrics) -> String {
     let mut lines = vec![window.line()];
     if let Some(movie) = metrics.movie.line() {
         lines.push(movie);
     }
     if let Some(cpu) = metrics.system.cpu_percent {
-        lines.push(format!("CPU (total)\t{cpu:.1}%"));
+        lines.push(format!("Process CPU\t{cpu:.1}% of system"));
     }
     if let Some(rss) = metrics.system.rss_kib {
         lines.push(format!("RAM\t{:.2} GiB", rss as f64 / 1048576.0));
     }
-    if let Some(at) = metrics.renderer_at {
-        lines.push(format!(
-            "Renderer sample\t{:.1}s ago",
-            at.elapsed().as_secs_f64()
-        ));
-    }
     if let Some(frame) = timing.last_frame() {
         lines.push(format!(
-            "Last frame\t{:.1} ms",
+            "Last guest interval\t{:.1} ms",
             frame.interval.get() as f64 / 1e6
         ));
     }
@@ -117,20 +100,31 @@ fn full(timing: &Timing, window: &WindowRate, metrics: &Metrics, frames: u64) ->
             budget as f64 / 1073741824.0
         ));
     }
-    if let Some(ms) = metrics.gpu_frame_ms {
-        lines.push(format!("Last GPU span\t{ms:.1} ms"));
-    } else {
-        lines.push("Last GPU span\tUnavailable".into());
+    if let Some(ns) = metrics.wsi_ns {
+        lines.push(format!("Last acquire + present\t{:.1} ms", ns as f64 / 1e6));
     }
-    if metrics.renderer_at.is_some() {
-        let [replay, wsi, wait] = metrics.waits_ms;
+    if let Some(work) = metrics.native_work.as_ref().and_then(|sample| sample()) {
         lines.push(format!(
-            "Replay / WSI / wait\t{replay:.1} / {wsi:.1} / {wait:.1} ms"
+            "NVN work\t{} ops sealed / {} programs sent",
+            work.ops, work.programs,
         ));
-    }
-    if frames > 0 {
-        if let Some([compute, graphics]) = metrics.pipelines {
-            let status = if metrics.capture_only {
+        lines.push(format!(
+            "NVN timeline\t#{} sent / #{} GPU done (observed)",
+            work.submitted, work.completed,
+        ));
+    } else if let Some(legacy) = &metrics.legacy {
+        let span = legacy.gpu_frame_ns.map_or_else(
+            || "Unavailable".into(),
+            |ns| format!("{:.1} ms", ns as f64 / 1e6),
+        );
+        lines.push(format!("Last legacy GPU span\t{span}"));
+        lines.push(format!(
+            "Legacy replay / GPU wait\t{:.1} / {:.1} ms",
+            legacy.replay_ns as f64 / 1e6,
+            legacy.gpu_ns as f64 / 1e6,
+        ));
+        if let Some([compute, graphics]) = legacy.native_pipelines {
+            let status = if legacy.preparation_capture_only {
                 format!("{compute} compute / {graphics} graphics captured")
             } else {
                 format!("{compute} compute / {graphics} graphics installed")
@@ -153,20 +147,26 @@ pub fn summary_line(tag: &str, summary: &FrameSummary) -> String {
     )
 }
 
-pub fn worst_lines(summary: &FrameSummary) -> Vec<String> {
+pub fn worst_lines(summary: &FrameSummary, native: bool) -> Vec<String> {
     summary
         .worst
         .into_iter()
         .flatten()
         .map(|frame| {
-            format!(
-                "frametime:   worst frame {}: {:.1} ms, acquire+present {:.1} ms, GPU wait {:.1} ms, replay {:.1} ms",
+            let mut line = format!(
+                "frametime:   worst frame {}: {:.1} ms, acquire+present {:.1} ms",
                 frame.frame.get(),
                 frame.interval.get() as f64 / 1e6,
                 frame.waits[diag::perf::WaitKind::Pace.index()].get() as f64 / 1e6,
-                frame.waits[diag::perf::WaitKind::Fence.index()].get() as f64 / 1e6,
-                frame.replay.get() as f64 / 1e6
-            )
+            );
+            if !native {
+                line.push_str(&format!(
+                    ", GPU wait {:.1} ms, replay {:.1} ms",
+                    frame.waits[diag::perf::WaitKind::Fence.index()].get() as f64 / 1e6,
+                    frame.replay.get() as f64 / 1e6
+                ));
+            }
+            line
         })
         .collect()
 }

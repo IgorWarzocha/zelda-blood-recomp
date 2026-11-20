@@ -61,7 +61,7 @@ impl Display {
                             if let Some(join) = &join {
                                 join.report(guest_window, id, writer, "accepted", Some(frame), report);
                             }
-                            crate::presentation::after(timings).map_err(|e| {
+                            crate::presentation::after_native(timings).map_err(|e| {
                                 eprintln!("present publication: {e}");
                                 vk::Error::Device
                             })?;

@@ -8,7 +8,11 @@ use crate::{
     timeline::Timeline,
 };
 use ash::vk;
-use std::{borrow::Cow, collections::VecDeque, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    sync::{Arc, atomic::Ordering},
+};
 
 pub struct Device {
     barrier: Option<Program>,
@@ -37,6 +41,11 @@ impl Device {
     }
     pub fn caps(&self) -> &crate::GpuCaps {
         &self.ctx.caps
+    }
+    pub fn work_progress(&self) -> impl Fn() -> Option<crate::context::work::WorkSnapshot> + use<> {
+        let work = self.ctx.work.clone();
+        let queue = Arc::downgrade(&self.timeline);
+        move || Some(work.snapshot(queue.upgrade()?.observed()))
     }
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
@@ -158,7 +167,10 @@ impl Device {
         if !owned.pipelines_ready()? {
             return Err(Error::Invalid("recording has an unresolved pipeline"));
         }
-        Compiled::finish(owned, self.timestamps.as_ref(), self.window_trace.extent)
+        let ops = owned.ops.len() as u64;
+        let program = Compiled::finish(owned, self.timestamps.as_ref(), self.window_trace.extent)?;
+        self.ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
+        Ok(program)
     }
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
     pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
@@ -225,6 +237,7 @@ impl Device {
                 program.0.encoding()?.claim_scene()?;
             }
         }
+        let programs = ordered.len() + usize::from(init.is_some());
         let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -262,6 +275,10 @@ impl Device {
                 }
                 (receipt.value, p.clone())
             }));
+        self.ctx
+            .work
+            .programs
+            .fetch_add(programs as u64, Ordering::Relaxed);
         Ok(receipt)
     }
     /// Order future accesses after this producer without parking the submitting CPU.
@@ -358,6 +375,7 @@ impl Device {
             return self.timeline.track(Err(error.into()));
         }
         self.submitted = value;
+        self.ctx.work.submitted.store(value, Ordering::Relaxed);
         if let Some(slot) = epoch {
             self.timestamps.as_mut().unwrap().accept(value, slot);
         }

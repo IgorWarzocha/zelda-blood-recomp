@@ -27,6 +27,30 @@ impl GameRenderer {
         create_surface: impl Fn(u64) -> u64 + Send + 'static,
         cache_directory: Option<&std::path::Path>,
     ) -> Result<Self, Error> {
+        Self::open_cached(required_extensions, create_surface, cache_directory, true)
+    }
+
+    /// The retained NVN device records guest work outside this renderer.
+    /// Its image copy and WSI commands cannot bracket a guest GPU frame.
+    pub fn open_retained_presenter(
+        required_extensions: &[&str],
+        create_surface: impl Fn(u64) -> u64 + Send + 'static,
+        cache_directory: &std::path::Path,
+    ) -> Result<Self, Error> {
+        Self::open_cached(
+            required_extensions,
+            create_surface,
+            Some(cache_directory),
+            false,
+        )
+    }
+
+    fn open_cached(
+        required_extensions: &[&str],
+        create_surface: impl Fn(u64) -> u64 + Send + 'static,
+        cache_directory: Option<&std::path::Path>,
+        legacy_frame_timing: bool,
+    ) -> Result<Self, Error> {
         let loaded = Loaded::open_extensions(required_extensions)?;
         let surface_factory: Box<dyn Fn(u64) -> u64 + Send> = Box::new(create_surface);
         let surface =
@@ -68,7 +92,11 @@ impl GameRenderer {
                 return Err(error);
             }
         };
-        let frame_timing = frame_timing::Timer::open(&loaded, &adapter);
+        let frame_timing = if legacy_frame_timing {
+            frame_timing::Timer::open(&loaded, &adapter)
+        } else {
+            frame_timing::Timer::host_only()
+        };
         let loaded = Arc::new(loaded);
         let logical = Arc::new(logical);
         let timeline = Arc::new(timeline);

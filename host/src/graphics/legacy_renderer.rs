@@ -6,7 +6,10 @@ pub(super) fn open(
     scene: Option<crate::resolution::Scene>,
 ) -> Result<(), BootFault> {
     eprintln!("graphics: guest NVN backend = nvn-old");
-    runtime.set_present_hooks(crate::presentation::before, crate::presentation::after);
+    runtime.set_present_hooks(
+        crate::presentation::before,
+        crate::presentation::after_legacy,
+    );
     runtime
         .set_counter_clock(crate::ticks::now, crate::ticks::HZ)
         .map_err(fault)?;
