@@ -323,7 +323,7 @@ impl Recipe {
                 !qualifiers.is_empty()
             );
         }
-        let (fault_address, tagged) = device.fault_lane(&self.source.identity());
+        let (fault_address, tagged) = device.fault_lane(&self.source.identity()).map_err(fault)?;
         if tagged {
             let ranges: Vec<_> = spans.iter().map(|s| (s.guest, s.bytes, s.access)).collect();
             eprintln!(

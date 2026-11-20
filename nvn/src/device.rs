@@ -2,7 +2,7 @@ use crate::{
     Error, Pool, Program, Recorder, Recording, Submission,
     allocation::Buffer,
     context::Context,
-    fault::{self, Faults},
+    fault::{Bank, Faults},
     map::Maps,
     program::Compiled,
     timeline::Timeline,
@@ -22,7 +22,7 @@ pub struct Device {
     pub(crate) maps: Maps,
     pub(crate) uploads: crate::upload_arena::Uploads,
     pub(crate) shader_data: crate::upload_arena::Uploads,
-    pub(crate) fault: Arc<Buffer>,
+    pub(crate) fault: Arc<Bank>,
     faults: Faults,
     probe: crate::program::probe::Probe,
     submitted: u64,
@@ -39,7 +39,7 @@ impl Device {
     }
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
-        let fault = fault::bank(&ctx)?;
+        let fault = Bank::new(&ctx)?;
         Ok(Self {
             barrier: None,
             rates: Default::default(),
@@ -298,7 +298,7 @@ impl Device {
             let slot = self.faults.prepare(&self.fault)?;
             buffers
                 .to_mut()
-                .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command));
+                .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command()));
             Some(slot)
         } else {
             None

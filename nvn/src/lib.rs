@@ -74,6 +74,7 @@ use ash::vk;
 #[derive(Debug)]
 pub enum Error {
     ShaderFault([u32; 8]),
+    AttributedShaderFault { source: [u8; 32], words: [u32; 8] },
     Loader(String),
     NoDevice(&'static str),
     Vulkan(vk::Result),

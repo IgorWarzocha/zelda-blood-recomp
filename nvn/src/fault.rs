@@ -1,6 +1,8 @@
 //! Per-producer snapshots of the device's sticky, shader-written fault bank.
+mod bank;
 use crate::{Error, allocation::Buffer, context::Context};
 use ash::vk;
+pub(crate) use bank::Bank;
 use std::{
     collections::VecDeque,
     ptr::NonNull,
@@ -12,58 +14,13 @@ const BYTES: u64 = (WORDS * size_of::<u32>()) as u64;
 const ENABLED: u32 = 1;
 const MAGIC: u32 = 0x4e56_4e31;
 
-// Optional private attribution: each selected original gets its own sticky
-// verdict. Every lane is copied and validated at the same producer boundary.
-static SELECTED: std::sync::LazyLock<Result<Vec<[u8; 32]>, Error>> =
-    std::sync::LazyLock::new(|| {
-        let mut keys = Vec::new();
-        for hex in std::env::var("ZELDA_NVN_FAULT_SOURCES")
-            .unwrap_or_default()
-            .split_whitespace()
-        {
-            if keys.len() == 256 || !hex.is_ascii() || hex.len() != 64 {
-                return Err(Error::Invalid(
-                    "expected at most 256 full shader SHA-256 keys",
-                ));
-            }
-            let mut key = [0; 32];
-            for (i, byte) in key.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
-                    .map_err(|_| Error::Invalid("invalid shader SHA-256 key"))?;
-            }
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        Ok(keys)
-    });
-fn selected() -> &'static [[u8; 32]] {
-    SELECTED
-        .as_ref()
-        .expect("selection validated at device creation")
-}
-pub(crate) fn offset(key: &[u8; 32]) -> u64 {
-    selected()
-        .iter()
-        .position(|k| k == key)
-        .map_or(0, |i| (i + 1) as u64 * BYTES)
-}
-
-pub(crate) fn bank(ctx: &Arc<Context>) -> Result<Arc<Buffer>, Error> {
-    let words = [ENABLED, 0, 0, 0, 0, 0, 0, MAGIC];
-    let bytes: [u8; BYTES as usize] = std::array::from_fn(|i| words[i / 4].to_le_bytes()[i % 4]);
-    let keys = SELECTED
-        .as_ref()
-        .map_err(|_| Error::Invalid("invalid ZELDA_NVN_FAULT_SOURCES selection"))?;
-    Buffer::upload(ctx, &bytes.repeat(1 + keys.len()))
-}
-
 /// A permanently mapped, independent GPU destination and its pre-recorded copy.
-pub(crate) struct Slot {
+struct Slot {
+    bank: Arc<Bank>,
     staging: Arc<Buffer>,
     mapped: NonNull<u32>,
     pool: vk::CommandPool,
-    pub command: vk::CommandBuffer,
+    command: vk::CommandBuffer,
 }
 
 // Only the device mutates a slot, before submission or after retirement.
@@ -72,9 +29,10 @@ unsafe impl Send for Slot {}
 unsafe impl Sync for Slot {}
 
 impl Slot {
-    fn new(source: &Arc<Buffer>) -> Result<Self, Error> {
+    fn new(bank: &Arc<Bank>, size: u64) -> Result<Self, Error> {
+        let source = &bank.buffer;
         let ctx = &source.ctx;
-        let staging = Buffer::readback(ctx, source.size)?;
+        let staging = Buffer::readback(ctx, size)?;
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -90,18 +48,23 @@ impl Slot {
                         .command_buffer_count(1),
                 )
             }?[0];
-            record_copy(ctx, command, source.handle, staging.handle, source.size)?;
+            record_copy(ctx, command, source.handle, staging.handle, size)?;
             let mapped = unsafe {
                 ctx.vk
-                    .map_memory(staging.memory.raw, 0, source.size, vk::MemoryMapFlags::empty())
+                    .map_memory(staging.memory.raw, 0, size, vk::MemoryMapFlags::empty())
             }?;
             // On success Vulkan returns a valid mapped address.
             let mapped = NonNull::<u32>::new(mapped.cast()).expect("Vulkan map returned null");
-            unsafe { mapped.as_ptr().cast::<[u32; WORDS]>().write([0; WORDS]) };
+            unsafe {
+                mapped
+                    .as_ptr()
+                    .write_bytes(0, size as usize / size_of::<u32>())
+            };
             Ok((command, mapped))
         };
         match create() {
             Ok((command, mapped)) => Ok(Self {
+                bank: bank.clone(),
                 staging,
                 mapped,
                 pool,
@@ -120,19 +83,32 @@ impl Slot {
         unsafe { self.mapped.as_ptr().write_volatile(0) };
     }
 
-    fn read(&self) -> Verdict {
+    fn read(&self, lanes: usize, producer: u64) -> Verdict {
         let bytes = self.mapped.as_ptr().cast::<[u32; WORDS]>();
         let mut result = Verdict::Clean;
-        for i in 0..(self.staging.size / BYTES) as usize {
+        for i in 0..lanes {
             let words = unsafe { bytes.add(i).read_volatile() }.map(u32::from_le);
             if words[0] != ENABLED || words[7] != MAGIC {
                 return Verdict::Lost;
             }
             if words[1] != 0 || words[2..7] != [0; 5] {
-                if let Some(key) = i.checked_sub(1).and_then(|n| selected().get(n)) {
-                    eprintln!("nvn: original shader fault key={key:02x?} words={words:x?}");
-                }
-                result = Verdict::Fault(words);
+                let source = if i == 0 {
+                    None
+                } else {
+                    let Some(key) = self.bank.key(i) else {
+                        return Verdict::Lost;
+                    };
+                    use std::fmt::Write;
+                    let mut hex = String::with_capacity(64);
+                    for byte in key {
+                        write!(hex, "{byte:02x}").expect("string write");
+                    }
+                    eprintln!(
+                        "nvn: original shader fault key={hex} producer={producer} lane={i} words={words:x?}"
+                    );
+                    Some(key)
+                };
+                result = Verdict::Fault { words, source };
             }
         }
         result
@@ -216,7 +192,10 @@ fn record_copy(
 #[derive(Clone, Copy)]
 enum Verdict {
     Clean,
-    Fault([u32; WORDS]),
+    Fault {
+        words: [u32; WORDS],
+        source: Option<[u8; 32]>,
+    },
     Lost,
 }
 
@@ -224,7 +203,14 @@ impl Verdict {
     fn check(self) -> Result<(), Error> {
         match self {
             Self::Clean => Ok(()),
-            Self::Fault(words) => Err(Error::ShaderFault(words)),
+            Self::Fault {
+                words,
+                source: None,
+            } => Err(Error::ShaderFault(words)),
+            Self::Fault {
+                words,
+                source: Some(source),
+            } => Err(Error::AttributedShaderFault { source, words }),
             Self::Lost => Err(vk::Result::ERROR_DEVICE_LOST.into()),
         }
     }
@@ -233,12 +219,15 @@ impl Verdict {
 pub(crate) struct Snapshot {
     pub value: u64,
     slot: Arc<Slot>,
+    lanes: usize,
     verdict: OnceLock<Verdict>,
 }
 
 impl Snapshot {
     fn published(&self) -> Verdict {
-        *self.verdict.get_or_init(|| self.slot.read())
+        *self
+            .verdict
+            .get_or_init(|| self.slot.read(self.lanes, self.value))
     }
 
     /// Called only after the exact producer physically completed.
@@ -247,9 +236,21 @@ impl Snapshot {
     }
 }
 
+pub(crate) struct Prepared {
+    slot: Arc<Slot>,
+    lanes: usize,
+}
+
+impl Prepared {
+    pub fn command(&self) -> vk::CommandBuffer {
+        self.slot.command
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Faults {
     free: Vec<Arc<Slot>>,
+    size_class: u64,
     pending: VecDeque<Arc<Snapshot>>,
     pub last: Option<Arc<Snapshot>>,
     failed_submit: Option<Arc<Slot>>,
@@ -257,30 +258,42 @@ pub(crate) struct Faults {
 }
 
 impl Faults {
-    pub fn prepare(&mut self, bank: &Arc<Buffer>) -> Result<Arc<Slot>, Error> {
+    pub fn prepare(&mut self, bank: &Arc<Bank>) -> Result<Prepared, Error> {
+        let (lanes, size) = bank.snapshot_shape()?;
+        if self.size_class != size {
+            self.free.clear();
+            self.size_class = size;
+        }
         let slot = self
             .free
             .pop()
-            .map_or_else(|| Slot::new(bank).map(Arc::new), Ok)?;
+            .map_or_else(|| Slot::new(bank, size).map(Arc::new), Ok)?;
         slot.arm();
-        Ok(slot)
+        Ok(Prepared { slot, lanes })
     }
 
-    pub fn accept(&mut self, value: u64, slot: Arc<Slot>) {
+    pub fn accept(&mut self, value: u64, prepared: Prepared) {
         let snapshot = Arc::new(Snapshot {
             value,
-            slot,
+            slot: prepared.slot,
+            lanes: prepared.lanes,
             verdict: OnceLock::new(),
         });
         self.last = Some(snapshot.clone());
         self.pending.push_back(snapshot);
     }
 
-    pub fn cancel(&mut self, slot: Arc<Slot>, lost: bool) {
+    pub fn cancel(&mut self, prepared: Prepared, lost: bool) {
         if lost {
             // On device loss do not assume the command was never queued.
-            self.failed_submit = Some(slot);
+            self.failed_submit = Some(prepared.slot);
         } else {
+            self.recycle(prepared.slot);
+        }
+    }
+
+    fn recycle(&mut self, slot: Arc<Slot>) {
+        if slot.staging.size == self.size_class {
             self.free.push(slot);
         }
     }
@@ -298,8 +311,8 @@ impl Faults {
             if !matches!(verdict, Verdict::Clean) {
                 self.failure.get_or_insert((snapshot.value, verdict));
             }
-            self.free.push(snapshot.slot.clone());
-            self.pending.pop_front();
+            let retired = self.pending.pop_front().unwrap();
+            self.recycle(retired.slot.clone());
         }
         self.failure
             .filter(|(failed, _)| *failed <= value)

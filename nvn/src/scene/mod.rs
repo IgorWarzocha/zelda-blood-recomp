@@ -140,7 +140,7 @@ impl Scene {
         Ok(Self {
             owner: Arc::new(Shared {
                 context,
-                fault_bank: device.fault.clone(),
+                fault_bank: device.fault.buffer.clone(),
                 input,
                 history: Mutex::new(History {
                     gpu,
