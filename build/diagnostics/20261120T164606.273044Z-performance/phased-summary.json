@@ -16,6 +16,7 @@
     "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
     "active_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
     "expected_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+    "active_compiler_matches_expected": true,
     "expected_compiler_id_verified": true,
     "controller_sha256": "2c24194bb905a31efe09e77ce248b56077070203b68044d9f7cd22ff91b6b551",
     "input_events_sha256": "3325e0940039ccd872bb573a8447831d9712b6d4684743d0984ed6c9b3b2b557"
@@ -97,6 +98,11 @@
       "black_checkpoints": {
         "count": 10,
         "loading_indicator_count": 3
+      },
+      "first_nonblack_checkpoint": {
+        "classification": "nonblank",
+        "start_ns": 165668971544555,
+        "end_ns": 165669366581827
       }
     },
     "visible-forest": {

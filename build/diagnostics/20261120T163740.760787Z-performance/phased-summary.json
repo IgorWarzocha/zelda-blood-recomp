@@ -18,6 +18,7 @@
     "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
     "active_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
     "expected_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+    "active_compiler_matches_expected": true,
     "expected_compiler_id_verified": true,
     "controller_sha256": "1fffaf7f05521b812b3a997aaa29557dba98f22664461712ea4d14f6ef5a6557",
     "input_events_sha256": "fe81738c9af41f88bedf9db5ae89e8388e83d3bcbebd3304b4404ac59c212c2e"
