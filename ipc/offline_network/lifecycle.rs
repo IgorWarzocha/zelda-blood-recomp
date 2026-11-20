@@ -19,7 +19,7 @@ impl Network {
             fd.generation = fd.generation.wrapping_add(1);
         }
         drop(state);
-        self.changed.notify_all();
+        self.notify_changed();
         IoResult::value(0)
     }
 

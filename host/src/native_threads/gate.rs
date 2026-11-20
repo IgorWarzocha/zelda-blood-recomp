@@ -83,7 +83,7 @@ impl Workers {
                     return Ok((handled, retained));
                 }
                 SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc: regs.pc, stop }),
-                SvcStep::Parked => self.wait_progress(&wake, observed, deadline, None, None),
+                SvcStep::Parked => self.wait_progress(&wake, observed, deadline, None),
             }
         }
     }
@@ -129,7 +129,7 @@ impl Workers {
                 return Ok(());
             }
             crate::quiet_yield::disarm();
-            self.wait_progress(&wake, observed, deadline, None, None);
+            self.wait_progress(&wake, observed, deadline, None);
         }
     }
 
@@ -174,31 +174,23 @@ impl Workers {
         observed: u64,
         guest_deadline: Option<u64>,
         host_deadline: Option<Instant>,
-        foreign_poll: Option<Duration>,
     ) {
         let _trace = platform::frame_trace::Interval::begin(
             "host_park",
             format_args!(
-                "wake_generation={observed} guest_deadline={guest_deadline:?} host_deadline={host_deadline:?} foreign_poll={foreign_poll:?}"
+                "wake_generation={observed} guest_deadline={guest_deadline:?} host_deadline={host_deadline:?}"
             ),
         );
-        // Window close currently has no progress callback. Bound only that
-        // foreign check, not ordinary scheduler handoffs, to fifty milliseconds.
-        let mut timeout = Duration::from_millis(50);
-        if let Some(deadline) = guest_deadline {
-            timeout = timeout.min(Duration::from_nanos(deadline.saturating_sub(self.now())));
-        }
-        if let Some(deadline) = host_deadline {
-            timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
-        }
-        if let Some(interval) = foreign_poll {
-            timeout = timeout.min(interval);
-        }
-        if let Some(limit_ms) = self.run_limit_ms {
-            timeout =
-                timeout.min(Duration::from_millis(limit_ms).saturating_sub(self.epoch.elapsed()));
-        }
-        wake.wait(observed, Some(timeout));
+        let timeout = [
+            guest_deadline.map(|end| Duration::from_nanos(end.saturating_sub(self.now()))),
+            host_deadline.map(|end| end.saturating_duration_since(Instant::now())),
+            self.run_limit_ms
+                .map(|ms| Duration::from_millis(ms).saturating_sub(self.epoch.elapsed())),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        wake.wait(observed, timeout);
     }
 
     pub(crate) fn check_stop(&self, pc: u64) -> Result<(), BootFault> {

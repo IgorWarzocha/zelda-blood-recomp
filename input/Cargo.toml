@@ -12,4 +12,5 @@ path = "mod.rs"
 
 [dependencies]
 memory = { path = "../memory" }
+platform = { path = "../platform" }
 sdl3-sys = "0.7"

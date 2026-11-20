@@ -2,7 +2,6 @@
 
 use super::frame;
 use super::hooks;
-use super::thread::CLOSED;
 use super::types::Focus;
 use crate::keyboard::{self, HostEvent, KeyboardMouse, MouseButton, Scancode};
 use crate::wake;
@@ -33,8 +32,7 @@ pub fn handle_window(event: &super::types::WindowEvent) {
             hooks::dirty();
         }
         WindowEvent::Quit | WindowEvent::CloseRequested => {
-            CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
-            hooks::closed();
+            super::close::request();
         }
     }
 }
@@ -68,8 +66,7 @@ pub fn handle(event: &SDL_Event) {
         let inn = kind == SDL_EVENT_WINDOW_FOCUS_GAINED;
         hooks::focus(if inn { Focus::In } else { Focus::Out });
     } else if kind == SDL_EVENT_QUIT || kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
-        CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
-        hooks::closed();
+        super::close::request();
     }
 }
 

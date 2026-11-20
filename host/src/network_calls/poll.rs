@@ -30,7 +30,12 @@ pub(super) extern "C" fn poll(cpu: *mut cpu::Cpu) {
             Some(result) => result,
             None => {
                 let workers = active::with_rest(|rest| rest.workers.clone());
-                workers.wait_host(cpu, || Ok(state.network.try_poll(&mut operation)))?
+                workers.wait_host_external(
+                    cpu,
+                    state.network.progress(),
+                    operation.deadline(),
+                    || Ok(state.network.try_poll(&mut operation)),
+                )?
             }
         };
         // Revalidate after sleeping; a guest unmap becomes EFAULT, not a host fault.

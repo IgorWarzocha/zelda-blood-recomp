@@ -62,7 +62,7 @@ impl Network {
         loop {
             if let Some(moved) = operation.step(&mut state)? {
                 drop(state);
-                self.changed.notify_all();
+                self.notify_changed();
                 return Ok(moved);
             }
             state = self

@@ -69,7 +69,7 @@ impl Workers {
                 return Ok(step);
             }
             crate::quiet_yield::disarm();
-            self.wait_progress(&wake, observed, deadline, None, None);
+            self.wait_progress(&wake, observed, deadline, None);
         }
     }
 }

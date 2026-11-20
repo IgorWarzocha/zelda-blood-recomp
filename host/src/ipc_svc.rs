@@ -2,7 +2,6 @@
 
 use kernel::Registers;
 use memory::{ADDRESS_LIMIT, GuestAddr};
-use std::time::Duration;
 
 use crate::active;
 use crate::fault::BootFault;
@@ -130,22 +129,8 @@ fn send_sync(
                 return return_core(pc, away, result);
             }
             ipc::SyncStep::Wait(wait) => {
-                let away = leave_core(pc)?;
                 let workers = active::with_rest(|rest| rest.workers.clone());
-                let result = (|| {
-                    loop {
-                        workers.check_stop(pc)?;
-                        // The endpoint condvar supplies progress. This bound
-                        // only allows foreign stop/window-close checks.
-                        if wait
-                            .wait_timeout(Duration::from_millis(50))
-                            .map_err(|detail| BootFault::Ipc { detail })?
-                        {
-                            return Ok(());
-                        }
-                    }
-                })();
-                return_core(pc, Ok(away), result)?;
+                workers.wait_ipc(pc, &wait)?;
                 // Revalidate the original saved request after the prior
                 // endpoint response commits. A wake grants no service result.
             }

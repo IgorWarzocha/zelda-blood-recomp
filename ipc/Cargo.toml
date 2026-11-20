@@ -13,3 +13,4 @@ path = "lib.rs"
 audio = { path = "../audio" }
 kernel = { path = "../kernel" }
 memory = { path = "../memory" }
+platform = { path = "../platform" }

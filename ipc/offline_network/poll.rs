@@ -18,6 +18,10 @@ impl Poll {
         &self.fds
     }
 
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
     fn step(&mut self, state: &mut SocketState) -> Option<IoResult> {
         let mut ready = 0;
         for (index, fd) in self.fds.iter_mut().enumerate() {

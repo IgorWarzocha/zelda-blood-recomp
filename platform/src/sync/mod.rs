@@ -8,11 +8,13 @@ mod cond;
 mod event;
 mod futex;
 mod mutex;
+mod notifications;
 mod once;
 mod rmutex;
 
 pub use cond::Cond;
 pub use event::{Event, EventReset};
 pub use mutex::Mutex;
+pub use notifications::{Notifications, Subscription};
 pub use once::Once;
 pub use rmutex::RMutex;

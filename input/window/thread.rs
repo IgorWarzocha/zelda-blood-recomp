@@ -18,7 +18,6 @@ use crate::keyboard::KeyboardMouse;
 use crate::wake;
 
 pub static VIDEO_OK: AtomicBool = AtomicBool::new(false);
-pub static CLOSED: AtomicBool = AtomicBool::new(false);
 pub(super) static LOADING: AtomicBool = AtomicBool::new(false);
 
 pub fn ensure() {

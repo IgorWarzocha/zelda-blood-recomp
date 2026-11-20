@@ -134,7 +134,7 @@ pub(super) extern "C" fn pop(cpu: *mut cpu::Cpu) {
     let outcome = (|| {
         let queue = state(|s| Ok(s.notifications.clone()))?;
         let workers = crate::active::with_rest(|rest| rest.workers.clone());
-        workers.wait_notification(cpu, &queue)
+        workers.wait_host_external(cpu, queue.progress(), None, || Ok(queue.try_pop()))
     })();
     match outcome {
         Ok(message) => cpu.x[0] = u64::from(message),

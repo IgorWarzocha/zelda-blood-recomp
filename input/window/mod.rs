@@ -4,6 +4,7 @@
 //! with the presenter. Keyboard and mouse events go to [`crate::keyboard`] first.
 
 mod api;
+mod close;
 mod dispatch;
 mod frame;
 mod hooks;

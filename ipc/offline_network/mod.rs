@@ -16,6 +16,8 @@ mod types;
 
 use std::sync::{Condvar, Mutex};
 
+use platform::sync::Notifications;
+
 pub use nsd::{ENVIRONMENT_IDENTIFIER_LEN, NSD_UNAVAILABLE, environment_identifier};
 pub use poll::Poll;
 pub use ssl::{SSL_NOT_INITIALIZED, Ssl};
@@ -63,6 +65,7 @@ pub(crate) struct SocketState {
 pub struct Network {
     pub(crate) state: Mutex<SocketState>,
     pub(crate) changed: Condvar,
+    progress: Notifications,
 }
 
 impl Network {
@@ -75,7 +78,17 @@ impl Network {
                 errno: 0,
             }),
             changed: Condvar::new(),
+            progress: Notifications::new(),
         }
+    }
+
+    pub fn progress(&self) -> &Notifications {
+        &self.progress
+    }
+
+    fn notify_changed(&self) {
+        self.changed.notify_all();
+        self.progress.notify();
     }
 
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, SocketState> {

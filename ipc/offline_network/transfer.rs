@@ -23,7 +23,7 @@ impl Network {
     pub fn try_transfer(&self, operation: &Transfer) -> Result<Option<u64>, IoResult> {
         let result = operation.step(&mut self.lock());
         if matches!(result, Ok(Some(_))) {
-            self.changed.notify_all();
+            self.notify_changed();
         }
         result
     }

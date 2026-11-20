@@ -29,7 +29,7 @@ impl Network {
         state.fds[slot].open = false;
         state.fds[slot].generation = state.fds[slot].generation.wrapping_add(1);
         drop(state);
-        self.changed.notify_all();
+        self.notify_changed();
         IoResult::value(0)
     }
 
@@ -44,7 +44,7 @@ impl Network {
         if command == F_SETFL && flags & !NONBLOCK == 0 {
             state.fds[slot].flags = flags;
             drop(state);
-            self.changed.notify_all();
+            self.notify_changed();
             return IoResult::value(0);
         }
         store_errno(&mut state, Errno::Inval)

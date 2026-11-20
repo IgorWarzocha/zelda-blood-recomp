@@ -2,12 +2,13 @@
 
 use std::sync::atomic::Ordering;
 
+use super::close;
 use super::frame;
 use super::hooks::{self, Presenter};
 use super::open;
 use super::slot;
 use super::surface;
-use super::thread::{self, CLOSED, VIDEO_OK};
+use super::thread::{self, VIDEO_OK};
 use super::types::{ClientSize, Focus, GraphicsPtr, PixelDensity};
 use sdl3_sys::video::SDL_Window;
 
@@ -48,7 +49,7 @@ impl GameWindow {
     }
 
     pub fn reset_close_request(&self) {
-        CLOSED.store(false, Ordering::SeqCst);
+        close::reset();
     }
 
     pub fn density(&self) -> PixelDensity {
@@ -117,14 +118,18 @@ impl GameWindow {
     }
 
     pub fn request_close(&self) {
-        slot::call((), || {
-            CLOSED.store(true, Ordering::SeqCst);
-            hooks::closed();
-        });
+        slot::call((), close::request);
     }
 
     pub fn close_requested(&self) -> bool {
-        CLOSED.load(Ordering::SeqCst)
+        close::requested()
+    }
+
+    pub fn subscribe_close(
+        &self,
+        callback: impl Fn() + Send + Sync + 'static,
+    ) -> platform::sync::Subscription {
+        close::subscribe(callback)
     }
 
     pub fn focus(&self) -> Option<Focus> {

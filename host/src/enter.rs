@@ -55,6 +55,12 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         mut cpu,
     } = scheduled;
     let workers = crate::native_threads::Workers::new()?;
+    let stop = Arc::downgrade(&workers);
+    let _close = input::GameWindow::attached().subscribe_close(move || {
+        if let Some(workers) = stop.upgrade() {
+            workers.shutdown();
+        }
+    });
     let native_graphics = {
         let state = graphics
             .lock()

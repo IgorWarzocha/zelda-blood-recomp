@@ -39,7 +39,7 @@ fn transfer(cpu: &mut cpu::Cpu, value: Option<u64>) -> Result<Result<u64, IoResu
         return Ok(value);
     }
     let workers = active::with_rest(|rest| rest.workers.clone());
-    workers.wait_host(cpu, || Ok(poll()))
+    workers.wait_host_external(cpu, state.network.progress(), None, || Ok(poll()))
 }
 
 fn read_value(cpu: &mut cpu::Cpu, event: bool) -> Result<u64, BootFault> {

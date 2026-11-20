@@ -3,8 +3,8 @@ use crate::{
     Error, IPC_MSG_BYTES, Response, ResultCode, Service, ServiceOutput, ServiceWork, SessionStore,
 };
 use kernel::Kernel;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use platform::sync::Notifications;
+use std::sync::{Arc, Mutex};
 
 pub enum SyncStep {
     Complete(ResultCode),
@@ -14,7 +14,7 @@ pub enum SyncStep {
 
 pub(crate) struct Flight {
     result: Mutex<Option<Result<(), Error>>>,
-    changed: Condvar,
+    changed: Notifications,
 }
 
 impl Flight {
@@ -25,7 +25,8 @@ impl Flight {
             .unwrap_or_else(|error| error.into_inner());
         if state.is_none() {
             *state = Some(result);
-            self.changed.notify_all();
+            drop(state);
+            self.changed.notify();
         }
     }
 }
@@ -35,17 +36,13 @@ impl Flight {
 pub struct SyncWait(Arc<Flight>);
 
 impl SyncWait {
-    pub fn wait_timeout(&self, timeout: Duration) -> Result<bool, Error> {
+    pub fn progress(&self) -> &Notifications {
+        &self.0.changed
+    }
+
+    pub fn try_finish(&self) -> Result<Option<()>, Error> {
         let state = self.0.result.lock().map_err(|_| poisoned())?;
-        let (state, _) = self
-            .0
-            .changed
-            .wait_timeout_while(state, timeout, |result| result.is_none())
-            .map_err(|_| poisoned())?;
-        match &*state {
-            Some(result) => result.clone().map(|()| true),
-            None => Ok(false),
-        }
+        state.clone().transpose()
     }
 }
 
@@ -155,7 +152,7 @@ impl SessionStore {
         }
         let flight = Arc::new(Flight {
             result: Mutex::new(None),
-            changed: Condvar::new(),
+            changed: Notifications::new(),
         });
         for id in ids {
             self.sessions
