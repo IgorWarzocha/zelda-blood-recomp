@@ -1,0 +1,22 @@
+{
+  "source": "91368100",
+  "host_sha256": "d3a6141481317951e9ce2420ed4432251377fd4de6bfd01a0961a7a4fcb60435",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "capture": "Native only. Visible movie; diagnostic program boundary timestamps active during the causal window. Exit 0.",
+  "batches": 8,
+  "programs_per_major_batch": {
+    "before": 38,
+    "after": 13
+  },
+  "fused_program_each": {
+    "barrier": 13,
+    "dispatch": 14,
+    "draw": 1
+  },
+  "median_gpu_endpoint_ms": {
+    "major_batch": 9.68524,
+    "fused_program": 9.4243
+  },
+  "interpretation": "25 fewer Vulkan primaries per major submit. Snapshot endpoints do not establish a GPU time reduction. Not a normal run or forest acceptance."
+}
