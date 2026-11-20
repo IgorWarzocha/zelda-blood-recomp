@@ -1,4 +1,5 @@
 - Run long builds and game checks with `hc run --bg`, without `--rm`. Use the printed run path. Pin evidence with a run-local `.keep` before retention removes it.
+- Use `run-game.py --build` for a host rebuild before a capture. It gives Cargo the run's CPU budget; do not put a smaller fixed job cap on a separate prebuild.
 - Reports archive automatically. Use `--report-to scope=TERMINAL` only for active owners and `--checkpoint-to vulkan=INTEGRATOR_TERMINAL` for text checkpoints, not image inspection prompts.
 - A checkpoint or report naming a screenshot is not a request to open it. For a necessary visual check, use one downscaled image of the actual game window; request it with `touch RUN/window-capture-now` only if no existing capture answers the question. Nonblank pixels and input pulses do not establish the scene.
 - Keep FSR enabled for gameplay acceptance and benchmark both sides at the same FSR preset. Use `off` only to isolate a specific rendering problem. A fixed-1080 guest library cannot exercise the normal path.

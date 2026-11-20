@@ -254,15 +254,17 @@ def main():
         for name in ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
             build_env.pop(name, None)
         build_env.update(CARGO_PROFILE_RELEASE_DEBUG="2")
+        jobs = max(1, int(manifest["cpu_budget"]["cpu_equivalents"]))
+        print(f"Rust host build: {jobs} Cargo jobs inside the run CPU budget", flush=True)
         build_start = time.monotonic()
         gate.checkpoint("build-started", 0)
         with (out / "build.log").open("x") as log:
-            built = subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host",
+            built = subprocess.run(["cargo", "build", "--jobs", str(jobs), "--release", "--offline", "--locked", "-p", "host",
                                     *(["--features", "legacy-nvn"] if env.get("ZELDA_NVN_BACKEND") == "nvn-old" else []),
                                     "--bin", "host"],
                                    env=build_env, stdout=log, stderr=subprocess.STDOUT)
         (out / "build-result.json").write_text(json.dumps(dict(
-            exit_code=built.returncode, elapsed_seconds=time.monotonic() - build_start)))
+            exit_code=built.returncode, jobs=jobs, elapsed_seconds=time.monotonic() - build_start)))
         if built.returncode:
             gate.checkpoint("build-failed", 0, exit_code=built.returncode)
             verification(out)
