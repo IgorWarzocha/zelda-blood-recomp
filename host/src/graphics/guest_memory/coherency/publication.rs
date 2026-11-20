@@ -174,12 +174,22 @@ impl Resources {
                 }
             }
         }
-        let readback = device.begin_read_resources(&sources).map_err(fault)?;
+        let snapshot = match (&pages[..], &sources[..]) {
+            ([page], [nvn::ReadResource::Buffer(source)]) => {
+                self.aliases.observe_raw(source, page.submission)
+            }
+            _ => None,
+        };
+        let producer_copy = snapshot.is_some();
+        let readback = match snapshot {
+            Some(read) => read,
+            None => device.begin_read_resources(&sources).map_err(fault)?,
+        };
         if platform::frame_trace::event_enabled("nvn_cpu_readback") {
             platform::frame_trace::event(
                 "nvn_cpu_readback",
                 format_args!(
-                    "first_page={} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={}",
+                    "first_page={} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={} producer_copy={producer_copy}",
                     pages[0].address,
                     pages.len(),
                     sources.len(),

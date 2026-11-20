@@ -1,6 +1,7 @@
 //! Resolve only mismatched live backing bytes in the native command order.
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use std::borrow::Cow;
+mod observed;
 mod replicas;
 
 #[derive(Clone)]
@@ -25,6 +26,7 @@ enum OwnerPlane {
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
     current: Intervals<OwnerPlane>,
+    observed: observed::Observed,
     replicas: replicas::Replicas,
     reported: u8,
 }
@@ -183,6 +185,7 @@ impl Resources {
             .map_err(fault)?;
         device.submit(&[work]).map_err(fault)?;
         let pending = cut.finish();
+        self.aliases.observed.invalidate(&pending.current);
         self.aliases.current.commit(pending.current);
         self.aliases.replicas = pending.replicas;
         Ok(())
@@ -210,6 +213,7 @@ impl Aliases {
     }
 
     pub fn commit(&mut self, batch: AliasBatch<'_>) {
+        self.observed.invalidate(&batch.pending.current);
         self.current.commit(batch.pending.current);
         self.replicas = batch.pending.replicas;
         if batch.bridges != 0 && self.reported < 4 {
@@ -222,11 +226,13 @@ impl Aliases {
     }
 
     pub fn retire(&mut self, range: Range<u64>) {
+        self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
         self.current.remove(range);
     }
 
     pub fn raw_write(&mut self, range: Range<u64>) {
+        self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
         self.current.set(range, OwnerPlane::Raw);
     }

@@ -234,18 +234,12 @@ impl Resources {
                 "nvn_issue_driver",
                 format_args!("programs={}", programs.len()),
             );
-            let receipt = if let Some(seed) = seed {
-                let mut batch = Vec::with_capacity(aliases.programs.len() + 1);
-                batch.push(seed.work);
-                batch.extend_from_slice(&aliases.programs);
-                let receipt = device.submit(&batch).map_err(fault)?;
-                self.coherence.commit_seed(seed.stamps);
-                receipt
-            } else {
-                device.submit(&aliases.programs).map_err(fault)?
-            };
+            let (work, stamps) = seed.map(|s| (s.work, s.stamps)).unzip();
+            let receipt = self.aliases.submit_observed(device, aliases, work)?;
+            if let Some(stamps) = stamps {
+                self.coherence.commit_seed(stamps);
+            }
             drop(issue);
-            self.aliases.commit(aliases);
             Ok(receipt)
         });
         let receipt = match submit {
