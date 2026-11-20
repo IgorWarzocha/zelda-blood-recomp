@@ -4,7 +4,7 @@ use crate::{
     context::Context,
     fault::{Bank, Faults},
     map::Maps,
-    program::Compiled,
+    program::{Compiled, window_trace},
     timeline::Timeline,
 };
 use ash::vk;
@@ -25,6 +25,7 @@ pub struct Device {
     pub(crate) fault: Arc<Bank>,
     faults: Faults,
     probe: crate::program::probe::Probe,
+    pub(crate) window_trace: window_trace::Trace,
     submitted: u64,
     pending: VecDeque<(u64, Program)>,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
@@ -50,6 +51,7 @@ impl Device {
             fault,
             faults: Default::default(),
             probe: Default::default(),
+            window_trace: Default::default(),
             uploads: Default::default(),
             shader_data: crate::upload_arena::Uploads::shader_data(),
             ctx,
@@ -156,7 +158,7 @@ impl Device {
         if !owned.pipelines_ready()? {
             return Err(Error::Invalid("recording has an unresolved pipeline"));
         }
-        Compiled::finish(owned, self.timestamps.as_ref())
+        Compiled::finish(owned, self.timestamps.as_ref(), self.window_trace.extent)
     }
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
     pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
@@ -241,10 +243,17 @@ impl Device {
         if let Some(init) = init {
             self.pending.push_back((receipt.value, init));
         }
-        self.pending.extend(lists.iter().map(|p| {
-            p.0.encoding().unwrap().accepted(receipt.value);
-            (receipt.value, p.clone())
-        }));
+        let window_trace = &mut self.window_trace;
+        let trace_active = window_trace.active();
+        self.pending
+            .extend(lists.iter().enumerate().map(|(index, p)| {
+                let encoding = p.0.encoding().unwrap();
+                encoding.accepted(receipt.value);
+                if trace_active {
+                    window_trace.accepted(receipt.value, index, &encoding.window_writes);
+                }
+                (receipt.value, p.clone())
+            }));
         Ok(receipt)
     }
     /// Order future accesses after this producer without parking the submitting CPU.

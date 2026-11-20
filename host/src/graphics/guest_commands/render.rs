@@ -301,6 +301,20 @@ impl Cache {
         )?;
         let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
+        let diagnostic_sources = (device.scene_window_trace_enabled()
+            && attachments
+                .colors
+                .iter()
+                .flatten()
+                .any(|view| device.scene_window_trace_candidate(view.surface())))
+        .then(|| {
+            Arc::new([if mesh { 7 } else { 0 }, 1].map(|slot| {
+                register.stages[slot]
+                    .source
+                    .as_ref()
+                    .map_or([0; 32], |s| s.identity())
+            }))
+        });
         let draw = nvn::Draw {
             rate,
             colors: attachments.colors.clone(),
@@ -312,6 +326,7 @@ impl Cache {
             index,
             vertices,
             args,
+            diagnostic_sources,
         };
         let origin = if scene_enabled
             && assembly.stages[1]

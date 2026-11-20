@@ -80,10 +80,15 @@ impl Batch {
                         test,
                         programs,
                         points,
+                        scene_window_reference,
                     } => {
                         flush(queue, gpu, &mut native)?;
                         match self.predicate.observe(*test, gpu)? {
                             Ok(run) => {
+                                gpu.device.scene_window_gate(run, format_args!(
+                                    "list={} point={} reference={} program_count={programs} {test:?}",
+                                    self.list, self.point, scene_window_reference
+                                ));
                                 if !run {
                                     self.program += programs;
                                     self.point += points;
@@ -94,6 +99,16 @@ impl Batch {
                         }
                     }
                     Point::Failure(error) => return Err((**error).clone()),
+                    Point::SceneWindowDisabled => {
+                        gpu.device.scene_window_gate(
+                            false,
+                            format_args!(
+                                "list={} point={} reference=true static_render_disable=true",
+                                self.list, self.point,
+                            ),
+                        );
+                        None
+                    }
                     Point::Pipeline(recording) => match recording.poll(gpu.device) {
                         Ok(Some(program)) => {
                             native.to_mut().push(program);
@@ -186,7 +201,7 @@ impl Batch {
                                 let receipt =
                                     gpu.resources.submit_on(gpu.device, gpu.space, &[program])?;
                                 queue.tail = Some(receipt.clone());
-                                gpu.scene.as_mut().unwrap().accepted(receipt)?;
+                                gpu.scene.as_mut().unwrap().accepted(gpu.device, receipt)?;
                                 None
                             }
                         }

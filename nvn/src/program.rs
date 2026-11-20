@@ -3,6 +3,7 @@ mod ordered;
 pub(crate) mod probe;
 mod raw;
 pub(crate) mod storage;
+pub(crate) mod window_trace;
 use crate::surface::{Surface, Transfer};
 use crate::{
     Error,
@@ -67,6 +68,7 @@ struct Source {
     accesses: Vec<crate::BufferAccess>,
     mappings: Vec<Arc<Mapping>>,
     timestamp_count: u32,
+    window_extent: Option<[u32; 2]>,
     late_launches: Vec<usize>,
 }
 
@@ -87,6 +89,7 @@ pub(crate) struct Encoding {
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
     writes: Vec<Surface>,
+    pub(crate) window_writes: window_trace::Writes,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
@@ -143,7 +146,11 @@ impl Compiled {
         }
         Ok(())
     }
-    pub fn finish(r: Recording, clock: Option<&crate::timestamp::Clock>) -> Result<Program, Error> {
+    pub fn finish(
+        r: Recording,
+        clock: Option<&crate::timestamp::Clock>,
+        window_extent: Option<[u32; 2]>,
+    ) -> Result<Program, Error> {
         let (points, publication, late_launches) = ordered::collect(&r.ops, r.physical);
         let source = Arc::new(Source {
             ops: r.ops,
@@ -152,6 +159,7 @@ impl Compiled {
             accesses: r.footprint.seal(),
             mappings: r.used.into_values().collect(),
             timestamp_count: r.timestamp_count,
+            window_extent,
             late_launches,
         });
         if !source.late_launches.is_empty() {
@@ -191,7 +199,11 @@ impl Compiled {
             let mut writes = HashMap::new();
             let mut launches = false;
             let mut scene_ops = Vec::new();
-            for op in ordered::interleaved(&source, &bridges, &replacements) {
+            let mut window_writes = window_trace::Writes::default();
+            for (seq, op) in ordered::interleaved(&source, &bridges, &replacements).enumerate() {
+                if let Some(extent) = source.window_extent {
+                    window_writes.record(extent, seq, op);
+                }
                 let mut add = |s: &Span| {
                     buffers
                         .entry(s.buffer.handle)
@@ -346,9 +358,15 @@ impl Compiled {
                 prior.end(cmd);
             }
             unsafe { ctx.vk.end_command_buffer(cmd) }?;
-            Ok((cmd, writes.into_values().collect(), launches, scene_ops))
+            Ok((
+                cmd,
+                writes.into_values().collect(),
+                launches,
+                scene_ops,
+                window_writes,
+            ))
         };
-        let (cmd, writes, launches, scene) = match record() {
+        let (cmd, writes, launches, scene, window_writes) = match record() {
             Ok(v) => v,
             Err(e) => {
                 unsafe { ctx.vk.destroy_command_pool(pool, None) };
@@ -367,6 +385,7 @@ impl Compiled {
                 pool,
                 cmd,
                 writes,
+                window_writes,
             }),
             ctx: ctx.clone(),
             checked: AtomicU64::new(revision),

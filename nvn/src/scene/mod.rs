@@ -109,6 +109,7 @@ impl Scene {
                 "FSR scene must be smaller than its output canvas",
             ));
         }
+        device.enable_scene_window_trace([settings.output_width, settings.output_height]);
         let context = device.context().clone();
         let enabled = context
             .caps

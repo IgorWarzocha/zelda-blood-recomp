@@ -260,7 +260,11 @@ impl State {
 
     /// Called after the exact final companion receipt has been accepted. It
     /// frees the temporal slot for reuse only after that consumer completes.
-    pub(crate) fn accepted(&mut self, receipt: Submission) -> Result<(), BootFault> {
+    pub(crate) fn accepted(
+        &mut self,
+        device: &mut Device,
+        receipt: Submission,
+    ) -> Result<(), BootFault> {
         let branch = self
             .branch
             .as_mut()
@@ -284,6 +288,7 @@ impl State {
                 pixels.join.hdr_writer = None;
             }
             pixels.join.canvas_writer = Some(producer);
+            device.begin_scene_window_trace(self.epoch, canvas, producer);
             eprintln!(
                 "nvn.scene_pixels canvas_accepted epoch={} scene={} hdr_id={:#x} hdr_writer={:?} canvas_id={:#x} canvas_writer={producer}; guest present pending",
                 pixels.join.epoch,

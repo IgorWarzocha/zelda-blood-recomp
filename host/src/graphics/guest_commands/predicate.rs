@@ -4,7 +4,7 @@ use super::{
 };
 use crate::graphics::guest_memory::Operand;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Condition {
     address: u64,
     not_equal: bool,

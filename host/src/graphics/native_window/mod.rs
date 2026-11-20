@@ -196,6 +196,7 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
     let source = slot.binding.present_source()?;
     let pixels = if let Some(scene) = &mut guest.scene {
         scene.before_present()?;
+        guest.device.finish_scene_window_trace(&source);
         scene.take_pixels()
     } else {
         None

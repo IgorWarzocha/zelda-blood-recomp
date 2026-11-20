@@ -4,6 +4,7 @@ use crate::{
 };
 use ash::vk;
 use std::sync::Arc;
+mod window_trace;
 #[derive(Clone)]
 enum Action {
     Dispatch([u32; 3]),

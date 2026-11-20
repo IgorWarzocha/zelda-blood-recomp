@@ -41,6 +41,8 @@ pub struct Draw {
     pub vertices: Arc<[(u32, PhysicalSlice)]>,
     pub index: Option<(PhysicalSlice, vk::IndexType)>,
     pub args: DrawArgs,
+    /// Stage identities for the optional retained-window receipt only.
+    pub diagnostic_sources: Option<Arc<[[u8; 32]; 2]>>,
 }
 impl Draw {
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &PhysicalSlice> {

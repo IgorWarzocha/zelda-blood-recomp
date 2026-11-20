@@ -8,6 +8,17 @@ pub(crate) struct TextureClear {
     value: vk::ClearValue,
 }
 impl TextureClear {
+    pub(crate) fn window_trace(&self) -> String {
+        format!(
+            " level={} layer={} extent={:?} aspects={:?} rgba_words={:08x?}",
+            self.region.level,
+            self.region.layer,
+            self.region.extent,
+            self.region.aspects,
+            (self.region.aspects == vk::ImageAspectFlags::COLOR)
+                .then(|| unsafe { self.value.color.uint32 }),
+        )
+    }
     pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         use vk::ImageAspectFlags as A;
         for aspect in [A::COLOR, A::DEPTH, A::STENCIL] {
@@ -182,6 +193,16 @@ impl Recorder<'_> {
     }
 }
 impl Clear {
+    pub(crate) fn window_trace(&self) -> String {
+        format!(
+            " area={:?} layers={} aspects={:?} rgba_words={:08x?}",
+            self.area,
+            self.layers,
+            self.aspects,
+            (self.aspects == vk::ImageAspectFlags::COLOR)
+                .then(|| unsafe { self.value.color.uint32 }),
+        )
+    }
     pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         f.view(
             &self.view,
