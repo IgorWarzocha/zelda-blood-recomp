@@ -4,7 +4,7 @@
 //! A signalled waiter takes a free lock or becomes a lock waiter.
 
 use crate::id::WaitKind;
-use crate::id::{KernelError, ThreadId, WAITERS_BIT};
+use crate::id::{KernelError, KernelResult, ThreadId, WAITERS_BIT};
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 use crate::thread::SchedState;
