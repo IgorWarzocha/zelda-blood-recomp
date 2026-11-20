@@ -123,8 +123,8 @@ impl Device {
             true,
         ))
     }
-    pub fn fault_address(&self) -> u64 {
-        self.fault.address
+    pub fn fault_address(&self, source: &[u8; 32]) -> u64 {
+        self.fault.address + crate::fault::offset(source)
     }
     pub fn begin_read_physical_ranges(
         &mut self,

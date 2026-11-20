@@ -12,10 +12,50 @@ const BYTES: u64 = (WORDS * size_of::<u32>()) as u64;
 const ENABLED: u32 = 1;
 const MAGIC: u32 = 0x4e56_4e31;
 
+// Optional private attribution: each selected original gets its own sticky
+// verdict. Every lane is copied and validated at the same producer boundary.
+static SELECTED: std::sync::LazyLock<Result<Vec<[u8; 32]>, Error>> =
+    std::sync::LazyLock::new(|| {
+        let mut keys = Vec::new();
+        for hex in std::env::var("ZELDA_NVN_FAULT_SOURCES")
+            .unwrap_or_default()
+            .split_whitespace()
+        {
+            if keys.len() == 256 || !hex.is_ascii() || hex.len() != 64 {
+                return Err(Error::Invalid(
+                    "expected at most 256 full shader SHA-256 keys",
+                ));
+            }
+            let mut key = [0; 32];
+            for (i, byte) in key.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+                    .map_err(|_| Error::Invalid("invalid shader SHA-256 key"))?;
+            }
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    });
+fn selected() -> &'static [[u8; 32]] {
+    SELECTED
+        .as_ref()
+        .expect("selection validated at device creation")
+}
+pub(crate) fn offset(key: &[u8; 32]) -> u64 {
+    selected()
+        .iter()
+        .position(|k| k == key)
+        .map_or(0, |i| (i + 1) as u64 * BYTES)
+}
+
 pub(crate) fn bank(ctx: &Arc<Context>) -> Result<Arc<Buffer>, Error> {
     let words = [ENABLED, 0, 0, 0, 0, 0, 0, MAGIC];
     let bytes: [u8; BYTES as usize] = std::array::from_fn(|i| words[i / 4].to_le_bytes()[i % 4]);
-    Buffer::upload(ctx, &bytes)
+    let keys = SELECTED
+        .as_ref()
+        .map_err(|_| Error::Invalid("invalid ZELDA_NVN_FAULT_SOURCES selection"))?;
+    Buffer::upload(ctx, &bytes.repeat(1 + keys.len()))
 }
 
 /// A permanently mapped, independent GPU destination and its pre-recorded copy.
@@ -34,7 +74,7 @@ unsafe impl Sync for Slot {}
 impl Slot {
     fn new(source: &Arc<Buffer>) -> Result<Self, Error> {
         let ctx = &source.ctx;
-        let staging = Buffer::new(ctx, BYTES, true)?;
+        let staging = Buffer::readback(ctx, source.size)?;
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -50,10 +90,10 @@ impl Slot {
                         .command_buffer_count(1),
                 )
             }?[0];
-            record_copy(ctx, command, source.handle, staging.handle)?;
+            record_copy(ctx, command, source.handle, staging.handle, source.size)?;
             let mapped = unsafe {
                 ctx.vk
-                    .map_memory(staging.memory, 0, BYTES, vk::MemoryMapFlags::empty())
+                    .map_memory(staging.memory, 0, source.size, vk::MemoryMapFlags::empty())
             }?;
             // On success Vulkan returns a valid mapped address.
             let mapped = NonNull::<u32>::new(mapped.cast()).expect("Vulkan map returned null");
@@ -82,14 +122,20 @@ impl Slot {
 
     fn read(&self) -> Verdict {
         let bytes = self.mapped.as_ptr().cast::<[u32; WORDS]>();
-        let words = unsafe { bytes.read_volatile() }.map(u32::from_le);
-        if words[0] != ENABLED || words[7] != MAGIC {
-            Verdict::Lost
-        } else if words[1] != 0 || words[2..7] != [0; 5] {
-            Verdict::Fault(words)
-        } else {
-            Verdict::Clean
+        let mut result = Verdict::Clean;
+        for i in 0..(self.staging.size / BYTES) as usize {
+            let words = unsafe { bytes.add(i).read_volatile() }.map(u32::from_le);
+            if words[0] != ENABLED || words[7] != MAGIC {
+                return Verdict::Lost;
+            }
+            if words[1] != 0 || words[2..7] != [0; 5] {
+                if let Some(key) = i.checked_sub(1).and_then(|n| selected().get(n)) {
+                    eprintln!("nvn: original shader fault key={key:02x?} words={words:x?}");
+                }
+                result = Verdict::Fault(words);
+            }
         }
+        result
     }
 }
 
@@ -108,6 +154,7 @@ fn record_copy(
     command: vk::CommandBuffer,
     bank: vk::Buffer,
     staging: vk::Buffer,
+    size: u64,
 ) -> Result<(), Error> {
     let shaders = vk::PipelineStageFlags2::ALL_GRAPHICS | vk::PipelineStageFlags2::COMPUTE_SHADER;
     let fault_write = vk::AccessFlags2::SHADER_STORAGE_WRITE;
@@ -117,7 +164,7 @@ fn record_copy(
         vk::BufferMemoryBarrier2::default()
             .buffer(buffer)
             .offset(0)
-            .size(BYTES)
+            .size(size)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
     };
@@ -154,7 +201,7 @@ fn record_copy(
             &[vk::BufferCopy {
                 src_offset: 0,
                 dst_offset: 0,
-                size: BYTES,
+                size,
             }],
         );
         ctx.vk.cmd_pipeline_barrier2(

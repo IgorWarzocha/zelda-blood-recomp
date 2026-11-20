@@ -363,7 +363,13 @@ impl Recipe<CheckedView> {
                 });
             }
         }
-        let mut state = roots::state(constants, memory, image, device.fault_address(), self.words);
+        let mut state = roots::state(
+            constants,
+            memory,
+            image,
+            device.fault_address(&self.source.identity()),
+            self.words,
+        );
         state.hint_address = hint_address;
         state.hint_count = hints.len() as u32;
         if !hints.is_empty() {
