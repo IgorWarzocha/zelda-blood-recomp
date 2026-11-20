@@ -266,7 +266,9 @@ impl Resources {
             self.coherence.guards.set(span, generation);
         }
         for span in guards {
-            self.coherence.versions.set(span, receipt.value());
+            self.coherence
+                .versions
+                .set(span, WriteReceipt(receipt.clone()));
         }
         for r in writes {
             self.coherence.raw.set(r.range, Backing(r.pool));
@@ -308,7 +310,7 @@ impl Coherence {
                     pool,
                     range,
                     prior,
-                    self.versions.at(*page).copied(),
+                    self.versions.at(*page).map(|r| r.0.value()),
                 )?;
             }
             for (_, active) in images.range(pages) {
@@ -316,7 +318,7 @@ impl Coherence {
             }
         }
         for (&page, planned) in images {
-            let receipt = self.versions.at(page).copied();
+            let receipt = self.versions.at(page).map(|r| r.0.value());
             for (span, pool) in self.raw.overlaps(page..page + PAGE_SIZE) {
                 reject_overlap(
                     "converted-image/prior-raw",

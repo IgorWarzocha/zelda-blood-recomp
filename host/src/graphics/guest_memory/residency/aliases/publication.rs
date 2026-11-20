@@ -1,0 +1,93 @@
+use super::*;
+
+impl Resources {
+    /// Only an actual SDK CPU read asks for a standalone copy before readback.
+    pub fn prepare_texel_read(
+        &mut self,
+        device: &mut nvn::Device,
+        raw: &[nvn::PhysicalSlice],
+        image: Option<(&nvn::Surface, &[nvn::TextureRegion])>,
+    ) -> Result<(), BootFault> {
+        self.with_texel_read(device, raw, image, |device, prefix| {
+            if !prefix.is_empty() {
+                device.submit(prefix).map_err(fault)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::graphics::guest_memory) fn with_texel_read<T>(
+        &mut self,
+        device: &mut nvn::Device,
+        raw: &[nvn::PhysicalSlice],
+        image: Option<(&nvn::Surface, &[nvn::TextureRegion])>,
+        read: impl FnOnce(&mut nvn::Device, &[nvn::Program]) -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        self.import_guarded_images(device, image.iter().map(|(s, _)| *s))?;
+        let raw = raw
+            .iter()
+            .map(|s| nvn::PhysicalAccess {
+                address: s.address(),
+                size: s.size(),
+                read: true,
+                write: false,
+                overwrite: false,
+            })
+            .collect::<Vec<_>>();
+        let mut images = Vec::new();
+        if let Some((surface, regions)) = image {
+            let mut entries = self.images.0.lock().map_err(fault)?;
+            for &region in regions {
+                entries.collect_use(
+                    &self.pools,
+                    &nvn::TextureAccess {
+                        surface: surface.clone(),
+                        region,
+                        read: true,
+                        write: false,
+                        overwrite: false,
+                    },
+                    &mut images,
+                )?;
+            }
+        }
+        let mut cut = self.aliases.cut();
+        let mut bridges = Vec::new();
+        cut.operation::<false>(&raw, images.iter(), &mut [0; 4])?
+            .append(0, &mut bridges)?;
+        if bridges.is_empty() {
+            self.aliases.replicas = cut.finish().replicas;
+            return read(device, &[]);
+        }
+        let work = device
+            .compile(|r| {
+                for transfer in &bridges {
+                    let geometry = &transfer.image.geometry;
+                    let shape = geometry.region.as_ref().unwrap();
+                    let surface = &transfer.image.surface;
+                    let mask = Some(transfer.mask.as_slice());
+                    if transfer.to_raw {
+                        r.retile(surface, &geometry.backing, shape, mask)?;
+                    } else {
+                        r.detile(&geometry.backing, surface, shape, mask)?;
+                    }
+                }
+                Ok(())
+            })
+            .map_err(fault)?;
+        let accepted = read(device, &[work])?;
+        let pending = cut.finish();
+        self.aliases.accept(pending);
+        Ok(accepted)
+    }
+}
+
+impl Aliases {
+    pub(in crate::graphics::guest_memory) fn publication_bytes(
+        &self,
+        range: Range<u64>,
+        loan: &mut WordLoan<'_>,
+    ) -> Vec<(Range<u64>, Vec<u8>)> {
+        self.words.publication_bytes(loan, range)
+    }
+}

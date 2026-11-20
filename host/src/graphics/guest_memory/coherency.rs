@@ -23,7 +23,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 pub(super) struct Coherence {
     stamps: BTreeMap<(u64, u64, u64), Arc<CpuSourceStamp>>,
     guards: residency::Intervals<u64>,
-    versions: residency::Intervals<u64>,
+    versions: residency::Intervals<WriteReceipt>,
     raw: residency::Intervals<Backing>,
     images: BTreeMap<u64, Vec<ImagePage>>,
     plans: plan::Plans,
@@ -32,6 +32,15 @@ pub(super) struct Coherence {
 
 #[derive(Clone)]
 struct Backing(Arc<Pool>);
+
+#[derive(Clone)]
+struct WriteReceipt(nvn::Submission);
+
+impl PartialEq for WriteReceipt {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.value() == other.0.value()
+    }
+}
 impl PartialEq for Backing {
     fn eq(&self, other: &Self) -> bool {
         self.0.serial == other.0.serial

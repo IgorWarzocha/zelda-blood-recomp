@@ -1,5 +1,5 @@
 use crate::{
-    Device, Error, PhysicalSlice, Readback, Surface, TextureRegion,
+    Device, Error, PhysicalSlice, Program, Readback, Surface, TextureRegion,
     allocation::{Buffer, Span},
     commands::Op,
     region::TransferRegions,
@@ -24,13 +24,32 @@ enum Planned<'a> {
 }
 impl Device {
     pub fn begin_read_resources(&mut self, sources: &[ReadResource]) -> Result<Readback, Error> {
-        self.read_sources(sources.iter().map(|r| match r {
-            ReadResource::Buffer(s) => Source::Buffer(s),
-            ReadResource::Texture { surface, region } => Source::Texture(surface, *region),
-        }))
+        self.begin_read_resources_after(&[], sources)
+    }
+
+    pub fn begin_read_resources_after(
+        &mut self,
+        prefix: &[Program],
+        sources: &[ReadResource],
+    ) -> Result<Readback, Error> {
+        self.read_sources_after(
+            prefix,
+            sources.iter().map(|r| match r {
+                ReadResource::Buffer(s) => Source::Buffer(s),
+                ReadResource::Texture { surface, region } => Source::Texture(surface, *region),
+            }),
+        )
     }
     pub(crate) fn read_sources<'a>(
         &mut self,
+        sources: impl Iterator<Item = Source<'a>>,
+    ) -> Result<Readback, Error> {
+        self.read_sources_after(&[], sources)
+    }
+
+    fn read_sources_after<'a>(
+        &mut self,
+        prefix: &[Program],
         sources: impl Iterator<Item = Source<'a>>,
     ) -> Result<Readback, Error> {
         let mut rows = Vec::with_capacity(sources.size_hint().0);
@@ -142,9 +161,14 @@ impl Device {
             r.ops.push(Op::HostRead(dst));
             Ok(())
         })?;
-        Ok(Readback {
-            stage,
-            ticket: self.submit(&[list])?,
-        })
+        let ticket = if prefix.is_empty() {
+            self.submit(&[list])?
+        } else {
+            let mut batch = Vec::with_capacity(prefix.len() + 1);
+            batch.extend_from_slice(prefix);
+            batch.push(list);
+            self.submit(&batch)?
+        };
+        Ok(Readback { stage, ticket })
     }
 }

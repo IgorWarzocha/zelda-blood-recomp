@@ -5,6 +5,7 @@ use std::borrow::Cow;
 mod observed;
 mod points;
 mod preflight;
+mod publication;
 pub(super) use points::MaterialPlans;
 mod replicas;
 mod selection;
@@ -80,71 +81,6 @@ impl Resources {
         )?;
         device.submit(&batch.programs).map_err(fault)?;
         self.aliases.commit(batch);
-        Ok(())
-    }
-
-    /// Only an actual SDK CPU read asks for a standalone copy before readback.
-    pub fn prepare_texel_read(
-        &mut self,
-        device: &mut nvn::Device,
-        raw: &[nvn::PhysicalSlice],
-        image: Option<(&nvn::Surface, &[nvn::TextureRegion])>,
-    ) -> Result<(), BootFault> {
-        self.import_guarded_images(device, image.iter().map(|(s, _)| *s))?;
-        let raw = raw
-            .iter()
-            .map(|s| nvn::PhysicalAccess {
-                address: s.address(),
-                size: s.size(),
-                read: true,
-                write: false,
-                overwrite: false,
-            })
-            .collect::<Vec<_>>();
-        let mut images = Vec::new();
-        if let Some((surface, regions)) = image {
-            let mut entries = self.images.0.lock().map_err(fault)?;
-            for &region in regions {
-                entries.collect_use(
-                    &self.pools,
-                    &nvn::TextureAccess {
-                        surface: surface.clone(),
-                        region,
-                        read: true,
-                        write: false,
-                        overwrite: false,
-                    },
-                    &mut images,
-                )?;
-            }
-        }
-        let mut cut = self.aliases.cut();
-        let mut bridges = Vec::new();
-        cut.operation::<false>(&raw, images.iter(), &mut [0; 4])?
-            .append(0, &mut bridges)?;
-        if bridges.is_empty() {
-            self.aliases.replicas = cut.finish().replicas;
-            return Ok(());
-        }
-        let work = device
-            .compile(|r| {
-                for transfer in &bridges {
-                    let geometry = &transfer.image.geometry;
-                    let shape = geometry.region.as_ref().unwrap();
-                    let surface = &transfer.image.surface;
-                    let mask = Some(transfer.mask.as_slice());
-                    if transfer.to_raw {
-                        r.retile(surface, &geometry.backing, shape, mask)?;
-                    } else {
-                        r.detile(&geometry.backing, surface, shape, mask)?;
-                    }
-                }
-                Ok(())
-            })
-            .map_err(fault)?;
-        device.submit(&[work]).map_err(fault)?;
-        let pending = cut.finish();
-        self.aliases.accept(pending);
         Ok(())
     }
 }
