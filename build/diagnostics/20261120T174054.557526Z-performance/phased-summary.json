@@ -1,0 +1,640 @@
+{
+  "schema_version": 1,
+  "run": "20261120T174054.557526Z-performance",
+  "identity": {
+    "launch_source": {
+      "revision": "969fd88b7e7ad5a77e9bdc7e2fdc7c09985f6fb7",
+      "tracked_dirty": true,
+      "tracked_diff_sha256": "a0364c7f54c4c7cd6f3587e94e1fb21b86be53381c867d1854601739331d90e5",
+      "untracked_content_unattested": true
+    },
+    "build": {
+      "source": {
+        "revision": "969fd88b7e7ad5a77e9bdc7e2fdc7c09985f6fb7",
+        "tracked_dirty": true,
+        "tracked_diff_sha256": "a0364c7f54c4c7cd6f3587e94e1fb21b86be53381c867d1854601739331d90e5",
+        "untracked_content_unattested": true
+      },
+      "tracked_source_unchanged": true,
+      "provenance": "same-run Cargo build"
+    },
+    "host_sha256": "2817dea543277d8722ee1699e9247b02e6e4c77598c34e59c54ec06701e3601a",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "active_compiler_id": "f98eee7c52ca4513d0c0280cf9159ac043f5116e9d9aa60cb26811e4a40d59c2",
+    "expected_compiler_id": "f98eee7c52ca4513d0c0280cf9159ac043f5116e9d9aa60cb26811e4a40d59c2",
+    "active_compiler_matches_expected": true,
+    "expected_compiler_id_verified": true,
+    "controller_sha256": "b0f163ea547f760c3d604696551e2c3d9e9f0cf01e7753f3b4c2b488dfae404a",
+    "input_events_sha256": "74cbabf8338ae20e3d82716fa3f20550bfb374cca7f079a0711b8153f6925b67"
+  },
+  "clock": "CLOCK_MONOTONIC",
+  "process": {
+    "status": "budget-stop-unresponsive",
+    "outcome": "budget-stop-unresponsive",
+    "runner_exit": -9,
+    "controller_runner_status": 1,
+    "runner_escalated_stop": true
+  },
+  "capture": {
+    "route_failed": false,
+    "missed_window": false,
+    "diagnostic_issue_count": 1,
+    "load_input_request_ns": 168964501726302,
+    "trace_activation_ns": 168949091497962,
+    "trace_observed_end_ns": 169069091497962
+  },
+  "phases": {
+    "options": {
+      "checkpoint_bracket_ns": [
+        168948965881632,
+        168953444941498
+      ],
+      "joined_interval_ns": [
+        168949091497962,
+        168953444941498
+      ],
+      "cpu": {
+        "count": 493,
+        "first_ns": 168949097383922,
+        "last_ns": 168953444858657
+      },
+      "guest_presents": {
+        "true": 93
+      },
+      "native_probe": {
+        "admitted_batches": 803,
+        "admitted_marks": 4096,
+        "physically_reported_batches": 803,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 803,
+        "calibrated_in_window_programs": 3293,
+        "generation": 1,
+        "host_phase_ack_ns": 168949144024101
+      }
+    },
+    "black-load": {
+      "checkpoint_bracket_ns": [
+        168974554044505,
+        169023619358036
+      ],
+      "joined_interval_ns": [
+        168974653295675,
+        169023619358036
+      ],
+      "cpu": {
+        "count": 21646,
+        "first_ns": 168974656229219,
+        "last_ns": 169023614728671
+      },
+      "guest_presents": {
+        "true": 767
+      },
+      "native_probe": {
+        "admitted_batches": 1417,
+        "admitted_marks": 4095,
+        "physically_reported_batches": 1417,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 1417,
+        "calibrated_in_window_programs": 2678,
+        "generation": 2,
+        "host_phase_ack_ns": 168974671291647
+      },
+      "black_checkpoints": {
+        "count": 7,
+        "loading_indicator_count": 3
+      },
+      "first_nonblack_checkpoint": {
+        "classification": "nonblank",
+        "start_ns": 169031816516372,
+        "end_ns": 169032241520507
+      }
+    },
+    "visible-forest": {
+      "checkpoint_bracket_ns": [
+        169033098147123,
+        169038385325688
+      ],
+      "joined_interval_ns": [
+        169033213092467,
+        169038385325688
+      ],
+      "cpu": {
+        "count": 997,
+        "first_ns": 169033220199931,
+        "last_ns": 169038382089890
+      },
+      "guest_presents": {
+        "true": 3
+      },
+      "native_probe": {
+        "admitted_batches": 862,
+        "admitted_marks": 4095,
+        "physically_reported_batches": 862,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 862,
+        "calibrated_in_window_programs": 3233,
+        "generation": 3,
+        "host_phase_ack_ns": 169033258825595
+      }
+    }
+  },
+  "phase_metrics": {
+    "scope": "Observed events only. An absent counter or empty population is not a capability or completion claim. FPS uses first-to-last actual displayed guest completions, not host redraws; gaps outside those edges are unmeasured.",
+    "windows": {
+      "options": {
+        "predicate_drive_totals_at_return": {
+          "attempted": 552,
+          "cpu_backed": 552,
+          "independent": 334,
+          "joined": 311
+        },
+        "window_seconds": 4.353443536,
+        "guest_display": {
+          "events": 93,
+          "first_to_last_hz": 21.310517031228777,
+          "observed_interval_ms": {
+            "n": 92,
+            "p50": 48.333574999999996,
+            "p95": 61.680217,
+            "maximum": 89.864659
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [
+          {
+            "events": 93,
+            "first_to_last_hz": 21.328436250184424,
+            "observed_interval_ms": {
+              "n": 92,
+              "p50": 48.0885015,
+              "p95": 68.981983,
+              "maximum": 90.83576
+            }
+          }
+        ],
+        "media_completed_spans_ms": {
+          "video_decoder_acquire": {
+            "n": 93,
+            "p50": 0.00561,
+            "p95": 0.00957,
+            "maximum": 0.02365
+          },
+          "video_plane_copy": {
+            "n": 93,
+            "p50": 0.497116,
+            "p95": 0.673798,
+            "maximum": 0.945541
+          }
+        },
+        "native_queue_calls": {
+          "accepted": 1453
+        },
+        "fully_timed_calls": 1453,
+        "queue_lock_ms_sum": 0.138271,
+        "queue_api_ms_sum": 57.306149,
+        "issue_cuts": {
+          "signal-event": 94,
+          "batch-end": 279,
+          "wait-event": 279,
+          "render-predicate": 241
+        },
+        "prefix_programs_by_cut": {
+          "signal-event": 94,
+          "batch-end": 2338,
+          "wait-event": 558,
+          "render-predicate": 1332
+        },
+        "publication_routes": {
+          "producer_copy": 417,
+          "detached": 281
+        },
+        "publication_bytes": {
+          "raw_bytes": 23216,
+          "image_bytes": 0
+        },
+        "graphics_pipeline_events": {},
+        "shader_stage_interior": {
+          "snapshots": 36,
+          "elapsed_ms": 4253.830042,
+          "delta": {
+            "catalogue_classified_rows": 0,
+            "catalogue_lent_rows": 0,
+            "directory_reused": 7996,
+            "directory_upload_bytes": 39328,
+            "material_builds": 9134,
+            "material_hits": 26706,
+            "material_rows_built": 19367,
+            "previous_requests": 35840,
+            "recipe_hits": 0
+          }
+        }
+      },
+      "black-load": {
+        "predicate_drive_totals_at_return": {
+          "attempted": 10407,
+          "cpu_backed": 10407,
+          "independent": 10291,
+          "joined": 9599
+        },
+        "window_seconds": 48.966062361,
+        "guest_display": {
+          "events": 767,
+          "first_to_last_hz": 15.748938809261068,
+          "observed_interval_ms": {
+            "n": 766,
+            "p50": 15.014466500000001,
+            "p95": 23.359726,
+            "maximum": 9435.72789
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [],
+        "media_completed_spans_ms": {},
+        "native_queue_calls": {
+          "accepted": 32039
+        },
+        "fully_timed_calls": 32039,
+        "queue_lock_ms_sum": 1.53517,
+        "queue_api_ms_sum": 777.355536,
+        "issue_cuts": {
+          "batch-end": 2339,
+          "wait-event": 2686,
+          "signal-event": 1125,
+          "render-predicate": 808,
+          "scene-marker": 138
+        },
+        "prefix_programs_by_cut": {
+          "batch-end": 9241,
+          "wait-event": 5690,
+          "signal-event": 3684,
+          "render-predicate": 14633,
+          "scene-marker": 2657
+        },
+        "publication_routes": {
+          "producer_copy": 1566,
+          "detached": 2634,
+          "direct_raw_published": 1566
+        },
+        "publication_bytes": {
+          "raw_bytes": 256809840,
+          "image_bytes": 0,
+          "direct_raw_published": 2847872
+        },
+        "graphics_pipeline_events": {
+          "resident_selected": 645,
+          "request": 306,
+          "driver_return": 306,
+          "cache_probe": 306
+        },
+        "shader_stage_interior": {
+          "snapshots": 106,
+          "elapsed_ms": 47943.733977,
+          "delta": {
+            "catalogue_classified_rows": 167266,
+            "catalogue_lent_rows": 23760806,
+            "directory_reused": 5270,
+            "directory_upload_bytes": 18827632,
+            "material_builds": 12034,
+            "material_hits": 83648,
+            "material_rows_built": 24242828,
+            "previous_requests": 107520,
+            "recipe_hits": 11838
+          }
+        }
+      },
+      "visible-forest": {
+        "predicate_drive_totals_at_return": {
+          "attempted": 3425,
+          "cpu_backed": 3425,
+          "independent": 3401,
+          "joined": 3158
+        },
+        "window_seconds": 5.172233221,
+        "guest_display": {
+          "events": 3,
+          "first_to_last_hz": 0.5588559542177914,
+          "observed_interval_ms": {
+            "n": 2,
+            "p50": 1789.369859,
+            "p95": 1921.452764,
+            "maximum": 1921.452764
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [],
+        "media_completed_spans_ms": {},
+        "native_queue_calls": {
+          "accepted": 1534
+        },
+        "fully_timed_calls": 1534,
+        "queue_lock_ms_sum": 0.053131,
+        "queue_api_ms_sum": 89.746312,
+        "issue_cuts": {
+          "signal-event": 51,
+          "wait-event": 60,
+          "render-predicate": 267,
+          "scene-marker": 18,
+          "batch-end": 10
+        },
+        "prefix_programs_by_cut": {
+          "signal-event": 290,
+          "wait-event": 216,
+          "render-predicate": 4615,
+          "scene-marker": 821,
+          "batch-end": 29
+        },
+        "publication_routes": {
+          "detached": 787,
+          "producer_copy": 10,
+          "direct_raw_published": 656
+        },
+        "publication_bytes": {
+          "raw_bytes": 34928688,
+          "image_bytes": 0,
+          "direct_raw_published": 1295360
+        },
+        "graphics_pipeline_events": {
+          "request": 4,
+          "driver_return": 4,
+          "cache_probe": 4
+        },
+        "shader_stage_interior": {
+          "snapshots": 14,
+          "elapsed_ms": 4063.517817,
+          "delta": {
+            "catalogue_classified_rows": 27049,
+            "catalogue_lent_rows": 4906833,
+            "directory_reused": 721,
+            "directory_upload_bytes": 5019296,
+            "material_builds": 2133,
+            "material_hits": 10025,
+            "material_rows_built": 4994159,
+            "previous_requests": 13312,
+            "recipe_hits": 1154
+          }
+        }
+      }
+    },
+    "gpu": {
+      "phases": {
+        "options": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "barrier": 13,
+                "detile": 1,
+                "dispatch": 14,
+                "draw": 1,
+                "retile": 4
+              },
+              "programs": 57,
+              "median_ms": 17.43976,
+              "sum_ms": 979.10104
+            },
+            {
+              "ops": {
+                "barrier": 2,
+                "draw": 176
+              },
+              "programs": 31,
+              "median_ms": 4.6596,
+              "sum_ms": 164.5196
+            },
+            {
+              "ops": {
+                "barrier": 4,
+                "detile": 1,
+                "draw": 178,
+                "retile": 1
+              },
+              "programs": 27,
+              "median_ms": 5.16188,
+              "sum_ms": 141.45696
+            },
+            {
+              "ops": {
+                "barrier": 1,
+                "detile": 1,
+                "draw": 1,
+                "retile": 1
+              },
+              "programs": 54,
+              "median_ms": 0.60314,
+              "sum_ms": 32.34296
+            },
+            {
+              "ops": {
+                "barrier": 1,
+                "draw": 1
+              },
+              "programs": 528,
+              "median_ms": 0.03698,
+              "sum_ms": 21.97388
+            }
+          ],
+          "complete_detailed_programs": [
+            {
+              "ops": {
+                "barrier": 13,
+                "detile": 1,
+                "dispatch": 14,
+                "draw": 1,
+                "retile": 4
+              },
+              "programs": 4,
+              "median_outer_ms": 17.01324,
+              "median_sum_op_ms": {
+                "barrier": 1.15176,
+                "detile": 0.91778,
+                "dispatch": 14.01414,
+                "draw": 0.02586,
+                "retile": 0.80264
+              }
+            }
+          ],
+          "incomplete_or_invalid_details": 0
+        },
+        "black-load": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "draw": 4
+              },
+              "programs": 80,
+              "median_ms": 0.19944,
+              "sum_ms": 14.89248
+            },
+            {
+              "ops": {
+                "copy": 1
+              },
+              "programs": 912,
+              "median_ms": 0.00752,
+              "sum_ms": 8.68784
+            },
+            {
+              "ops": {
+                "barrier": 1
+              },
+              "programs": 924,
+              "median_ms": 0.00484,
+              "sum_ms": 5.42516
+            },
+            {
+              "ops": {
+                "draw": 1
+              },
+              "programs": 84,
+              "median_ms": 0.06544,
+              "sum_ms": 5.20432
+            },
+            {
+              "ops": {
+                "timestamp": 1
+              },
+              "programs": 253,
+              "median_ms": 0.01512,
+              "sum_ms": 4.19076
+            }
+          ],
+          "complete_detailed_programs": [],
+          "incomplete_or_invalid_details": 0
+        },
+        "visible-forest": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "draw": 1
+              },
+              "programs": 765,
+              "median_ms": 0.2504,
+              "sum_ms": 265.79832
+            },
+            {
+              "ops": {
+                "barrier": 7,
+                "copy": 7,
+                "dispatch_indirect": 7
+              },
+              "programs": 2,
+              "median_ms": 27.10162,
+              "sum_ms": 54.20324
+            },
+            {
+              "ops": {
+                "barrier": 8,
+                "dispatch": 4
+              },
+              "programs": 2,
+              "median_ms": 11.64964,
+              "sum_ms": 23.29928
+            },
+            {
+              "ops": {
+                "copy": 32,
+                "draw": 32,
+                "fill": 32,
+                "timestamp": 32
+              },
+              "programs": 20,
+              "median_ms": 1.01832,
+              "sum_ms": 22.9032
+            },
+            {
+              "ops": {
+                "copy": 1,
+                "fill": 1,
+                "timestamp": 1
+              },
+              "programs": 1044,
+              "median_ms": 0.01676,
+              "sum_ms": 18.2014
+            }
+          ],
+          "complete_detailed_programs": [],
+          "incomplete_or_invalid_details": 0
+        }
+      },
+      "last_reported_run_storage": {
+        "nvn.timestamp_storage": {
+          "sealed_leases": 32768,
+          "native_pages_created": 199
+        }
+      },
+      "boundary": "Captured GPU envelopes include dependencies, not whole-phase utilization. Detailed operation medians are over complete matching marked programs only."
+    }
+  },
+  "perf": {
+    "enable_ack_ns": 168949059252792,
+    "disable_ack_ns": 169038937735942,
+    "last_observed_sample_ns": 169038935106672,
+    "returncode": -2,
+    "lost_records": 0,
+    "export_returncode": 0,
+    "forced_kill": false
+  },
+  "vulkan_query_tail": {
+    "footer_present": true,
+    "collection_cap_reached": true,
+    "dropped": 0,
+    "missing_reported": 1,
+    "by_record_phase": {
+      "options": {
+        "records": 186,
+        "resolved": 186,
+        "missing": 0,
+        "unavailable": 0
+      },
+      "black-load": {
+        "records": 1898,
+        "resolved": 1898,
+        "missing": 0,
+        "unavailable": 0
+      },
+      "visible-forest": {
+        "records": 57,
+        "resolved": 57,
+        "missing": 0,
+        "unavailable": 0
+      }
+    },
+    "recorded_outside_phases": {
+      "records": 2499,
+      "resolved": 2498,
+      "missing": 1,
+      "unavailable": 0
+    },
+    "malformed_or_duplicate_records": 0,
+    "unmatched_result_rows": 0
+  },
+  "scene_answers": {
+    "forest-end": {
+      "start_ns": 169038385325688,
+      "end_ns": 169038780035196,
+      "scene": "Kokiri Forest rendered; same in-world viewpoint, visibly brighter than the opening anchor. Same scene, not a matched-lighting pixel comparison.",
+      "provenance": "operator scene attestation"
+    },
+    "forest-start": {
+      "start_ns": 169032703312414,
+      "end_ns": 169033098147123,
+      "scene": "Kokiri Forest rendered; Link faces a child and Navi on the trail.",
+      "provenance": "operator scene attestation"
+    },
+    "options-end": {
+      "start_ns": 168953444941498,
+      "end_ns": 168953813681954,
+      "scene": "Options menu visible; same amiibo row selected.",
+      "provenance": "operator scene attestation"
+    },
+    "options-start": {
+      "start_ns": 168948601227124,
+      "end_ns": 168948965881632,
+      "scene": "Options menu visible; amiibo row selected.",
+      "provenance": "operator scene attestation"
+    }
+  },
+  "boundary": "Joined diagnostic samples and optional scene attestations, not gameplay, audio or timing acceptance."
+}
