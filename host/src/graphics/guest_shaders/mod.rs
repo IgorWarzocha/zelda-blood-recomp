@@ -53,7 +53,28 @@ struct Compilation {
 struct Product {
     specialization: n::Specialization,
     artifact: std::sync::Weak<n::Artifact>,
+    artifact_use: Option<n::ArtifactUse>,
+    link: Option<Arc<StageLink>>,
     from_startup: bool,
+}
+
+/// Exact live descriptor ABI and inventory link, independent of the material
+/// rows, root address, and borrowed native pipeline.
+struct StageLink {
+    layout: Arc<[nvn::BindingLayout]>,
+    graphics_request: Option<[u8; 32]>,
+    runtime_directory: bool,
+}
+
+impl StageLink {
+    fn new(identity: [u8; 32], stage: n::Stage, specialization: &n::Specialization) -> Arc<Self> {
+        Arc::new(Self {
+            layout: stage_layout(stage, specialization),
+            graphics_request: (stage != n::Stage::Compute && !specialization.fault_capture)
+                .then(|| n::GraphicsRequest::key(identity, specialization)),
+            runtime_directory: specialization.runtime_image_directory(),
+        })
+    }
 }
 
 impl State {
@@ -116,7 +137,7 @@ impl Compilation {
         source: &n::Source,
         specialization: &n::Specialization,
         device: &nvn::GpuCaps,
-    ) -> Result<Arc<n::Artifact>, BootFault> {
+    ) -> Result<(Arc<n::Artifact>, Arc<StageLink>), BootFault> {
         let identity = source.identity();
         let products = self.products.entry(identity).or_default();
         products.retain(|product| product.artifact.strong_count() != 0);
@@ -136,15 +157,23 @@ impl Compilation {
                         hit.stage
                     );
                 }
-                return Ok(hit);
+                if let Some(receipt) = product.artifact_use {
+                    self.compiler.touch_artifact(receipt, &hit);
+                }
+                let link = product
+                    .link
+                    .get_or_insert_with(|| StageLink::new(identity, hit.stage, specialization))
+                    .clone();
+                return Ok((hit, link));
             }
         }
         if specialization.runtime_image_directory()
-            && let Some(hit) = products.iter().find_map(|p| {
+            && let Some((hit, artifact_use)) = products.iter().find_map(|p| {
                 p.specialization
                     .same_executable(specialization)
                     .then(|| p.artifact.upgrade())
                     .flatten()
+                    .map(|artifact| (artifact, p.artifact_use))
             })
         {
             // A new live material still needs its exact offline pipeline link;
@@ -152,12 +181,18 @@ impl Compilation {
             self.compiler
                 .remember_live_request(source, specialization)
                 .map_err(fault)?;
+            if let Some(receipt) = artifact_use {
+                self.compiler.touch_artifact(receipt, &hit);
+            }
+            let link = StageLink::new(identity, hit.stage, specialization);
             products.push(Product {
                 specialization: specialization.clone(),
                 artifact: Arc::downgrade(&hit),
+                artifact_use,
+                link: Some(link.clone()),
                 from_startup: false,
             });
-            return Ok(hit);
+            return Ok((hit, link));
         }
         if source.info().map_err(fault)?.stage == n::Stage::Compute {
             self.compiler.remember(source).map_err(fault)?;
@@ -165,17 +200,20 @@ impl Compilation {
                 shader::compute_requests::record(root, identity, specialization).map_err(fault)?;
             }
         }
-        let artifact = self
+        let (artifact_use, artifact) = self
             .compiler
-            .compile(source, specialization)
+            .compile_live(source, specialization)
             .map_err(|error| fault(format!("native Ampere source={identity:02x?}: {error}")))?;
         graphics::qualify(&artifact, device)?;
+        let link = StageLink::new(identity, artifact.stage, specialization);
         products.push(Product {
             specialization: specialization.clone(),
             artifact: Arc::downgrade(&artifact),
+            artifact_use: Some(artifact_use),
+            link: Some(link.clone()),
             from_startup: false,
         });
-        Ok(artifact)
+        Ok((artifact, link))
     }
 }
 

@@ -172,10 +172,18 @@ impl Compiler {
         source: &Source,
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
+        self.compile_live(source, specialization)
+            .map(|(_, artifact)| artifact)
+    }
+
+    pub fn compile_live(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
         self.remember(source)?;
         self.remember_live_request(source, specialization)?;
-        let artifact = self.compile_remembered(source, specialization)?;
-        Ok(artifact)
+        self.compile_remembered(source, specialization)
     }
 
     /// Same ordinary artifact path, without claiming this candidate was a live
@@ -187,6 +195,7 @@ impl Compiler {
     ) -> Result<Arc<Artifact>, CompileFailure> {
         self.remember(source)?;
         self.compile_remembered(source, specialization)
+            .map(|(_, artifact)| artifact)
     }
 
     /// Retain the actual address-free request before its first cold attempt.

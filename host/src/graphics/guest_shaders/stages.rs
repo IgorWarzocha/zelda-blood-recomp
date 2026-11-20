@@ -9,6 +9,8 @@ use super::{
 use crate::graphics::guest_memory::{DescriptorCached, DescriptorStamp, DescriptorWitness};
 use std::collections::VecDeque;
 
+mod materials;
+
 const STAGE_RECIPES: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -60,20 +62,13 @@ struct Entry {
     recipe: DescriptorCached<Box<Recipe>>,
 }
 
-struct Selection {
-    source: Arc<n::Source>,
-    directories: [[u64; 3]; 2],
-    words: Vec<Option<u32>>,
-    material: DescriptorCached<Arc<resident::Material>>,
-}
-
 #[derive(Default)]
 pub(super) struct Cache {
     entries: [VecDeque<Entry>; n::STAGE_COUNT],
-    selections: [VecDeque<Selection>; n::STAGE_COUNT],
+    selections: materials::Selections,
     pointers: crate::graphics::guest_memory::PointerHistory,
-    material_hits: u64,
-    material_builds: u64,
+    requests: u64,
+    recipe_hits: u64,
 }
 
 impl Cache {
@@ -85,6 +80,18 @@ impl Cache {
         stable: &mut StableCache,
         device: &mut nvn::Device,
     ) -> Result<Arc<StagePacket>, BootFault> {
+        self.requests += 1;
+        if self.requests % 1024 == 0 {
+            let (selections, builds, rows) = self.selections.totals();
+            platform::frame_trace::event(
+                "nvn_stage_preparation",
+                format_args!(
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows}",
+                    self.requests - 1,
+                    self.recipe_hits,
+                ),
+            );
+        }
         let info = input.source.info().map_err(fault)?;
         let entries = &mut self.entries[info.stage.native_index()];
         let mut analyzed = None;
@@ -131,6 +138,7 @@ impl Cache {
                 })
                 .flatten()
         }) {
+            self.recipe_hits += 1;
             let entry = entries.remove(hit).unwrap();
             entries.push_front(entry);
             return packet;
@@ -143,43 +151,17 @@ impl Cache {
         let banks = Banks::new(info, input.bindings, input.launch, &analysis.constants)?;
         let words =
             Descriptors::<CheckedView>::handle_words(input.source, &analysis, &banks, input.launch);
-        let selections = &mut self.selections[info.stage.native_index()];
-        let material = if let Some((i, material)) =
-            selections.iter_mut().enumerate().find_map(|(i, s)| {
-                let matches = Arc::ptr_eq(&s.source, input.source)
-                    && s.directories == descriptor_witness
-                    && s.words == words;
-                if !matches {
-                    return None;
-                }
-                s.material.with_mut(|material| (i, material.clone()))
-            }) {
-            if !words.is_empty() {
-                self.material_hits += 1;
-                if self.material_hits.is_power_of_two() {
-                    eprintln!(
-                        "nvn: textured material selections reused={} built={}",
-                        self.material_hits, self.material_builds
-                    );
-                }
-            }
-            let entry = selections.remove(i).unwrap();
-            selections.push_front(entry);
-            material
-        } else {
-            let descriptors =
-                Descriptors::select(&analysis, &words, directory, device.caps().null_descriptor)?;
-            self.material_builds += u64::from(!words.is_empty());
-            let material = Arc::new(resident::Material::new(descriptors, &analysis, &words));
-            selections.push_front(Selection {
-                source: input.source.clone(),
-                directories: descriptor_witness,
-                words,
-                material: DescriptorCached::new(material.clone(), witnesses.iter().flatten()),
-            });
-            selections.truncate(16);
-            material
+        let key = materials::Key {
+            source: input.source.identity(),
+            directories: descriptor_witness,
+            words,
+            null_descriptor: device.caps().null_descriptor,
         };
+        let material = self.selections.select(key, &witnesses, |words| {
+            let descriptors =
+                Descriptors::select(&analysis, words, directory, device.caps().null_descriptor)?;
+            Ok(resident::Material::new(descriptors, &analysis, words))
+        })?;
         let mut specialization = n::Specialization::default();
         if let Some(graphics) = input.graphics {
             graphics.specialize(info.stage, &mut specialization);
@@ -187,9 +169,7 @@ impl Cache {
         material.descriptors.specialize(&mut specialization);
         let caps = device.caps();
         let specialization = super::startup::capability_spec(input.source, specialization, caps)?;
-        let graphics_request = (info.stage != n::Stage::Compute && !specialization.fault_capture)
-            .then(|| n::GraphicsRequest::key(input.source.identity(), &specialization));
-        let artifact = compilation.compile(input.source, &specialization, caps)?;
+        let (artifact, link) = compilation.compile(input.source, &specialization, caps)?;
         let mut windows = roots::windows(
             &analysis,
             input.bindings,
@@ -209,12 +189,12 @@ impl Cache {
         )?;
 
         let mut recipe = Box::new(Recipe {
-            layout: stage_layout(info.stage, &specialization),
-            runtime_directory: specialization.runtime_image_directory(),
+            layout: link.layout.clone(),
+            runtime_directory: link.runtime_directory,
             pointer_witness,
             source: Arc::clone(input.source),
             artifact,
-            graphics_request,
+            graphics_request: link.graphics_request,
             hint_pointers: roots::hint_pointers(&analysis, &banks, input.source, input.launch),
             banks,
             windows,

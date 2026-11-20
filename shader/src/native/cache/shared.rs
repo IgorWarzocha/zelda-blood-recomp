@@ -132,6 +132,18 @@ impl Compiler {
         let artifact = self.shared.load(*key, || {
             let artifact = artifact_store::load(root, key, source)
                 .map_err(CompileFailure::SourcePersistence)?;
+            if let Some(artifact) = &artifact
+                && platform::frame_trace::event_enabled("native_shader_store_load")
+            {
+                platform::frame_trace::event(
+                    "native_shader_store_load",
+                    format_args!(
+                        "key={} words={}",
+                        crate::identity::hex_encode(key),
+                        artifact.spirv.len(),
+                    ),
+                );
+            }
             Ok(artifact
                 .filter(|artifact| !reject_large || !optimizer::policy::large_cfg(artifact))
                 .map(Arc::new))

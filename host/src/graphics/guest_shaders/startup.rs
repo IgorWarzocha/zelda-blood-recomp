@@ -81,6 +81,8 @@ impl Compilation {
             products.push(Product {
                 specialization: spec,
                 artifact: Arc::downgrade(&artifact),
+                artifact_use: None,
+                link: None,
                 from_startup: true,
             });
             if artifact.stage == n::Stage::Compute {

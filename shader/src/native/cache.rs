@@ -25,8 +25,15 @@ pub struct Compiler {
     pub(super) archive_progress: ArchiveProgress,
 }
 
-const MAX_RETAINED: usize = 256;
 const MAX_RETAINED_BYTES: usize = 256 * 1024 * 1024;
+// Small modules still consume a hash entry and an allocation. Charge a floor
+// without making the number of differently sized products the eviction budget.
+const MIN_RETAINED_BYTES: usize = 64 * 1024;
+const INDEX_PRUNE_INTERVAL: usize = 256;
+
+/// The exact store product selected by the compiler, including optimizer policy.
+#[derive(Clone, Copy)]
+pub struct ArtifactUse([u8; 32]);
 
 struct Entry {
     artifact: Weak<Artifact>,
@@ -138,7 +145,7 @@ impl Artifacts {
             Entry {
                 artifact: Arc::downgrade(&artifact),
                 retained: None,
-                bytes: artifact_bytes(&artifact),
+                bytes: artifact_bytes(&artifact).max(MIN_RETAINED_BYTES),
                 referenced: false,
             },
         );
@@ -166,7 +173,7 @@ impl Artifacts {
 
     fn prune(&mut self) {
         self.inserted_since_prune += 1;
-        if self.inserted_since_prune >= MAX_RETAINED {
+        if self.inserted_since_prune >= INDEX_PRUNE_INTERVAL {
             self.entries
                 .retain(|_, entry| entry.artifact.strong_count() != 0);
             self.inserted_since_prune = 0;
@@ -192,7 +199,7 @@ impl Artifacts {
         self.retained_bytes += entry.bytes;
         self.order.push_back(key);
         let mut report = false;
-        while self.order.len() > MAX_RETAINED || self.retained_bytes > MAX_RETAINED_BYTES {
+        while self.retained_bytes > MAX_RETAINED_BYTES {
             let key = self.order.pop_front().expect("retained artifact order");
             let entry = self.entries.get_mut(&key).expect("retained artifact index");
             if entry.referenced {
@@ -209,7 +216,7 @@ impl Artifacts {
         }
         if report {
             eprintln!(
-                "native.artifact_cache retained={} retained_bytes={} indexed={} evicted={}; budget is compiler ownership, external product/queue owners remain live",
+                "native.artifact_cache retained={} charged_bytes={} indexed={} evicted={}; budget is compiler ownership, external product/queue owners remain live",
                 self.order.len(),
                 self.retained_bytes,
                 self.entries.len(),
@@ -246,6 +253,22 @@ fn artifact_bytes(artifact: &Artifact) -> usize {
 }
 
 impl Compiler {
+    /// Live users can reuse an already checked product without reconstructing
+    /// its compiler key. This reports the use to the existing eviction owner.
+    pub fn touch_artifact(&mut self, receipt: ArtifactUse, artifact: &Arc<Artifact>) {
+        let Some(entry) = self.artifacts.entries.get_mut(&receipt.0) else {
+            return;
+        };
+        if !std::ptr::eq(entry.artifact.as_ptr(), Arc::as_ptr(artifact)) {
+            return;
+        }
+        if entry.retained.is_some() {
+            entry.referenced = true;
+        } else {
+            self.artifacts.retain(receipt.0, artifact);
+        }
+    }
+
     /// A supervised startup compiler has already observed an optimizer
     /// allocation failure for this exact source and specialization.
     pub fn compile_allocation_fallback(
@@ -282,14 +305,14 @@ impl Compiler {
         &mut self,
         source: &Source,
         specialization: &Specialization,
-    ) -> Result<Arc<Artifact>, CompileFailure> {
+    ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
         let optimize = optimizer::enabled()?;
         match self.prepared(source, specialization) {
-            Ok(Some((_, artifact))) => {
+            Ok(Some((key, artifact))) => {
                 if optimize {
                     optimizer::cache_hit();
                 }
-                return Ok(artifact);
+                return Ok((ArtifactUse(key), artifact));
             }
             Ok(None) => (),
             Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
@@ -316,7 +339,7 @@ impl Compiler {
         }
         let artifact = self.publish_artifact(key, artifact)?;
         receipt.success = true;
-        Ok(artifact)
+        Ok((ArtifactUse(key), artifact))
     }
 }
 

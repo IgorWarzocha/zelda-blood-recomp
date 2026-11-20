@@ -125,6 +125,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_flush_capture"
             | "nvn_ordered_encoding"
             | "nvn_ordered_material"
+            | "nvn_stage_preparation"
+            | "native_shader_store_load"
             | "nvn_pool_issue_retirement"
             | "nvn_publication_bytes"
             | "nvn_queue_submit"
