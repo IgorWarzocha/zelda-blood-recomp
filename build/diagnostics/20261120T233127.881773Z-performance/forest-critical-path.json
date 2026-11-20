@@ -1,0 +1,301 @@
+{
+  "goal": "Locate and remove serial work in restored-foliage Forest. No playability or physical scanout acceptance.",
+  "workload": {
+    "route": "Warm 225933 Talk save, three A pulses 32s after first present, trace starts at next verified guest display after third A +76s",
+    "scene": "All three private actual-window observations show the Kokiri Forest Talk scene, restored canopy, shrubs and trail/bank cover.",
+    "backend": "Native NVN, FSR Quality 1280x720 to 1920x1080; private Gamescope 75Hz; no legacy path",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "compiler_id": "2b6022e9cd5e28349c80d1d371e2464784e3b13bf40034f6994b6587b48eb976",
+    "foliage_seed_artifact": "1dbb5fd4d89e0e9afb69fb0fdb9667ea0da56029d93d6b51bbeb5cd25d466f42",
+    "tracing": "12-second whole-on-trigger; NVN endpoint probes capped at 4096 marks, official 199 Hz user CPU, proc DRM engine delta sampled inside frames. Diagnostic runs, not benchmark timing acceptance.",
+    "memory": "Per-run MemoryMax=25172717568, MemorySwapMax=0."
+  },
+  "captures": [
+    {
+      "id": "20261120T231626.139866Z-performance",
+      "source": {
+        "revision": "4ec38d6457168e8f130b7ffe0dcf3885e75a7f5d",
+        "tracked_dirty": true,
+        "tracked_diff_sha256": "d99fb530f60e25c4a012a9c160a5166672cf79d59987b069a93ab8278f3a80bf",
+        "untracked_content_unattested": true
+      },
+      "host_sha256": "ed90bdb5e9fd7512a55edceeffc71af601a11bf40b6e38b7bb61cbb149408db3",
+      "clean_exit": true,
+      "displayed_intervals": 10,
+      "displayed_seconds": 11.215540718,
+      "displayed_fps": 0.8916,
+      "displayed_intervals_ms": [
+        1204.449,
+        1243.946,
+        998.698,
+        1046.503,
+        1040.395,
+        1467.987,
+        1101.466,
+        969.613,
+        1136.932,
+        1005.552
+      ],
+      "trace_footer": "# capture_end frames=10 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+      "median_native_submits": 434.0,
+      "median_logical_programs": 1751.5,
+      "median_physical_programs": 1722.0,
+      "median_largest_nv_issue_gap_ms": 184.265,
+      "median_host_span_union_ms_by_kind": {},
+      "gfx_client_engine_scope": {
+        "sample_pairs": 10,
+        "median_busy_ns_over_inside_windows": 0.4525
+      },
+      "stage_window_intervals": 9,
+      "stage_counter_delta_per_window_completion": {
+        "previous_requests": 5575.11,
+        "recipe_hits": 576.56,
+        "material_hits": 3944.56,
+        "material_builds": 1054.0,
+        "catalogue_classified_rows": 27122.89,
+        "directory_upload_bytes": 4893331.56,
+        "native_material_expanded_rows": 55879.33,
+        "recipe_misses": 4998.56
+      },
+      "perf_sample_window_ns": [
+        189076762263627,
+        189098743943469
+      ],
+      "perf_lost_records": 0,
+      "cgroup_peak_bytes": 10243268608,
+      "swap_peak_bytes": 0,
+      "direct_raw_trace_events": 2236,
+      "all_cpu_readback_trace_events": 2401
+    },
+    {
+      "id": "20261120T232436.630257Z-performance",
+      "source": {
+        "revision": "4ec38d6457168e8f130b7ffe0dcf3885e75a7f5d",
+        "tracked_dirty": true,
+        "tracked_diff_sha256": "a0b50bfc397b928f62bc660977f521d7709caffebaee88aa71f04cc5ee5393b2",
+        "untracked_content_unattested": true
+      },
+      "host_sha256": "225f11c2228fb17c123b6a92831f5b12f3db346b85b2e7800a3c0f1e86e6b1b8",
+      "clean_exit": true,
+      "displayed_intervals": 11,
+      "displayed_seconds": 11.840021257,
+      "displayed_fps": 0.9291,
+      "displayed_intervals_ms": [
+        1301.37,
+        1275.858,
+        1030.423,
+        977.239,
+        1028.398,
+        1085.75,
+        1001.173,
+        1019.731,
+        1067.485,
+        991.724,
+        1060.871
+      ],
+      "trace_footer": "# capture_end frames=11 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+      "median_native_submits": 443,
+      "median_logical_programs": 1748,
+      "median_physical_programs": 1719,
+      "median_largest_nv_issue_gap_ms": 182.127,
+      "median_host_span_union_ms_by_kind": {
+        "nvn_submit_realize": 190.745,
+        "nvn_submit_owner": 0.812,
+        "nvn_issue": 258.753,
+        "nvn_issue_aliases": 161.933,
+        "nvn_gpu_park": 100.879
+      },
+      "gfx_client_engine_scope": {
+        "sample_pairs": 11,
+        "median_busy_ns_over_inside_windows": 0.4887
+      },
+      "stage_window_intervals": 10,
+      "stage_counter_delta_per_window_completion": {
+        "previous_requests": 5632.0,
+        "recipe_hits": 1029.5,
+        "material_hits": 3544.5,
+        "material_builds": 1058.0,
+        "catalogue_classified_rows": 28209.0,
+        "directory_upload_bytes": 5188705.6,
+        "native_material_expanded_rows": 57087.1,
+        "recipe_misses": 4602.5
+      },
+      "perf_sample_window_ns": [
+        189603823886074,
+        189625806004171
+      ],
+      "perf_lost_records": 0,
+      "cgroup_peak_bytes": 10463244288,
+      "swap_peak_bytes": 0,
+      "direct_raw_trace_events": 2086,
+      "all_cpu_readback_trace_events": 2409
+    },
+    {
+      "id": "20261120T233127.881773Z-performance",
+      "source": {
+        "revision": "366139d41ee9d9bd5e6521d25a49e77d5e819eab",
+        "tracked_dirty": true,
+        "tracked_diff_sha256": "da3d8e7a3dc4275638cf4939ad3d5bdc3680be4ddb814073378862323433abab",
+        "untracked_content_unattested": true
+      },
+      "host_sha256": "a44432eb9039c83349a9f705f11a6f014dcbd80264d981d8434bb8c1f09b12b2",
+      "clean_exit": true,
+      "displayed_intervals": 11,
+      "displayed_seconds": 11.676498653,
+      "displayed_fps": 0.9421,
+      "displayed_intervals_ms": [
+        1277.886,
+        1290.481,
+        979.871,
+        999.528,
+        1052.618,
+        970.746,
+        925.608,
+        1064.953,
+        1162.935,
+        930.463,
+        1021.409
+      ],
+      "trace_footer": "# capture_end frames=11 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+      "median_native_submits": 444,
+      "median_logical_programs": 1752,
+      "median_physical_programs": 1725,
+      "median_largest_nv_issue_gap_ms": 181.299,
+      "median_host_span_union_ms_by_kind": {
+        "nvn_submit_realize": 185.45,
+        "nvn_submit_owner": 0.749,
+        "nvn_issue": 260.151,
+        "nvn_issue_aliases": 160.653,
+        "nvn_gpu_park": 99.258
+      },
+      "gfx_client_engine_scope": {
+        "sample_pairs": 11,
+        "median_busy_ns_over_inside_windows": 0.4262
+      },
+      "stage_window_intervals": 10,
+      "stage_counter_delta_per_window_completion": {
+        "previous_requests": 5529.6,
+        "recipe_hits": 1025.3,
+        "material_hits": 3478.3,
+        "material_builds": 1026.0,
+        "catalogue_classified_rows": 28637.4,
+        "directory_upload_bytes": 5135960.0,
+        "directory_rebased": 0.0,
+        "native_material_expanded_rows": 56340.7,
+        "recipe_misses": 4504.3
+      },
+      "perf_sample_window_ns": [
+        190013013690136,
+        190034988145996
+      ],
+      "perf_lost_records": 0,
+      "cgroup_peak_bytes": 11073953792,
+      "swap_peak_bytes": 0,
+      "direct_raw_trace_events": 2096,
+      "all_cpu_readback_trace_events": 2430
+    }
+  ],
+  "first_unsatisfied_edge": {
+    "baseline_two_frames": [
+      {
+        "frame": 3496,
+        "source_batch": 85455,
+        "interval_ms": 1204.449,
+        "nv_program_envelope_ms": 311.839,
+        "largest_nv_issue_gap": {
+          "batches": [
+            85082,
+            85083
+          ],
+          "host_tids": [
+            3410871,
+            3410870
+          ],
+          "monotonic_ns": [
+            189077210708568,
+            189077372294220
+          ],
+          "gap_ms": 161.586,
+          "first_batch_last_calibrated_timestamp_after_submit_return_ms": 0.122,
+          "next_batch_first_calibrated_timestamp_after_submit_start_ms": 0.092,
+          "cpu_samples_top": [
+            [
+              "guest-82",
+              28
+            ],
+            [
+              "nvn-record-3",
+              2
+            ],
+            [
+              "nvn-record-2",
+              2
+            ]
+          ],
+          "span_union_ms": {}
+        }
+      },
+      {
+        "frame": 3497,
+        "source_batch": 85916,
+        "interval_ms": 1243.946,
+        "nv_program_envelope_ms": 356.559,
+        "largest_nv_issue_gap": {
+          "batches": [
+            85520,
+            85521
+          ],
+          "host_tids": [
+            3410871,
+            3410873
+          ],
+          "monotonic_ns": [
+            189078395228617,
+            189078578378812
+          ],
+          "gap_ms": 183.15,
+          "first_batch_last_calibrated_timestamp_after_submit_return_ms": 0.062,
+          "next_batch_first_calibrated_timestamp_after_submit_start_ms": 0.105,
+          "cpu_samples_top": [
+            [
+              "guest-82",
+              32
+            ],
+            [
+              "nvn-record-2",
+              3
+            ],
+            [
+              "nvn-record-3",
+              2
+            ]
+          ],
+          "span_union_ms": {}
+        }
+      }
+    ],
+    "confirmation": "232436 adds exact native SDK submit-realize and GPU issue spans. One list on guest-82 holds the shared native owner through nearly all 156\u2013201ms recurring no-issue gaps; this guest thread actually executes user-mode host SDK work. A host runnable state, an available virtual core, a grant and execution are not interchangeable. The measured gap is not an idle guest waiting for a grant. An older-producer CPU readback is then enqueued by another guest TID (batch 85521: newest producer 85120). Kernel wait/wake attribution outside this interval was not established.",
+    "device": "Last calibrated prior endpoint +0.122/+0.062ms after the queue call returned in the first two gaps; next observed device endpoints only after the next submit. NVN program timestamp envelopes are not engine busy and may omit interposed host commands or unprobed work. Independent GFX DRM client deltas within successive display intervals confirm substantial overlapping work and substantial idle time.",
+    "remaining": "The large realization gap survives both changes. After that gap, native queue issue takes ~259ms per interval, alias preparation nested ~162ms, and the queue worker observes waits on exact physical batch tokens. Nested spans and concurrent CPU/GPU work cannot be added. The five named spans are not a complete guest wait trace.",
+    "next_architecture": "Split submit admission from single-list realization. Freeze the admitted immutable parts plus exact binding/mapping/descriptor/selector witnesses at the ordered cut, move independent stage preparation off the shared SDK critical section, and link retained ready products into queue order with the same fence/event/partial-failure and invalidation semantics. Do not defer uncaptured guest reads or substitute a wider replay under another lock. GPU time also needs separate removal before the 16.7ms target."
+  },
+  "decisions": [
+    {
+      "change": "Source-local stage recipe retention with exact binding value comparison",
+      "commits": [
+        "17f14f1a",
+        "366139d4",
+        "a29273ff"
+      ],
+      "outcome": "Retain observed work reduction: ~396 fewer full recipe misses per comparable displayed completion despite ~57 more requests. Material-build and program counts comparable; memory peak remains bounded. Median no-issue gap essentially unchanged. 0.892\u21920.929 FPS is not a decisive player-facing gain. Final admission-only cleanup scoped-format checked, not separately game-run."
+    },
+    {
+      "change": "Share byte-identical ordinal maps across regenerated catalogues",
+      "outcome": "Discarded: zero cross-catalogue hits in the bounded repeated forest interval and no observed upload reduction."
+    },
+    {
+      "change": "Attach accepted raw host release directly to byte-authority interval",
+      "outcome": "Discarded: 66 queue-worker HostVisible leaf samples disappeared but OwnerPlane leaf samples rose 71\u2192137 over equal 11 intervals; total issue span 258.8\u2192260.2ms. Work moved, not removed; direct publication remained exercised and foliage remained visible. No useful display change (0.929\u21920.942 FPS)."
+    }
+  ]
+}
