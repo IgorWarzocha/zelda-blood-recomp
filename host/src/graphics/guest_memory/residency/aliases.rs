@@ -73,7 +73,7 @@ impl Resources {
         let batch = self.aliases.prepare(
             device,
             &programs,
-            [&*points],
+            std::iter::once(&*points),
             &[],
             WordLoan::new(self.space.as_ref(), None),
         )?;
@@ -225,7 +225,7 @@ impl Aliases {
         &mut self,
         device: &nvn::Device,
         programs: &'a [nvn::Program],
-        points: impl IntoIterator<Item = &'p [AliasPoint]>,
+        points: impl Iterator<Item = &'p [AliasPoint]> + Clone,
         seeds: &[SeedRange],
         mut loan: WordLoan<'_>,
     ) -> Result<AliasBatch<'a>, BootFault> {
@@ -235,11 +235,12 @@ impl Aliases {
         );
         let mut cut = self.cut();
         cut.pending.apply_cpu_seeds(seeds);
+        let mut audit = preflight::Audit::begin();
+        cut.project_words(points.clone().flatten(), &mut loan, audit.is_some());
         let mut selected = Cow::Borrowed(programs);
         let mut bridge_count = 0;
         let mut bytes = 0;
-        let mut audit = preflight::Audit::begin();
-        for (index, points) in points.into_iter().enumerate() {
+        for (index, points) in points.enumerate() {
             let mut selection = selection::Stats::default();
             let mut bridges = Vec::new();
             for point in points {

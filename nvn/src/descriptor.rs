@@ -81,6 +81,8 @@ pub enum TextureInputOrigin {
 pub trait TextureQualifier: Send + Sync {
     fn material(&self) -> usize;
     fn source(&self) -> &[u8; 32];
+    /// Visit candidate input words without resolving any descriptor rows.
+    fn project(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>);
     /// The callback supplies an authoritative, operation-local physical word.
     /// Returns the conservative union of surface identities, or `None` to
     /// consume this material's complete footprint.

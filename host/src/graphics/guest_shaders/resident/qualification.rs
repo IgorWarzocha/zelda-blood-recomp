@@ -253,6 +253,12 @@ impl nvn::TextureQualifier for BoundSelector {
         &self.source
     }
 
+    fn project(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) {
+        for pick in &self.selector.plan.picks {
+            let _ = self.word(pick, read);
+        }
+    }
+
     fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<u64>> {
         let mut selected = self.selector.fixed.clone();
         for pick in &self.selector.plan.picks {

@@ -13,6 +13,7 @@ use std::{
 
 mod loan;
 mod memo;
+mod projection;
 mod small;
 pub(in crate::graphics::guest_memory) use loan::WordLoan;
 use memo::Memo;
@@ -50,8 +51,8 @@ struct CpuSeed {
 }
 
 impl CpuSeed {
-    fn read(&self, loan: &mut WordLoan<'_>, offset: u64, out: &mut [u8]) -> Result<bool, CpuMiss> {
-        let (space, capture) = loan.borrow(&self.space)?;
+    fn read(&self, loan: &mut WordLoan<'_>, offset: u64, out: &mut [u8]) -> Result<(), CpuMiss> {
+        let space = loan.borrow(&self.space)?;
         let address = GuestAddr::new(self.start.checked_add(offset).ok_or(CpuMiss::Overflow)?);
         let size = out.len() as u64;
         // Guest stores bypass the AddressSpace lock. Harvest independently
@@ -73,7 +74,7 @@ impl CpuSeed {
         if status != CpuSourceStatus::Unchanged {
             return Err(CpuMiss::After(status));
         }
-        Ok(capture)
+        Ok(())
     }
 }
 
@@ -81,6 +82,7 @@ impl CpuSeed {
 enum CpuMiss {
     NoLoan,
     WrongSpace,
+    ProjectionBudget,
     Locked,
     Poisoned,
     Overflow,
@@ -95,6 +97,7 @@ impl fmt::Display for CpuMiss {
         match self {
             Self::NoLoan => f.write_str("no_loan_owner"),
             Self::WrongSpace => f.write_str("different_address_space"),
+            Self::ProjectionBudget => f.write_str("projection_budget"),
             Self::Locked => f.write_str("locked"),
             Self::Poisoned => f.write_str("poisoned"),
             Self::Overflow => f.write_str("overflow"),
@@ -156,7 +159,7 @@ impl fmt::Display for WordMiss {
 pub(in crate::graphics::guest_memory) struct RetainedProof {
     pub memo: bool,
     pub small_seed: bool,
-    pub capture_loan: bool,
+    pub projected: bool,
 }
 
 impl View {
@@ -188,19 +191,31 @@ impl View {
                 original,
                 small,
             } => {
+                if loan.projected(&self.source, offset, out) {
+                    proof.projected = true;
+                    if !loan.remember(&self.source, offset, out) {
+                        memo.borrow_mut().remember(&self.source, offset, out);
+                    }
+                    return Ok(());
+                }
                 if memo.borrow().read(&self.source, offset, out) {
                     proof.memo = true;
+                    loan.remember(&self.source, offset, out);
                     return Ok(());
                 }
                 if small.read(offset, out).is_some() {
-                    memo.borrow_mut().remember(&self.source, offset, out);
+                    if !loan.remember(&self.source, offset, out) {
+                        memo.borrow_mut().remember(&self.source, offset, out);
+                    }
                     proof.small_seed = true;
                     return Ok(());
                 }
                 let upload = if let Some(upload) = upload {
                     match upload.read(offset, out) {
                         Ok(()) => {
-                            memo.borrow_mut().remember(&self.source, offset, out);
+                            if !loan.remember(&self.source, offset, out) {
+                                memo.borrow_mut().remember(&self.source, offset, out);
+                            }
                             return Ok(());
                         }
                         Err(fault) => Some((upload.source_address(), fault)),
@@ -216,9 +231,11 @@ impl View {
                 };
                 if let Some(seed) = original {
                     match seed.read(loan, offset, out) {
-                        Ok(capture) => {
-                            proof.capture_loan |= capture;
-                            memo.borrow_mut().remember(&self.source, offset, out);
+                        Ok(()) => {
+                            loan.completed_read();
+                            if !loan.remember(&self.source, offset, out) {
+                                memo.borrow_mut().remember(&self.source, offset, out);
+                            }
                             return Ok(());
                         }
                         Err(fault) => {

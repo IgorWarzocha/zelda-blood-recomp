@@ -1,6 +1,6 @@
-//! One AddressSpace loan for an operation's original byte dependency chain.
-//! The capture owner may lend its existing guard; later operations only try
-//! an independent nonblocking admission.
+//! Project original byte fragments under the input-capture owner's guard.
+//! Ordered fallback may try one independent loan per dependency chain.
+use super::projection::Projection;
 use super::*;
 use std::sync::{MutexGuard, TryLockError};
 
@@ -9,6 +9,8 @@ pub(in crate::graphics::guest_memory) struct WordLoan<'a> {
     guard: Option<MutexGuard<'a, memory::AddressSpace>>,
     from_capture: bool,
     unavailable: Option<CpuMiss>,
+    projection: Projection,
+    projecting: bool,
 }
 
 impl<'a> WordLoan<'a> {
@@ -21,6 +23,40 @@ impl<'a> WordLoan<'a> {
             from_capture: guard.is_some(),
             guard,
             unavailable: None,
+            projection: Projection::default(),
+            projecting: false,
+        }
+    }
+
+    pub fn start_projection(&mut self) -> bool {
+        self.projecting = self.from_capture;
+        self.projecting
+    }
+
+    pub fn finish_projection(&mut self, audit: bool) {
+        self.projecting = false;
+        self.finish_operation();
+        self.projection.report(audit);
+    }
+
+    pub fn projection_exhausted(&self) -> bool {
+        self.projection.exhausted()
+    }
+
+    pub(super) fn projected(&self, source: &Arc<Source>, offset: u64, out: &mut [u8]) -> bool {
+        self.projection.read(source, offset, out)
+    }
+
+    pub(super) fn remember(&mut self, source: &Arc<Source>, offset: u64, value: &[u8]) -> bool {
+        if self.projecting {
+            self.projection.remember(source, offset, value);
+        }
+        self.projecting
+    }
+
+    pub(super) fn completed_read(&mut self) {
+        if self.projecting {
+            self.projection.completed_read();
         }
     }
 
@@ -33,7 +69,10 @@ impl<'a> WordLoan<'a> {
     pub(super) fn borrow(
         &mut self,
         expected: &Weak<Mutex<memory::AddressSpace>>,
-    ) -> Result<(&mut memory::AddressSpace, bool), CpuMiss> {
+    ) -> Result<&mut memory::AddressSpace, CpuMiss> {
+        if self.projecting && !self.projection.admit_read() {
+            return Err(CpuMiss::ProjectionBudget);
+        }
         let Some(owner) = self.owner else {
             return Err(CpuMiss::NoLoan);
         };
@@ -56,6 +95,6 @@ impl<'a> WordLoan<'a> {
                 }
             }
         }
-        Ok((self.guard.as_deref_mut().unwrap(), self.from_capture))
+        Ok(self.guard.as_deref_mut().unwrap())
     }
 }

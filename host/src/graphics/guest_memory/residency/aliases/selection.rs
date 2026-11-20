@@ -138,7 +138,7 @@ pub(super) struct Stats {
     pub unavailable: usize,
     memo_words: usize,
     small_seed_words: usize,
-    capture_loan_words: usize,
+    projected_words: usize,
     first_miss: Option<FirstMiss>,
 }
 
@@ -171,6 +171,40 @@ impl std::fmt::Display for FirstMiss {
 }
 
 impl Cut<'_> {
+    pub(super) fn project_words<'p>(
+        &self,
+        points: impl Iterator<Item = &'p AliasPoint>,
+        loan: &mut WordLoan<'_>,
+        audit: bool,
+    ) {
+        if !loan.start_projection() {
+            return;
+        }
+        // Candidate dependency chains use the starting plane, not future
+        // bytes. Carry only proved source fragments, then evaluate the
+        // actual selector again against the ordered plane after each writer.
+        let _trace =
+            platform::frame_trace::Span::begin("nvn_project_queued_words", format_args!(""));
+        for qualifier in points.flat_map(|point| {
+            point
+                .materials
+                .iter()
+                .filter_map(|group| group.qualifier.as_ref())
+        }) {
+            if loan.projection_exhausted() {
+                break;
+            }
+            qualifier.project(&mut |input| {
+                self.accepted
+                    .words
+                    .read_checked(&self.pending.words, loan, input.physical)
+                    .ok()
+                    .map(|(word, _)| word)
+            });
+        }
+        loan.finish_projection(audit);
+    }
+
     pub(super) fn select<'p>(
         &self,
         point: &'p AliasPoint,
@@ -189,7 +223,7 @@ impl Cut<'_> {
                     Ok((word, proof)) => {
                         stats.memo_words += usize::from(proof.memo);
                         stats.small_seed_words += usize::from(proof.small_seed);
-                        stats.capture_loan_words += usize::from(proof.capture_loan);
+                        stats.projected_words += usize::from(proof.projected);
                         return Some(word);
                     }
                     Err(proof) => proof,
@@ -223,7 +257,7 @@ impl Stats {
     pub fn report(&self, program: usize) {
         if self.groups + self.fallbacks != 0 {
             eprintln!(
-                "nvn.alias_selection program={program} qualified={} candidates={} selected={} fallbacks={} writable_dependencies={} unavailable_words={} memo_words={} small_seed_words={} capture_loan_words={}",
+                "nvn.alias_selection program={program} qualified={} candidates={} selected={} fallbacks={} writable_dependencies={} unavailable_words={} memo_words={} small_seed_words={} projected_words={}",
                 self.groups,
                 self.candidates,
                 self.selected,
@@ -232,7 +266,7 @@ impl Stats {
                 self.unavailable,
                 self.memo_words,
                 self.small_seed_words,
-                self.capture_loan_words
+                self.projected_words
             );
             if let Some(miss) = &self.first_miss {
                 eprintln!("nvn.raw_word_miss program={program} {miss}");
