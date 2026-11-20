@@ -2,6 +2,8 @@
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use std::borrow::Cow;
 mod observed;
+mod points;
+pub(super) use points::MaterialPlans;
 mod replicas;
 
 #[derive(Clone)]
@@ -48,6 +50,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     index: usize,
     raw: Vec<nvn::PhysicalAccess>,
     images: Vec<Access>,
+    material: Arc<[Access]>,
 }
 
 pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
@@ -55,63 +58,6 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
     pending: Aliases,
     bridges: usize,
     bytes: u64,
-}
-
-impl Registry {
-    pub(in crate::graphics::guest_memory) fn alias_points(
-        &self,
-        pools: &Pools,
-        program: &nvn::Program,
-    ) -> Result<(Vec<AliasPoint>, bool), BootFault> {
-        let mut rows = Vec::new();
-        let mut virtual_owner = false;
-        let mut entries = self.0.lock().map_err(fault)?;
-        for point in program.access_points() {
-            let raw: Vec<_> = point
-                .physical
-                .iter()
-                .copied()
-                .filter(|access| pools.guest_physical(access.address..access.address + access.size))
-                .collect();
-            let mut images = Vec::new();
-            for texture in &point.images {
-                virtual_owner |= entries.collect_use(pools, texture, &mut images)?;
-            }
-            if !raw.is_empty() || !images.is_empty() {
-                rows.push(AliasPoint {
-                    index: point.index,
-                    raw,
-                    images,
-                });
-            }
-        }
-        Ok((rows, virtual_owner))
-    }
-}
-
-impl Entries {
-    fn collect_use(
-        &mut self,
-        pools: &Pools,
-        texture: &nvn::TextureAccess,
-        images: &mut Vec<Access>,
-    ) -> Result<bool, BootFault> {
-        let Some(owner) = self.owners.get_mut(&texture.surface.identity()) else {
-            return Ok(false);
-        };
-        let virtual_owner = owner.pool.is_virtual();
-        for geometry in owner.alias_geometry(pools, texture.region)? {
-            images.push(Access {
-                image: Image {
-                    surface: texture.surface.clone(),
-                    geometry: geometry.clone(),
-                },
-                read: texture.read || (texture.write && !texture.overwrite),
-                write: texture.write,
-            });
-        }
-        Ok(virtual_owner)
-    }
 }
 
 impl Resources {
@@ -166,7 +112,8 @@ impl Resources {
         }
         let mut cut = self.aliases.cut();
         let mut bridges = Vec::new();
-        cut.operation(&raw, &images)?.append(0, &mut bridges)?;
+        cut.operation(&raw, images.iter())?
+            .append(0, &mut bridges)?;
         if bridges.is_empty() {
             return Ok(());
         }
@@ -276,7 +223,7 @@ impl Aliases {
         for (index, points) in points.into_iter().enumerate() {
             let mut bridges = Vec::new();
             for point in points {
-                cut.operation(&point.raw, &point.images)?
+                cut.operation(&point.raw, point.material.iter().chain(point.images.iter()))?
                     .append(point.index, &mut bridges)?;
             }
             if bridges.is_empty() {
@@ -324,13 +271,13 @@ impl Cut<'_> {
         self.pending
     }
 
-    pub fn operation(
+    pub fn operation<'a>(
         &mut self,
         raw: &[nvn::PhysicalAccess],
-        images: &[Access],
+        images: impl Iterator<Item = &'a Access> + Clone,
     ) -> Result<Copies, BootFault> {
         let mut work = Copies::default();
-        replicas::check_writers(raw, images)?;
+        replicas::check_writers(raw, images.clone())?;
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
             if bytes.read || (bytes.write && !bytes.overwrite) {
@@ -345,7 +292,7 @@ impl Cut<'_> {
                 });
             }
         }
-        for access in images.iter().filter(|a| a.read) {
+        for access in images.clone().filter(|a| a.read) {
             let image = &access.image;
             if self.pending.replicas.has(image) {
                 self.saved_probes += image.geometry.ranges.len();
@@ -395,14 +342,14 @@ impl Cut<'_> {
                 );
             }
         }
-        for access in images.iter().filter(|a| a.read || a.write) {
+        for access in images.clone().filter(|a| a.read || a.write) {
             self.pending.replicas.admit(&access.image);
         }
         for bytes in raw.iter().filter(|bytes| bytes.write) {
             let range = bytes.address..bytes.address + bytes.size;
             self.pending.write_raw_plane(range, OwnerPlane::Raw);
         }
-        for access in images.iter().filter(|a| a.write) {
+        for access in images.filter(|a| a.write) {
             self.pending.replicas.invalidate(
                 &replicas::bounds(&access.image),
                 Some(access.image.surface.identity()),

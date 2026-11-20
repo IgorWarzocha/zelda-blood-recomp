@@ -2,7 +2,7 @@ use crate::{
     Device, Error, PhysicalSlice, Program, Surface, TextureAccess, allocation::Span, commands::Op,
     image_footprint::ImageFootprint, tiling,
 };
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 /// Exact mapped bytes consumed by a native operation. Their actual device
 /// allocation remains retained by the original program.
@@ -56,6 +56,7 @@ pub struct AccessPoint {
     pub index: usize,
     pub physical: Vec<PhysicalAccess>,
     pub images: Vec<TextureAccess>,
+    pub material: Option<Arc<[TextureAccess]>>,
 }
 
 /// Representation transfer inserted immediately before one sealed native op.
@@ -147,17 +148,36 @@ pub(super) fn interleaved<'a>(
 pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Vec<TextureAccess>) {
     let mut summary = ImageFootprint::default();
     let mut step = ImageFootprint::default();
+    let mut seen_materials = HashSet::new();
     let mut points = Vec::new();
     let mut raw = raw.into_iter().peekable();
     for (index, op) in ops.iter().enumerate() {
         step.op(op);
         let images = step.take();
+        let material = match op {
+            Op::Launch(launch) => launch.material_accesses(),
+            _ => None,
+        };
         let mut physical = Vec::new();
         while raw.peek().is_some_and(|p| p.index == index) {
             physical.push(raw.next().unwrap().access);
         }
-        if physical.is_empty() && images.is_empty() {
+        if physical.is_empty() && images.is_empty() && material.is_none() {
             continue;
+        }
+        // Bound uses never overwrite. After their first occurrence the
+        // aggregate read/write bits can only already be set or masked by an
+        // earlier overwrite. The per-operation use remains on every point.
+        if let Some(group) = material.filter(|g| seen_materials.insert(g.as_ptr())) {
+            for access in group.iter() {
+                summary.add(
+                    &access.surface,
+                    access.region,
+                    access.read,
+                    access.write,
+                    false,
+                );
+            }
         }
         for access in &images {
             summary.add(
@@ -172,6 +192,7 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Ve
             index,
             physical,
             images,
+            material: material.cloned(),
         });
     }
     debug_assert!(raw.next().is_none(), "footprint has no consuming operation");

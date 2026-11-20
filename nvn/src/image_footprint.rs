@@ -155,7 +155,7 @@ impl ImageFootprint {
                 self.add(&c.src, c.from, true, false, false);
                 self.add(&c.dst, c.to, false, true, true);
             }
-            Op::Launch(l) => l.footprint(self),
+            Op::Launch(l) => l.local_footprint(self),
             Op::Clear(c) => c.footprint(self),
             Op::ClearTexture(c) => c.footprint(self),
             Op::Regions(r) => self.copies(&r.image, &r.regions, !r.read),

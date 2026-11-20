@@ -24,7 +24,13 @@ impl Launch {
             Action::Draw(_) => "draw",
         }
     }
-    pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
+    pub(crate) fn material_accesses(&self) -> Option<&Arc<[crate::TextureAccess]>> {
+        self.set
+            .as_ref()
+            .map(|set| &set.texture_accesses)
+            .filter(|a| !a.is_empty())
+    }
+    pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         if let Action::Draw(d) = &self.action
             && let Some(rate) = &d.rate
         {
@@ -36,11 +42,6 @@ impl Launch {
                 false,
                 false,
             );
-        }
-        if let Some(set) = &self.set {
-            for a in &set.texture_accesses {
-                f.add(&a.surface, a.region, a.read, a.write, false)
-            }
         }
         if let Action::Draw(d) = &self.action {
             self.pipeline

@@ -53,11 +53,12 @@ fn intersects(image: &Image, span: &Range<u64>) -> bool {
     ranges.get(i).is_some_and(|r| r.start < span.end)
 }
 
-pub(super) fn check_writers(
+pub(super) fn check_writers<'a>(
     raw: &[nvn::PhysicalAccess],
-    images: &[Access],
+    images: impl Iterator<Item = &'a Access>,
 ) -> Result<(), BootFault> {
-    for (i, access) in images.iter().enumerate().filter(|(_, a)| a.write) {
+    let mut prior: Vec<&Image> = Vec::new();
+    for access in images.filter(|a| a.write) {
         let image = &access.image;
         if raw
             .iter()
@@ -69,15 +70,10 @@ pub(super) fn check_writers(
                 "one native operation writes both image and raw bytes",
             ));
         }
-        for other in images[..i].iter().filter(|a| a.write) {
-            if other.image.surface.identity() != image.surface.identity()
-                && overlap(&bounds(image), &bounds(&other.image))
-                && other
-                    .image
-                    .geometry
-                    .ranges
-                    .iter()
-                    .any(|r| intersects(image, r))
+        for &other in &prior {
+            if other.surface.identity() != image.surface.identity()
+                && overlap(&bounds(image), &bounds(other))
+                && other.geometry.ranges.iter().any(|r| intersects(image, r))
             {
                 return Err(unsupported(
                     "NVN alias",
@@ -85,6 +81,7 @@ pub(super) fn check_writers(
                 ));
             }
         }
+        prior.push(image);
     }
     Ok(())
 }

@@ -28,6 +28,7 @@ pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>);
 
 #[derive(Default)]
 struct Entries {
+    materials: aliases::MaterialPlans,
     owners: HashMap<u64, Owner>,
     installs: u64,
 }
