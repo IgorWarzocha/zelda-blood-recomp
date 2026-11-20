@@ -32,6 +32,7 @@ impl Pending {
     pub(in crate::graphics::guest_commands) fn poll(
         &self,
         device: &nvn::Device,
+        demand: impl FnOnce(usize),
     ) -> Result<Option<nvn::Program>, BootFault> {
         let mut state = self
             .0
@@ -41,10 +42,9 @@ impl Pending {
             let cut = self as *const Self as usize;
             match recording.as_ref().unwrap().blocking_pipeline() {
                 Ok(Some(pso)) => {
-                    if *blocker != Some(pso)
-                        && platform::frame_trace::event_enabled("nvn_graphics_pso")
-                    {
+                    if *blocker != Some(pso) {
                         *blocker = Some(pso);
+                        demand(pso);
                         platform::frame_trace::event(
                             "nvn_graphics_pso",
                             format_args!("phase=issue_blocked cut={cut} pso={pso}"),

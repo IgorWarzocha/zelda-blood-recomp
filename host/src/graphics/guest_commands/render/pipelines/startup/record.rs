@@ -280,12 +280,17 @@ impl Record {
     }
 }
 
+pub(in crate::graphics::guest_commands::render::pipelines) struct Observation {
+    pub name: String,
+    pub existed: bool,
+}
+
 pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     root: &Path,
     links: &[[u8; 32]],
     key: &Key,
     fetch: &Fetch,
-) -> Result<(), BootFault> {
+) -> Result<Option<Observation>, BootFault> {
     let f = &key.fixed;
     let mut payload = Vec::new();
     let put = |v: u32, out: &mut Vec<u8>| out.extend_from_slice(&v.to_le_bytes());
@@ -304,7 +309,7 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         vk::PrimitiveTopology::LINE_STRIP_WITH_ADJACENCY => 11,
         vk::PrimitiveTopology::TRIANGLE_LIST_WITH_ADJACENCY => 12,
         vk::PrimitiveTopology::TRIANGLE_STRIP_WITH_ADJACENCY => 13,
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     for v in [
         primitive,
@@ -363,14 +368,15 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     let directory = root.join("nvn-device-graphics");
     let path: PathBuf = directory.join(format!("native-{name}.pipeline"));
-    if !path.exists() {
+    let existed = path.exists();
+    if !existed {
         let mut record = Vec::with_capacity(40 + payload.len());
         record.extend_from_slice(version);
         record.extend_from_slice(&digest);
         record.extend_from_slice(&payload);
         n::publish_preparation_record(&path, &record).map_err(fault)?;
     }
-    Ok(())
+    Ok(Some(Observation { name, existed }))
 }
 
 struct Reader<'a>(&'a [u8]);

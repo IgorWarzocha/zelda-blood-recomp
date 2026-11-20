@@ -19,6 +19,7 @@ pub(super) struct Dispatcher<'a> {
     stages: HashMap<Request, Stage>,
     idle: VecDeque<Request>,
     seen: HashSet<Key>,
+    trace: bool,
     pub totals: Totals,
 }
 
@@ -84,6 +85,7 @@ impl<'a> Dispatcher<'a> {
             stages: Default::default(),
             idle: Default::default(),
             seen: Default::default(),
+            trace: std::env::var_os("ZELDA_FRAME_CAUSAL_TRACE").is_some(),
             totals: Default::default(),
         }
     }
@@ -298,10 +300,23 @@ impl<'a> Dispatcher<'a> {
                 }
             }
             Reply::Driver(job, result) => {
+                let resident = matches!(result, Ok(Install::Created(_)))
+                    && residency.retain(device, self.totals.installed);
+                if self.trace {
+                    let outcome = match &result {
+                        Ok(Install::Created(_)) if resident => "resident",
+                        Ok(Install::Created(_)) => "driver_only",
+                        Ok(Install::Pressure(_)) => "pressure",
+                        Err(_) => "error",
+                    };
+                    eprintln!(
+                        "nvn.graphics_startup_pso key={:016x} record={} outcome={outcome}",
+                        job.key.trace_id(),
+                        job.path.file_name().unwrap_or_default().to_string_lossy(),
+                    );
+                }
                 match result {
-                    Ok(Install::Created(pipeline))
-                        if residency.retain(device, self.totals.installed) =>
-                    {
+                    Ok(Install::Created(pipeline)) if resident => {
                         cache.insert(job.key, pipeline);
                         self.totals.installed += 1;
                     }

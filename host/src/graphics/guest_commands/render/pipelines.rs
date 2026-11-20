@@ -23,6 +23,12 @@ pub(super) struct Cache {
     live: live::Compiler,
 }
 
+impl Cache {
+    pub(super) fn demand(&self, pso: usize) {
+        self.live.demand(pso);
+    }
+}
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
     stages: StageSet<[u8; 32]>,
@@ -155,6 +161,13 @@ struct Executable<'a> {
 }
 
 impl Key {
+    fn trace_id(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.hash(&mut hash);
+        hash.finish()
+    }
+
     fn new(
         artifacts: StageSet<&n::Artifact>,
         descriptors: Arc<[BindingLayout]>,
@@ -372,9 +385,9 @@ impl Cache {
                                 .map(|s| s.graphics_request())
                                 .collect::<Option<Vec<_>>>()
                         {
-                            startup::record::publish(root, &links, key, &inputs.fetch)?;
+                            return startup::record::publish(root, &links, key, &inputs.fetch);
                         }
-                        Ok(())
+                        Ok(None)
                     },
                 )?;
                 e.insert(installed)

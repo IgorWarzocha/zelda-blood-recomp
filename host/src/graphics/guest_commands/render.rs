@@ -32,6 +32,12 @@ pub(super) struct Cache {
     assembly: Option<Assembly>,
 }
 
+impl Cache {
+    pub(super) fn demand_graphics(&self, pso: usize) {
+        self.pipelines.demand(pso);
+    }
+}
+
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct InterfaceKey {
     attributes: [u32; 16],

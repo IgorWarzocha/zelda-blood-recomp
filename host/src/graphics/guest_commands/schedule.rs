@@ -134,20 +134,22 @@ impl Batch {
                         );
                         None
                     }
-                    Point::Pipeline(recording) => match recording.poll(gpu.device) {
-                        Ok(Some(program)) => {
-                            native.to_mut().push(program);
-                            None
+                    Point::Pipeline(recording) => {
+                        match recording.poll(gpu.device, |pso| gpu.render.demand_graphics(pso)) {
+                            Ok(Some(program)) => {
+                                native.to_mut().push(program);
+                                None
+                            }
+                            Ok(None) => {
+                                flush(queue, gpu, &mut native, "pipeline-pending")?;
+                                Some(Block::Issue)
+                            }
+                            Err(error) => {
+                                flush(queue, gpu, &mut native, "pipeline-error")?;
+                                return Err(error);
+                            }
                         }
-                        Ok(None) => {
-                            flush(queue, gpu, &mut native, "pipeline-pending")?;
-                            Some(Block::Issue)
-                        }
-                        Err(error) => {
-                            flush(queue, gpu, &mut native, "pipeline-error")?;
-                            return Err(error);
-                        }
-                    },
+                    }
                     Point::Fence(_) => {
                         flush(queue, gpu, &mut native, "fence")?;
                         let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {
@@ -255,6 +257,7 @@ impl Batch {
 }
 
 pub(super) struct Gpu<'a> {
+    render: &'a super::render::Cache,
     pub device: &'a mut nvn::Device,
     pub resources: &'a mut Resources,
     pub scene: &'a mut Option<native_scene::State>,
@@ -304,12 +307,14 @@ pub(super) fn pump_one(
         queues,
         pending,
         wake,
+        render,
         ..
     } = &mut guest.commands;
     let queue = queues
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN queue", address)))?;
     let blocked = Gpu {
+        render,
         device: &mut guest.device,
         resources: &mut guest.resources,
         scene: &mut guest.scene,
