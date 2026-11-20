@@ -17,7 +17,21 @@ pub(crate) struct Mapping {
 #[derive(Default)]
 pub(crate) struct Maps {
     rows: BTreeMap<u64, Arc<Mapping>>,
+    holes: BTreeMap<u64, (u64, MapVacancy)>,
     pub revision: u64,
+}
+
+/// Truth of a vacant VA interval in this device's original mapping tree.
+/// A packet which omitted it must stop being reusable if it becomes mapped.
+#[derive(Clone)]
+pub struct MapVacancy(Arc<AtomicBool>);
+impl MapVacancy {
+    pub fn current(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
 }
 impl Maps {
     pub fn map(&mut self, start: u64, pool: &Pool, offset: u64, len: u64) -> Result<(), Error> {
@@ -34,6 +48,11 @@ impl Maps {
             return Err(Error::Invalid("overlapping or out-of-range pool mapping"));
         }
         // Installing into a proven hole cannot revoke an existing mapping receipt.
+        if let Some((&lo, (hi, _))) = self.holes.range(..end).next_back()
+            && *hi > start
+        {
+            self.remove_hole(lo);
+        }
         self.rows.insert(
             start,
             Arc::new(Mapping {
@@ -54,6 +73,15 @@ impl Maps {
             return Err(Error::Address(base));
         }
         self.bump()?;
+        // On removal the adjacent maximal holes merge. Forget both receipts
+        // so one subsequent insertion still intersects at most one cached hole.
+        let end = self.rows[&base].end;
+        self.remove_hole(end);
+        if let Some((&lo, (hi, _))) = self.holes.range(..base).next_back()
+            && *hi == base
+        {
+            self.remove_hole(lo);
+        }
         self.rows
             .remove(&base)
             .unwrap()
@@ -67,6 +95,56 @@ impl Maps {
             .checked_add(1)
             .ok_or(Error::Invalid("map revision exhausted"))?;
         Ok(())
+    }
+
+    fn remove_hole(&mut self, lo: u64) {
+        if let Some((_, proof)) = self.holes.remove(&lo) {
+            proof.0.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn covered(
+        &mut self,
+        start: u64,
+        len: u64,
+        missing: &mut Vec<MapVacancy>,
+    ) -> Result<Vec<std::ops::Range<u64>>, Error> {
+        let end = start.checked_add(len).ok_or(Error::Address(start))?;
+        let mut result = Vec::<std::ops::Range<u64>>::new();
+        let mut prior = None;
+        let mut at = start;
+        while at < end {
+            let previous = self.rows.range(..=at).next_back().map(|(_, m)| m);
+            if let Some(row) = previous.filter(|r| at < r.end) {
+                let until = end.min(row.end);
+                let buffer = Arc::as_ptr(&row.buffer.buffer);
+                let offset = row.buffer.offset + (at - row.start);
+                if let Some(last) = result.last_mut()
+                    && last.end == at
+                    && prior == Some((buffer, offset))
+                {
+                    last.end = until;
+                } else {
+                    result.push(at..until);
+                }
+                prior = Some((buffer, offset + (until - at)));
+                at = until;
+            } else {
+                let lo = previous.map_or(0, |r| r.end);
+                let hi = self
+                    .rows
+                    .range(at..)
+                    .next()
+                    .map_or(u64::MAX, |(&base, _)| base);
+                let (_, proof) = self
+                    .holes
+                    .entry(lo)
+                    .or_insert_with(|| (hi, MapVacancy(Arc::new(AtomicBool::new(true)))));
+                missing.push(proof.clone());
+                at = end.min(hi);
+            }
+        }
+        Ok(result)
     }
     pub fn current(&self, receipt: &Arc<Mapping>) -> bool {
         receipt.live.load(Ordering::Acquire)

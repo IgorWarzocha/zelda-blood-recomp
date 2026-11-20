@@ -10,7 +10,6 @@ use std::{
 pub(super) struct Window {
     pub range: Range,
     pub access: u32,
-    pub required: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -62,11 +61,7 @@ pub(super) fn windows(
     let mut windows = Vec::new();
     let mut add = |range: Range, access| {
         if range.address != 0 && range.size != 0 && access != 0 {
-            windows.push(Window {
-                range,
-                access,
-                required: true,
-            });
+            windows.push(Window { range, access });
         }
     };
     for &range in &bindings.ubo[..usize::from(info.driver.uniform_buffers)] {
@@ -136,7 +131,6 @@ pub(super) fn windows(
                 size: end - start,
             },
             access: root.access & access,
-            required: false,
         });
     }
     windows.extend(extra);

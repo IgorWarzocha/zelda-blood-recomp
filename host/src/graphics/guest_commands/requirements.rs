@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub(super) struct Requirements {
     pub modes: Option<DeviceModes>,
     pools: BTreeMap<u64, DescriptorWitness>,
+    holes: BTreeMap<usize, nvn::MapVacancy>,
     contextual: bool,
 }
 
@@ -46,8 +47,18 @@ impl Requirements {
         Ok(())
     }
 
+    pub fn holes(&mut self, holes: &[nvn::MapVacancy]) {
+        for hole in holes {
+            self.holes
+                .entry(hole.identity())
+                .or_insert_with(|| hole.clone());
+        }
+    }
+
     pub fn include(&mut self, child: &Self) -> Result<(), BootFault> {
         self.contextual |= child.contextual;
+        self.holes
+            .extend(child.holes.iter().map(|(&id, v)| (id, v.clone())));
         if let Some(modes) = child.modes {
             self.modes(modes)?;
         }
@@ -59,5 +70,6 @@ impl Requirements {
 
     pub fn current(&self, resources: &Resources) -> bool {
         self.pools.values().all(|proof| proof.current(resources))
+            && self.holes.values().all(nvn::MapVacancy::current)
     }
 }

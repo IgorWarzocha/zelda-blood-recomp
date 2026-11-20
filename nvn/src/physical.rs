@@ -80,12 +80,24 @@ impl Device {
     pub fn mapping_revision(&self) -> u64 {
         self.maps.revision
     }
+    /// Resident pieces of a declared shader aperture, with lifetime receipts
+    /// for the holes. An aperture does not prove the guest will access it.
+    pub fn binding_parts(
+        &mut self,
+        guest: u64,
+        size: u64,
+        missing: &mut Vec<crate::MapVacancy>,
+    ) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
+        self.maps
+            .covered(guest, size, missing)?
+            .into_iter()
+            .map(|r| Ok((r.start, self.binding(r.start, r.end - r.start)?)))
+            .collect()
+    }
     pub fn binding(&self, guest: u64, size: u64) -> Result<PhysicalSlice, Error> {
         let mut used = BTreeMap::new();
         let spans = self.maps.resolve(guest, size, &mut used)?;
-        let [span]: [Span; 1] = spans
-            .try_into()
-            .map_err(|_| Error::Invalid("discontiguous BDA binding"))?;
+        let [span]: [Span; 1] = spans.try_into().map_err(|_| Error::DiscontiguousBinding)?;
         let origin = Arc::new(Origin {
             va: guest,
             offset: span.offset,

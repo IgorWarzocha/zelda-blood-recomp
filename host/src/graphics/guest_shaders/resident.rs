@@ -114,6 +114,7 @@ pub(crate) struct StagePacket {
     pub indirect_driver: Option<PhysicalSlice>,
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
+    pub holes: Vec<nvn::MapVacancy>,
     has_guest_mappings: bool,
     witnesses: Arc<[DescriptorWitness]>,
     pub(super) scene: Option<Box<scene::Original>>,
@@ -159,6 +160,7 @@ impl Recipe<CheckedView> {
         let revision = device.mapping_revision();
         if let Some((bound, packet)) = &self.resident
             && (*bound == revision || !packet.has_guest_mappings)
+            && packet.holes.iter().all(nvn::MapVacancy::current)
         {
             return Ok(Arc::clone(packet));
         }
@@ -174,6 +176,7 @@ impl Recipe<CheckedView> {
     ) -> Result<StagePacket, BootFault> {
         let mut uses = Vec::new();
         let mut guest_ranges = HashMap::new();
+        let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut indirect_driver = None;
         let mut seed = Seed::new();
@@ -185,8 +188,22 @@ impl Recipe<CheckedView> {
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => continue,
                 Bank::Guest(range) => {
                     has_guest_mappings = true;
-                    let position = guest_use(device, &mut guest_ranges, &mut uses, *range, false)
-                        .map_err(fault)?;
+                    let mut parts = resident_uses(
+                        device,
+                        &mut guest_ranges,
+                        &mut uses,
+                        *range,
+                        false,
+                        &mut holes,
+                    )?;
+                    let Some((part, position)) = parts.next() else {
+                        continue;
+                    };
+                    // A user uniform reads zero past its *declared* end.
+                    // Shortening it to a resident prefix would hide faults.
+                    if part != *range || parts.next().is_some() {
+                        return Err(fault(("fragmented NVN shader constant bank", slot, range)));
+                    }
                     let slice = &uses[position].range;
                     constants[slot] = constant(slice.address(), slice.size())?;
                     continue;
@@ -222,26 +239,20 @@ impl Recipe<CheckedView> {
         }
         let mut windows = Vec::with_capacity(self.windows.len());
         for window in &self.windows {
-            let index = match guest_use(
+            for (range, index) in resident_uses(
                 device,
                 &mut guest_ranges,
                 &mut uses,
                 window.range,
                 window.access & n::ACCESS_WRITE != 0,
-            ) {
-                Ok(index) => index,
-                Err(nvn::Error::Address(_)) if !window.required => {
-                    // A source-level candidate is not an execution verdict.
-                    // Do not invent residency; executed accesses still fault.
-                    continue;
-                }
-                Err(error) => return Err(fault(error)),
-            };
-            windows.push(ResolvedWindow {
-                range: window.range,
-                physical: uses[index].range.address(),
-                access: window.access,
-            });
+                &mut holes,
+            )? {
+                windows.push(ResolvedWindow {
+                    range,
+                    physical: uses[index].range.address(),
+                    access: window.access,
+                });
+            }
         }
         let spans = roots::disjoint(&windows);
         let memory_offset = seed.add(&roots::span_bytes(&spans));
@@ -358,7 +369,10 @@ impl Recipe<CheckedView> {
         let scene = scene::Original::retain(&self.source, &self.banks, state, spans)?;
         let scene_origin_reader = self.artifact.stage == n::Stage::Fragment
             && self.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
+        holes.sort_unstable_by_key(nvn::MapVacancy::identity);
+        holes.dedup_by_key(|h| h.identity());
         Ok(StagePacket {
+            holes,
             artifact: Arc::clone(&self.artifact),
             graphics_request: self.graphics_request,
             root: address,
@@ -374,6 +388,44 @@ impl Recipe<CheckedView> {
             scene_origin_reader,
         })
     }
+}
+
+fn resident_uses(
+    device: &mut Device,
+    by_range: &mut HashMap<Range, usize>,
+    uses: &mut Vec<PhysicalUse>,
+    range: Range,
+    write: bool,
+    holes: &mut Vec<nvn::MapVacancy>,
+) -> Result<impl Iterator<Item = (Range, usize)> + use<>, BootFault> {
+    let mut sparse = Vec::new();
+    let dense = match guest_use(device, by_range, uses, range, write) {
+        Ok(index) => Some((range, index)),
+        Err(nvn::Error::Address(_) | nvn::Error::DiscontiguousBinding) => {
+            for (address, slice) in device
+                .binding_parts(range.address, range.size, holes)
+                .map_err(fault)?
+            {
+                let part = Range {
+                    address,
+                    size: slice.size(),
+                };
+                let index = *by_range.entry(part).or_insert_with(|| {
+                    let index = uses.len();
+                    uses.push(PhysicalUse {
+                        range: slice,
+                        write,
+                    });
+                    index
+                });
+                uses[index].write |= write;
+                sparse.push((part, index));
+            }
+            None
+        }
+        Err(e) => return Err(fault(e)),
+    };
+    Ok(dense.into_iter().chain(sparse))
 }
 
 fn guest_use(

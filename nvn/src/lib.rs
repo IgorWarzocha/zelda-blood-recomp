@@ -27,6 +27,7 @@ mod texture_copy;
 pub use descriptor::{Descriptor, DescriptorValue, Sampler, ShaderPacket};
 mod pipeline;
 mod upload_arena;
+pub use map::MapVacancy;
 pub use physical::{PhysicalSlice, PhysicalUse};
 pub use pipeline::{BindingLayout, Pipeline, PipelineCompiler};
 pub mod graphics {
@@ -68,6 +69,7 @@ pub enum Error {
     NoDevice(&'static str),
     Vulkan(vk::Result),
     Address(u64),
+    DiscontiguousBinding,
     Invalid(&'static str),
     StaleMapping,
     WrongDevice,

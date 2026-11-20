@@ -230,6 +230,7 @@ impl Cache {
                 },
             )?;
             requirements.bind(packet.descriptor_witnesses())?;
+            requirements.holes(&packet.holes);
             stages[output] = Some(packet);
         }
         if self
