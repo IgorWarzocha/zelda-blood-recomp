@@ -126,16 +126,19 @@ def source_record(root, original):
 
 def original_stats(record):
     start, code = record["start"], record["code"]
-    loads = stores = branches = barriers = 0
+    loads = stores = branches = bars = fences = hmma = 0
     for lo, _, hi, _ in struct.iter_unpack("<4I", code[start:]):
         op = lo & 0xfff
         if op in (0x381, 0x981, 0x386, 0x986) and (hi >> 13) & 15 == 5:
             loads += op in (0x381, 0x981)
             stores += op in (0x386, 0x986)
         branches += op in (0x944, 0x947)
-        barriers += op in (0x992, 0x9ab)
+        bars += op == 0xb1d
+        fences += op in (0x992, 0x9ab, 0x91a, 0x9af)
+        hmma += op == 0x23c
     return dict(guest_slots=(len(code) - start) // 16, order5_loads=loads,
-                order5_stores=stores, branch_encodings=branches, bar_encodings=barriers)
+                order5_stores=stores, branch_encodings=branches, workgroup_bar_encodings=bars,
+                fence_encodings=fences, hmma_encodings=hmma)
 
 
 def origin_link(root, native):
@@ -246,6 +249,7 @@ def spirv_stats(path, fingerprint, expected_sha=None, other_product_ok=False):
                 spirv_instructions=count, blocks=blocks, phis=phis, switches=switches,
                 loops=loops, control_barriers=sum(controls.values()),
                 workgroup_control_barriers=sum(v for k, v in controls.items() if constants.get(k) == 2),
+                subgroup_control_barriers=sum(v for k, v in controls.items() if constants.get(k) == 3),
                 memory_barriers=sum(barriers.values()),
                 workgroup_memory_barriers=sum(v for k, v in barriers.items() if constants.get(k) == 2),
                 make_pointer_visible_loads=sum(visible.values()),

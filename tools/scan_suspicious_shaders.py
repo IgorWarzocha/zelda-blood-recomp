@@ -14,6 +14,8 @@ Use dispatch fallback and expansion ranks to look for lost control flow or
 lowering amplification. Compare OpMemoryBarrier density to the original memory
 orders; keep OpControlBarrier separate (execution synchronisation). Check a
 measured dispatch before interpreting any static signal as a bottleneck.
+Rank workgroup and subgroup execution barriers separately and check original
+BAR and HMMA encodings before attributing the generated sites.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -229,7 +231,10 @@ class Scan:
                                     row["memory_barriers_per_1000_spirv_instructions"], row)
         if row["control_barriers"]:
             self.counts["variants_with_control_barriers"] += 1
-            self.shortlist.consider("control_barrier_sites", row["control_barriers"], row)
+            for scope in ("subgroup", "workgroup"):
+                sites = row[f"{scope}_control_barriers"]
+                if sites:
+                    self.shortlist.consider(f"{scope}_control_barrier_sites", sites, row)
         if row["workgroup_memory_barriers"]:
             self.counts["variants_with_workgroup_memory_barriers"] += 1
             self.shortlist.consider("workgroup_memory_barrier_sites",
@@ -341,7 +346,7 @@ class Scan:
         self.counts["distinct_compiled_keys_joined"] = len(self.compiled)
         self.counts["distinct_compiled_family_fingerprints"] = len(self.variant_fingerprints)
         self.counts["original_families_with_compiled_variants"] = len(self.compiled_families)
-        return dict(schema_version=1, private=True, native_source=str(self.root.resolve()),
+        return dict(schema_version=2, private=True, native_source=str(self.root.resolve()),
                     archive_inventory_body_sha256=self.inventory_sha, compiler_id=compiler,
                     join_input_sha256=self.join_sha,
                     prep_events=str(self.args.prep_events) if self.args.prep_events else None,
@@ -386,7 +391,9 @@ def human(report):
                 label = (f"{row['stage']} {row['spirv_words']:,} words "
                          f"({row['spirv_words_per_guest_slot']:.1f}x words/guest slot), "
                          f"{row['memory_barriers']} memory / {row['control_barriers']} control barriers "
-                         f"({row['workgroup_control_barriers']} workgroup control)")
+                         f"({row['workgroup_control_barriers']} workgroup / "
+                         f"{row['subgroup_control_barriers']} subgroup control; "
+                         f"guest {row['workgroup_bar_encodings']} BAR / {row['hmma_encodings']} HMMA)")
                 if lane == "workgroup_memory_barrier_sites":
                     label += f" ({row['workgroup_memory_barriers']} workgroup-scope memory)"
             else:
