@@ -83,7 +83,27 @@ fn allocate_type(
     if bda {
         alloc = alloc.push_next(&mut flags)
     }
-    let raw = unsafe { ctx.vk.allocate_memory(&alloc, None) }?;
+    let probe = platform::frame_trace::event_enabled("nvn_allocate_memory").then(|| {
+        let cpu = platform::frame_trace::thread_cpu_ns();
+        (cpu, platform::frame_trace::now_ns())
+    });
+    let result = unsafe { ctx.vk.allocate_memory(&alloc, None) };
+    if let Some((cpu_start, begin)) = probe {
+        let end = platform::frame_trace::now_ns();
+        let cpu = cpu_start
+            .zip(platform::frame_trace::thread_cpu_ns())
+            .and_then(|(a, b)| b.checked_sub(a));
+        let result_code = result.as_ref().err().map_or(0, |e| e.as_raw());
+        platform::frame_trace::event(
+            "nvn_allocate_memory",
+            format_args!(
+                "site={site} heap={heap} memory_type={index} bytes={size} begin_ns={begin} end_ns={end} cpu_ns={} success={} result_code={result_code}",
+                cpu.map_or(-1, i128::from),
+                result.is_ok(),
+            ),
+        );
+    }
+    let raw = result?;
     Ok(Memory {
         raw,
         _charge: audit::Charge::new(heap, site, size),

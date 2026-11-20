@@ -132,6 +132,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_stage_preparation"
             | "nvn_program_page"
             | "nvn_program_storage"
+            | "nvn_allocate_memory"
             | "native_shader_store_load"
             | "nvn_pool_issue_retirement"
             | "nvn_publication_bytes"

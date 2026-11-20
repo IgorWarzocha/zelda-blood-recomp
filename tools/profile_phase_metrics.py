@@ -35,6 +35,39 @@ def counter_delta(rows):
                 delta={k: rows[-1][1][k] - rows[0][1][k] for k in sorted(keys)})
 
 
+def driver_allocations(allocations):
+    sites = defaultdict(list)
+    for row in allocations:
+        sites[row["site"], row["heap"]].append(row)
+    owners = []
+    for (site, heap), rows in sites.items():
+        wall = [(row["end_ns"] - row["begin_ns"]) / 1e6 for row in rows]
+        cpu = [row["cpu_ns"] / 1e6 for row in rows if row["cpu_ns"] is not None and row["cpu_ns"] >= 0]
+        owners.append(dict(site=site, heap=heap, memory_types=sorted({row["memory_type"] for row in rows}),
+                           tids=sorted({row["tid"] for row in rows}),
+                           calls=len(rows), allocated_bytes=sum(row["bytes"] for row in rows if row["success"]),
+                           failures=sum(not row["success"] for row in rows),
+                           driver_wall_ms_sum=sum(wall), driver_wall_ms=distribution(wall),
+                           driver_cpu_calls=len(cpu), driver_cpu_ms_sum=sum(cpu) if cpu else None))
+    return sorted(owners, key=lambda owner: (-owner["driver_wall_ms_sum"], owner["site"], owner["heap"]))
+
+
+def largest_submit_gaps(submits, allocations):
+    gaps = []
+    for owner, rows in sorted(submits.items()):
+        rows.sort(key=lambda row: row[1])  # actual API return, not trace arrival
+        candidates = [(next_begin - prior_end, prior_end, next_begin, prior_batch, next_batch)
+                      for (_, prior_end, prior_batch), (next_begin, _, next_batch) in zip(rows, rows[1:])
+                      if next_begin > prior_end]
+        for delta, begin, end, a, b in sorted(candidates, reverse=True)[:3]:
+            gaps.append(dict(owner=owner, before_batch=a, after_batch=b, gap_ms=delta / 1e6,
+                             monotonic_ns=[begin, end],
+                             driver_memory=driver_allocations(
+                                 [row for row in allocations if begin <= row["begin_ns"] <= row["end_ns"] <= end]
+                             ) if allocations else None))
+    return gaps
+
+
 def host_window(events, bounds):
     if bounds is None:
         return None
@@ -44,6 +77,7 @@ def host_window(events, bounds):
     cuts, programs, publication, bytes_by_kind = Counter(), Counter(), Counter(), Counter()
     pso, predicates, stage = Counter(), Counter(), []
     storage, storage_lanes = Counter(), defaultdict(list)
+    submits, allocations = defaultdict(list), []
     for ns, tid, kind, detail in events:
         if kind == "guest_present_complete":
             boundary = guest_boundary(kind, detail, ns)
@@ -82,6 +116,18 @@ def host_window(events, bounds):
             if None not in (before, locked, returned) and start <= before <= locked <= returned < end:
                 lock_ns.append(locked - before)
                 driver_ns.append(returned - locked)
+                owner, batch = (number(detail, key) for key in ("owner", "batch"))
+                if result == "Ok(())" and owner is not None and batch is not None:
+                    submits[owner].append((before, returned, batch))
+        elif kind == "nvn_allocate_memory":
+            row = {key: number(detail, key) for key in (
+                "heap", "memory_type", "bytes", "begin_ns", "end_ns", "cpu_ns")}
+            site = word(detail, "site")
+            success = word(detail, "success")
+            required = ("heap", "memory_type", "bytes", "begin_ns", "end_ns")
+            if (site and success in ("true", "false") and all(row[key] is not None for key in required)
+                    and 0 < row["begin_ns"] and start <= row["begin_ns"] <= row["end_ns"] < end):
+                allocations.append(dict(site=site, tid=tid, success=success == "true", **row))
         elif kind == "nvn_graphics_pso":
             pso[word(detail, "phase")] += 1
         elif kind == "nvn_cpu_readback":
@@ -124,6 +170,8 @@ def host_window(events, bounds):
                 native_queue_calls=queue, fully_timed_calls=len(driver_ns),
                 queue_lock_ms_sum=sum(lock_ns) / 1e6 if lock_ns else None,
                 queue_api_ms_sum=sum(driver_ns) / 1e6 if driver_ns else None,
+                memory_driver_calls_by_site=driver_allocations(allocations) or None,
+                largest_observed_submit_gaps=largest_submit_gaps(submits, allocations),
                 issue_cuts=cuts, prefix_programs_by_cut=programs, publication_routes=publication,
                 publication_bytes=bytes_by_kind, graphics_pipeline_events=pso,
                 shader_stage_interior=counter_delta(stage))
@@ -171,7 +219,9 @@ def post_display_pipeline_waits(events, end):
 def collect(run, events, overlaps, phases, joined_programs, compiler, end):
     return dict(
         scope="Observed events only. An absent counter or empty population is not a capability or completion claim. "
-              "FPS uses first-to-last actual displayed guest completions, not host redraws; gaps outside those edges are unmeasured.",
+              "FPS uses first-to-last actual displayed guest completions, not host redraws. "
+              "Submit gaps are host API return to next entry among observed successful calls on one owner, not device idle; "
+              "allocation totals include only fully observed calls and can overlap across threads.",
         windows={name: host_window(events, interval) for name, interval in overlaps.items()},
         after_last_display=post_display_pipeline_waits(events, end),
         gpu=profile_phase_gpu.collect(run, phases, joined_programs, compiler))
