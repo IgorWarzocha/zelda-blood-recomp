@@ -3,11 +3,13 @@ import json
 import subprocess
 
 import run_window
+import run_gamescope
 
 
 class WindowCapture:
-    def __init__(self, out):
+    def __init__(self, out, headless=False):
         self.out = out
+        self.headless = headless
         self.request = out / "window-capture-now"
         self.last_at = None
         self.latest = None
@@ -24,7 +26,17 @@ class WindowCapture:
         if not requested and (gate.present_at is None or
                               self.last_at is not None and elapsed < self.last_at + interval):
             return None
-        window, source = run_window.owned_window(pid)
+        if self.headless:
+            try:
+                window = run_gamescope.display(pid)
+            except (OSError, ValueError) as error:
+                gate.fail(elapsed, f"private display unavailable: {error}")
+                return None
+            compositor = dict(backend="gamescope-headless", physical_scanout=False, refresh_hz=75)
+        else:
+            window, source = run_window.owned_window(pid)
+            if window is not None:
+                compositor = run_window.observe(window, source)
         if window is None:
             return None
         self.last_at = elapsed
@@ -34,13 +46,15 @@ class WindowCapture:
         while (self.out / f"window-{mark}.json").exists():
             mark += 1
         path = self.out / f"window-{mark}.png"
-        compositor = run_window.observe(window, source)
         capture_source = dict(started=run_window.timestamp())
         try:
-            captured = subprocess.run(["grim", "-T", str(window["stableId"]), str(path)],
-                                      stdout=subprocess.DEVNULL, stderr=stderr, timeout=4)
-            capture_source.update(finished=run_window.timestamp(), exit_code=captured.returncode)
-            if captured.returncode == 0:
+            if self.headless:
+                code = run_gamescope.capture(window, path, stderr)
+            else:
+                code = subprocess.run(["grim", "-T", str(window["stableId"]), str(path)],
+                                      stdout=subprocess.DEVNULL, stderr=stderr, timeout=4).returncode
+            capture_source.update(finished=run_window.timestamp(), exit_code=code)
+            if code == 0:
                 gate.inspect(path, elapsed)
                 self.retain(path, gate, requested)
             else:

@@ -70,10 +70,12 @@ replay captures. It joins displayed intervals, replay wall time and official
 replay-thread CPU samples, and brackets the dark-to-light transition from
 recorded window samples. Use `--preview IMAGE` only when the scene needs inspection.
 
-Separate diagnostic captures from normal runs. Compare actual displays in
-matched scenes on the visible workspace. An inactive workspace can throttle
-presentation while movie delivery continues. If either run is interrupted,
-compare only the shared prefix.
+For unattended comparisons, run both sides with `tools/run-game.py performance
+--private-display`. Gamescope presents the game on the real GPU without taking
+the desktop workspace. Compare matched guest presents, not compositor redraws.
+An inactive desktop workspace can throttle presents while movie delivery continues.
+Use the physical display for scanout pacing and input-to-screen acceptance.
+If either run is interrupted, compare only the shared prefix.
 
 Measure intro throughput uncapped. Surplus above 60 buys headroom for a later
 60 FPS cap. Check slow intervals as well as the peak. Once the movie route

@@ -1,0 +1,75 @@
+"""Isolated accelerated display for profiling, never physical scanout evidence."""
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+
+def wrap(command, env, out):
+    # No outer desktop socket: a failed headless startup must not open a window there.
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "GAMESCOPE_WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
+        env.pop(name, None)
+    return ["gamescope", "--backend", "headless", "--expose-wayland",
+            "-w", "1920", "-h", "1080", "-W", "1920", "-H", "1080",
+            "-r", "75", "-o", "75", "--", "env", "SDL_VIDEO_DRIVER=wayland",
+            sys.executable, str(Path(__file__).resolve()), str(out / "display-child-exit.txt"), *command]
+
+
+def exit_code(out, compositor, stopped):
+    receipt = out / "display-child-exit.txt"
+    if receipt.exists():
+        child = int(receipt.read_text().strip())
+        return child or compositor
+    if stopped or compositor != 0:
+        return compositor
+    print("Private compositor exited without a game-process exit receipt", file=sys.stderr)
+    return 1
+
+
+def display(pid):
+    env = dict(row.split(b"=", 1) for row in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in row)
+    name = os.fsdecode(env.get(b"GAMESCOPE_WAYLAND_DISPLAY", b""))
+    runtime = os.fsdecode(env.get(b"XDG_RUNTIME_DIR", b""))
+    if not re.fullmatch(r"gamescope-\d+", name) or not os.path.isabs(runtime):
+        raise ValueError("owned host lacks its private Gamescope socket")
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(1)
+        peer.connect(str(Path(runtime) / name))
+        owner, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    parent = pid
+    while parent > 1 and parent != owner:
+        parent = int(Path(f"/proc/{parent}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    if parent != owner or uid != os.getuid() or Path(f"/proc/{owner}/exe").resolve().name != "gamescope":
+        raise ValueError("capture compositor is not the game's own ancestor")
+    return dict(pid=pid, compositor_pid=owner, socket=name, runtime=runtime)
+
+
+def capture(display, path, stderr):
+    env = os.environ | {"XDG_RUNTIME_DIR": display["runtime"], "GAMESCOPE_WAYLAND_DISPLAY": display["socket"]}
+    result = subprocess.run(["gamescopectl", "screenshot", str(path.resolve())],
+                            stdout=subprocess.DEVNULL, stderr=stderr, env=env, timeout=4)
+    if result.returncode:
+        return result.returncode
+    # The control command can return before the compositor's PNG writer.
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        try:
+            with path.open("rb") as image:
+                image.seek(-12, os.SEEK_END)
+                if image.read() == bytes.fromhex("0000000049454e44ae426082"):
+                    return 0
+        except OSError:
+            pass
+        time.sleep(.03)
+    return 1
+
+
+if __name__ == "__main__":
+    # Gamescope can return zero when its primary child fails.
+    child = subprocess.run(sys.argv[2:])
+    Path(sys.argv[1]).write_text(f"{child.returncode}\n")
+    sys.exit(child.returncode if child.returncode >= 0 else 128 - child.returncode)

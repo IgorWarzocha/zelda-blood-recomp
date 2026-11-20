@@ -18,6 +18,7 @@ import time
 from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, select_profile, validate_fault_source, verification
 import run_capture
+import run_gamescope
 import run_resources
 from run_window_capture import WindowCapture
 from run_visual import VisualGate
@@ -87,6 +88,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--private-display", action="store_true",
+                        help="profile on a private 1080p75 Gamescope Vulkan display, without physical scanout")
     parser.add_argument("--cpu-limit", type=int, default=75, metavar="PERCENT",
                         help="aggregate workload CPU budget on each machine (1-75 percent; default: 75)")
     parser.add_argument("--host-bda-ledger", action="store_true",
@@ -179,7 +182,8 @@ def main():
         parser.error("report delivery requires hc")
     if len(set(args.report_to)) != len(args.report_to):
         parser.error("--report-to contains a duplicate scope and destination")
-    for tool in ("hyprctl", "grim", "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
+    display_tools = ("gamescope", "gamescopectl") if args.private_display else ("hyprctl", "grim")
+    for tool in (*display_tools, "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
     if args.native_fault_source:
@@ -303,7 +307,10 @@ def main():
                     "info registers", "x/24i $pc-32", "bt full", "thread apply all bt",
                     "info proc mappings"]
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
-    manifest.update(preparation_seconds=args.preparation_seconds,
+    if args.private_display:
+        command = run_gamescope.wrap(command, env, out)
+    manifest.update(display="gamescope-headless" if args.private_display else "desktop",
+                    preparation_seconds=args.preparation_seconds,
                     frame_capture=capture.metadata() if capture else None,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
                                      startup_wall_seconds=gate.startup_seconds,
@@ -332,7 +339,7 @@ def main():
         pid, held = None, False
         presses = 0
         next_press = 0.0
-        window_capture = WindowCapture(out)
+        window_capture = WindowCapture(out, args.private_display)
         previous_memory = None
         timed_out = False
         interrupted = False
@@ -468,8 +475,10 @@ def main():
                     gate.checkpoint("runner-escalated-stop", time.monotonic() - start,
                                     reason="no exit after 5s of SIGTERM", signal="SIGKILL")
                     proc.wait()
-        (out / "exit.txt").write_text(str(proc.returncode) + "\n")
-    result, exit_code = finish(out, gate, args.mode, proc.returncode, timed_out,
+        code = (run_gamescope.exit_code(out, proc.returncode, interrupted or timed_out or budget_stopped)
+                if args.private_display else proc.returncode)
+        (out / "exit.txt").write_text(str(code) + "\n")
+    result, exit_code = finish(out, gate, args.mode, code, timed_out,
                                interrupted, budget_stopped, kill_escalated)
     publish(out, args.report_to, "exit")
     print(f"{result['outcome']}; runner exit {proc.returncode}; artifacts: {out}")
