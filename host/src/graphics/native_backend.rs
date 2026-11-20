@@ -294,7 +294,12 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
             deferred: None,
             can_retry: false,
         })?;
+        let lock = platform::frame_trace::Span::begin(
+            "nvn_submit_owner",
+            format_args!("queue={address}"),
+        );
         return with_owner(cpu, &device.gpu, "native NVN device", |gpu, _| {
+            drop(lock);
             prepared
                 .issue(gpu, address)
                 .inspect_err(|_| gpu.resources.report_live_images())

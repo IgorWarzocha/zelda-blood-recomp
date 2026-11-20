@@ -150,6 +150,10 @@ pub(super) fn defer_wait(
     returns_status: bool,
 ) -> Result<(), BootFault> {
     call.defer_host(move || {
+        let _wait = platform::frame_trace::Span::begin(
+            "nvn_cpu_gpu_wait",
+            format_args!("batch={} timeout_ns={timeout}", receipt.value()),
+        );
         let completed = receipt.wait_timeout(timeout).map_err(fault)?;
         if returns_status {
             Ok(Some(if completed { 1 } else { 2 }))

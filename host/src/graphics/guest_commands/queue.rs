@@ -379,6 +379,10 @@ impl Prepared {
         let modes = queue.device.modes()?;
         let samples = queue.samples.clone();
         let identity = queue.identity;
+        let realize = platform::frame_trace::Span::begin(
+            "nvn_submit_realize",
+            format_args!("queue={address} lists={}", self.lists.len()),
+        );
         submit(
             queue,
             &mut Realize {
@@ -395,6 +399,7 @@ impl Prepared {
             },
             &self.lists,
         )?;
+        drop(realize);
         wake_queue(guest, address)
     }
 }
