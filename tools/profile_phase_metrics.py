@@ -53,15 +53,30 @@ def driver_allocations(allocations):
     return sorted(owners, key=lambda owner: (-owner["driver_wall_ms_sum"], owner["site"], owner["heap"]))
 
 
-def largest_submit_gaps(submits, allocations):
+def retirement_overlaps(retired, start, end):
+    groups = defaultdict(list)
+    for begin, stop, tid, kind, route, count in retired:
+        if begin < end and start < stop:
+            groups[kind, route].append((tid, min(stop, end) - max(begin, start), count))
+    return [dict(kind=kind, route=route, cohorts=len(rows), programs=sum(n for _, _, n in rows),
+                 tids=sorted({tid for tid, _, _ in rows}),
+                 overlapping_wall_ms_sum=sum(ns for _, ns, _ in rows) / 1e6)
+            for (kind, route), rows in sorted(groups.items())]
+
+
+def largest_submit_gaps(submits, allocations, issue_cuts, retired):
     gaps = []
     for owner, rows in sorted(submits.items()):
         rows.sort(key=lambda row: row[1])  # actual API return, not trace arrival
-        candidates = [(next_begin - prior_end, prior_end, next_begin, prior_batch, next_batch)
-                      for (_, prior_end, prior_batch), (next_begin, _, next_batch) in zip(rows, rows[1:])
+        candidates = [(next_begin - prior_end, prior_end, next_begin, prior_batch, next_batch, tid, next_tid)
+                      for (_, prior_end, prior_batch, tid), (next_begin, _, next_batch, next_tid) in zip(rows, rows[1:])
                       if next_begin > prior_end]
-        for delta, begin, end, a, b in sorted(candidates, reverse=True)[:3]:
+        for delta, begin, end, a, b, tid, next_tid in sorted(candidates, reverse=True)[:3]:
+            cut = issue_cuts.get((tid, a))
             gaps.append(dict(owner=owner, before_batch=a, after_batch=b, gap_ms=delta / 1e6,
+                             before_tid=tid, after_tid=next_tid,
+                             prior_issue_cut=cut[1] if cut and begin <= cut[0] <= end else None,
+                             overlapping_retirements=retirement_overlaps(retired, begin, end) or None,
                              monotonic_ns=[begin, end],
                              driver_memory=driver_allocations(
                                  [row for row in allocations if begin <= row["begin_ns"] <= row["end_ns"] <= end]
@@ -79,6 +94,7 @@ def host_window(events, bounds):
     pso, predicates, stage = Counter(), Counter(), []
     storage, storage_lanes = Counter(), defaultdict(list)
     submits, allocations = defaultdict(list), []
+    retired, issue_cuts = [], {}
     readback_arena = []
     for ns, tid, kind, detail in events:
         if kind == "guest_present_complete":
@@ -102,6 +118,7 @@ def host_window(events, bounds):
                     durations[op].append((ns - spans.pop(key)) / 1e6)
         elif kind == "nvn_issue_cut":
             reason = word(detail, "cause")
+            issue_cuts[tid, number(detail, "batch")] = (ns, reason)
             cuts[reason] += 1
             programs[reason] += number(detail, "programs")
         elif kind == "nvn_predicate_prefix":
@@ -120,7 +137,12 @@ def host_window(events, bounds):
                 driver_ns.append(returned - locked)
                 owner, batch = (number(detail, key) for key in ("owner", "batch"))
                 if result == "Ok(())" and owner is not None and batch is not None:
-                    submits[owner].append((before, returned, batch))
+                    submits[owner].append((before, returned, batch, tid))
+        elif kind == "nvn_retirement":
+            begin, stop, count = (number(detail, k) for k in ("begin_ns", "end_ns", "programs"))
+            cause, route = word(detail, "kind"), word(detail, "route")
+            if None not in (begin, stop, count, cause, route) and begin <= stop <= ns:
+                retired.append((begin, stop, tid, cause, route, count))
         elif kind == "nvn_allocate_memory":
             row = {key: number(detail, key) for key in (
                 "heap", "memory_type", "bytes", "begin_ns", "end_ns", "cpu_ns")}
@@ -177,7 +199,8 @@ def host_window(events, bounds):
                 queue_lock_ms_sum=sum(lock_ns) / 1e6 if lock_ns else None,
                 queue_api_ms_sum=sum(driver_ns) / 1e6 if driver_ns else None,
                 memory_driver_calls_by_site=driver_allocations(allocations) or None,
-                largest_observed_submit_gaps=largest_submit_gaps(submits, allocations),
+                largest_observed_submit_gaps=largest_submit_gaps(submits, allocations, issue_cuts, retired),
+                retirement_completions_in_window=retirement_overlaps(retired, start, end) or None,
                 readback_arena_interior=counter_delta(readback_arena),
                 issue_cuts=cuts, prefix_programs_by_cut=programs, publication_routes=publication,
                 publication_bytes=bytes_by_kind, graphics_pipeline_events=pso,
