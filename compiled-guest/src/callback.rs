@@ -63,6 +63,12 @@ pub trait Host {
         self.callback(Event::HostCall { address }, cpu)
     }
 
+    /// A lifted pair store, not a scheduler boundary. False leaves both
+    /// ordinary guest stores to C; true means all sixteen bytes were stored.
+    fn try_zero_pair(&mut self, _address: u64) -> Result<bool, CallbackError> {
+        Ok(false)
+    }
+
     fn integer_services(&self) -> Option<IntegerServices> {
         None
     }
@@ -120,6 +126,9 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
     out: *mut abi::Reply,
 ) {
     let result = catch_unwind(AssertUnwindSafe(|| {
+        if tag == 10 {
+            return unsafe { (&mut *context.cast::<H>()).try_zero_pair(a).map(u64::from) };
+        }
         if tag == 9 {
             return unsafe { crate::dispatch::invoke(&mut *context.cast::<H>(), &mut *cpu, a, b) };
         }

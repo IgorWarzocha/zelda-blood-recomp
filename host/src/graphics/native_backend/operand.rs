@@ -36,6 +36,7 @@ impl Call<'_> {
                 r.workers.clone(),
             )
         });
+        self.cpu.gpu_operand_page = address / memory::PAGE_SIZE;
         let native = native.ok_or_else(|| fault("missing NVN operand owner"))?;
         workers.wait_host_once(self.cpu, || {
             loop {
@@ -59,6 +60,37 @@ impl Call<'_> {
             }
         })
     }
+}
+
+/// A hint match has no authority. Only CPU-owned bytes on an actually
+/// guarded page can use its shared mapping; overlapping producers retain
+/// the ordinary native store fault and publication path.
+pub(crate) fn try_zero_pair(address: u64) -> Result<bool, BootFault> {
+    let (space, owner) = active::with_rest(|r| (r.space.clone(), r.native_graphics.clone()));
+    let Some(owner) = owner else { return Ok(false) };
+    let gpu = match owner.gpu.try_lock() {
+        Ok(gpu) => gpu,
+        Err(TryLockError::WouldBlock) => return Ok(false),
+        Err(_) => {
+            return Err(BootFault::Poisoned {
+                what: "native NVN device",
+            });
+        }
+    };
+    let stored = if gpu.resources.canonical_operand(address, 16) {
+        space
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "memory" })?
+            .try_shared_cpu_zero_pair(GuestAddr::new(address))
+            .map_err(|detail| BootFault::Memory { detail })?
+    } else {
+        false
+    };
+    platform::frame_trace::event(
+        "nvn_operand_store",
+        format_args!("bytes=16 shared={stored}"),
+    );
+    Ok(stored)
 }
 
 impl guest_memory::Resources {

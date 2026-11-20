@@ -103,6 +103,11 @@ impl Callbacks {
 }
 
 impl Host for Callbacks {
+    fn try_zero_pair(&mut self, address: u64) -> Result<bool, CallbackError> {
+        crate::graphics::native_backend::try_zero_pair(address)
+            .map_err(|error| CallbackError::Fault(error.to_string()))
+    }
+
     fn cpu_statistics(&mut self, counters: compiled_guest::CpuCounters) {
         statistics::record(counters);
     }

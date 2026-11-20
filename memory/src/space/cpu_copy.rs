@@ -6,6 +6,22 @@ use std::sync::{Arc, Mutex};
 impl AddressSpace {
     pub const SHARED_CPU_COPY_LIMIT: usize = 256 * 1024;
 
+    /// The caller excludes GPU ownership of these exact sixteen bytes and
+    /// retains that exclusion through the store. Never release a native guard.
+    pub fn try_shared_cpu_zero_pair(&mut self, dst: GuestAddr) -> Result<bool, Error> {
+        self.ready()?;
+        if dst.get() & 15 != 0 || !self.writable(dst, 16) || self.frozen(dst)? {
+            return Ok(false);
+        }
+        self.host
+            .try_shared_cpu_zero_pair(dst.get())
+            .map_err(|failure| Error::Host {
+                what: "CPU store generation preservation",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
     /// Copy already-admitted canonical source bytes to an overwrite-only
     /// destination. The caller owns GPU exclusion for both exact operands.
     /// Destination-page publications must be excluded. Disjoint retained buffer

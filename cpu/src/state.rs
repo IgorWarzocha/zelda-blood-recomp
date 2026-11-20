@@ -12,7 +12,7 @@ use crate::flags::{
 };
 
 const V_OFFSET: usize = 512;
-const PAD_START: usize = 352;
+const PAD_START: usize = 360;
 
 /// Register number in a 5-bit field. Indices wrap the way `tbl` and `ldm` mask them.
 #[inline]
@@ -56,6 +56,7 @@ pub struct Cpu {
     pub excl_val_hi: u64,
     /// Live host frames for guest setjmp. C: `volatile struct RtGuestJump *`.
     pub guest_jumps: *mut RtGuestJump,
+    pub gpu_operand_page: u64,
     pub _pad: [u8; V_OFFSET - PAD_START],
     pub v: [u128; 32],
 }
@@ -79,6 +80,7 @@ const _: () = {
     assert!(offset_of!(Cpu, fpsr) == 328);
     assert!(offset_of!(Cpu, excl_val_hi) == 336);
     assert!(offset_of!(Cpu, guest_jumps) == 344);
+    assert!(offset_of!(Cpu, gpu_operand_page) == 352);
     assert!(offset_of!(Cpu, _pad) == PAD_START);
     assert!(offset_of!(Cpu, v) == V_OFFSET);
 
@@ -112,6 +114,7 @@ impl Cpu {
             fpsr: 0,
             excl_val_hi: 0,
             guest_jumps: std::ptr::null_mut(),
+            gpu_operand_page: 0,
             _pad: [0; V_OFFSET - PAD_START],
             v: [0; 32],
         }

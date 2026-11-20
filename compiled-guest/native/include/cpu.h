@@ -19,7 +19,8 @@ typedef struct __attribute__((aligned(16))) Cpu {
     uint64_t fpsr;           // 328
     uint64_t excl_val_hi;    // 336: upper half of a 128-bit exclusive pair (LDXP/LDAXP of two X registers)
     volatile struct RtGuestJump *guest_jumps; // 344: live native frames for guest setjmp continuations
-    uint8_t _pad[512 - 352];
+    uint64_t gpu_operand_page;       // page hint only; no memory authority
+    uint8_t _pad[512 - 360];
     __uint128_t v[32];       // 512
 } Cpu;
 
@@ -96,6 +97,13 @@ void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
 #define ST16(a, v) (*(u16u *)(uintptr_t)(a) = (uint16_t)(v))
 #define ST32(a, v) (*(u32u *)(uintptr_t)(a) = (uint32_t)(v))
 #define ST64(a, v) (*(u64u *)(uintptr_t)(a) = (uint64_t)(v))
+
+int rt_try_zero_pair(Cpu *, uint64_t);
+static inline void rt_zero_pair(Cpu *c, uint64_t a) {
+    if (__builtin_expect((a >> 12) == c->gpu_operand_page && c->gpu_operand_page != 0, 0)
+        && rt_try_zero_pair(c, a)) return;
+    ST64(a, 0); ST64(a + 8, 0);
+}
 
 // ---- exclusive monitor (emulated with compare-and-swap)
 #define EXCL(N, T)                                                                         \

@@ -82,6 +82,8 @@ fn pair(word: u32) -> Result<Insn, Unsupported> {
                 .to_string(),
             _ => "uint64_t a = LD32(ea), b = LD32(ea + 4);".to_string(),
         });
+    } else if opc == 2 && rn != 31 && rt == 31 && rt2 == 31 {
+        lines.push("rt_zero_pair(c, ea);".to_string());
     } else if opc == 2 {
         lines.push(format!("ST64(ea, {}); ST64(ea + 8, {});", x(rt), x(rt2)));
     } else {

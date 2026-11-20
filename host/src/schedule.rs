@@ -84,7 +84,6 @@ fn cpu_for(thread: &kernel::GuestThread) -> Cpu {
         fpsr: 0,
         excl_val_hi: 0,
         guest_jumps: std::ptr::null_mut(),
-        _pad: [0; 160],
-        v: [0; 32],
+        ..Cpu::new()
     }
 }

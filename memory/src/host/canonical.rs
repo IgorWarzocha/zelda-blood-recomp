@@ -28,6 +28,20 @@ impl HostMap {
         Ok(true)
     }
 
+    pub(crate) fn try_shared_cpu_zero_pair(&mut self, dst: u64) -> Result<bool, Fail> {
+        let Some(alias) = self.watched_alias(dst, 16) else {
+            return Ok(false);
+        };
+        if alias & 15 != 0 {
+            return Ok(false);
+        }
+        self.preserve_cpu_generations(dst, 16)?;
+        self.mark_cpu_dirty(dst, 16);
+        // One aligned STP to the same physical bytes. No Rust guest reference.
+        unsafe { (alias as *mut u128).write_volatile(0) };
+        Ok(true)
+    }
+
     fn watched_alias(&self, addr: u64, len: u64) -> Option<u64> {
         let (index, _) = self.locate(addr)?;
         let map = &self.maps[index];

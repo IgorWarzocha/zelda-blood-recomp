@@ -2,6 +2,7 @@
 mod abi;
 mod devices;
 mod operand;
+pub(crate) use operand::try_zero_pair;
 mod route;
 
 use super::{
