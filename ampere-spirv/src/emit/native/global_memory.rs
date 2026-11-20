@@ -78,8 +78,15 @@ impl Gen {
             return Err(self.native_mode(word));
         }
         let address = self.native_global_address(word, store)?;
+        // STRONG.CTA makes this access coherent within the CTA. It does not
+        // order earlier/later accesses to other locations or memory spaces.
+        // Use scoped pointer operands when Vulkan can express that contract;
+        // retain the existing fences for other modes and memory models.
+        let cta_scope = (order == 5 && self.vulkan_memory_model && self.stage == Stage::Compute)
+            .then(|| self.uconst(2));
         let scope = if order == 5 { 2 } else { 1 };
-        if matches!(order, 5 | 7 | 10) {
+        let fence = matches!(order, 5 | 7 | 10) && cta_scope.is_none();
+        if fence {
             self.native_fence(scope);
         }
         let access = if store { ACCESS_WRITE } else { ACCESS_READ };
@@ -99,7 +106,7 @@ impl Gen {
             self.module.selection_merge(done);
             self.module.branch_cond(valid, fast, slow);
             self.module.label_id(fast);
-            self.native_global_vector(physical, data, words, store);
+            self.native_global_vector(physical, data, words, store, cta_scope);
             self.module.branch(done);
             self.module.label_id(slow);
             Some(done)
@@ -154,9 +161,9 @@ impl Gen {
                 } else {
                     value
                 };
-                self.module.store_aligned(pointer, value, bytes);
+                self.native_global_store(pointer, value, bytes, cta_scope);
             } else {
-                let value = self.module.load_aligned(value_ty, pointer, bytes);
+                let value = self.native_global_load(value_ty, pointer, bytes, cta_scope);
                 let value = if bytes < 4 {
                     self.module.with_id(113, self.uint_ty, &[value])
                 } else {
@@ -178,13 +185,20 @@ impl Gen {
             self.module.branch(done);
             self.module.label_id(done);
         }
-        if matches!(order, 5 | 7 | 10) {
+        if fence {
             self.native_fence(scope);
         }
         Ok(())
     }
 
-    fn native_global_vector(&mut self, physical: u32, data: u8, words: u32, store: bool) {
+    fn native_global_vector(
+        &mut self,
+        physical: u32,
+        data: u8,
+        words: u32,
+        store: bool,
+        cta_scope: Option<u32>,
+    ) {
         let ty = self.module.type_vector(self.uint_ty, words);
         let pointer_ty = self.module.type_pointer(5349, ty);
         let pointer = self.module.with_id(120, pointer_ty, &[physical]);
@@ -200,15 +214,48 @@ impl Gen {
                 })
                 .collect();
             let value = self.module.with_id(80, ty, &values);
-            self.module.store_aligned(pointer, value, 4);
+            self.native_global_store(pointer, value, 4, cta_scope);
         } else {
-            let value = self.module.load_aligned(ty, pointer, 4);
+            let value = self.native_global_load(ty, pointer, 4, cta_scope);
             if data != 255 {
                 for component in 0..words {
                     let word = self.module.with_id(81, self.uint_ty, &[value, component]);
                     self.write(Dest::Reg(data + component as u8), word, Guard::always());
                 }
             }
+        }
+    }
+
+    fn native_global_load(
+        &mut self,
+        ty: u32,
+        pointer: u32,
+        alignment: u32,
+        cta_scope: Option<u32>,
+    ) -> u32 {
+        if let Some(scope) = cta_scope {
+            // PhysicalStorageBuffer requires Aligned even for scoped access.
+            // Aligned | MakePointerVisible | NonPrivatePointer.
+            self.module
+                .with_id(61, ty, &[pointer, 0x32, alignment, scope])
+        } else {
+            self.module.load_aligned(ty, pointer, alignment)
+        }
+    }
+
+    fn native_global_store(
+        &mut self,
+        pointer: u32,
+        value: u32,
+        alignment: u32,
+        cta_scope: Option<u32>,
+    ) {
+        if let Some(scope) = cta_scope {
+            // Aligned | MakePointerAvailable | NonPrivatePointer.
+            self.module
+                .code(62, &[pointer, value, 0x2a, alignment, scope]);
+        } else {
+            self.module.store_aligned(pointer, value, alignment);
         }
     }
 }
