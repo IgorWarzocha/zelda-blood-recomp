@@ -1,0 +1,12 @@
+{
+  "reference": "20261120T153341.498682Z-performance/material-and-scene-cuts.json",
+  "source": "ba9a906e82bd36571a0ec99f65f596be8ad6a41c",
+  "host_sha256": "86c6c413d82e9a268bf0ddf58d537307642a039b9ac13f25a0d64d137343a825",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+  "route": "Native FSR Quality, 3A/30s, guarded private display, 55s causal overview after scene 8, scene pixels and guest window writer diagnostics; no wide stage log.",
+  "overview": {"guest_completions": 12, "dropped": 0, "missing_gpu_results": 1, "ordered_slot_occurrences": 33213253, "omitted": 33197842, "deferred_occurrences": 14241020, "deferred_omitted": 14241020, "full_fallbacks": 0, "material_resolutions": 6108, "material_reuses": 3590, "program_encodings": 2777},
+  "window": "Through scenes 16-20 the guest submitted a full-screen alpha-blended UI draw onto the positive-sampled FSR canvas. The subsequent window writer used the checked reference shader pair, six indexed elements, full viewport/scissor, no blend, and bound that exact canvas. The accepted window source sampled zero at all 25 points. This does not establish post-UI color, fade intent or actual fragment coverage.",
+  "later_stop": {"op": "QueueSubmitCommands", "used": 12907339776, "budget": 16137441280, "reserve": 3227488256, "request": 3158016, "live_optimal_image_bytes": 10553998848, "live_optimal_images": 5244},
+  "decision": "Keep exercised omission of unreachable descriptor slots. A later allocation still reaches the reserve. No verified forest; last sampled window at 156s black."
+}
