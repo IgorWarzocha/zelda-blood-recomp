@@ -1,5 +1,5 @@
 //! Compile-time typed groups and their ordered live descriptor elements.
-use super::pools::{Catalogues, CheckedView, Pools};
+use super::pools::{Catalogues, CheckedView, Pools, ViewRequest};
 use super::*;
 use crate::graphics::guest_memory::DescriptorWitness;
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,14 +134,18 @@ impl Descriptors<CheckedView> {
         let mut null_sampler = false;
         let mut ordinary_sampler_zero = false;
         let mut ids = [None, None];
-        let mut views = [HashMap::new(), HashMap::new()];
+        let mut views = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
         let texture_witness = witnesses[0].as_ref();
         for (&usage, &word) in analysis.images.iter().zip(words) {
+            let request = ViewRequest::for_use(usage);
             if word.is_none()
                 && usage.kind == n::ImageKind::Sampled
                 && usage.access == n::ACCESS_READ
             {
-                for wide in directory.wide_sampled(catalogues, texture_witness)?.iter() {
+                for wide in directory
+                    .wide_sampled(catalogues, texture_witness, request)?
+                    .iter()
+                {
                     let Some(group) = result.group(stage, usage, wide.class, false)? else {
                         continue;
                     };
@@ -156,6 +160,11 @@ impl Descriptors<CheckedView> {
             }
             let direct = word.map(|word| word & TIC_MASK);
             let kind = usize::from(usage.kind == n::ImageKind::Storage);
+            let view_cache = &mut views[match request {
+                ViewRequest::Sampled => 0,
+                ViewRequest::SampledArray2D => 1,
+                ViewRequest::Storage => 2,
+            }];
             let selected = match &direct {
                 Some(id) => std::slice::from_ref(id),
                 None => {
@@ -166,10 +175,10 @@ impl Descriptors<CheckedView> {
                 }
             };
             for &id in selected {
-                let candidate = match views[kind].entry(id) {
+                let candidate = match view_cache.entry(id) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(directory.image(id, usage.kind)?)
+                        entry.insert(directory.image(id, request)?)
                     }
                 };
                 let Some((class, view)) = candidate else {

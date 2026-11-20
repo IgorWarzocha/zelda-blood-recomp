@@ -29,6 +29,38 @@ impl CheckedView {
     }
 }
 
+pub(super) type Candidate = Option<(ImageClass, CheckedView)>;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ViewRequest {
+    Sampled,
+    SampledArray2D,
+    Storage,
+}
+
+impl ViewRequest {
+    pub fn for_use(usage: n::ImageUse) -> Self {
+        match usage.kind {
+            n::ImageKind::Sampled if usage.dimension_hint() == Some(5) => Self::SampledArray2D,
+            n::ImageKind::Sampled => Self::Sampled,
+            n::ImageKind::Storage => Self::Storage,
+        }
+    }
+
+    fn adapt(self, view: Candidate) -> Candidate {
+        let (mut class, view) = view?;
+        if self != Self::SampledArray2D || class.arrayed || class.shape != n::ImageShape::D2 {
+            return Some((class, view));
+        }
+        let CheckedView::Image(view) = view else {
+            return None;
+        };
+        let view = view.sampled_array_view()?;
+        class.arrayed = true;
+        Some((class, CheckedView::Image(Arc::new(view))))
+    }
+}
+
 pub(super) struct Pools<'a> {
     pub(super) resources: &'a Resources,
     textures: Option<&'a DescriptorPool>,
@@ -58,24 +90,25 @@ impl<'a> Pools<'a> {
                 .map(|pool| self.resources.descriptor_stamp(pool))
         })
     }
-    pub fn image(
-        &self,
-        id: u32,
-        kind: n::ImageKind,
-    ) -> Result<Option<(ImageClass, CheckedView)>, BootFault> {
+    pub fn image(&self, id: u32, request: ViewRequest) -> Result<Candidate, BootFault> {
         let Some(pool) = self.textures.filter(|p| id < p.count()) else {
             return Ok(None);
         };
         if let Some(directory) = self.opaque_images.get() {
-            return directory.view(id, kind);
+            return directory.view(id, request);
         }
+        let kind = if request == ViewRequest::Storage {
+            n::ImageKind::Storage
+        } else {
+            n::ImageKind::Sampled
+        };
         let Some(texture) =
             self.resources
                 .texture_descriptor(pool, id, kind == n::ImageKind::Storage)?
         else {
             return Ok(None);
         };
-        checked_image(&texture, kind)
+        Ok(request.adapt(checked_image(&texture, kind)?))
     }
 
     pub fn null_sample(
@@ -129,11 +162,12 @@ impl<'a> Pools<'a> {
         &self,
         cache: &mut Catalogues,
         witness: Option<&DescriptorWitness>,
+        request: ViewRequest,
     ) -> Result<Arc<[WideGroup]>, BootFault> {
         let Some(catalogue) = self.catalogue(cache, witness) else {
             return Ok(Arc::default());
         };
-        let (groups, checked) = catalogue.wide()?;
+        let (groups, checked) = catalogue.wide(request)?;
         cache.record(checked);
         Ok(groups)
     }

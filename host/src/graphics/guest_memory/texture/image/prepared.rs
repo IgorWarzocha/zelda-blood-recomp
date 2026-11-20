@@ -14,7 +14,29 @@ impl PreparedTextureView {
     }
 
     pub(in crate::graphics) fn same_view(&self, other: &Self) -> bool {
-        self.usage == other.usage && self.binding.same_descriptor(&other.binding)
+        self.usage == other.usage
+            && self.info.kind == other.info.kind
+            && self.binding.same_descriptor(&other.binding)
+    }
+
+    pub(in crate::graphics) fn sampled_array_view(&self) -> Option<Self> {
+        if self.usage != TextureUsage::Sampled
+            || self.info.kind != vk::ImageViewType::TYPE_2D
+            || self.info.layers.len() != 1
+        {
+            return None;
+        }
+        // A sampled 2D array declaration can name a one-layer 2D image.
+        // Keep its format, swizzle and full guest-selected subresource range.
+        let mut info = self.info.clone();
+        info.kind = vk::ImageViewType::TYPE_2D_ARRAY;
+        Some(Self {
+            binding: self.binding.clone(),
+            usage: self.usage,
+            info,
+            realized: Default::default(),
+            extent: self.extent,
+        })
     }
 
     /// Keep the original CPU acquisition cut; only creation and upload of

@@ -1,0 +1,22 @@
+{
+  "route": "Real Load on native NVN, FSR Quality 1280x720 to 1920x1080. The two corrected compiler runs stopped after Load black, before a visible world.",
+  "compiler": "aec8eab96b851643d3c002816a763ed653c388fc340f9bf6d33483fbe091df7a",
+  "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+  "source_revision": "fa4e23521bf08a509a2cfa073202f01fcb485848",
+  "fault": {
+    "native_source": "4ed4627951869bec020361e21c6751b9993194ab442cd747b764e83d53c2614f",
+    "c_original_control_code_fnv1a": "570d5915acf9e219",
+    "pc": "0x120",
+    "operation": "Predicated sampled 2DArray TEX, handle from C2+0x68",
+    "handle": "0x188002c3",
+    "image": "Live TIC707: 2D, one layer, BC4_UNORM_BLOCK (VkFormat 139)",
+    "sampler": "Live TSC392: registered, repeat",
+    "reproductions": [
+      {"run": "20261120T212954.903363Z-performance", "host_sha256": "7784c76b4b63172a218f0fe9c2f0155992a8b4008e2f8762b52f9ecdecdeff4e", "producer": 66582},
+      {"run": "20261120T213533.194677Z-performance", "host_sha256": "1ea0358028889477ae222ca2eb4961de4588c27b110d2dedf59b4e5d141bfe32", "producer": 65174}
+    ]
+  },
+  "selection_proof": "The recorded CPU handle matches the value observed by the shader fault. The typed stage recipes admit an array only for PC 0x130, omit PC 0x120 and leave sampler 392 out. This is a rejected compatible view, not a missing asset, bad handle, absent guest sampler or sampler-wrap fault.",
+  "reference": "193404.792273822Z-foliage-c-producer, pass 0206, mesh program 4060 with 23 groups, same fragment source. Names TIC707 as a 32x32 one-layer 2D image in a shader-declared 2DArray resource. The same fragment also appears on mesh program 4059. C creates a real 2DArray view over the compatible image (runtime/vk_exec_draw.c get_view).",
+  "next": "Prepare a single-layer sampled 2DArray view on the same storage; retain the original format, swizzle and subresources. Keep distinct Vulkan view cache identities for the two kinds."
+}

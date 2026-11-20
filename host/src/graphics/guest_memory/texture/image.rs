@@ -18,7 +18,7 @@ pub(super) struct State {
     initial: Option<Vec<u8>>,
     captured: Option<Arc<CpuSeed>>,
     surface: Option<nvn::Surface>,
-    views: HashMap<(View, TextureUsage), nvn::TextureView>,
+    views: HashMap<(View, TextureUsage, vk::ImageViewType), nvn::TextureView>,
 }
 
 impl State {
@@ -273,12 +273,13 @@ impl TextureBinding {
         info: &nvn::TextureViewInfo,
     ) -> Result<nvn::TextureView, BootFault> {
         let mut image = self.owner.image.lock().map_err(fault)?;
-        if let Some(view) = image.views.get(&(self.view, usage)) {
+        let key = (self.view, usage, info.kind);
+        if let Some(view) = image.views.get(&key) {
             return Ok(view.clone());
         }
         let surface = self.materialize(device, &mut image, false)?;
         let view = device.texture_view(&surface, info.clone()).map_err(fault)?;
-        image.views.insert((self.view, usage), view.clone());
+        image.views.insert(key, view.clone());
         Ok(view)
     }
 

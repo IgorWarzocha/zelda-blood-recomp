@@ -12,29 +12,35 @@ pub(in crate::graphics::guest_shaders) struct WideGroup {
     pub rows: Arc<super::super::descriptors::CatalogueRows<CheckedView>>,
 }
 
-type Candidate = Option<(ImageClass, CheckedView)>;
-
 struct Row {
     binding: TextureBinding,
     sampled: OnceLock<Candidate>,
+    sampled_array: OnceLock<Candidate>,
 }
 
 impl Row {
-    fn view(&self, kind: n::ImageKind) -> Result<Candidate, BootFault> {
-        if kind != n::ImageKind::Sampled {
-            return checked_image(&self.binding, kind);
+    fn view(&self, request: ViewRequest) -> Result<Candidate, BootFault> {
+        if request == ViewRequest::Storage {
+            return checked_image(&self.binding, n::ImageKind::Storage);
+        }
+        if request == ViewRequest::SampledArray2D {
+            if let Some(value) = self.sampled_array.get() {
+                return Ok(value.clone());
+            }
+            let value = request.adapt(self.view(ViewRequest::Sampled)?);
+            return Ok(self.sampled_array.get_or_init(|| value).clone());
         }
         if let Some(value) = self.sampled.get() {
             return Ok(value.clone());
         }
-        let value = checked_image(&self.binding, kind)?;
+        let value = checked_image(&self.binding, n::ImageKind::Sampled)?;
         Ok(self.sampled.get_or_init(|| value).clone())
     }
 }
 
 pub(super) struct Catalogue {
     rows: BTreeMap<u32, Row>,
-    wide: OnceLock<Arc<[WideGroup]>>,
+    wide: [OnceLock<Arc<[WideGroup]>>; 2],
 }
 
 impl Catalogue {
@@ -49,11 +55,12 @@ impl Catalogue {
                         Row {
                             binding,
                             sampled: OnceLock::new(),
+                            sampled_array: OnceLock::new(),
                         },
                     )
                 })
                 .collect(),
-            wide: OnceLock::new(),
+            wide: Default::default(),
         }
     }
 
@@ -61,13 +68,15 @@ impl Catalogue {
         self.rows.keys().copied().collect()
     }
 
-    pub fn view(&self, id: u32, kind: n::ImageKind) -> Result<Candidate, BootFault> {
-        self.rows.get(&id).map_or(Ok(None), |row| row.view(kind))
+    pub fn view(&self, id: u32, request: ViewRequest) -> Result<Candidate, BootFault> {
+        self.rows.get(&id).map_or(Ok(None), |row| row.view(request))
     }
 
-    pub fn wide(&self) -> Result<(Arc<[WideGroup]>, usize), BootFault> {
+    pub fn wide(&self, request: ViewRequest) -> Result<(Arc<[WideGroup]>, usize), BootFault> {
         use super::super::descriptors::{CatalogueRows, Entries};
-        if let Some(groups) = self.wide.get() {
+        let array = request == ViewRequest::SampledArray2D;
+        let wide = &self.wide[usize::from(array)];
+        if let Some(groups) = wide.get() {
             return Ok((groups.clone(), 0));
         }
         // The first accepted row of each class fixes its relative group order
@@ -75,9 +84,12 @@ impl Catalogue {
         let mut groups: Vec<(ImageClass, Entries<CheckedView>)> = Vec::new();
         let mut checked = 0;
         for (&id, row) in &self.rows {
-            let Some((class, view)) = row.view(n::ImageKind::Sampled)? else {
+            let Some((class, view)) = row.view(request)? else {
                 continue;
             };
+            if array && !(class.shape == n::ImageShape::D2 && class.arrayed) {
+                continue;
+            }
             let index = groups
                 .iter()
                 .position(|(other, _)| {
@@ -97,7 +109,7 @@ impl Catalogue {
                 rows: Arc::new(CatalogueRows::new(rows)),
             })
             .collect();
-        Ok((self.wide.get_or_init(|| groups).clone(), checked))
+        Ok((wide.get_or_init(|| groups).clone(), checked))
     }
 }
 
