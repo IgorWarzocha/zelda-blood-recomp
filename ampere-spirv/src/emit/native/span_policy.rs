@@ -5,6 +5,7 @@ use super::*;
 pub(super) enum Strategy {
     Inline,
     Outlined,
+    Cached,
 }
 
 pub(super) fn select(guest: &Guest) -> Strategy {
@@ -28,10 +29,11 @@ pub(super) fn select(guest: &Guest) -> Strategy {
             _ => 0,
         })
         .sum();
-    // Repeated searches share their loop and invocation-local cache in a
-    // helper, keeping directory-search SSA out of the guest dispatch loop.
+    // One vector access can emit five searches. Share that cold directory CFG
+    // without paying the local cache probe of a densely accessing kernel.
     match lookups {
-        0..48 => Strategy::Inline,
-        _ => Strategy::Outlined,
+        0..5 => Strategy::Inline,
+        5..48 => Strategy::Outlined,
+        _ => Strategy::Cached,
     }
 }

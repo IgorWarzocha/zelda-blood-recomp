@@ -3,12 +3,12 @@ use super::*;
 
 impl Gen {
     pub(super) fn native_outlined_cache_open(&mut self) {
-        let Some(lookup) = self.native.as_ref().and_then(|n| n.outlined_spans) else {
+        let Some(cache) = self.native.as_ref().and_then(|n| n.outlined_spans?.cache) else {
             return;
         };
         let zero = self.native_u64(0);
         for index in 0..9 {
-            let pointer = self.outlined_cache_word(lookup.cache, index);
+            let pointer = self.outlined_cache_word(cache, index);
             self.module.store(pointer, zero);
         }
     }

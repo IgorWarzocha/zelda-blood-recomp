@@ -1,30 +1,33 @@
-//! Large kernels share one admission search instead of cloning its CFG at every access.
+//! Share one admission search instead of cloning its CFG at every access.
 use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lookup {
     function: u32,
     signature: u32,
-    pub(super) cache_pointer: u32,
-    pub(super) cache: u32,
+    cache_pointer: Option<u32>,
+    pub(super) cache: Option<u32>,
 }
 
 impl Lookup {
     pub(super) fn function_variables(&mut self, module: &mut Module) {
-        self.cache = module.fn_var(self.cache_pointer);
+        self.cache = self.cache_pointer.map(|pointer| module.fn_var(pointer));
     }
 }
 
-pub(super) fn declare(module: &mut Module, uint: u32, uint64: u32) -> Lookup {
-    let length = module.constant(uint, 9);
-    let array = module.type_array(uint64, length);
-    let cache_pointer = module.type_pointer(7, array);
+pub(super) fn declare(module: &mut Module, uint: u32, uint64: u32, cached: bool) -> Lookup {
+    let cache_pointer = cached.then(|| {
+        let length = module.constant(uint, 9);
+        let array = module.type_array(uint64, length);
+        module.type_pointer(7, array)
+    });
+    let mut params = vec![uint64, uint, uint64, uint, uint];
+    params.extend(cache_pointer);
     Lookup {
         function: module.id(),
-        signature: module
-            .type_function_params(uint64, &[uint64, uint, uint64, uint, uint, cache_pointer]),
+        signature: module.type_function_params(uint64, &params),
         cache_pointer,
-        cache: 0,
+        cache: None,
     }
 }
 
@@ -36,19 +39,16 @@ impl Gen {
         let count = self.native_root32(1);
         let bytes = self.uconst(bytes);
         let access = self.uconst(access);
-        self.module.with_id(
-            57,
-            ty,
-            &[
-                lookup.function,
-                directory,
-                count,
-                guest,
-                bytes,
-                access,
-                lookup.cache,
-            ],
-        )
+        let args = [lookup.function, directory, count, guest, bytes, access];
+        if let Some(cache) = lookup.cache {
+            self.module.with_id(
+                57,
+                ty,
+                &[args[0], directory, count, guest, bytes, access, cache],
+            )
+        } else {
+            self.module.with_id(57, ty, &args)
+        }
     }
 
     /// Called after main closes. Only parameters, helper-local variables and module
@@ -70,12 +70,16 @@ impl Gen {
         let guest = self.module.with_id(55, ty, &[]);
         let bytes = self.module.with_id(55, self.uint_ty, &[]);
         let access = self.module.with_id(55, self.uint_ty, &[]);
-        let cache = self.module.with_id(55, lookup.cache_pointer, &[]);
+        let cache = lookup
+            .cache_pointer
+            .map(|pointer| self.module.with_id(55, pointer, &[]));
         self.module.label();
         let lo_var = self.module.fn_var(self.fn_uint);
         let hi_var = self.module.fn_var(self.fn_uint);
         let result_var = self.module.fn_var(ptr64);
-        self.native_outlined_cache_probe(cache, guest, bytes, access);
+        if let Some(cache) = cache {
+            self.native_outlined_cache_probe(cache, guest, bytes, access);
+        }
         let result = self.native_directory_search(
             directory,
             count,
@@ -83,7 +87,7 @@ impl Gen {
             bytes,
             access,
             [lo_var, hi_var, result_var],
-            Some(cache),
+            cache,
         );
         self.module.code(254, &[result]);
         self.module.function_end();

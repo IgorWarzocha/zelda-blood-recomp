@@ -218,8 +218,15 @@ impl State {
             },
             constant_loads: [None; 3],
             matrix_loads: [None; 2],
-            outlined_spans: (span_strategy == span_policy::Strategy::Outlined)
-                .then(|| outlined_spans::declare(module, uint, uint64)),
+            outlined_spans: match span_strategy {
+                span_policy::Strategy::Inline => None,
+                span_policy::Strategy::Outlined => {
+                    Some(outlined_spans::declare(module, uint, uint64, false))
+                }
+                span_policy::Strategy::Cached => {
+                    Some(outlined_spans::declare(module, uint, uint64, true))
+                }
+            },
             stage: guest.stage.native_index(),
             site: 0,
             instruction: None,
