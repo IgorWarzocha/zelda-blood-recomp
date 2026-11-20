@@ -34,7 +34,7 @@ impl Prepared {
             .then(|| crate::blocks::ConstantTargets::prove(&guest, code, &instructions))
             .flatten();
         let flow = crate::emit::SourceFlow::new(
-            &guest.words,
+            &guest,
             &instructions,
             calls.as_ref(),
             constant_targets.as_ref(),

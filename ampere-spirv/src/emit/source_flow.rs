@@ -3,7 +3,7 @@ use super::flow::{self, Island, Node};
 use crate::{
     blocks::{Call, ConstantTargets},
     decode::Inst,
-    instruction::Word,
+    program::{Guest, Stage},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -18,14 +18,19 @@ pub(crate) struct SourceFlow(
 
 impl SourceFlow {
     pub(crate) fn new(
-        words: &[Word],
+        guest: &Guest,
         instructions: &[Inst],
         calls: Option<&BTreeMap<usize, Call>>,
         targets: Option<&ConstantTargets>,
     ) -> Self {
         let structured = flow::plan(instructions, calls);
         let islands = if structured.is_none() && (calls.is_some() || targets.is_some()) {
-            flow::reconvergence_islands(words, instructions, targets)
+            flow::reconvergence_islands(
+                &guest.words,
+                instructions,
+                targets,
+                guest.stage == Stage::Compute,
+            )
         } else {
             BTreeMap::new()
         };

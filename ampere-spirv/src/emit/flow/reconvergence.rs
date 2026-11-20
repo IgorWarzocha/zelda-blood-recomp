@@ -1,7 +1,7 @@
 //! Keep proven warp rendezvous inside a structured region, even when the
 //! surrounding shader needs block dispatch. A per-lane PC switch is not a
 //! rendezvous: a lane may reach the following shuffle before its source lane.
-use super::Inst;
+use super::{Alu, Inst};
 use crate::{blocks::ConstantTargets, instruction::Word};
 use std::collections::BTreeMap;
 
@@ -11,13 +11,175 @@ pub(in crate::emit) struct Island {
 }
 
 fn collective(inst: &Inst) -> bool {
-    matches!(inst, Inst::Native { word, .. } if matches!(word.opcode(), 0x589 | 0x989 | 0xf89 | 0x806 | 0x886 | 0x3a1 | 0x3c2 | 0x3c4))
+    match inst {
+        Inst::Shuffle { .. }
+        | Inst::Vote { .. }
+        | Inst::Match { .. }
+        | Inst::Transpose { .. }
+        | Inst::Alu { op: Alu::Redux, .. } => true,
+        Inst::Native { word, .. } => matches!(
+            word.opcode(),
+            0x589 | 0x989 | 0xf89 | 0x806 | 0x886 | 0x3a1 | 0x3c2 | 0x3c4 | 0x23a | 0x23c | 0x83b
+        ),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Token {
+    slot: u32,
+    sync: usize,
+}
+
+fn token(words: &[Word], start: usize) -> Option<Token> {
+    let open = words[start];
+    if open.opcode() != 0x945 || open.predicate() != 7 || open.word(2) & !0x3_ffff != 0x0380_0000 {
+        return None;
+    }
+    let end = crate::decode::target_index(start, open, 0x945, words.len()).ok()?;
+    let sync = *words.get(end.checked_sub(1)?)?;
+    let slot = open.bits(16, 8);
+    (end > start + 2
+        && sync.opcode() == 0x941
+        && sync.predicate() == 7
+        && sync.bits(16, 8) == slot
+        && sync.word(1) == 0
+        && sync.word(2) == 0x0380_0000)
+        .then_some(Token {
+            slot,
+            sync: end - 1,
+        })
+}
+
+fn barrier(inst: &Inst, word: Word) -> bool {
+    matches!(inst, Inst::Barrier)
+        || matches!(word.opcode(), 0x948 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af)
+}
+
+fn observes_lane_order(inst: &Inst, word: Word) -> bool {
+    matches!(
+        inst,
+        Inst::Mem { store: true, .. } | Inst::Atom { .. } | Inst::AttrStore { .. }
+    ) || matches!(
+        word.opcode(),
+        0x386
+            | 0x986
+            | 0x98e
+            | 0x9a8
+            | 0x3a8
+            | 0x3a9
+            | 0xf8c
+            | 0x38c
+            | 0x38d
+            | 0xfae
+            | 0x388
+            | 0x984
+            | 0x988
+            | 0xb9b
+            | 0x324
+            | 0x924
+    )
+}
+
+fn confined_body(
+    words: &[Word],
+    instructions: &[Inst],
+    start: usize,
+    outer: Token,
+    allow_nested: bool,
+) -> Option<usize> {
+    let mut split = None;
+    let mut nested = Vec::<Token>::new();
+    let mut local_order = true;
+    let mut complex = false;
+    for at in start + 1..outer.sync {
+        let word = words[at];
+        let inst = &instructions[at];
+        if barrier(inst, word) || (split.is_some() && collective(inst)) {
+            return None;
+        }
+        match *inst {
+            Inst::Branch { target, guard } if word.opcode() == 0x947 && word.bits(32, 2) <= 1 => {
+                if let Some(split) = split {
+                    if !(split + 1..=outer.sync).contains(&target) {
+                        return None;
+                    }
+                    complex |= target <= at;
+                } else if guard.is_always() || target != outer.sync {
+                    return None;
+                } else {
+                    split = Some(at);
+                }
+            }
+            Inst::Branch { .. } | Inst::Indirect { .. } | Inst::Exit { .. } | Inst::Kill { .. } => {
+                return None;
+            }
+            _ => {}
+        }
+        match word.opcode() {
+            0x945 if split.is_some() => {
+                let inner = token(words, at)?;
+                let enclosing = nested.last().copied().unwrap_or(outer);
+                if inner.sync >= enclosing.sync
+                    || inner.slot == outer.slot
+                    || nested.iter().any(|token| token.slot == inner.slot)
+                {
+                    return None;
+                }
+                complex = true;
+                nested.push(inner);
+            }
+            0x941 if nested.last().is_some_and(|token| token.sync == at) => {
+                nested.pop();
+            }
+            0x942
+                if word.word(1) == 0
+                    && word.word(2) == 0x0380_0000
+                    && nested.iter().any(|token| token.slot == word.bits(16, 8)) => {}
+            0x941 | 0x942 | 0x945 => return None,
+            _ => {}
+        }
+        if split.is_some() {
+            local_order &= !observes_lane_order(inst, word);
+        }
+    }
+    // Erasing nested tokens is only safe when their internal scheduling
+    // cannot change another lane's result. The outer structured merge still
+    // waits for all participants before the convergence-sensitive consumer.
+    if complex && (!allow_nested || !local_order || !nested.is_empty()) {
+        return None;
+    }
+    split
+}
+
+fn reaches_collective(
+    instructions: &[Inst],
+    islands: &BTreeMap<usize, Island>,
+    mut at: usize,
+) -> bool {
+    while let Some(inst) = instructions.get(at) {
+        if collective(inst) {
+            return true;
+        }
+        if let Some(island) = islands.get(&at) {
+            at = island.end;
+        } else if matches!(
+            inst,
+            Inst::Branch { .. } | Inst::Indirect { .. } | Inst::Exit { .. } | Inst::Kill { .. }
+        ) {
+            return false;
+        } else {
+            at += 1;
+        }
+    }
+    false
 }
 
 pub(in crate::emit) fn prove(
     words: &[Word],
     instructions: &[Inst],
     constant_targets: Option<&ConstantTargets>,
+    allow_nested: bool,
 ) -> BTreeMap<usize, Island> {
     let mut incoming = BTreeMap::<usize, Vec<usize>>::new();
     for (from, inst) in instructions.iter().enumerate() {
@@ -26,83 +188,20 @@ pub(in crate::emit) fn prove(
         }
     }
     let mut islands = BTreeMap::new();
-    let mut previous_end = 0;
-    for (start, &open) in words.iter().enumerate() {
-        if start < previous_end
-            || open.opcode() != 0x945
-            || open.predicate() != 7
-            || open.word(2) & !0x3_ffff != 0x0380_0000
-        {
-            continue;
-        }
-        let Ok(end) = crate::decode::target_index(start, open, 0x945, words.len()) else {
+    // Work backwards so a closed scope may rejoin through another closed
+    // scope before the first ballot or shuffle.
+    for start in (0..words.len()).rev() {
+        let Some(outer) = token(words, start) else {
             continue;
         };
-        if end <= start + 2 {
+        let end = outer.sync + 1;
+        if !reaches_collective(instructions, &islands, end) {
             continue;
         }
-        let sync = words[end - 1];
-        if sync.opcode() != 0x941
-            || sync.predicate() != 7
-            || sync.bits(16, 8) != open.bits(16, 8)
-            || sync.word(1) != 0
-            || sync.word(2) != 0x0380_0000
-        {
-            continue;
-        }
-        // Qualify only a closed forward region and a straight continuation
-        // into a collective. No participant may exit, drop its token or
-        // enter after the rendezvous was established.
         let body = start..end;
-        let mut split = None;
-        let mut valid = true;
-        for at in start + 1..end - 1 {
-            match instructions[at] {
-                Inst::Branch { target, guard }
-                    if words[at].opcode() == 0x947 && at < target && target < end =>
-                {
-                    if split.is_none() {
-                        if guard.is_always() || target != end - 1 {
-                            valid = false;
-                            break;
-                        }
-                        split = Some(at);
-                    }
-                }
-                Inst::Branch { .. }
-                | Inst::Indirect { .. }
-                | Inst::Exit { .. }
-                | Inst::Kill { .. } => {
-                    valid = false;
-                    break;
-                }
-                inst if matches!(words[at].opcode(), 0x941 | 0x942 | 0x945 | 0x948 | 0xb1d)
-                    || (split.is_some() && collective(&inst)) =>
-                {
-                    valid = false;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let converged_consumer = instructions[end..]
-            .iter()
-            .take_while(|inst| {
-                !matches!(
-                    inst,
-                    Inst::Branch { .. }
-                        | Inst::Indirect { .. }
-                        | Inst::Exit { .. }
-                        | Inst::Kill { .. }
-                )
-            })
-            .any(collective);
-        let Some(split) = split else { continue };
-        if !valid
-            || !converged_consumer
-            || incoming
-                .range(start + 1..end)
-                .any(|(_, sources)| sources.iter().any(|at| !body.contains(at)))
+        if incoming
+            .range(start + 1..end)
+            .any(|(_, sources)| sources.iter().any(|at| !body.contains(at)))
             || constant_targets.is_some_and(|targets| {
                 targets
                     .entries()
@@ -112,8 +211,18 @@ pub(in crate::emit) fn prove(
         {
             continue;
         }
+        let Some(split) = confined_body(words, instructions, start, outer, allow_nested) else {
+            continue;
+        };
         islands.insert(start, Island { end, split });
-        previous_end = end;
     }
+    let mut previous_end = 0;
+    islands.retain(|&start, island| {
+        if start < previous_end {
+            return false;
+        }
+        previous_end = island.end;
+        true
+    });
     islands
 }
