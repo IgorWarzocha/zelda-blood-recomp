@@ -71,6 +71,10 @@ impl Pending {
         let State::Finished(result) = &*state else {
             unreachable!()
         };
-        result.clone().map(Some)
+        result
+            .as_ref()
+            .map_err(Clone::clone)?
+            .prepared()
+            .map_err(fault)
     }
 }

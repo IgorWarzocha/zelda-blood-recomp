@@ -4,6 +4,8 @@ mod ordered;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+pub(crate) mod shader_data;
+mod source;
 pub(crate) mod storage;
 mod stream;
 pub(crate) mod window_trace;
@@ -12,7 +14,7 @@ use crate::{
     Error,
     commands::{Op, Recording},
     context::Context,
-    map::{Mapping, Maps},
+    map::Maps,
 };
 use ash::vk;
 pub use fusion::{LinkedBatch, OrderedBatch};
@@ -20,6 +22,7 @@ pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
 pub use preparation::RecordingPool;
 pub use raw::RawProducer;
+use source::Source;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -30,35 +33,23 @@ use stream::Stream;
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
     pub fn writes_raw(&self, start: u64, end: u64) -> bool {
-        self.0.source.publication.raw_writers.overlaps(start, end)
+        self.0
+            .source
+            .metadata()
+            .publication
+            .raw_writers
+            .overlaps(start, end)
     }
 
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
-        self.0
-            .source
-            .mappings
-            .iter()
-            .any(|mapping| mapping.referred_by(query))
-            || self
-                .texture_import_candidates()
-                .any(|image| query.surface(image))
-            || self.access_points().iter().any(|point| {
-                point
-                    .physical
-                    .iter()
-                    .any(|access| query.physical(access.address, access.size))
-                    || point
-                        .materials
-                        .iter()
-                        .any(|material| query.material(material))
-            })
+        self.0.source.refers_to(query)
     }
 
     pub fn texture_writes(&self) -> &[crate::TextureAccess] {
-        &self.0.source.publication.writes
+        &self.0.source.metadata().publication.writes
     }
     pub fn texture_surfaces(&self) -> impl Iterator<Item = &Surface> {
-        let publication = &self.0.source.publication;
+        let publication = &self.0.source.metadata().publication;
         publication
             .local
             .iter()
@@ -67,14 +58,14 @@ impl Program {
     /// Candidate inventory for pre-cut guarded input imports. Residency
     /// dependencies for ordered slots come from the linked material, not here.
     pub fn texture_import_candidates(&self) -> impl Iterator<Item = &Surface> {
-        let publication = &self.0.source.publication;
+        let publication = &self.0.source.metadata().publication;
         publication
             .local
             .iter()
             .chain(publication.import_materials.iter().flat_map(|m| m.iter()))
     }
     pub fn access_points(&self) -> &[AccessPoint] {
-        &self.0.source.points
+        &self.0.source.metadata().points
     }
     /// Retaining the weak owner prevents identity reuse without retaining the GPU resources.
     pub fn lifetime_key(&self) -> (u64, std::sync::Weak<dyn Send + Sync>) {
@@ -84,7 +75,7 @@ impl Program {
         )
     }
     pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
-        &self.0.source.accesses
+        &self.0.source.metadata().accesses
     }
     pub fn native_commands(&self) -> usize {
         self.0.source.ops.len()
@@ -93,18 +84,6 @@ impl Program {
     pub fn needs_materials(&self) -> bool {
         matches!(self.0.product, Product::Material(_))
     }
-}
-
-struct Source {
-    ops: Vec<Op>,
-    publication: ordered::Publication,
-    points: Vec<AccessPoint>,
-    accesses: Vec<crate::BufferAccess>,
-    mappings: Vec<Arc<Mapping>>,
-    timestamp_count: u32,
-    has_scene: bool,
-    window_extent: Option<[u32; 2]>,
-    late_launches: Vec<usize>,
 }
 
 pub(crate) struct Compiled {
@@ -173,6 +152,18 @@ impl Encoding {
 }
 
 impl Compiled {
+    pub fn uploads_ready(&self) -> Result<bool, Error> {
+        if !self.source.uploads_ready()? {
+            return Ok(false);
+        }
+        for fragment in &self.tail {
+            if !fragment.source.uploads_ready()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn encoding(&self) -> Result<&Encoding, Error> {
         match &self.product {
             Product::Ready(encoding) => Ok(encoding),
@@ -201,40 +192,33 @@ impl Compiled {
         clock: Option<&crate::timestamp::Clock>,
         window_extent: Option<[u32; 2]>,
     ) -> Result<Program, Error> {
-        let (source, ctx, revision) = Self::seal(r, window_extent);
-        if !source.late_launches.is_empty() {
-            return Ok(Self::unencoded(
-                source,
-                ctx,
-                revision,
-                Product::Material(Box::default()),
-            ));
-        }
-        Self::build(
-            &ctx,
+        let (source, footprint, ctx, revision) = Source::detach(r, window_extent);
+        Self::prepare(
             source,
-            Vec::new(),
-            Vec::new(),
+            footprint,
+            &ctx,
             revision,
             clock.map(|clock| &clock.engine),
         )
     }
 
-    fn seal(r: Recording, window_extent: Option<[u32; 2]>) -> (Arc<Source>, Arc<Context>, u64) {
-        let (points, publication, late_launches) = ordered::collect(&r.ops, r.physical);
-        let has_scene = r.ops.iter().any(|op| matches!(op, Op::Scene(_)));
-        let source = Arc::new(Source {
-            ops: r.ops,
-            publication,
-            points,
-            accesses: r.footprint.seal(),
-            mappings: r.used.into_values().collect(),
-            timestamp_count: r.timestamp_count,
-            has_scene,
-            window_extent,
-            late_launches,
-        });
-        (source, r.ctx, r.revision)
+    fn prepare(
+        source: Arc<Source>,
+        footprint: crate::footprint::Footprint,
+        ctx: &Arc<Context>,
+        revision: u64,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
+    ) -> Result<Program, Error> {
+        source.seal(footprint);
+        if !source.metadata().late_launches.is_empty() {
+            return Ok(Self::unencoded(
+                source,
+                ctx.clone(),
+                revision,
+                Product::Material(Box::default()),
+            ));
+        }
+        Self::build(ctx, source, Vec::new(), Vec::new(), revision, clock)
     }
 
     fn unencoded(

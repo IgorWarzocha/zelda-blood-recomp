@@ -95,10 +95,7 @@ impl StagePacket {
         let mut uses: Vec<_> = self
             .uses
             .iter()
-            .filter(|use_| {
-                // The original root is replaced. Keep its banks and their owners.
-                use_.range.address() != self.root
-            })
+            // C0 and the hint/span data can share the replaced root's lease.
             .map(|use_| PhysicalUse {
                 range: use_.range.clone(),
                 write: false,

@@ -17,6 +17,7 @@ mod fade;
 mod mappings;
 mod material;
 mod qualification;
+mod root_data;
 use mappings::resident_uses;
 pub(super) use material::Material;
 
@@ -183,6 +184,7 @@ impl Recipe {
         &mut self,
         cache: &mut StableCache,
         device: &mut Device,
+        records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let revision = device.mapping_revision();
         if let Some((bound, packet)) = &self.resident
@@ -191,7 +193,7 @@ impl Recipe {
         {
             return Ok(Arc::clone(packet));
         }
-        let packet = Arc::new(self.materialize(cache, device)?);
+        let packet = Arc::new(self.materialize(cache, device, records)?);
         self.resident = Some((revision, Arc::clone(&packet)));
         Ok(packet)
     }
@@ -200,14 +202,14 @@ impl Recipe {
         &self,
         cache: &mut StableCache,
         device: &mut Device,
+        records: &nvn::RecordingPool,
     ) -> Result<StagePacket, BootFault> {
         let mut uses = Vec::new();
         let mut guest_ranges = HashMap::new();
         let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut indirect_driver = None;
-        let mut seed = Seed::new();
-        let mut offsets = [None; n::CBUF_COUNT];
+        let mut embedded = Vec::new();
         let mut has_guest_mappings = !self.windows.is_empty();
         let diagnostic_source = device
             .scene_window_trace_enabled()
@@ -255,7 +257,9 @@ impl Recipe {
                     slice
                 }
                 Bank::Bytes(bytes) => {
-                    offsets[slot] = Some(seed.add(bytes));
+                    if !bytes.is_empty() {
+                        embedded.push((slot, bytes.clone()));
+                    }
                     continue;
                 }
                 Bank::Source { offset, len } => {
@@ -292,15 +296,6 @@ impl Recipe {
                 });
             }
         }
-        let spans = roots::disjoint(&windows);
-        if diagnostic_source == Some(nvn::scene::FADE_VERTEX) {
-            fade_operand = fade::vertex(self, &spans, &uses);
-        }
-        let memory_offset = seed.add(&roots::span_bytes(&spans));
-        let hints = roots::hint_spans(&self.hint_pointers, &spans);
-        let hint_offset = seed.add(&roots::span_bytes(&hints));
-        let mut memory = (0, 0);
-        let mut hint_address = 0;
         let mut null_checks = Vec::new();
         let image = self.material.lookup(
             self.runtime_directory,
@@ -310,31 +305,51 @@ impl Recipe {
             &mut null_checks,
         )?;
         has_guest_mappings |= !null_checks.is_empty();
-        if !seed.bytes.is_empty() {
-            let slice = device.constant(&seed.bytes).map_err(fault)?;
-            for (slot, offset) in offsets
-                .into_iter()
-                .enumerate()
-                .filter_map(|(slot, offset)| offset.map(|r| (slot, r)))
-            {
-                constants[slot] = constant(slice.address() + offset.0, offset.1)?;
-            }
-            if memory_offset.1 != 0 {
-                memory = (slice.address() + memory_offset.0, spans.len() as u32);
-            }
-            if hint_offset.1 != 0 {
-                hint_address = slice.address() + hint_offset.0;
-            }
-            uses.push(PhysicalUse {
-                range: slice,
-                write: false,
-            });
-        }
-
         let stage = graphics::stage_flags(self.artifact.stage);
         let (fault_address, tagged) = device.fault_lane(&self.source.identity()).map_err(fault)?;
+        let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
+        let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
+        let layout = root_data::Roots::new(
+            roots::state(constants, (0, 0), image, fault_address, self.words),
+            embedded,
+            windows,
+            self.hint_pointers.clone(),
+        );
+        let capacity = layout.capacity();
+        let async_work = scene_stage.is_none()
+            && !fade_vertex
+            && !tagged
+            && layout.window_count() >= 8
+            && capacity <= 128 * 1024;
+        let spans = root_data::Spans::default();
+        let publish_spans = spans.clone();
+        let scene_state = scene_stage.map(|_| Arc::new(std::sync::OnceLock::new()));
+        let publish_scene = scene_state.clone();
+        let root = device
+            .prepare_shader_data(
+                capacity,
+                self.patch_first_group,
+                async_work.then_some(records),
+                move |address| {
+                    let (bytes, state, spans) = layout.pack(address)?;
+                    if let Some(scene) = publish_scene {
+                        let _ = scene.set(state);
+                    }
+                    let _ = publish_spans.set(spans);
+                    Ok(bytes)
+                },
+            )
+            .map_err(fault)?;
+        if fade_vertex {
+            fade_operand = fade::vertex(self, spans.get().unwrap(), &uses);
+        }
         if tagged {
-            let ranges: Vec<_> = spans.iter().map(|s| (s.guest, s.bytes, s.access)).collect();
+            let ranges: Vec<_> = spans
+                .get()
+                .unwrap()
+                .iter()
+                .map(|s| (s.guest, s.bytes, s.access))
+                .collect();
             eprintln!(
                 "nvn.fault_packet source={} roots={:x?} requested={:x?} resident={ranges:x?}",
                 super::startup::hex(self.source.identity()),
@@ -342,28 +357,6 @@ impl Recipe {
                 self.windows
             );
         }
-        let mut state = roots::state(constants, memory, image, fault_address, self.words);
-        state.hint_address = hint_address;
-        state.hint_count = hints.len() as u32;
-        if !hints.is_empty() {
-            platform::frame_trace::event(
-                "nvn_root_hints",
-                format_args!(
-                    "stage={:?} slots={} populated={} spans={}",
-                    self.artifact.stage,
-                    hints.len(),
-                    hints.iter().filter(|h| h.bytes != 0).count(),
-                    spans.len()
-                ),
-            );
-        }
-        let root_bytes = roots::words(state.words());
-        let root = if self.patch_first_group {
-            device.private_data(&root_bytes)
-        } else {
-            device.constant(&root_bytes)
-        }
-        .map_err(fault)?;
         let indirect_first_group = self
             .patch_first_group
             .then(|| root.slice(83 * 4, 4))
@@ -376,7 +369,6 @@ impl Recipe {
         });
         let scene_origin_reader = self.artifact.stage == n::Stage::Fragment
             && self.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
-        let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
         let defer = self.runtime_directory
             && device.caps().partial_descriptors
             && !scene_origin_reader
@@ -386,7 +378,7 @@ impl Recipe {
         let qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]> = native
             .selector
             .as_ref()
-            .and_then(|selector| selector.bind(self, &constants, &spans))
+            .and_then(|selector| selector.bind(self, &constants, spans.clone()))
             .map_or_else(Arc::default, |qualifier| Arc::<[_]>::from([qualifier]));
         if let Some(material) = materials.first()
             && material.texture_accesses().len() + material.ordered_count() >= 64
@@ -403,8 +395,10 @@ impl Recipe {
                 !qualifiers.is_empty()
             );
         }
-        let scene =
-            scene_stage.map(|stage| scene::Original::retain(stage, &self.banks, state, spans));
+        let scene = scene_stage.map(|stage| {
+            let state = scene_state.unwrap().get().unwrap().clone();
+            scene::Original::retain(stage, &self.banks, state, spans.get().unwrap().to_vec())
+        });
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
         Ok(StagePacket {
@@ -436,24 +430,4 @@ fn constant(address: u64, bytes: u64) -> Result<n::ConstantBank, BootFault> {
         bytes: u32::try_from(bytes).map_err(fault)?,
         flags: n::ACCESS_READ,
     })
-}
-
-struct Seed {
-    bytes: Vec<u8>,
-}
-
-impl Seed {
-    fn new() -> Self {
-        Self { bytes: Vec::new() }
-    }
-
-    fn add(&mut self, bytes: &[u8]) -> (u64, u64) {
-        if bytes.is_empty() {
-            return (0, 0);
-        }
-        let offset = self.bytes.len().next_multiple_of(16);
-        self.bytes.resize(offset, 0);
-        self.bytes.extend(bytes);
-        (offset as u64, bytes.len() as u64)
-    }
 }

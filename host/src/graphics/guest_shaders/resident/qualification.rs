@@ -208,7 +208,7 @@ struct BoundSelector {
     selector: Arc<Selector>,
     source: [u8; 32],
     words: BTreeMap<BankWord, Input>,
-    spans: Arc<[n::MemorySpan]>,
+    spans: super::root_data::Spans,
 }
 
 impl Selector {
@@ -216,17 +216,12 @@ impl Selector {
         self: &Arc<Self>,
         recipe: &Recipe,
         constants: &[n::ConstantBank; n::CBUF_COUNT],
-        spans: &[n::MemorySpan],
+        spans: super::root_data::Spans,
     ) -> Option<Arc<dyn nvn::TextureQualifier>> {
         let mut words = BTreeMap::new();
         for &(bank, byte) in &self.plan.dependencies {
             let slot = usize::from(bank);
-            let mapped = constants.get(slot)?;
-            if !byte.is_multiple_of(4)
-                || mapped.address == 0
-                || mapped.flags & n::ACCESS_READ == 0
-                || byte.checked_add(4)? > mapped.bytes
-            {
+            if !byte.is_multiple_of(4) {
                 return None;
             }
             let input = if let Some(word) =
@@ -236,6 +231,13 @@ impl Selector {
             {
                 Input::Constant(word)
             } else if let Bank::Guest(range) = &recipe.banks.banks[slot] {
+                let mapped = constants.get(slot)?;
+                if mapped.address == 0
+                    || mapped.flags & n::ACCESS_READ == 0
+                    || byte.checked_add(4)? > mapped.bytes
+                {
+                    return None;
+                }
                 let at = mapped.address.checked_add(u64::from(byte))?;
                 if !at.is_multiple_of(4) {
                     return None;
@@ -255,7 +257,7 @@ impl Selector {
             selector: self.clone(),
             source: recipe.source.identity(),
             words,
-            spans: spans.into(),
+            spans,
         }))
     }
 }
@@ -316,10 +318,8 @@ impl BoundSelector {
                 // Validate the entire load against the shader's admitted
                 // directory, even when only one register supplies the handle.
                 let guest = pointer.checked_add_signed(displacement)?;
-                let span = &self.spans[self
-                    .spans
-                    .partition_point(|s| s.guest <= guest)
-                    .checked_sub(1)?];
+                let spans = self.spans.get()?;
+                let span = &spans[spans.partition_point(|s| s.guest <= guest).checked_sub(1)?];
                 let delta = guest - span.guest;
                 let bytes = u64::from(root.extent.bytes);
                 if span.access & root.access != root.access

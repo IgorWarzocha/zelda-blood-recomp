@@ -41,6 +41,7 @@ impl Dispatch {
         recording: &mut Recording,
         requirements: &mut Requirements,
         scene_enabled: bool,
+        records: &nvn::RecordingPool,
     ) -> Result<Option<Arc<Marker>>, BootFault> {
         let stage = &inputs.stages[5];
         let source = stage.source.as_ref().ok_or_else(|| {
@@ -62,6 +63,7 @@ impl Dispatch {
                 samplers: inputs.patch.sampler_pool.as_ref(),
                 words: RootWords::default(),
             },
+            records,
         )?;
         requirements.bind(prepared.descriptor_witnesses())?;
         requirements.holes(&prepared.holes);

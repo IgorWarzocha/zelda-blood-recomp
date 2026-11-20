@@ -110,6 +110,7 @@ impl State {
         device: &mut nvn::Device,
         resources: &super::guest_memory::Resources,
         request: StageRequest<'_>,
+        records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let pools = pools::Pools::new(resources, request.textures, request.samplers);
         self.recipes.prepare(
@@ -118,6 +119,7 @@ impl State {
             &pools,
             &mut self.stable,
             device,
+            records,
         )
     }
 

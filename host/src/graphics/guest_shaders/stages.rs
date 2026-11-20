@@ -78,6 +78,7 @@ impl Cache {
         directory: &Pools<'_>,
         stable: &mut StableCache,
         device: &mut nvn::Device,
+        records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
         self.requests += 1;
         if self.requests % 1024 == 0 {
@@ -141,7 +142,7 @@ impl Cache {
                             .pointer_witness
                             .as_ref()
                             .is_none_or(|w| w.current(directory.resources))
-                            .then(|| (i, recipe.packet(stable, device)))
+                            .then(|| (i, recipe.packet(stable, device, records)))
                     })
                     .flatten()
             })
@@ -226,7 +227,7 @@ impl Cache {
             resident: None,
             witnesses: witnesses.into_iter().flatten().collect(),
         });
-        let packet = recipe.packet(stable, device);
+        let packet = recipe.packet(stable, device, records);
         let witnesses = recipe.witnesses.clone();
         recipes.install(
             source,

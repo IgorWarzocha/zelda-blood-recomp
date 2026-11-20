@@ -46,7 +46,7 @@ pub(super) fn record<'a>(
     timestamps: Option<&crate::timestamp::Batch>,
     marks: Option<Marks>,
 ) -> Result<Recorded, Error> {
-    let one_time = marks.is_some() || streams.clone().any(|s| s.source.has_scene);
+    let one_time = marks.is_some() || streams.clone().any(|s| s.source.metadata().has_scene);
     unsafe {
         ctx.vk.begin_command_buffer(
             cmd,

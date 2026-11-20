@@ -142,6 +142,7 @@ impl Device {
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
             || !program
                 .source
+                .metadata()
                 .late_launches
                 .iter()
                 .copied()
@@ -214,6 +215,7 @@ pub(super) fn interleaved<'a>(
 ) -> impl Iterator<Item = &'a Op> {
     let mut parts = parts.iter().peekable();
     let mut replacements = source
+        .metadata()
         .late_launches
         .iter()
         .copied()
@@ -245,8 +247,8 @@ pub(super) struct Publication {
 
 pub(super) fn collect(
     ops: &[Op],
-    raw: Vec<Positioned>,
-) -> (Vec<AccessPoint>, Publication, Vec<usize>) {
+    raw: &[Positioned],
+) -> (Vec<AccessPoint>, Publication, Vec<usize>, bool) {
     let mut publication = Publication::default();
     let mut writes = ImageFootprint::default();
     let mut local = HashSet::new();
@@ -255,9 +257,11 @@ pub(super) fn collect(
     let mut seen_imports = HashSet::new();
     let mut points = Vec::new();
     let mut late_launches = Vec::new();
-    let mut raw = raw.into_iter().peekable();
+    let mut has_scene = false;
+    let mut raw = raw.iter().peekable();
     let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
+        has_scene |= matches!(op, Op::Scene(_));
         step.op(op);
         let images = step.take();
         let materials = match op {
@@ -337,5 +341,5 @@ pub(super) fn collect(
     }
     debug_assert!(raw.next().is_none(), "footprint has no consuming operation");
     publication.writes = writes.finish();
-    (points, publication, late_launches)
+    (points, publication, late_launches, has_scene)
 }

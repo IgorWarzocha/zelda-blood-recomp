@@ -30,7 +30,7 @@ impl Fragment {
 
     fn can_group(&self) -> bool {
         self.source.timestamp_count == 0
-            && !self.source.has_scene
+            && !self.source.metadata().has_scene
             && self.source.window_extent.is_none()
     }
 }

@@ -137,9 +137,21 @@ impl Uploads {
         error: impl Fn(Error) -> E,
         fill: impl for<'a> FnOnce(&'a mut [MaybeUninit<u8>]) -> Result<&'a [u8], E>,
     ) -> Result<Span, E> {
+        let span = self.reserve(ctx, len).map_err(&error)?;
+        let mapped = span.buffer.arena.get().unwrap();
+        let _generation = mapped.epoch.lock().unwrap();
+        let dst = unsafe { mapped.pointer.as_ptr().add(span.offset as usize) };
+        let initialized = fill(unsafe { std::slice::from_raw_parts_mut(dst.cast(), len) })?;
+        if initialized.as_ptr() != dst || initialized.len() != len {
+            return Err(error(Error::Invalid("incomplete upload capture")));
+        }
+        Ok(span)
+    }
+
+    pub(crate) fn reserve(&self, ctx: &Arc<Context>, len: usize) -> Result<Span, Error> {
         let n = len as u64;
         if n == 0 {
-            return Err(error(Error::Invalid("empty native data")));
+            return Err(Error::Invalid("empty native data"));
         }
         let align = 256u64
             .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
@@ -147,7 +159,7 @@ impl Uploads {
         let mut slot = self
             .page
             .lock()
-            .map_err(|_| error(Error::Invalid("native upload allocator poisoned")))?;
+            .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
         if let Some(p) = slot.as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
@@ -170,8 +182,7 @@ impl Uploads {
                 Buffer::shader_data(ctx, size)
             } else {
                 Buffer::new(ctx, size, true)
-            }
-            .map_err(&error)?;
+            }?;
             let dest = unsafe {
                 ctx.vk.map_memory(
                     buffer.memory.raw,
@@ -179,8 +190,7 @@ impl Uploads {
                     buffer.size,
                     vk::MemoryMapFlags::empty(),
                 )
-            }
-            .map_err(|e| error(e.into()))?;
+            }?;
             assert!(
                 buffer
                     .arena
@@ -195,19 +205,30 @@ impl Uploads {
             0
         };
         let p = slot.as_mut().unwrap();
-        let mapped = p.buffer.arena.get().unwrap();
-        let _generation = mapped.epoch.lock().unwrap();
-        // This range is not issued until the producer initialized all of it.
-        let dst = unsafe { mapped.pointer.as_ptr().add(offset as usize) };
-        let initialized = fill(unsafe { std::slice::from_raw_parts_mut(dst.cast(), len) })?;
-        if initialized.as_ptr() != dst || initialized.len() != len {
-            return Err(error(Error::Invalid("incomplete upload capture")));
-        }
         p.used = offset + n;
         Ok(Span {
             buffer: p.buffer.clone(),
             offset,
             len: n,
         })
+    }
+}
+
+impl Mapped {
+    pub(crate) fn initialize(span: &Span, bytes: &[u8]) -> Result<(), Error> {
+        if bytes.len() as u64 != span.len {
+            return Err(Error::Invalid("wrong retained shader data length"));
+        }
+        let mapped = span.buffer.arena.get().unwrap();
+        let _generation = mapped.epoch.lock().unwrap();
+        // The reservation pins the page and has one producer.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                mapped.pointer.as_ptr().add(span.offset as usize),
+                bytes.len(),
+            )
+        }
+        Ok(())
     }
 }

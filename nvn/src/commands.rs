@@ -43,6 +43,7 @@ pub struct Recording {
     pub(crate) poisoned: bool,
     pub(crate) footprint: crate::footprint::Footprint,
     pub(crate) physical: Vec<crate::program::Positioned>,
+    pub(crate) uploads: Vec<Arc<crate::program::shader_data::Receipt>>,
 }
 impl Recording {
     pub fn native_commands(&self) -> usize {
@@ -98,6 +99,7 @@ pub struct Recorder<'a> {
     pub(crate) pending: &'a mut Vec<crate::Pipeline>,
     pub(crate) footprint: &'a mut crate::footprint::Footprint,
     pub(crate) physical: &'a mut Vec<crate::program::Positioned>,
+    pub(crate) prepared_uploads: &'a mut Vec<Arc<crate::program::shader_data::Receipt>>,
 }
 impl Recorder<'_> {
     fn resolve_access(

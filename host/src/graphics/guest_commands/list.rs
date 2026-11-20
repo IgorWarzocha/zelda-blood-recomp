@@ -267,6 +267,7 @@ impl Native {
                     &mut self.requirements,
                     owner.scene_enabled,
                     owner.samples,
+                    owner.recording_pool,
                 )?;
                 match scene {
                     Some(render::SceneDraw::Before { marker, draw }) => {
@@ -290,6 +291,7 @@ impl Native {
                     recording,
                     &mut self.requirements,
                     owner.scene_enabled,
+                    owner.recording_pool,
                 )?;
                 if let Some(marker) = marker {
                     self.flush(owner, pending)?;

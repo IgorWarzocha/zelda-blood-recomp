@@ -140,6 +140,7 @@ impl Device {
             poisoned: false,
             footprint: Default::default(),
             physical: Vec::new(),
+            uploads: Vec::new(),
         }
     }
     pub fn record<T>(
@@ -162,6 +163,7 @@ impl Device {
             pending: &mut owned.pending,
             footprint: &mut owned.footprint,
             physical: &mut owned.physical,
+            prepared_uploads: &mut owned.uploads,
         })?;
         owned.poisoned = false;
         Ok(result)
@@ -191,6 +193,9 @@ impl Device {
                 return Err(Error::WrongDevice);
             }
             p.0.validate(&self.maps)?;
+            if !p.0.uploads_ready()? {
+                return Err(Error::Invalid("issuing uninitialized native shader data"));
+            }
             let encoding = p.0.encoding()?;
             shaders |= encoding.has_shaders;
             timestamps |= encoding.has_timestamps();

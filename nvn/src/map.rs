@@ -14,6 +14,34 @@ pub(crate) struct Mapping {
     end: u64,
     buffer: Span,
 }
+/// Ownership established together with the affine device range. The common
+/// single mapping doesn't allocate a collection.
+pub(crate) enum Owners {
+    One(Arc<Mapping>),
+    Run(Vec<Arc<Mapping>>),
+}
+
+impl Owners {
+    pub fn rows(&self) -> &[Arc<Mapping>] {
+        match self {
+            Self::One(row) => std::slice::from_ref(row),
+            Self::Run(rows) => rows,
+        }
+    }
+
+    fn push(&mut self, row: Arc<Mapping>) {
+        match self {
+            Self::One(first) => *self = Self::Run(vec![first.clone(), row]),
+            Self::Run(rows) => rows.push(row),
+        }
+    }
+}
+
+pub(crate) struct Resident {
+    pub guest: u64,
+    pub span: Span,
+    pub owners: Owners,
+}
 impl Mapping {
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.logical(self.start, self.end - self.start)
@@ -113,26 +141,29 @@ impl Maps {
         start: u64,
         len: u64,
         missing: &mut Vec<MapVacancy>,
-    ) -> Result<Vec<std::ops::Range<u64>>, Error> {
+    ) -> Result<Vec<Resident>, Error> {
         let end = start.checked_add(len).ok_or(Error::Address(start))?;
-        let mut result = Vec::<std::ops::Range<u64>>::new();
-        let mut prior = None;
+        let mut result = Vec::<Resident>::new();
         let mut at = start;
         while at < end {
             let previous = self.rows.range(..=at).next_back().map(|(_, m)| m);
             if let Some(row) = previous.filter(|r| at < r.end) {
                 let until = end.min(row.end);
-                let buffer = Arc::as_ptr(&row.buffer.buffer);
-                let offset = row.buffer.offset + (at - row.start);
+                let span = row.buffer.slice(at - row.start, until - at);
                 if let Some(last) = result.last_mut()
-                    && last.end == at
-                    && prior == Some((buffer, offset))
+                    && last.guest + last.span.len == at
+                    && Arc::ptr_eq(&last.span.buffer, &span.buffer)
+                    && last.span.offset + last.span.len == span.offset
                 {
-                    last.end = until;
+                    last.span.len += span.len;
+                    last.owners.push(row.clone());
                 } else {
-                    result.push(at..until);
+                    result.push(Resident {
+                        guest: at,
+                        span,
+                        owners: Owners::One(row.clone()),
+                    });
                 }
-                prior = Some((buffer, offset + (until - at)));
                 at = until;
             } else {
                 let lo = previous.map_or(0, |r| r.end);

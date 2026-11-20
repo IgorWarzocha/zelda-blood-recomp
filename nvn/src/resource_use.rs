@@ -36,23 +36,27 @@ impl Recording {
         {
             return true;
         }
-        self.ops.iter().any(|op| {
-            if let Op::Launch(launch) = op
-                && launch
-                    .materials()
-                    .iter()
-                    .any(|material| query.material(material))
-            {
-                return true;
-            }
-            let mut images = ImageFootprint::default();
-            images.op(op);
-            images
-                .finish()
-                .iter()
-                .any(|image| query.surface(&image.surface))
-        })
+        ops_refer(&self.ops, query)
     }
+}
+
+pub(crate) fn ops_refer(ops: &[Op], query: &impl ResourceQuery) -> bool {
+    ops.iter().any(|op| {
+        if let Op::Launch(launch) = op
+            && launch
+                .materials()
+                .iter()
+                .any(|material| query.material(material))
+        {
+            return true;
+        }
+        let mut images = ImageFootprint::default();
+        images.op(op);
+        images
+            .finish()
+            .iter()
+            .any(|image| query.surface(&image.surface))
+    })
 }
 
 impl ShaderPacket {

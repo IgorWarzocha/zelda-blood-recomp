@@ -1,11 +1,11 @@
 //! Retained device addresses. A guest-derived address carries its original mapping incarnation.
-use crate::{Device, Error, Pool, Recorder, allocation::Span, map::Mapping};
+use crate::{Device, Error, Pool, Recorder, allocation::Span, map::Owners};
 use std::{collections::BTreeMap, sync::Arc};
 struct Origin {
     va: u64,
     offset: u64,
     revision: u64,
-    rows: Vec<Arc<Mapping>>,
+    owners: Owners,
 }
 #[derive(Clone)]
 pub struct PhysicalSlice {
@@ -13,14 +13,18 @@ pub struct PhysicalSlice {
     origin: Option<Arc<Origin>>,
     private_data: bool,
     pub(crate) writable: bool,
+    prepared: Option<Arc<crate::program::shader_data::Receipt>>,
 }
 impl PhysicalSlice {
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.physical(self.address(), self.size())
-            || self
-                .origin
-                .as_ref()
-                .is_some_and(|origin| origin.rows.iter().any(|mapping| mapping.referred_by(query)))
+            || self.origin.as_ref().is_some_and(|origin| {
+                origin
+                    .owners
+                    .rows()
+                    .iter()
+                    .any(|mapping| mapping.referred_by(query))
+            })
     }
 
     pub(crate) fn private(span: Span, writable: bool) -> Self {
@@ -29,6 +33,7 @@ impl PhysicalSlice {
             origin: None,
             private_data: true,
             writable,
+            prepared: None,
         }
     }
     pub fn address(&self) -> u64 {
@@ -39,7 +44,13 @@ impl PhysicalSlice {
     }
 
     pub fn immutable_word(&self, offset: u64) -> Option<u32> {
-        if !self.private_data || self.writable {
+        if !self.private_data
+            || self.writable
+            || self
+                .prepared
+                .as_ref()
+                .is_some_and(|state| state.ready().ok() != Some(true))
+        {
             return None;
         }
         crate::upload_arena::Mapped::immutable_word(&self.span, offset)
@@ -65,6 +76,7 @@ impl PhysicalSlice {
             origin: self.origin.clone(),
             private_data: self.private_data,
             writable: self.writable,
+            prepared: self.prepared.clone(),
         })
     }
 }
@@ -82,24 +94,30 @@ impl Pool {
             origin: None,
             private_data: false,
             writable: true,
+            prepared: None,
         })
     }
 }
 impl Device {
     pub fn binding_tail(&self, guest: u64) -> Result<PhysicalSlice, Error> {
         let (row, span) = self.maps.tail(guest)?;
+        Ok(self.bound(guest, span, Owners::One(row)))
+    }
+
+    fn bound(&self, guest: u64, span: Span, owners: Owners) -> PhysicalSlice {
         let origin = Arc::new(Origin {
             va: guest,
             offset: span.offset,
             revision: self.maps.revision,
-            rows: vec![row],
+            owners,
         });
-        Ok(PhysicalSlice {
+        PhysicalSlice {
             span,
             origin: Some(origin),
             private_data: false,
             writable: true,
-        })
+            prepared: None,
+        }
     }
     pub fn mapping_revision(&self) -> u64 {
         self.maps.revision
@@ -112,34 +130,49 @@ impl Device {
         size: u64,
         missing: &mut Vec<crate::MapVacancy>,
     ) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
-        self.maps
+        Ok(self
+            .maps
             .covered(guest, size, missing)?
             .into_iter()
-            .map(|r| Ok((r.start, self.binding(r.start, r.end - r.start)?)))
-            .collect()
+            .map(|r| (r.guest, self.bound(r.guest, r.span, r.owners)))
+            .collect())
     }
     pub fn binding(&self, guest: u64, size: u64) -> Result<PhysicalSlice, Error> {
+        if size != 0 {
+            let (row, span) = self.maps.tail(guest)?;
+            if size <= span.len {
+                return Ok(self.bound(guest, span.slice(0, size), Owners::One(row)));
+            }
+        }
         let mut used = BTreeMap::new();
         let spans = self.maps.resolve(guest, size, &mut used)?;
         let [span]: [Span; 1] = spans.try_into().map_err(|_| Error::DiscontiguousBinding)?;
-        let origin = Arc::new(Origin {
-            va: guest,
-            offset: span.offset,
-            revision: self.maps.revision,
-            rows: used.into_values().collect(),
-        });
-        Ok(PhysicalSlice {
-            span,
-            origin: Some(origin),
-            private_data: false,
-            writable: true,
-        })
+        Ok(self.bound(guest, span, Owners::Run(used.into_values().collect())))
     }
     pub fn constant(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
         Ok(PhysicalSlice::private(
             self.shader_data.capture(self.context(), bytes)?,
             false,
         ))
+    }
+    pub fn prepare_shader_data(
+        &self,
+        len: usize,
+        writable: bool,
+        pool: Option<&crate::RecordingPool>,
+        produce: impl FnOnce(u64) -> Result<Vec<u8>, Error> + Send + 'static,
+    ) -> Result<PhysicalSlice, Error> {
+        let span = self.shader_data.reserve(self.context(), len)?;
+        let prepared = if let Some(pool) = pool {
+            pool.data(span.clone(), produce)?
+        } else {
+            crate::program::shader_data::initialize(&span, produce)?;
+            None
+        };
+        Ok(PhysicalSlice {
+            prepared,
+            ..PhysicalSlice::private(span, writable)
+        })
     }
     pub fn capture_upload<E>(
         &self,
@@ -218,6 +251,14 @@ impl Recorder<'_> {
         if write && !s.writable {
             return Err(Error::Invalid("write to immutable GPU data"));
         }
+        if let Some(prepared) = &s.prepared
+            && !self
+                .prepared_uploads
+                .iter()
+                .any(|prior| Arc::ptr_eq(prior, prepared))
+        {
+            self.prepared_uploads.push(prepared.clone());
+        }
         if !s.private_data {
             crate::program::note(
                 self.physical,
@@ -229,7 +270,7 @@ impl Recorder<'_> {
             );
         }
         if let Some(origin) = &s.origin {
-            for m in &origin.rows {
+            for m in origin.owners.rows() {
                 if origin.revision != self.maps.revision && !self.maps.current(m) {
                     return Err(Error::StaleMapping);
                 }

@@ -133,6 +133,7 @@ impl Cache {
         requirements: &mut Requirements,
         scene_enabled: bool,
         samples: Option<&nvn::Samples>,
+        records: &nvn::RecordingPool,
     ) -> Result<Option<SceneDraw>, BootFault> {
         if next.empty() || graphics.render_enable == Some(false) {
             return Ok(None);
@@ -270,6 +271,7 @@ impl Cache {
                         first_mesh_group: if slot >= 6 { first } else { 0 },
                     },
                 },
+                records,
             )?;
             requirements.bind(packet.descriptor_witnesses())?;
             requirements.holes(&packet.holes);
