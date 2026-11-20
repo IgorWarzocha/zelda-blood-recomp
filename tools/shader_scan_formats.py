@@ -126,19 +126,24 @@ def source_record(root, original):
 
 def original_stats(record):
     start, code = record["start"], record["code"]
-    loads = stores = branches = bars = fences = hmma = 0
+    loads = stores = branches = bars = fences = hmma = global_probes = 0
     for lo, _, hi, _ in struct.iter_unpack("<4I", code[start:]):
         op = lo & 0xfff
-        if op in (0x381, 0x981, 0x386, 0x986) and (hi >> 13) & 15 == 5:
-            loads += op in (0x381, 0x981)
-            stores += op in (0x386, 0x986)
+        if op in (0x381, 0x981, 0x386, 0x986):
+            if (hi >> 13) & 15 == 5:
+                loads += op in (0x381, 0x981)
+                stores += op in (0x386, 0x986)
+            kind = (hi >> 9) & 7
+            # Potential sites include the vector fast path and all scalar
+            # fallbacks. These are neither executed searches nor loop counts.
+            global_probes += 1 + (1 << (kind - 4)) if kind in (5, 6) else 1
         branches += op in (0x944, 0x947)
         bars += op == 0xb1d
         fences += op in (0x992, 0x9ab, 0x91a, 0x9af)
         hmma += op == 0x23c
     return dict(guest_slots=(len(code) - start) // 16, order5_loads=loads,
                 order5_stores=stores, branch_encodings=branches, workgroup_bar_encodings=bars,
-                fence_encodings=fences, hmma_encodings=hmma)
+                fence_encodings=fences, hmma_encodings=hmma, potential_ldg_stg_probes=global_probes)
 
 
 def origin_link(root, native):
@@ -217,6 +222,7 @@ def spirv_stats(path, fingerprint, expected_sha=None, other_product_ok=False):
     at, count, blocks, phis, loops, switches = 20, 0, 0, 0, 0, 0
     controls, barriers, constants = Counter(), Counter(), {}
     visible, available = Counter(), Counter()
+    memory_model = None
     while at < n:
         word = u32(spirv, at)
         size, op = word >> 16, word & 65535
@@ -227,7 +233,9 @@ def spirv_stats(path, fingerprint, expected_sha=None, other_product_ok=False):
         phis += op == 245
         loops += op == 246
         switches += op == 251
-        if op == 43 and size == 4:  # OpConstant (scope operands are integer IDs)
+        if op == 14 and size == 3:  # OpMemoryModel
+            memory_model = u32(spirv, at + 8)
+        elif op == 43 and size == 4:  # OpConstant (scope operands are integer IDs)
             constants[u32(spirv, at + 8)] = u32(spirv, at + 12)
         elif op in (224, 225):
             if size != (4 if op == 224 else 3):
@@ -246,6 +254,7 @@ def spirv_stats(path, fingerprint, expected_sha=None, other_product_ok=False):
                 (visible if op == 61 else available)[u32(spirv, at + scope * 4)] += 1
         at += size * 4
     return dict(stage=stage, control_flow=FLOWS[payload[end]], spirv_words=n // 4,
+                memory_model={1: "GLSL450", 3: "Vulkan"}.get(memory_model, memory_model),
                 spirv_instructions=count, blocks=blocks, phis=phis, switches=switches,
                 loops=loops, control_barriers=sum(controls.values()),
                 workgroup_control_barriers=sum(v for k, v in controls.items() if constants.get(k) == 2),

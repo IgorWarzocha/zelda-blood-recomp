@@ -396,6 +396,11 @@ def human(report):
                          f"guest {row['workgroup_bar_encodings']} BAR / {row['hmma_encodings']} HMMA)")
                 if lane == "workgroup_memory_barrier_sites":
                     label += f" ({row['workgroup_memory_barriers']} workgroup-scope memory)"
+                if lane == "memory_barrier_density":
+                    order5 = row["order5_loads"] + row["order5_stores"]
+                    label += f" ({row['memory_model']}, guest {order5} order-5 / {row['fence_encodings']} fence)"
+                if lane == "word_expansion_per_guest_slot":
+                    label += f" ({row['loops']} emitted loops, {row['potential_ldg_stg_probes']} potential LDG/STG probes)"
             else:
                 label = f"{row['stage']} {row['order5_loads']} loads / {row['order5_stores']} stores"
             shown.append(label)
