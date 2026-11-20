@@ -11,6 +11,9 @@ correctness and benchmark wins are not game acceptance.
   cases. A useful local cut is no substitute for fixing what still limits throughput.
 - A requested architecture refactor replaces the superseded path. Use game runs
   to find defects and remaining costs, not to vote on keeping the refactor.
+- Distinguish guest requirements from host policy. If a host policy blocks
+  progress, name the invariant it protects and try an alternative that preserves
+  it. Use the failing scene to verify the fix, not to define where it applies.
 - Brief every NVN owner on the work their boundary must remove. Link retained
   native commands, resource bindings and producer receipts across the guest SDK
   and device. Validate a fact at its owning boundary and pass the typed result;
