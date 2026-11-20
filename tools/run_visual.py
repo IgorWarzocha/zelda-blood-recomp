@@ -2,7 +2,6 @@
 import json
 import re
 import time
-from pathlib import Path
 
 from PIL import Image, ImageChops
 
@@ -45,8 +44,7 @@ def pixels(path):
 
 
 class VisualGate:
-    def __init__(self, out, grace=10.0, blank_seconds=5.0, frame_trigger=None,
-                 capture_path=None):
+    def __init__(self, out, grace=10.0, blank_seconds=5.0):
         self.out = out
         self.grace = grace
         self.blank_seconds = blank_seconds
@@ -57,8 +55,6 @@ class VisualGate:
         self.media_seconds = 0.0
         self.startup_seconds = 60.0
         self.interactive_at = None
-        self.frame_trigger = frame_trigger
-        self.capture_path = capture_path
         self.blank_since = None
         self.blank_kind = None
         self.last_sample = None
@@ -169,12 +165,6 @@ class VisualGate:
                     self.movie_at = elapsed
                 elif stage == "nonblank-video-source-delivered":
                     self.visible_source_at = elapsed
-                    if self.frame_trigger is not None:
-                        self.frame_trigger.parent.mkdir(parents=True, exist_ok=True)
-                        self.frame_trigger.touch(exist_ok=False)
-                        self.checkpoint("nonblank-source-capture-armed", elapsed,
-                                        trigger=str(self.frame_trigger),
-                                        meaning="queued GPU captures still require source identity comparison")
         for match in re.finditer(r"video: picture progress [^\n]*elapsed_ns=(\d+)", text):
             self.media_seconds = int(match[1]) / 1e9
 
@@ -193,13 +183,6 @@ class VisualGate:
     def fail(self, elapsed, reason, **evidence):
         if self.failure is None:
             self.failure = dict(reason=reason, elapsed=elapsed, **evidence)
-            capture = self.capture_path
-            if capture:
-                path = Path(capture)
-                files = sorted(path.parent.glob(path.name + "*"))
-                self.failure["physical_capture"] = dict(
-                    requested=capture, status="artifacts-present" if files else "not-reached",
-                    files=[str(file) for file in files if file.is_file()])
             (self.out / "visual-failure.json").write_text(json.dumps(self.failure, indent=2))
             self.checkpoint("visual-failure", elapsed, **self.failure_details())
         return self.failure

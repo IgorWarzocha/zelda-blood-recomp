@@ -16,7 +16,7 @@ import sys
 import time
 
 from run_reports import destination, publish
-from run_evidence import binary_identity, environment, finish, select_profile, validate_fault_source, verification
+from run_evidence import binary_identity, environment, finish, select_profile, verification
 import run_capture
 import run_gamescope
 import run_host_build
@@ -98,8 +98,6 @@ def main():
     parser.add_argument("--gpu-memory-audit", action="store_true",
                         help="record allocation roles and memory-type selection for residency diagnosis; not timing acceptance")
     parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")
-    parser.add_argument("--native-fault-source", metavar="SHA256",
-                        help="retain fault scalars and pointer admission evidence for one exact native source; diagnostic, not timing acceptance")
     parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
@@ -140,8 +138,6 @@ def main():
     run_capture.validate(parser, args)
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
-    if args.native_fault_source and not re.fullmatch("[0-9a-f]{64}", args.native_fault_source):
-        parser.error("--native-fault-source must be a lowercase SHA256 identity")
     if not 0 <= args.gpu_telemetry_after < 3600:
         parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
     if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
@@ -185,36 +181,20 @@ def main():
     for tool in (*display_tools, "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
-    if args.native_fault_source:
-        try:
-            print(validate_fault_source(ROOT, profile, args.native_fault_source), flush=True)
-        except ValueError as error:
-            parser.error(str(error))
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     out = ROOT / "build/diagnostics" / (stamp + "-" + args.mode)
-    try:
-        capture = run_capture.prepare(args, os.environ, ROOT, out)
-    except ValueError as error:
-        parser.error(str(error))
-    frame_trigger = capture.trigger if capture and capture.on_video else None
     out.mkdir(parents=True)
     run_resources.register_evidence(out)
     prune(out.parent)
     print(f"Run artifacts: {out}", flush=True)
-    if capture:
-        capture.announce()
-    gate = VisualGate(out, frame_trigger=frame_trigger,
-                      capture_path=str(capture.path) if capture else None)
+    gate = VisualGate(out)
     observation = Observation(args.observe_after_visual_failure_seconds)
     gate.checkpoint("runner-started", 0)
     try:
-        env = environment(capture.inherited(os.environ) if capture else os.environ,
-                          args.gpu_telemetry_after, capture is not None,
-                          native_fault_source=args.native_fault_source,
+        env = environment(os.environ, args.gpu_telemetry_after,
                           gpu_memory_audit=args.gpu_memory_audit,
                           gpu_operation_profile=not args.no_gpu_operation_profile,
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
-        metadata_audit = run_capture.audit_environment(args, env, out)
     except ValueError as error:
         parser.error(str(error))
     causal_trigger = run_capture.causal_environment(args, env, out)
@@ -224,7 +204,6 @@ def main():
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build, profile=str(profile),
                     visual_failure_observation=observation.metadata(),
-                    gpu_metadata_audit=metadata_audit,
                     instrumentation=dict(
                         gpu_memory_audit=env.get("ZELDA_GPU_MEMORY_AUDIT") == "1",
                         gpu_operation_profile=env.get("ZELDA_GPU_OPERATION_PROFILE") == "1",
@@ -300,10 +279,8 @@ def main():
         command = run_gamescope.wrap(command, env, out)
     manifest.update(display="gamescope-headless" if args.private_display else "desktop",
                     preparation_seconds=args.preparation_seconds,
-                    frame_capture=capture.metadata() if capture else None,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
-                                     startup_wall_seconds=gate.startup_seconds,
-                                     frame_trigger=str(frame_trigger) if frame_trigger else None),
+                                     startup_wall_seconds=gate.startup_seconds),
                     interrupt_at=args.interrupt_at,
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
                     memory_gib=args.memory_gib, command=command,

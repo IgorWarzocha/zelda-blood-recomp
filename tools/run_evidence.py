@@ -4,7 +4,6 @@ import re
 import hashlib
 import os
 import stat
-import subprocess
 
 from diagnostics._shared import read_json
 
@@ -17,21 +16,6 @@ def select_profile(root, explicit):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError("--profile requires an existing directory owned by you with no group or other access")
     return profile
-
-
-def validate_fault_source(root, profile, source):
-    validator = root / "target/release/native-originals"
-    if not validator.is_file():
-        raise ValueError("native source validator unavailable; build with cargo build --release --offline --locked -p shader --bin native-originals")
-    try:
-        checked = subprocess.run(
-            [str(validator), str(profile / "shader-cache/native-source"),
-             "--source", source], capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise ValueError(f"native source validation failed: {error}") from error
-    if checked.returncode:
-        raise ValueError(f"native source validation failed: {checked.stderr.strip()}")
-    return checked.stdout.strip()
 
 
 def binary_identity(binary, expected):
@@ -48,7 +32,7 @@ def binary_identity(binary, expected):
                 expected_compiler_id=expected, compiler_id_verified=found if expected else None)
 
 
-def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
+def environment(inherited, delay=0, *,
                 gpu_operation_profile=True, gpu_operation_causal_profile=False,
                 gpu_memory_audit=False):
     if gpu_operation_causal_profile and not gpu_operation_profile:
@@ -57,14 +41,8 @@ def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
     if optimize not in ("0", "1"):
         raise ValueError("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1")
     env = {key: value for key, value in inherited.items() if not key.startswith((
-        "ZELDA_FRAME_DUMP_", "ZELDA_FRAME_CAUSAL_", "ZELDA_GPU_AUDIT_", "ZELDA_VIDEO_AUDIT_",
+        "ZELDA_FRAME_CAUSAL_", "ZELDA_GPU_AUDIT_", "ZELDA_VIDEO_AUDIT_",
         "ZELDA_GPU_OPERATION_PROFILE"))}
-    if capture:
-        env.update({key: value for key, value in inherited.items()
-                    if key.startswith("ZELDA_FRAME_DUMP_")})
-    env.pop("ZELDA_NATIVE_FAULT_SOURCE", None)
-    if native_fault_source is not None:
-        env["ZELDA_NATIVE_FAULT_SOURCE"] = native_fault_source
     env.update(ZELDA_NATIVE_SPIRV_OPTIMIZE=optimize,
                ZELDA_GPU_MEMORY_AUDIT="1" if gpu_memory_audit else "0", ZELDA_CPU_STATS="1",
                ZELDA_GPU_OPERATION_PROFILE="1" if gpu_operation_profile else "0",
