@@ -309,7 +309,7 @@ impl Recipe {
             .selector
             .as_ref()
             .and_then(|selector| selector.bind(self, &constants, &spans))
-            .map_or_else(Arc::default, |qualifier| Arc::new([qualifier]));
+            .map_or_else(Arc::default, |qualifier| Arc::<[_]>::from([qualifier]));
         if let Some(material) = materials.first()
             && material.texture_accesses().len() >= 64
             && std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
