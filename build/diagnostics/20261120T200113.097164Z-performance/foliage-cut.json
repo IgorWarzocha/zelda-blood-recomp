@@ -1,0 +1,61 @@
+{
+  "binary_build": {
+    "run": "20261120T195631.594880Z-performance",
+    "source_revision": "01707759769fc5db6c011cea26077a50203c2734",
+    "tracked_diff_sha256": "1d80311dae1aec6112d0d4921c91bbf184e9528af6ebec1c613f2af3d5cd85f4",
+    "host_sha256": "8967c313b0179a5f53b1bcf020af25955c3d1a4e8b1763659cb535c67a8c6455",
+    "compiler_id": "0d3fcee6c9f18bed82a0e2ccf2d3066d9fa6118f8675bd23581111ba813847d3",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "note": "Temporary diagnostic source, removed after launch. The warm run reused the exact executable, not a rebuild of the checkout revision printed in its own run manifest."
+  },
+  "world_cut": {
+    "route": "Native NVN only, FSR Quality, private 1080p display, audited live shader fault sources. Post-input loading black at 83.47s; armed only after first subsequent nonblank at 116.20s.",
+    "window": "window-117.png",
+    "window_sha256": "9c935d324cd4376c1719f0244a705d4a2af3927a2741b1b12330fd9396648fa3",
+    "observation": "Visible Kokiri trail at the same landmark as the reference: sparse canopy and exposed right bank persist. Four foreground mesh launches instrumented across four successive world frames. No shader fault; not a performance capture."
+  },
+  "reference": {
+    "run": "20261120T193404.792273822Z-foliage-c-producer",
+    "host_sha256": "4a5b305381ada6d424c7cef4b301e9e517bd78c40a1e85c066bb605531389bb4",
+    "internal_resolution": [1920, 1080],
+    "frame": 1858,
+    "join": "C stage FNV-1a equals the hash over the same declared guest control and code extents in the retained Rust original. Match the source and consumer, not call PCs shared by multiple variants."
+  },
+  "draw_list": {
+    "c_pass": 11,
+    "c_source": "383a566958350efe",
+    "rust_source_prefix": "524b8fc7",
+    "camera_header": "First 64 bytes exactly match the C SSBO at geometry_0000 b38, including culling far 25000, 249999 and fovy 50 degrees. This does not prove the rest of the camera block, candidate data or control blocks."
+  },
+  "producer_and_draw": [
+    {
+      "rust_compute_prefix": "84891005",
+      "c_compute_source": "4247f1b4c3ce6cf3",
+      "c_pass": 13,
+      "rust_indirect_x": [6, 6, 6, 6],
+      "c_indirect_x": null,
+      "rust_mesh_header": [0, 0, 0, 0],
+      "rust_mesh_groups": [0, 1, 1],
+      "c_mesh_groups": [23, 1, 1],
+      "c_mesh_program": 4060,
+      "c_mesh_source": "f7487f1d1a380d92"
+    },
+    {
+      "rust_compute_prefix": "d55ebdbe",
+      "c_compute_source": "44511d69b52282ad",
+      "c_pass": 12,
+      "rust_indirect_x": [354, 358, 356, 358],
+      "c_indirect_x": 923,
+      "rust_mesh_header": [0, 0, 0, 0],
+      "rust_mesh_groups": [0, 1, 1],
+      "c_mesh_groups": [306, 1, 1],
+      "c_mesh_program": 4066,
+      "c_mesh_source": "accc7a45fcea6c61"
+    }
+  ],
+  "other_meshes": {
+    "4078": {"rust_x": [0, 0, 0, 0], "c_x": 36},
+    "4043": {"rust_x": [57, 37, 42, 52], "c_x": 584}
+  },
+  "boundary": "Readbacks follow physical completion and fault validation. In Rust the producer and draw read/write the same physical header; indirect grid and patched C0 match. Divergence precedes mesh execution and raster; zero groups are not a raster sample measurement. C and Rust internal resolutions differ, so a difference in culling inputs or shader/device behavior is open. No demonstrated filesystem or batching cause."
+}
