@@ -20,8 +20,15 @@ pub(super) struct Staging<'a> {
     device: &'a nvn::Device,
     pub(super) reused_bytes: u64,
     pub(super) direct_bytes: u64,
-    pub(super) runs: Vec<(Arc<Pool>, u64, Payload)>,
-    pub(super) stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
+    pub(super) runs: Vec<Run>,
+    pub(super) stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>,
+}
+
+pub(super) struct Run {
+    pub(super) pool: Arc<Pool>,
+    pub(super) start: u64,
+    pub(super) payload: Payload,
+    pub(super) proofs: Vec<(Range<u64>, Arc<CpuSourceStamp>)>,
 }
 
 impl<'a> Staging<'a> {
@@ -36,7 +43,7 @@ impl<'a> Staging<'a> {
     }
 
     pub(super) fn copied(&self) -> u64 {
-        self.runs.iter().map(|(_, _, p)| p.len()).sum()
+        self.runs.iter().map(|run| run.payload.len()).sum()
     }
 
     pub(super) fn capture(
@@ -44,6 +51,7 @@ impl<'a> Staging<'a> {
         space: &memory::AddressSpace,
         pool: &Arc<Pool>,
         range: Range<u64>,
+        proof: Option<&Arc<CpuSourceStamp>>,
     ) -> Result<(), BootFault> {
         let size = length(range.end - range.start)?;
         let at = GuestAddr::new(range.start);
@@ -52,22 +60,52 @@ impl<'a> Staging<'a> {
                 space.canonical_capture(at, out).map_err(mem)
             })?;
             self.direct_bytes += src.size();
-            self.runs
-                .push((pool.clone(), range.start, Payload::Upload(src)));
+            self.runs.push(Run {
+                pool: pool.clone(),
+                start: range.start,
+                payload: Payload::Upload(src),
+                proofs: proof
+                    .map(|stamp| (range, stamp.clone()))
+                    .into_iter()
+                    .collect(),
+            });
             return Ok(());
         }
-        if let Some((owner, start, Payload::Small(bytes))) = self.runs.last_mut()
+        if let Some(Run {
+            pool: owner,
+            start,
+            payload: Payload::Small(bytes),
+            proofs,
+        }) = self.runs.last_mut()
             && owner.serial == pool.serial
             && *start + bytes.len() as u64 == range.start
         {
-            return space.canonical_read_append(at, size, bytes).map_err(mem);
+            space.canonical_read_append(at, size, bytes).map_err(mem)?;
+            if let Some(stamp) = proof {
+                if let Some((previous, original)) = proofs.last_mut()
+                    && previous.end == range.start
+                    && Arc::ptr_eq(original, stamp)
+                {
+                    previous.end = range.end;
+                } else {
+                    proofs.push((range, stamp.clone()));
+                }
+            }
+            return Ok(());
         }
         let mut bytes = Vec::new();
         space
             .canonical_read_append(at, size, &mut bytes)
             .map_err(mem)?;
-        self.runs
-            .push((pool.clone(), range.start, Payload::Small(bytes)));
+        self.runs.push(Run {
+            pool: pool.clone(),
+            start: range.start,
+            payload: Payload::Small(bytes),
+            proofs: proof
+                .map(|stamp| (range, stamp.clone()))
+                .into_iter()
+                .collect(),
+        });
         Ok(())
     }
 }

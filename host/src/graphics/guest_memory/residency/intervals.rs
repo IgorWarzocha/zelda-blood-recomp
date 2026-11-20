@@ -101,6 +101,12 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
     }
 
+    pub fn into_ranges(self) -> impl Iterator<Item = (Range<u64>, T)> {
+        self.0
+            .into_iter()
+            .map(|(start, (end, value))| (start..end, value))
+    }
+
     pub fn visible(&self, overlay: &Self, range: Range<u64>, visit: impl FnMut(Range<u64>, &T)) {
         self.visible_ranges(overlay, std::slice::from_ref(&range), visit)
     }

@@ -29,6 +29,13 @@ impl PhysicalSlice {
     pub fn is_private_data(&self) -> bool {
         self.private_data
     }
+
+    pub fn immutable_word(&self, offset: u64) -> Option<u32> {
+        if !self.private_data || self.writable {
+            return None;
+        }
+        crate::upload_arena::Mapped::immutable_word(&self.span, offset)
+    }
     pub(crate) fn is_pool_slice(&self) -> bool {
         self.origin.is_none() && !self.private_data
     }

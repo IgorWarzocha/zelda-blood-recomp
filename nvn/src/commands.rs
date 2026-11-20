@@ -92,9 +92,6 @@ impl Recorder<'_> {
     ) -> Result<Vec<Span>, Error> {
         let spans = self.maps.resolve(va, n, self.used)?;
         self.footprint.use_bytes(va, va + n, read, write, overwrite);
-        for span in &spans {
-            crate::program::note(self.physical, self.ops.len(), span, read, write, overwrite);
-        }
         Ok(spans)
     }
 
@@ -117,8 +114,10 @@ impl Recorder<'_> {
         if spans.iter().any(|s| s.offset % 4 != 0 || s.len % 4 != 0) {
             return Err(Error::Invalid("unaligned physical clear"));
         }
-        self.ops
-            .extend(spans.into_iter().map(|dst| Op::Fill { dst, word }));
+        for dst in spans {
+            crate::program::note(self.physical, self.ops.len(), &dst, false, true, true);
+            self.ops.push(Op::Fill { dst, word });
+        }
         Ok(())
     }
     pub fn copy_buffer(&mut self, source: u64, destination: u64, size: u64) -> Result<(), Error> {
@@ -215,10 +214,11 @@ impl Recorder<'_> {
         let (mut i, mut j, mut a, mut b) = (0, 0, 0, 0);
         while i < src.len() {
             let n = (src[i].len - a).min(dst[j].len - b);
-            self.ops.push(Op::Copy {
-                src: src[i].slice(a, n),
-                dst: dst[j].slice(b, n),
-            });
+            let src = src[i].slice(a, n);
+            let dst = dst[j].slice(b, n);
+            crate::program::note(self.physical, self.ops.len(), &src, true, false, false);
+            crate::program::note(self.physical, self.ops.len(), &dst, false, true, true);
+            self.ops.push(Op::Copy { src, dst });
             a += n;
             b += n;
             if a == src[i].len {

@@ -7,20 +7,83 @@ use ash::vk;
 use std::mem::MaybeUninit;
 use std::{
     ptr::NonNull,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 struct Page {
     buffer: Arc<Buffer>,
-    mapped: NonNull<u8>,
     used: u64,
 }
-// Access to the bump cursor and CPU writes is exclusive under Uploads' mutex;
-// only previously unexposed bytes can be granted, even when the GPU is still reading this page.
-unsafe impl Send for Page {}
-impl Drop for Page {
-    fn drop(&mut self) {
-        unsafe { self.buffer.ctx.vk.unmap_memory(self.buffer.memory.raw) }
+
+pub(crate) struct Mapped {
+    pointer: NonNull<u8>,
+    transfer_source: bool,
+    epoch: Mutex<u64>,
+}
+
+// The mapping belongs to the Buffer. The epoch lock serializes host reads
+// with initialization and reuse; a receipt never grants access to GPU writes.
+unsafe impl Send for Mapped {}
+unsafe impl Sync for Mapped {}
+
+/// Identity and epoch of a recorded immutable upload; does not retain its arena.
+#[derive(Clone)]
+pub struct UploadWitness {
+    owner: Weak<Buffer>,
+    epoch: u64,
+    offset: u64,
+    size: u64,
+}
+
+impl UploadWitness {
+    pub(crate) fn transfer(span: &Span) -> Option<Self> {
+        let mapped = span.buffer.arena.get()?;
+        if !mapped.transfer_source {
+            return None;
+        }
+        Some(Self {
+            owner: Arc::downgrade(&span.buffer),
+            epoch: *mapped.epoch.try_lock().ok()?,
+            offset: span.offset,
+            size: span.len,
+        })
+    }
+
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> Option<()> {
+        let owner = self.owner.upgrade()?;
+        let mapped = owner.arena.get()?;
+        let generation = mapped.epoch.try_lock().ok()?;
+        if *generation != self.epoch {
+            return None;
+        }
+        mapped.read(self.offset, self.size, offset, out)
+    }
+}
+
+impl Mapped {
+    pub(crate) fn immutable_word(span: &Span, offset: u64) -> Option<u32> {
+        let mapped = span.buffer.arena.get()?;
+        let _generation = mapped.epoch.try_lock().ok()?;
+        let mut word = [0; 4];
+        mapped.read(span.offset, span.len, offset, &mut word)?;
+        Some(u32::from_le_bytes(word))
+    }
+
+    fn read(&self, base: u64, size: u64, offset: u64, out: &mut [u8]) -> Option<()> {
+        if offset.checked_add(out.len() as u64)? > size {
+            return None;
+        }
+        let offset = usize::try_from(base.checked_add(offset)?).ok()?;
+        // Bounds and initialization come from the captured span. The caller
+        // holds the epoch lock and a live Buffer, and proved immutability.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.pointer.as_ptr().add(offset),
+                out.as_mut_ptr(),
+                out.len(),
+            );
+        }
+        Some(())
     }
 }
 
@@ -66,7 +129,9 @@ impl Uploads {
         if let Some(p) = slot.as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
-            p.used = 0
+            let mut epoch = p.buffer.arena.get().unwrap().epoch.lock().unwrap();
+            *epoch = epoch.checked_add(1).expect("upload epoch exhausted");
+            p.used = 0;
         }
         let offset = slot
             .as_ref()
@@ -94,16 +159,24 @@ impl Uploads {
                 )
             }
             .map_err(|e| error(e.into()))?;
-            *slot = Some(Page {
-                buffer,
-                mapped: NonNull::new(dest.cast()).expect("successful memory mapping"),
-                used: 0,
-            });
+            assert!(
+                buffer
+                    .arena
+                    .set(Mapped {
+                        pointer: NonNull::new(dest.cast()).expect("successful memory mapping"),
+                        transfer_source: !self.shader_data,
+                        epoch: Mutex::new(0),
+                    })
+                    .is_ok()
+            );
+            *slot = Some(Page { buffer, used: 0 });
             0
         };
         let p = slot.as_mut().unwrap();
+        let mapped = p.buffer.arena.get().unwrap();
+        let _generation = mapped.epoch.lock().unwrap();
         // This range is not issued until the producer initialized all of it.
-        let dst = unsafe { p.mapped.as_ptr().add(offset as usize) };
+        let dst = unsafe { mapped.pointer.as_ptr().add(offset as usize) };
         let initialized = fill(unsafe { std::slice::from_raw_parts_mut(dst.cast(), len) })?;
         if initialized.as_ptr() != dst || initialized.len() != len {
             return Err(error(Error::Invalid("incomplete upload capture")));

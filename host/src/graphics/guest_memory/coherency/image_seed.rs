@@ -45,11 +45,9 @@ impl Coherence {
                 )?;
             }
         }
-        if let Some(seed) = Self::seed(device, staged)? {
+        if let Some(seed) = Self::seed(device, space, staged)? {
             device.submit(&[seed.work]).map_err(fault)?;
-            for span in seed.physical {
-                aliases.cpu_seed(span);
-            }
+            aliases.apply_cpu_seeds(&seed.physical);
             self.commit_seed(seed.stamps);
         }
         Ok(())

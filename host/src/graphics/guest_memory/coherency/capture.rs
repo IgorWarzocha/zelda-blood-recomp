@@ -45,7 +45,8 @@ impl Coherence {
         let at = GuestAddr::new(range.start);
         let next = space
             .cpu_source_stamp_observed(at, bytes, observation)
-            .map_err(mem)?;
+            .map_err(mem)?
+            .map(Arc::new);
         if next.is_none()
             && let Some(mid) = split(&range)
         {
@@ -55,9 +56,17 @@ impl Coherence {
             return self.capture_gap(space, pool, mid..range.end, force, observation, staged);
         }
         if let Some(stamp) = old {
-            Self::changed(space, pool, range, stamp, observation, staged)?;
+            Self::changed(
+                space,
+                pool,
+                range,
+                stamp,
+                next.as_ref(),
+                observation,
+                staged,
+            )?;
         } else {
-            staged.capture(space, pool, range)?;
+            staged.capture(space, pool, range, next.as_ref())?;
         }
         staged.stamps.push((key, next));
         Ok(())
@@ -68,6 +77,7 @@ impl Coherence {
         pool: &Arc<Pool>,
         range: Range<u64>,
         original: &CpuSourceStamp,
+        captured: Option<&Arc<CpuSourceStamp>>,
         observation: &mut CpuWriteObservation,
         staged: &mut Staging,
     ) -> Result<(), BootFault> {
@@ -85,11 +95,11 @@ impl Coherence {
                 {
                     staged.reused_bytes += bytes;
                 } else {
-                    Self::changed(space, pool, part, original, observation, staged)?;
+                    Self::changed(space, pool, part, original, captured, observation, staged)?;
                 }
             }
         } else {
-            staged.capture(space, pool, range)?;
+            staged.capture(space, pool, range, captured)?;
         }
         Ok(())
     }

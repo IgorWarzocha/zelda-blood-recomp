@@ -24,6 +24,11 @@ impl Resources {
                 )?;
                 if installed {
                     self.descriptors.install_backing(self.pools.serial);
+                    if let Some(range) = self.pools.get(obj)?.physical_range() {
+                        // A native program can retain the old allocation
+                        // after SDK retirement. A reused BDA starts clean.
+                        self.aliases.retire(range);
+                    }
                 }
                 Some(installed as u64)
             }

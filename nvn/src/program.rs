@@ -1,6 +1,7 @@
 mod encode;
 mod ordered;
 pub(crate) mod probe;
+mod raw;
 pub(crate) mod storage;
 use crate::surface::{Surface, Transfer};
 use crate::{
@@ -15,6 +16,7 @@ use ash::vk;
 use encode::record_op;
 pub use ordered::{AccessPoint, AliasTransfer, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
+pub use raw::RawProducer;
 use std::{
     collections::HashMap,
     sync::{

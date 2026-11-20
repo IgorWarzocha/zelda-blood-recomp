@@ -6,6 +6,7 @@ mod descriptor;
 mod pointers;
 mod pool;
 mod predicate;
+mod raw_words;
 pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::Operand;
 mod residency;

@@ -6,7 +6,7 @@ mod plan;
 mod publication;
 mod staging;
 use super::super::native_backend::{SharedDevice, lock_device};
-use super::{pool::Pool, residency::ImagePage, *};
+use super::{pool::Pool, raw_words::SeedRange, residency::ImagePage, *};
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
 use publication::{PagePublication, ReadyPage};
@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Coherence {
-    stamps: BTreeMap<(u64, u64, u64), CpuSourceStamp>,
+    stamps: BTreeMap<(u64, u64, u64), Arc<CpuSourceStamp>>,
     guards: residency::Intervals<u64>,
     versions: residency::Intervals<u64>,
     raw: residency::Intervals<Backing>,
@@ -86,22 +86,26 @@ impl Coherence {
         self.plans.retire(serial);
     }
 
-    fn seed(device: &nvn::Device, staged: Staging) -> Result<Option<Seed>, BootFault> {
+    fn seed(
+        device: &nvn::Device,
+        space: &SharedSpace,
+        staged: Staging,
+    ) -> Result<Option<Seed>, BootFault> {
         if staged.runs.is_empty() {
             return Ok(None);
         }
         let runs = staged
             .runs
             .into_iter()
-            .map(|(pool, start, bytes)| {
-                let dst = pool.cpu_slice(start, bytes.len())?;
-                Ok((dst, bytes))
+            .map(|run| {
+                let dst = run.pool.cpu_slice(run.start, run.payload.len())?;
+                Ok((dst, run))
             })
             .collect::<Result<Vec<_>, BootFault>>()?;
         let work = device
             .compile(|r| {
-                for (destination, bytes) in &runs {
-                    match bytes {
+                for (destination, run) in &runs {
+                    match &run.payload {
                         Payload::Small(bytes) => r.upload_physical(destination, bytes)?,
                         Payload::Upload(source) => {
                             r.copy_physical(source, destination, source.size())?
@@ -113,15 +117,23 @@ impl Coherence {
             .map_err(fault)?;
         Ok(Some(Seed {
             physical: runs
-                .iter()
-                .map(|(s, _)| s.address()..s.address() + s.size())
+                .into_iter()
+                .enumerate()
+                .map(|(index, (s, run))| {
+                    let range = s.address()..s.address() + s.size();
+                    let upload = match work.raw_producer(index) {
+                        Some(nvn::RawProducer::Copy { dst, upload, .. }) if dst == range => upload,
+                        _ => None,
+                    };
+                    SeedRange::new(range, run.start, space, upload, run.proofs)
+                })
                 .collect(),
             work,
             stamps: staged.stamps,
         }))
     }
 
-    fn commit_seed(&mut self, stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>) {
+    fn commit_seed(&mut self, stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>) {
         for (key, stamp) in stamps {
             if let Some(stamp) = stamp {
                 self.stamps.insert(key, stamp);
@@ -189,11 +201,9 @@ impl Coherence {
                 ),
             );
         }
-        if let Some(seed) = Self::seed(device, staged)? {
+        if let Some(seed) = Self::seed(device, &space, staged)? {
             device.submit(&[seed.work]).map_err(fault)?;
-            for span in seed.physical {
-                aliases.cpu_seed(span);
-            }
+            aliases.apply_cpu_seeds(&seed.physical);
             self.commit_seed(seed.stamps);
         }
         Ok(())
@@ -203,9 +213,9 @@ impl Coherence {
 type SourceRange = (u64, u64, u64);
 
 struct Seed {
-    physical: Vec<Range<u64>>,
+    physical: Vec<SeedRange>,
     work: nvn::Program,
-    stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
+    stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>,
 }
 
 impl Resources {

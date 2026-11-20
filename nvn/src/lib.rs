@@ -29,7 +29,9 @@ mod output;
 pub use null_slot::NullCheck;
 mod physical;
 mod texture_copy;
-pub use descriptor::{Descriptor, DescriptorMaterial, DescriptorValue, Sampler, ShaderPacket};
+pub use descriptor::{
+    Descriptor, DescriptorMaterial, DescriptorValue, Sampler, ShaderPacket, TextureQualifier,
+};
 mod pipeline;
 mod upload_arena;
 pub use map::MapVacancy;
@@ -64,8 +66,9 @@ pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};
 pub use allocation::Pool;
 pub use commands::{Recorder, Recording};
 pub use device::Device;
-pub use program::{AccessPoint, AliasTransfer, PhysicalAccess, Program};
+pub use program::{AccessPoint, AliasTransfer, PhysicalAccess, Program, RawProducer};
 pub use timeline::Submission;
+pub use upload_arena::UploadWitness;
 
 use ash::vk;
 #[derive(Debug)]

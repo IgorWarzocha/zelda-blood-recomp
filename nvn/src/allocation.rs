@@ -76,6 +76,7 @@ pub(crate) struct Buffer {
     pub size: u64,
     pub address: u64,
     host: bool,
+    pub(crate) arena: std::sync::OnceLock<crate::upload_arena::Mapped>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -226,6 +227,7 @@ impl Buffer {
                     )
                 },
                 host: matches!(placement, Placement::Mapped(_)),
+                arena: Default::default(),
             })),
             Err(e) => {
                 unsafe { ctx.vk.destroy_buffer(handle, None) };
@@ -286,6 +288,9 @@ impl Buffer {
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
+            if self.arena.get().is_some() {
+                self.ctx.vk.unmap_memory(self.memory.raw);
+            }
             self.ctx.vk.destroy_buffer(self.handle, None);
             self.ctx.vk.free_memory(self.memory.raw, None);
         }
