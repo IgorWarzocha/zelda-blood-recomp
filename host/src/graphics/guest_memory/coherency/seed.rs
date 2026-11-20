@@ -1,7 +1,10 @@
 //! Immutable upload receipts are available before command recording. A seed
 //! records those same source/destination spans after the CPU proof loan ends.
-use super::{super::raw_words::SeedRange, staging::Payload, *};
-use std::{collections::VecDeque, sync::Weak};
+use super::{
+    super::raw_words::{SeedRange, SmallSeed},
+    staging::Payload,
+    *,
+};
 
 pub(super) struct Seed {
     ranges: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
@@ -46,7 +49,7 @@ impl Coherence {
                     })?;
                     (captured, self.small_seeds.retain(bytes))
                 }
-                Payload::Upload(src) => (src, None),
+                Payload::Upload(src) => (src, SmallSeed::NotSmall),
             };
             let physical = dst.address()..dst.address() + dst.size();
             seed.physical.push(SeedRange::new(
@@ -60,25 +63,5 @@ impl Coherence {
             seed.ranges.push((src, dst));
         }
         Ok(Some(seed))
-    }
-}
-
-#[derive(Default)]
-pub(super) struct SmallSeeds(VecDeque<Arc<Vec<u8>>>);
-
-impl SmallSeeds {
-    fn retain(&mut self, bytes: Vec<u8>) -> Option<Weak<Vec<u8>>> {
-        // Move only already-materialized scalar-sized CPU captures. The FIFO
-        // owns at most 4 MiB of payload; provenance itself cannot pin it.
-        if bytes.capacity() > 4 * 1024 {
-            return None;
-        }
-        if self.0.len() == 1024 {
-            self.0.pop_front();
-        }
-        let bytes = Arc::new(bytes);
-        let weak = Arc::downgrade(&bytes);
-        self.0.push_back(bytes);
-        Some(weak)
     }
 }

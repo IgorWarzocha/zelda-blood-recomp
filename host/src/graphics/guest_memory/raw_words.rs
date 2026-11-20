@@ -13,8 +13,10 @@ use std::{
 
 mod loan;
 mod memo;
+mod small;
 pub(in crate::graphics::guest_memory) use loan::WordLoan;
 use memo::Memo;
+pub(in crate::graphics::guest_memory) use small::{SmallSeed, SmallSeeds};
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Words(Intervals<Option<View>>, RefCell<Memo>);
@@ -37,7 +39,7 @@ enum Source {
     Bytes {
         upload: Option<UploadWitness>,
         original: Option<CpuSeed>,
-        small: Option<Weak<Vec<u8>>>,
+        small: SmallSeed,
     },
 }
 
@@ -108,7 +110,7 @@ struct SourceMiss {
     offset: u64,
     upload: Option<(u64, UploadMiss)>,
     cpu: Option<(u64, Range<u64>, CpuMiss)>,
-    small: bool,
+    small: &'static str,
 }
 
 #[derive(Default)]
@@ -129,7 +131,7 @@ impl fmt::Display for WordMiss {
         if let Some(source) = &self.source {
             write!(
                 f,
-                " original_offset={:#x} small_snapshot_evicted={}",
+                " original_offset={:#x} small_snapshot={}",
                 source.offset, source.small
             )?;
             if let Some((at, failure)) = &source.upload {
@@ -190,13 +192,7 @@ impl View {
                     proof.memo = true;
                     return Ok(());
                 }
-                if let Some(bytes) = small.as_ref().and_then(Weak::upgrade)
-                    && let Ok(start) = usize::try_from(offset)
-                    && let Some(bytes) = start
-                        .checked_add(out.len())
-                        .and_then(|end| bytes.get(start..end))
-                {
-                    out.copy_from_slice(bytes);
+                if small.read(offset, out).is_some() {
                     memo.borrow_mut().remember(&self.source, offset, out);
                     proof.small_seed = true;
                     return Ok(());
@@ -216,7 +212,7 @@ impl View {
                     offset,
                     upload,
                     cpu: None,
-                    small: small.is_some(),
+                    small: small.status(),
                 };
                 if let Some(seed) = original {
                     match seed.read(loan, offset, out) {
@@ -248,7 +244,7 @@ pub(in crate::graphics::guest_memory) struct SeedRange {
     space: Weak<Mutex<memory::AddressSpace>>,
     upload: Option<UploadWitness>,
     proofs: Vec<(Range<u64>, Arc<CpuSourceStamp>)>,
-    small: Option<Weak<Vec<u8>>>,
+    small: SmallSeed,
 }
 
 impl SeedRange {
@@ -258,7 +254,7 @@ impl SeedRange {
         space: &SharedSpace,
         upload: Option<UploadWitness>,
         proofs: Vec<(Range<u64>, Arc<CpuSourceStamp>)>,
-        small: Option<Weak<Vec<u8>>>,
+        small: SmallSeed,
     ) -> Self {
         Self {
             range,
@@ -329,7 +325,7 @@ impl Words {
     pub fn seed(&mut self, seed: &SeedRange) {
         self.0.set(
             seed.range.clone(),
-            (seed.upload.is_some() || seed.small.is_some()).then(|| {
+            (seed.upload.is_some() || seed.small.present()).then(|| {
                 View::new(
                     Source::Bytes {
                         upload: seed.upload.clone(),
@@ -405,7 +401,7 @@ impl Words {
                         Source::Bytes {
                             upload: Some(upload.clone()),
                             original: None,
-                            small: None,
+                            small: SmallSeed::NotSmall,
                         },
                         original.start,
                     )),

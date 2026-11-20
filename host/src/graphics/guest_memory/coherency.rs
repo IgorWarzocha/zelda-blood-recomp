@@ -7,7 +7,12 @@ mod publication;
 mod seed;
 mod staging;
 use super::super::native_backend::{SharedDevice, lock_device};
-use super::{pool::Pool, raw_words::WordLoan, residency::ImagePage, *};
+use super::{
+    pool::Pool,
+    raw_words::{SmallSeeds, WordLoan},
+    residency::ImagePage,
+    *,
+};
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
 use publication::{PagePublication, ReadyPage};
@@ -22,7 +27,7 @@ pub(super) struct Coherence {
     raw: residency::Intervals<Backing>,
     images: BTreeMap<u64, Vec<ImagePage>>,
     plans: plan::Plans,
-    small_seeds: seed::SmallSeeds,
+    small_seeds: SmallSeeds,
 }
 
 #[derive(Clone)]
