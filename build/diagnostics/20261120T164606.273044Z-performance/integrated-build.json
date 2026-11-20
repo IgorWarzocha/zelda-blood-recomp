@@ -1,0 +1,11 @@
+{
+  "release_build_dir": "20261120T164504Z-warm-combined-release",
+  "build_start_head": "3560d71d1d18a16644a67ae78e4c892073a5be73",
+  "launch_head": "b67bee31a1ae3f6a57b48f6638e0f897bf42b3fb",
+  "host_sha256": "fde8d579e417f0f0164342fdb41eb1d79a7692c38ccc8b205bf89e91c99d778a",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "shader_compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+  "build_boundary": "Release started with 5dbb32f8 mesh-to-empty vertex layout fix and 3560d71d documentation. The two existing local asset-open and wide-selection diagnostics remained inactive. Multi-fragment producer readback changes were present during build before 4267f20b committed: multi-source producer_copy rows confirm functional activation. Its later readback_batch trace string is absent in this ELF. b67bee31 did not regenerate the guest used here.",
+  "configuration": "Native NVN; FSR Quality 1280x720 to 1920x1080; private Gamescope; both resource headroom and alias preflight enabled",
+  "result": "Title Options, return, Load, black transition, rendered Kokiri Forest from one process. Clean trace end, not clean process shutdown: SIGTERM at runner budget escalated to SIGKILL. Neither retired-image nor missing-vertex declaration error recurred in this observed prefix. No retirement race or playable FPS acceptance inferred."
+}
