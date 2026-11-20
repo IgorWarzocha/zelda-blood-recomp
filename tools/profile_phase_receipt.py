@@ -227,7 +227,7 @@ def receipts(run, route, annotations=()):
             issues.append(f"{name}: no host acknowledgment of the native probe generation")
         if any(native.get(name, {}).get(key) for key in ("incomplete_batches", "unavailable_batches")):
             issues.append(f"{name}: native GPU result tail incomplete or unavailable")
-    metrics = profile_phase_metrics.collect(run, events, overlaps, phases, joined_programs)
+    metrics = profile_phase_metrics.collect(run, events, overlaps, phases, joined_programs, compiler)
     public = publishable(run, route, receipt, query_tail(events, overlaps, footer), metrics,
                          compiler, annotations)
     write_json(run / "phased-receipt.json", receipt)

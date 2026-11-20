@@ -115,9 +115,9 @@ def host_window(events, bounds):
                 shader_stage_interior=counter_delta(stage))
 
 
-def collect(run, events, overlaps, phases, joined_programs):
+def collect(run, events, overlaps, phases, joined_programs, compiler):
     return dict(
         scope="Observed events only. An absent counter or empty population is not a capability or completion claim. "
               "FPS uses first-to-last actual displayed guest completions, not host redraws; gaps outside those edges are unmeasured.",
         windows={name: host_window(events, interval) for name, interval in overlaps.items()},
-        gpu=profile_phase_gpu.collect(run, phases, joined_programs))
+        gpu=profile_phase_gpu.collect(run, phases, joined_programs, compiler))
