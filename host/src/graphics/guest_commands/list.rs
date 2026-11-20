@@ -7,7 +7,10 @@ use super::{
     context_inputs::Inputs, draw_args::Draw, fault, graphics::Graphics, render,
     requirements::Requirements, texture_copy,
 };
-use crate::graphics::{guest_memory::Resources, guest_shaders};
+use crate::graphics::{
+    guest_memory::{DescriptorCached, Resources},
+    guest_shaders,
+};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
@@ -101,7 +104,7 @@ pub(super) struct List {
     inputs: Inputs,
     // Hold the incoming context with a variant so identity comparisons cannot
     // confuse a retired allocation with a new SDK state at the same address.
-    variants: Mutex<VecDeque<Variant>>,
+    variants: Mutex<VecDeque<DescriptorCached<Variant>>>,
 }
 
 struct Variant {
@@ -112,6 +115,23 @@ struct Variant {
     modes: Option<DeviceModes>,
     mapping: u64,
     native: Arc<Native>,
+}
+
+impl Variant {
+    fn matches(&self, list: &List, incoming: &Context, owner: &Realize<'_>) -> bool {
+        let static_list = self.native.requirements.is_static();
+        (self.queue == owner.queue || static_list)
+            && self.modes.is_none_or(|mode| mode == owner.modes)
+            && list
+                .sources
+                .iter()
+                .zip(&self.values)
+                .all(|(address, value)| owner.values.get(address) == Some(value))
+            && (static_list
+                || (self.mapping == owner.device.mapping_revision()
+                    && list.inputs.equal(incoming, &self.incoming)))
+            && self.native.requirements.current(owner.resources)
+    }
 }
 
 #[derive(Default)]
@@ -317,29 +337,24 @@ impl List {
         owner: &mut Realize<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
         {
-            let variants = self
+            let mut variants = self
                 .variants
                 .lock()
                 .map_err(|_| fault("poisoned native list variants"))?;
-            if let Some(hit) = variants.iter().find(|entry| {
-                (entry.queue == owner.queue || entry.native.requirements.is_static())
-                    && entry.modes.is_none_or(|mode| mode == owner.modes)
-                    && self
-                        .sources
-                        .iter()
-                        .zip(&entry.values)
-                        .all(|(address, value)| owner.values.get(address) == Some(value))
-                    && (entry.native.requirements.is_static()
-                        || (entry.mapping == owner.device.mapping_revision()
-                            && self.inputs.equal(incoming, &entry.incoming)))
-                    && entry.native.requirements.current(owner.resources)
-            }) {
-                let outgoing = if incoming.identity() == hit.incoming.identity() {
-                    hit.outgoing.clone()
-                } else {
-                    incoming.applied(&self.patch, owner.values)?
-                };
-                return Ok((hit.native.clone(), outgoing));
+            for variant in &mut *variants {
+                let hit = variant.with_mut(|entry| {
+                    entry.matches(self, incoming, owner).then(|| {
+                        let outgoing = if incoming.identity() == entry.incoming.identity() {
+                            Ok(entry.outgoing.clone())
+                        } else {
+                            incoming.applied(&self.patch, owner.values)
+                        };
+                        outgoing.map(|outgoing| (entry.native.clone(), outgoing))
+                    })
+                });
+                if let Some(hit) = hit.flatten() {
+                    return hit;
+                }
             }
         }
         let mut native = Native::default();
@@ -375,7 +390,7 @@ impl List {
             .variants
             .lock()
             .map_err(|_| fault("poisoned native list variants"))?;
-        variants.push_front(Variant {
+        let variant = Variant {
             queue: owner.queue,
             values: self.sources.iter().map(|a| owner.values[a]).collect(),
             incoming: incoming.clone(),
@@ -383,7 +398,11 @@ impl List {
             mapping: owner.device.mapping_revision(),
             modes,
             native: native.clone(),
-        });
+        };
+        variants.push_front(DescriptorCached::new(
+            variant,
+            native.requirements.descriptor_witnesses(),
+        ));
         variants.truncate(4);
         Ok((native, outgoing))
     }

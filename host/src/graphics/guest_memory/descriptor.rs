@@ -1,26 +1,53 @@
 //! Descriptor identities follow the 32-byte physical slot, including aliases.
 use super::{pool::Pool, *};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+};
+mod cache;
+pub(in crate::graphics) use cache::Cached;
+pub(super) use cache::Generation;
 
 type Slot = (u64, u64);
 
 #[derive(Clone)]
 pub(in crate::graphics) struct DescriptorPool(Arc<Directory>);
 
-/// A sealed packet retains only the descriptor directories it consulted.
+/// A sealed packet names the generations it consulted without owning them.
 #[derive(Clone)]
 pub(in crate::graphics) struct DescriptorWitness {
-    pool: DescriptorPool,
-    revision: (u64, u64),
+    key: [u64; 3],
+    indices: [Option<Weak<cache::Index>>; 3],
+}
+
+pub(in crate::graphics) struct DescriptorStamp<'a> {
+    pool: &'a DescriptorPool,
+    generations: [Option<&'a Generation>; 3],
+}
+
+impl DescriptorStamp<'_> {
+    pub fn key(&self) -> [u64; 3] {
+        let [backing, virtual_slots, virtual_map] = self.generations;
+        [
+            self.pool.identity(),
+            virtual_slots.or(backing).map_or(0, Generation::number),
+            virtual_map.map_or(0, Generation::number),
+        ]
+    }
+
+    pub fn witness(&self) -> DescriptorWitness {
+        DescriptorWitness {
+            key: self.key(),
+            indices: self
+                .generations
+                .map(|generation| generation.map(Generation::witness)),
+        }
+    }
 }
 
 impl DescriptorWitness {
     pub fn key(&self) -> [u64; 3] {
-        [self.pool.identity(), self.revision.0, self.revision.1]
-    }
-
-    pub fn current(&self, resources: &Resources) -> bool {
-        self.pool.0.pool.is_live() && resources.descriptor_revision(&self.pool) == self.revision
+        self.key
     }
 }
 
@@ -53,14 +80,19 @@ impl Registered {
 pub(super) struct Descriptors {
     objects: BTreeMap<u64, DescriptorPool>,
     slots: BTreeMap<Slot, Registered>,
-    revisions: BTreeMap<u64, u64>,
-    revision: u64,
+    physical: BTreeMap<u64, Generation>,
+    virtual_slots: Generation,
     next_pool: u64,
 }
 
 impl Descriptors {
+    pub fn install_backing(&mut self, serial: u64) {
+        self.physical.insert(serial, Generation::default());
+    }
+
     pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
-        let next = add(self.revision, 1)?;
+        self.physical.remove(&serial);
+        let next = add(self.virtual_slots.number(), 1)?;
         let before = self.slots.len();
         let mut external = 0;
         self.slots.retain(|&(directory, _), entry| {
@@ -70,19 +102,18 @@ impl Descriptors {
             if matches!(entry, Registered::Texture(t) if t.backing_serial() == serial) {
                 // The descriptor storage survived its target. Invalidate the
                 // owning directory, including sparse shader/list snapshots.
-                self.revisions.insert(directory, next);
+                self.physical.get_mut(&directory).unwrap().advance(next);
                 external += 1;
                 return false;
             }
             true
         });
         if self.slots.len() != before {
-            self.revision = next;
+            self.virtual_slots.advance(next);
         }
         if external != 0 {
             eprintln!("nvn: memory pool retirement invalidated {external} external texture slots");
         }
-        self.revisions.remove(&serial);
         Ok(())
     }
 
@@ -94,8 +125,9 @@ impl Descriptors {
         {
             return Ok(());
         }
-        self.revision = add(self.revision, 1)?;
-        self.revisions.insert(slot.0, self.revision);
+        let next = add(self.virtual_slots.number(), 1)?;
+        self.physical.get_mut(&slot.0).unwrap().advance(next);
+        self.virtual_slots.advance(next);
         self.slots.insert(slot, value);
         Ok(())
     }
@@ -116,9 +148,27 @@ impl Resources {
         &self,
         pool: &DescriptorPool,
     ) -> DescriptorWitness {
-        DescriptorWitness {
-            pool: pool.clone(),
-            revision: self.descriptor_revision(pool),
+        self.descriptor_stamp(pool).witness()
+    }
+
+    pub(in crate::graphics) fn descriptor_stamp<'a>(
+        &'a self,
+        pool: &'a DescriptorPool,
+    ) -> DescriptorStamp<'a> {
+        let backing = self.descriptors.physical.get(&pool.0.pool.serial);
+        let virtual_slots = pool
+            .0
+            .pool
+            .is_virtual()
+            .then_some(&self.descriptors.virtual_slots);
+        let virtual_map = pool
+            .0
+            .pool
+            .is_virtual()
+            .then_some(&self.pools.descriptor_map);
+        DescriptorStamp {
+            pool,
+            generations: [backing, virtual_slots, virtual_map],
         }
     }
 
@@ -148,24 +198,6 @@ impl Resources {
             return self.pools.slot(d.pool.address + offset);
         }
         Ok((d.pool.serial, offset))
-    }
-
-    pub(in crate::graphics) fn descriptor_revision(&self, pool: &DescriptorPool) -> (u64, u64) {
-        if pool.0.pool.is_virtual() {
-            (
-                self.descriptors.revision,
-                self.pools.descriptor_map_revision(),
-            )
-        } else {
-            (
-                self.descriptors
-                    .revisions
-                    .get(&pool.0.pool.serial)
-                    .copied()
-                    .unwrap_or(0),
-                0,
-            )
-        }
     }
 
     pub(in crate::graphics) fn texture_descriptor(

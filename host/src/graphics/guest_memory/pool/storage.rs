@@ -173,7 +173,7 @@ impl Pools {
         Ok(spans)
     }
     pub fn descriptor_map_revision(&self) -> u64 {
-        self.descriptor_map_revision
+        self.descriptor_map.number()
     }
 
     pub fn descriptor_spans(

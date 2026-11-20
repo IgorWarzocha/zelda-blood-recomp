@@ -93,7 +93,7 @@ pub(super) struct Pools {
     cpu_pages: BTreeSet<u64>,
     pub(super) serial: u64,
     next_va: u64,
-    descriptor_map_revision: u64,
+    pub(super) descriptor_map: super::descriptor::Generation,
     physical_ranges: BTreeMap<u64, u64>,
 }
 
@@ -239,6 +239,7 @@ impl Pools {
         device: &mut nvn::Device,
         call: &Call<'_>,
         object: u64,
+        descriptors: &mut super::descriptor::Descriptors,
     ) -> Result<Option<Arc<Pool>>, BootFault> {
         let Some(pool) = self.entries.get(&object) else {
             return Ok(None);
@@ -251,6 +252,7 @@ impl Pools {
         call.write(object, &bytes)?;
         pool.change_buffers()?;
         pool.live.store(false, Ordering::Release);
+        descriptors.retire(pool.serial)?;
         let aliases = self
             .pages
             .iter()
@@ -260,10 +262,11 @@ impl Pools {
             .map(|(&va, _)| va)
             .collect::<Vec<_>>();
         for va in aliases {
+            let next = add(self.descriptor_map.number(), 1)?;
             device.unmap(va).map_err(fault)?;
             self.pages.remove(&va);
             self.cpu_pages.remove(&va);
-            self.descriptor_map_revision = add(self.descriptor_map_revision, 1)?;
+            self.descriptor_map.advance(next);
         }
         if pool.directly_mapped {
             device.unmap(pool.address).map_err(fault)?;
@@ -319,6 +322,7 @@ impl Pools {
             for offset in (0..size).step_by(PAGE as usize) {
                 let va = start + offset;
                 let at = src + offset;
+                let next = add(self.descriptor_map.number(), 1)?;
                 if let Some((old, old_at)) = self.pages.get(&va) {
                     if source
                         .as_ref()
@@ -329,6 +333,8 @@ impl Pools {
                     device.unmap(va).map_err(fault)?;
                     self.pages.remove(&va);
                     self.cpu_pages.remove(&va);
+                    // A failed replacement still removed the old page.
+                    self.descriptor_map.advance(next);
                 }
                 if let Some(p) = &source {
                     device
@@ -339,7 +345,7 @@ impl Pools {
                         self.cpu_pages.insert(va);
                     }
                 }
-                self.descriptor_map_revision = add(self.descriptor_map_revision, 1)?;
+                self.descriptor_map.advance(next);
             }
         }
         Ok(true)

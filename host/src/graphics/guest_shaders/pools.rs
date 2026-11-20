@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use crate::graphics::guest_memory::{
-    DescriptorPool, DescriptorWitness, PreparedTextureView, Resources, TextureBinding, TextureUsage,
+    DescriptorPool, DescriptorStamp, PreparedTextureView, Resources, TextureBinding, TextureUsage,
 };
 use nvn::abi as vk;
 use std::{cell::OnceCell, collections::BTreeMap};
@@ -38,12 +38,12 @@ impl<'a> Pools<'a> {
         }
     }
 
-    pub fn witnesses(&self, required: [bool; 2]) -> [Option<DescriptorWitness>; 2] {
+    pub fn stamps(&self, required: [bool; 2]) -> [Option<DescriptorStamp<'_>>; 2] {
         let pools = [self.textures, self.samplers];
         std::array::from_fn(|index| {
             pools[index]
                 .filter(|_| required[index])
-                .map(|pool| self.resources.descriptor_witness(pool))
+                .map(|pool| self.resources.descriptor_stamp(pool))
         })
     }
 }

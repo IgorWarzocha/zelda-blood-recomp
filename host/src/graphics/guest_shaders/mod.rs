@@ -91,10 +91,13 @@ impl State {
         request: StageRequest<'_>,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let pools = pools::Pools::new(resources, request.textures, request.samplers);
-        let recipe = self
-            .recipes
-            .prepare(&mut self.compilation, request, &pools, device.caps())?;
-        recipe.packet(&mut self.stable, device)
+        self.recipes.prepare(
+            &mut self.compilation,
+            request,
+            &pools,
+            &mut self.stable,
+            device,
+        )
     }
 
     pub(super) fn compute_pipeline(

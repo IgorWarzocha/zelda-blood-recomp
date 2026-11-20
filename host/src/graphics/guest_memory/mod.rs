@@ -27,7 +27,9 @@ pub(super) struct Resources {
     aliases: residency::Aliases,
 }
 
-pub(super) use descriptor::{DescriptorPool, DescriptorWitness};
+pub(super) use descriptor::{
+    Cached as DescriptorCached, DescriptorPool, DescriptorStamp, DescriptorWitness,
+};
 pub(super) use pool::EventWord;
 pub(super) use residency::SceneImageKey;
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};

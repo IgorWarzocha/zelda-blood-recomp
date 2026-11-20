@@ -82,8 +82,11 @@ impl Requirements {
     }
 
     pub fn current(&self, resources: &Resources) -> bool {
-        self.pools.values().all(|proof| proof.current(resources))
-            && self.holes.values().all(nvn::MapVacancy::current)
+        self.holes.values().all(nvn::MapVacancy::current)
             && self.pointers.values().all(|w| w.current(resources))
+    }
+
+    pub fn descriptor_witnesses(&self) -> impl Iterator<Item = &DescriptorWitness> {
+        self.pools.values()
     }
 }

@@ -14,14 +14,18 @@ impl Resources {
                 self.space
                     .get_or_insert_with(|| crate::active::with_rest(|r| r.space.clone()));
                 let b = call.read(x[1], 32)?;
-                Some(self.pools.install(
+                let installed = self.pools.install(
                     device,
                     call,
                     obj,
                     u64_at(&b, 8),
                     u64_at(&b, 16),
                     u32_at(&b, 24),
-                )? as u64)
+                )?;
+                if installed {
+                    self.descriptors.install_backing(self.pools.serial);
+                }
+                Some(installed as u64)
             }
             "nvnMemoryPoolFinalize" => {
                 if let Some(p) = self.pools.entries.get(&obj)
@@ -29,8 +33,10 @@ impl Resources {
                 {
                     return Ok(true);
                 }
-                if let Some(p) = self.pools.remove(device, call, obj)? {
-                    self.descriptors.retire(p.serial)?;
+                if let Some(p) = self
+                    .pools
+                    .remove(device, call, obj, &mut self.descriptors)?
+                {
                     self.coherence.retire(p.serial);
                     if let Some(range) = p.physical_range() {
                         self.aliases.retire(range);

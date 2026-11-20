@@ -2,11 +2,11 @@
 use super::{
     descriptors::Descriptors,
     pools::{CheckedView, Pools},
-    resident::StagePacket,
+    resident::{StableCache, StagePacket},
     roots::Window,
     *,
 };
-use crate::graphics::guest_memory::DescriptorWitness;
+use crate::graphics::guest_memory::{DescriptorCached, DescriptorStamp, DescriptorWitness};
 use std::collections::VecDeque;
 
 const STAGE_RECIPES: usize = 8;
@@ -34,7 +34,6 @@ pub(super) struct Recipe {
     pub patch_first_group: bool,
     pub resident: Option<(u64, Arc<StagePacket>)>,
     pub witnesses: Arc<[DescriptorWitness]>,
-    descriptor_usage: [bool; 2],
 }
 
 pub(crate) struct StageRequest<'a> {
@@ -48,18 +47,24 @@ pub(crate) struct StageRequest<'a> {
 }
 
 struct Entry {
+    source: Arc<n::Source>,
     bindings: Arc<Bindings>,
     launch: Launch,
     graphics: Option<Arc<GraphicsInterface>>,
     descriptor_witness: [[u64; 3]; 2],
-    recipe: Recipe,
+    descriptor_usage: [bool; 2],
+    words: RootWords,
+    // Executables can survive descriptor revisions; only the resource recipe
+    // is revoked. Compilation's weak index can still reuse this artifact.
+    _artifact: Arc<n::Artifact>,
+    recipe: DescriptorCached<Box<Recipe>>,
 }
 
 struct Selection {
     source: Arc<n::Source>,
     directories: [[u64; 3]; 2],
     words: Vec<Option<u32>>,
-    material: Arc<resident::Material>,
+    material: DescriptorCached<Arc<resident::Material>>,
 }
 
 #[derive(Default)]
@@ -77,16 +82,17 @@ impl Cache {
         compilation: &mut Compilation,
         input: StageRequest<'_>,
         directory: &Pools<'_>,
-        caps: &nvn::GpuCaps,
-    ) -> Result<&mut Recipe, BootFault> {
+        stable: &mut StableCache,
+        device: &mut nvn::Device,
+    ) -> Result<Arc<StagePacket>, BootFault> {
         let info = input.source.info().map_err(fault)?;
         let entries = &mut self.entries[info.stage.native_index()];
         let mut analyzed = None;
         let descriptor_usage = if let Some(entry) = entries
             .iter()
-            .find(|entry| Arc::ptr_eq(&entry.recipe.source, input.source))
+            .find(|entry| Arc::ptr_eq(&entry.source, input.source))
         {
-            entry.recipe.descriptor_usage
+            entry.descriptor_usage
         } else {
             let analysis = input.source.analysis().map_err(fault)?;
             let usage = [
@@ -100,27 +106,36 @@ impl Cache {
             analyzed = Some(analysis);
             usage
         };
-        let witnesses = directory.witnesses(descriptor_usage);
-        let descriptor_witness = witnesses
+        let stamps = directory.stamps(descriptor_usage);
+        let descriptor_witness = stamps
             .each_ref()
-            .map(|witness| witness.as_ref().map_or([0; 3], DescriptorWitness::key));
-        if let Some(hit) = entries.iter().position(|entry| {
-            Arc::ptr_eq(&entry.recipe.source, input.source)
+            .map(|stamp| stamp.as_ref().map_or([0; 3], DescriptorStamp::key));
+        if let Some((hit, packet)) = entries.iter_mut().enumerate().find_map(|(i, entry)| {
+            let matches = Arc::ptr_eq(&entry.source, input.source)
                 && Arc::ptr_eq(&entry.bindings, input.bindings)
                 && entry.launch == input.launch
-                && entry.recipe.words == input.words
+                && entry.words == input.words
                 && entry.graphics.as_ref().map(Arc::as_ptr) == input.graphics.map(Arc::as_ptr)
-                && entry.descriptor_witness == descriptor_witness
-                && entry
-                    .recipe
-                    .pointer_witness
-                    .as_ref()
-                    .is_none_or(|w| w.current(directory.resources))
+                && entry.descriptor_witness == descriptor_witness;
+            if !matches {
+                return None;
+            }
+            entry
+                .recipe
+                .with_mut(|recipe| {
+                    recipe
+                        .pointer_witness
+                        .as_ref()
+                        .is_none_or(|w| w.current(directory.resources))
+                        .then(|| (i, recipe.packet(stable, device)))
+                })
+                .flatten()
         }) {
             let entry = entries.remove(hit).unwrap();
             entries.push_front(entry);
-            return Ok(&mut entries.front_mut().unwrap().recipe);
+            return packet;
         }
+        let witnesses = stamps.map(|stamp| stamp.map(|stamp| stamp.witness()));
         let analysis = match analyzed {
             Some(analysis) => analysis,
             None => input.source.analysis().map_err(fault)?,
@@ -129,11 +144,16 @@ impl Cache {
         let words =
             Descriptors::<CheckedView>::handle_words(input.source, &analysis, &banks, input.launch);
         let selections = &mut self.selections[info.stage.native_index()];
-        let selection = if let Some(i) = selections.iter().position(|s| {
-            Arc::ptr_eq(&s.source, input.source)
-                && s.directories == descriptor_witness
-                && s.words == words
-        }) {
+        let material = if let Some((i, material)) =
+            selections.iter_mut().enumerate().find_map(|(i, s)| {
+                let matches = Arc::ptr_eq(&s.source, input.source)
+                    && s.directories == descriptor_witness
+                    && s.words == words;
+                if !matches {
+                    return None;
+                }
+                s.material.with_mut(|material| (i, material.clone()))
+            }) {
             if !words.is_empty() {
                 self.material_hits += 1;
                 if self.material_hits.is_power_of_two() {
@@ -143,26 +163,29 @@ impl Cache {
                     );
                 }
             }
-            selections.remove(i).unwrap()
+            let entry = selections.remove(i).unwrap();
+            selections.push_front(entry);
+            material
         } else {
             let descriptors =
-                Descriptors::select(&analysis, &words, directory, caps.null_descriptor)?;
+                Descriptors::select(&analysis, &words, directory, device.caps().null_descriptor)?;
             self.material_builds += u64::from(!words.is_empty());
-            Selection {
+            let material = Arc::new(resident::Material::new(descriptors));
+            selections.push_front(Selection {
                 source: input.source.clone(),
                 directories: descriptor_witness,
                 words,
-                material: Arc::new(resident::Material::new(descriptors)),
-            }
+                material: DescriptorCached::new(material.clone(), witnesses.iter().flatten()),
+            });
+            selections.truncate(16);
+            material
         };
-        let material = selection.material.clone();
-        selections.push_front(selection);
-        selections.truncate(16);
         let mut specialization = n::Specialization::default();
         if let Some(graphics) = input.graphics {
             graphics.specialize(info.stage, &mut specialization);
         }
         material.descriptors.specialize(&mut specialization);
+        let caps = device.caps();
         let specialization = super::startup::capability_spec(input.source, specialization, caps)?;
         let graphics_request = (info.stage != n::Stage::Compute && !specialization.fault_capture)
             .then(|| n::GraphicsRequest::key(input.source.identity(), &specialization));
@@ -184,7 +207,7 @@ impl Cache {
             &mut windows,
         )?;
 
-        let recipe = Recipe {
+        let mut recipe = Box::new(Recipe {
             layout: stage_layout(info.stage, &specialization),
             runtime_directory: specialization.runtime_image_directory(),
             pointer_witness,
@@ -206,18 +229,23 @@ impl Cache {
             ),
             resident: None,
             witnesses: witnesses.into_iter().flatten().collect(),
-            descriptor_usage,
-        };
+        });
+        let packet = recipe.packet(stable, device);
+        let witnesses = recipe.witnesses.clone();
         entries.push_front(Entry {
+            source: input.source.clone(),
             bindings: Arc::clone(input.bindings),
             launch: input.launch,
             graphics: input.graphics.cloned(),
             descriptor_witness,
-            recipe,
+            descriptor_usage,
+            words: input.words,
+            _artifact: recipe.artifact.clone(),
+            recipe: DescriptorCached::new(recipe, &*witnesses),
         });
         if entries.len() > STAGE_RECIPES {
             entries.pop_back();
         }
-        Ok(&mut entries.front_mut().unwrap().recipe)
+        packet
     }
 }
