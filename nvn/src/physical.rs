@@ -15,6 +15,14 @@ pub struct PhysicalSlice {
     pub(crate) writable: bool,
 }
 impl PhysicalSlice {
+    pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
+        query.physical(self.address(), self.size())
+            || self
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin.rows.iter().any(|mapping| mapping.referred_by(query)))
+    }
+
     pub(crate) fn private(span: Span, writable: bool) -> Self {
         Self {
             span,

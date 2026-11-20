@@ -18,6 +18,15 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    pub(super) fn retire(&self, serial: u64) -> Result<(), BootFault> {
+        if self.any.load(Ordering::Acquire) {
+            let mut pending = self.sources.lock().map_err(fault)?;
+            pending.retain(|_, source| source.pool.serial != serial);
+            self.any.store(!pending.is_empty(), Ordering::Release);
+        }
+        Ok(())
+    }
+
     pub(super) fn register(
         &self,
         id: u64,

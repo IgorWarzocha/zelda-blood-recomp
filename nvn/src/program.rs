@@ -29,6 +29,27 @@ use std::{
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
+    pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
+        self.0
+            .source
+            .mappings
+            .iter()
+            .any(|mapping| mapping.referred_by(query))
+            || self
+                .texture_import_candidates()
+                .any(|image| query.surface(image))
+            || self.access_points().iter().any(|point| {
+                point
+                    .physical
+                    .iter()
+                    .any(|access| query.physical(access.address, access.size))
+                    || point
+                        .materials
+                        .iter()
+                        .any(|material| query.material(material))
+            })
+    }
+
     pub fn texture_writes(&self) -> &[crate::TextureAccess] {
         &self.0.source.publication.writes
     }
@@ -38,6 +59,15 @@ impl Program {
             .local
             .iter()
             .chain(publication.materials.iter().flat_map(|m| m.iter()))
+    }
+    /// Candidate inventory for pre-cut guarded input imports. Residency
+    /// dependencies for ordered slots come from the linked material, not here.
+    pub fn texture_import_candidates(&self) -> impl Iterator<Item = &Surface> {
+        let publication = &self.0.source.publication;
+        publication
+            .local
+            .iter()
+            .chain(publication.import_materials.iter().flat_map(|m| m.iter()))
     }
     pub fn access_points(&self) -> &[AccessPoint] {
         &self.0.source.points

@@ -325,6 +325,7 @@ fn submit(
         realized.push(native);
         context = outgoing;
     }
+    Batch::check_new(&realized, owner.resources)?;
     let control_bytes = add(queue.control_bytes, lists.len() as u64 * 64)?;
     queue.work.push_back(Work::Batch(Batch::new(realized)?));
     queue.context = context;

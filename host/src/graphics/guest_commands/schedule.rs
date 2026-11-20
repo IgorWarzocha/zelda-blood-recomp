@@ -7,6 +7,8 @@ use crate::graphics::{
 };
 use crate::map::SharedSpace;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
+mod retirement;
+pub(in crate::graphics) use retirement::PoolIssue;
 
 pub(super) enum Block {
     Issue,
@@ -28,6 +30,7 @@ pub(super) struct Batch {
     point: usize,
     program: usize,
     pub end: Issue,
+    retiring: retirement::Cuts,
 }
 
 enum SyncAction {
@@ -66,6 +69,7 @@ impl Batch {
             point: 0,
             program: 0,
             end: Issue::pending(),
+            retiring: retirement::Cuts::default(),
         })
     }
 
@@ -75,6 +79,8 @@ impl Batch {
             while let Some((end, point)) = list.points.get(self.point) {
                 append(&mut native, &list.programs[self.program..*end]);
                 self.program = *end;
+                self.retiring
+                    .publish(self.list, self.point, queue, gpu, &mut native)?;
                 let pending = match point {
                     Point::Conditional {
                         test,
@@ -214,6 +220,8 @@ impl Batch {
                 self.point += 1;
             }
             append(&mut native, &list.programs[self.program..]);
+            self.retiring
+                .publish(self.list, self.point, queue, gpu, &mut native)?;
             self.list += 1;
             self.point = 0;
             self.program = 0;

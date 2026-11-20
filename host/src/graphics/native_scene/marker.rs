@@ -38,6 +38,21 @@ pub(crate) enum Materialize {
 }
 
 impl Marker {
+    pub(crate) fn refers_to(&self, query: &impl nvn::ResourceQuery) -> bool {
+        match self {
+            Self::Origin(origin) => origin.refers_to(query),
+            Self::Composite { draw, shaders, .. } => {
+                draw.refers_to(query) || shaders.refers_to(query)
+            }
+            Self::Compute {
+                packet, dispatch, ..
+            } => {
+                packet.single_stage().refers_to(query)
+                    || matches!(dispatch, Dispatch::Indirect(args) if query.physical(args.address(), args.size()))
+            }
+        }
+    }
+
     pub(crate) fn materialize(
         &self,
         scene: &mut State,

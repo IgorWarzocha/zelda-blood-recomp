@@ -17,6 +17,7 @@ mod raster;
 mod render;
 mod requirements;
 mod schedule;
+pub(in crate::graphics) use schedule::PoolIssue;
 mod state_objects;
 mod sync;
 mod texture_clear;

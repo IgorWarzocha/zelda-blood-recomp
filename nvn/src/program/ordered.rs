@@ -236,6 +236,7 @@ pub(super) fn interleaved<'a>(
 pub(super) struct Publication {
     pub local: Vec<Surface>,
     pub materials: Vec<Arc<[Surface]>>,
+    pub import_materials: Vec<Arc<[Surface]>>,
     pub writes: Vec<TextureAccess>,
 }
 
@@ -284,7 +285,12 @@ pub(super) fn collect(
             .flat_map(|groups| groups.iter())
             .filter(|g| !g.surfaces().is_empty() && seen_materials.insert(g.identity()))
         {
-            publication.materials.push(group.surfaces().clone());
+            publication.import_materials.push(group.surfaces().clone());
+            if !group.mandatory_surfaces().is_empty() {
+                publication
+                    .materials
+                    .push(group.mandatory_surfaces().clone());
+            }
             for access in group.texture_writes() {
                 writes.add(&access.surface, access.region, false, true, false);
             }

@@ -107,7 +107,9 @@ impl Resources {
         );
         self.import_guarded_images(
             device,
-            programs.iter().flat_map(nvn::Program::texture_surfaces),
+            programs
+                .iter()
+                .flat_map(nvn::Program::texture_import_candidates),
         )?;
         let select = platform::frame_trace::Span::begin(
             "nvn_issue_plans",

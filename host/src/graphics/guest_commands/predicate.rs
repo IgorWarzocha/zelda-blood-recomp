@@ -11,6 +11,10 @@ pub(super) struct Condition {
 }
 
 impl Condition {
+    pub(super) fn refers_to(&self, pool: &crate::graphics::guest_memory::PoolUse<'_>) -> bool {
+        pool.logical(self.address, 8) || pool.logical(self.address.saturating_add(16), 8)
+    }
+
     pub fn new(compare: u32, address: u64) -> Result<Self, BootFault> {
         if compare > 1 || address % 8 != 0 {
             return Err(fault(("invalid render predicate", compare, address)));

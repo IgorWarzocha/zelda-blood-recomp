@@ -22,6 +22,14 @@ impl Owner {
         pools: &Pools,
         region: nvn::TextureRegion,
     ) -> Result<&[Arc<AliasGeometry>], BootFault> {
+        // Logical candidate directories may outlive their backing. Only
+        // admitted operands (including a complete fallback) get geometry.
+        if !self.pool.is_live() {
+            return Err(fault((
+                "NVN image operand uses retired allocation",
+                self.pool.serial,
+            )));
+        }
         let revision = if self.pool.is_virtual() {
             pools.descriptor_map_revision()
         } else {

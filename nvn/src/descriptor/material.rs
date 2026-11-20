@@ -14,6 +14,7 @@ use std::{
 /// changing the accepted byte ledger.
 pub trait SampledImage: Send + Sync {
     fn realize(&self, device: &mut Device) -> Result<TextureView, Error>;
+    fn storage(&self) -> crate::ImageStorage;
 }
 
 /// One resolved logical material, for use by the same operation's encoder.
@@ -58,6 +59,7 @@ struct Ordered {
     mandatory: Vec<usize>,
     counts: BTreeMap<u32, usize>,
     deferred: usize,
+    mandatory_surfaces: Arc<[Surface]>,
     resolved: Mutex<HashMap<Vec<usize>, Weak<Material>>>,
 }
 
@@ -95,8 +97,17 @@ impl DescriptorMaterial {
                     }
                     surfaces
                         .entry(view.surface().identity())
-                        .and_modify(|(_, w): &mut (_, bool)| *w |= d.write)
-                        .or_insert_with(|| (view.surface().clone(), d.write));
+                        .and_modify(|(_, write, required): &mut (_, bool, bool)| {
+                            *write |= d.write;
+                            *required |= !matches!(d.value, DescriptorValue::OrderedSampled(_));
+                        })
+                        .or_insert_with(|| {
+                            (
+                                view.surface().clone(),
+                                d.write,
+                                !matches!(d.value, DescriptorValue::OrderedSampled(_)),
+                            )
+                        });
                 }
                 DescriptorValue::Buffer(range) => buffers.push(PhysicalUse {
                     range: range.clone(),
@@ -113,12 +124,18 @@ impl DescriptorMaterial {
                 slots,
                 counts,
                 deferred,
+                mandatory_surfaces: surfaces
+                    .values()
+                    .filter_map(|(surface, write, required)| {
+                        (*write || *required).then(|| surface.clone())
+                    })
+                    .collect(),
                 resolved: Mutex::default(),
             })
         });
         let mut surfaces: Vec<_> = surfaces.into_values().collect();
-        surfaces.sort_unstable_by_key(|(_, w)| *w);
-        let first_writer = surfaces.partition_point(|(_, w)| !w);
+        surfaces.sort_unstable_by_key(|(_, w, _)| *w);
+        let first_writer = surfaces.partition_point(|(_, w, _)| !w);
         let textures = textures.finish();
         let texture_writers = textures
             .iter()
@@ -129,7 +146,10 @@ impl DescriptorMaterial {
             descriptors: descriptors.into_boxed_slice(),
             textures,
             texture_writers,
-            surfaces: surfaces.into_iter().map(|(surface, _)| surface).collect(),
+            surfaces: surfaces
+                .into_iter()
+                .map(|(surface, _, _)| surface)
+                .collect(),
             first_writer,
             buffers,
             sparse,
@@ -279,6 +299,30 @@ impl DescriptorMaterial {
 
     pub(crate) fn surfaces(&self) -> &Arc<[Surface]> {
         &self.0.surfaces
+    }
+
+    pub(crate) fn mandatory_surfaces(&self) -> &Arc<[Surface]> {
+        self.0
+            .ordered
+            .as_ref()
+            .map_or(&self.0.surfaces, |o| &o.mandatory_surfaces)
+    }
+
+    pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
+        self.surfaces().iter().any(|surface| query.surface(surface))
+            || self
+                .buffers()
+                .iter()
+                .any(|input| input.range.referred_by(query))
+            || self.0.ordered.as_ref().is_some_and(|ordered| {
+                ordered
+                    .slots
+                    .iter()
+                    .any(|&index| match &self.0.descriptors[index].value {
+                        DescriptorValue::DeferredSampled(image) => query.storage(image.storage()),
+                        _ => false,
+                    })
+            })
     }
 
     pub(crate) fn read_surfaces(&self) -> &[Surface] {

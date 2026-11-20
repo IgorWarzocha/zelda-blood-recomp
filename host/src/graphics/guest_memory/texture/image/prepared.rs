@@ -44,6 +44,14 @@ impl PreparedTextureView {
 }
 
 impl nvn::SampledImage for PreparedTextureView {
+    fn storage(&self) -> nvn::ImageStorage {
+        nvn::ImageStorage {
+            pool: self.binding.owner.pool.serial,
+            address: self.binding.storage,
+            bytes: self.binding.layout.size,
+        }
+    }
+
     fn realize(&self, device: &mut nvn::Device) -> Result<nvn::TextureView, nvn::Error> {
         let resource = |e: BootFault| nvn::Error::Resource(format!("{e:?}"));
         let ready = {

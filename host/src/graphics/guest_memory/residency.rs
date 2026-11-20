@@ -28,19 +28,19 @@ pub(in crate::graphics) use storage_identity::SceneImageKey;
 pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>);
 
 #[derive(Default)]
-struct Entries {
+pub(super) struct Entries {
     materials: aliases::MaterialPlans,
-    owners: HashMap<u64, Owner>,
+    pub(super) owners: HashMap<u64, Owner>,
     installs: u64,
 }
 
-struct Owner {
+pub(super) struct Owner {
     life: Weak<dyn Send + Sync>,
     allocation_bytes: u64,
     desc: TexDesc,
-    layout: Layout,
-    storage: u64,
-    pool: Arc<Pool>,
+    pub(super) layout: Layout,
+    pub(super) storage: u64,
+    pub(super) pool: Arc<Pool>,
     geometry: HashMap<RegionKey, Arc<Geometry>>,
     scene_key: Option<(u64, Option<SceneImageKey>)>,
     aliases: alias_geometry::Cache,
@@ -96,6 +96,14 @@ pub(super) struct ImagePage {
 }
 
 impl Registry {
+    pub(super) fn entries(&self) -> Result<std::sync::MutexGuard<'_, Entries>, BootFault> {
+        self.0.lock().map_err(fault)
+    }
+
+    pub fn retire_imports(&self, pool: u64) -> Result<(), BootFault> {
+        self.1.retire(pool)
+    }
+
     pub fn install(
         &self,
         surface: &nvn::Surface,

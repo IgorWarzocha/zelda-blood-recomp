@@ -141,6 +141,10 @@ enum Deferred {
 }
 
 impl Call<'_> {
+    pub(super) fn can_retry(&self) -> bool {
+        self.can_retry
+    }
+
     pub(crate) fn read(&self, address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
         read(address, size)
     }

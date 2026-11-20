@@ -14,6 +14,11 @@ pub(crate) struct Mapping {
     end: u64,
     buffer: Span,
 }
+impl Mapping {
+    pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
+        query.logical(self.start, self.end - self.start)
+    }
+}
 #[derive(Default)]
 pub(crate) struct Maps {
     rows: BTreeMap<u64, Arc<Mapping>>,

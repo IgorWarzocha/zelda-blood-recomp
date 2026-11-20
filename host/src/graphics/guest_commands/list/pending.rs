@@ -10,6 +10,21 @@ enum State {
 }
 
 impl Pending {
+    pub(in crate::graphics::guest_commands) fn refers_to(
+        &self,
+        query: &impl nvn::ResourceQuery,
+    ) -> Result<bool, BootFault> {
+        let state = self
+            .0
+            .lock()
+            .map_err(|_| fault("poisoned pending NVN program"))?;
+        Ok(match &*state {
+            State::Recording(recording) => recording.as_ref().unwrap().refers_to(query),
+            State::Finished(Ok(program)) => program.refers_to(query),
+            State::Finished(Err(_)) => false,
+        })
+    }
+
     pub(super) fn new(recording: nvn::Recording) -> Self {
         Self(Mutex::new(State::Recording(Some(recording))))
     }

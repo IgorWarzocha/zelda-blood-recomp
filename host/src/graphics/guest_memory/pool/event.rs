@@ -12,6 +12,10 @@ pub(in crate::graphics) struct EventWord {
 }
 
 impl EventWord {
+    pub fn backing_serial(&self) -> u64 {
+        self.pool.serial
+    }
+
     pub fn address(&self) -> u64 {
         self.address
     }

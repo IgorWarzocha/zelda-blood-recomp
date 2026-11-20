@@ -10,6 +10,8 @@ mod raw_words;
 pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::Operand;
 mod residency;
+mod retirement;
+pub(in crate::graphics) use retirement::PoolUse;
 mod texture;
 
 use super::{
@@ -40,6 +42,9 @@ pub(super) fn invoke(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
+    if name == "nvnMemoryPoolFinalize" && retirement::begin(guest, call)? {
+        return Ok(true);
+    }
     let state = &mut guest.resources;
     if state.pool_call(&mut guest.device, call, name)? {
         return Ok(true);

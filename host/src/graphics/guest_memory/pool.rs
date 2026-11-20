@@ -90,6 +90,7 @@ pub(super) struct Buffer {
 #[derive(Default)]
 pub(super) struct Pools {
     entries: BTreeMap<u64, Arc<Pool>>,
+    pub(super) closing: BTreeMap<u64, Arc<Pool>>,
     addresses: BTreeMap<u64, Arc<Pool>>,
     buffers: BTreeMap<u64, Buffer>,
     buffer_starts: BTreeMap<u64, BTreeSet<u64>>,
@@ -288,6 +289,7 @@ impl Pools {
         if let Some(range) = pool.physical_range() {
             self.physical_ranges.remove(&range.start);
         }
+        self.closing.remove(&pool.serial);
         Ok(self.entries.remove(&object))
     }
 
