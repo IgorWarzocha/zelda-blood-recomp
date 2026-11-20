@@ -103,9 +103,7 @@ fn prepare(
             "NVN layered render attachments require layered native rendering",
         ));
     }
-    let level = subresource.levels.start;
-    let mip = |n: u32| n.checked_shr(level).unwrap_or(0).max(1);
-    let extent = [mip(binding.desc.width), mip(binding.desc.height)];
+    let extent = image.extent;
     let samples = binding.desc.samples.max(1);
     match bounds {
         Some((dimensions, current_samples)) => {

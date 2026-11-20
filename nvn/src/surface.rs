@@ -65,7 +65,10 @@ impl Image {
             },
         )
     }
-    pub(crate) fn allocate(ctx: &Arc<Context>, desc: crate::TextureInfo) -> Result<Surface, Error> {
+    pub(crate) fn allocate(
+        ctx: &Arc<Context>,
+        mut desc: crate::TextureInfo,
+    ) -> Result<Surface, Error> {
         let [width, height, depth] = desc.extent;
         let tiling = vk::ImageTiling::OPTIMAL;
         let astc = crate::astc::Format::of(desc.format)
@@ -89,16 +92,58 @@ impl Image {
         {
             return Err(Error::Invalid("texture geometry"));
         }
-        let limits = unsafe {
-            ctx.instance.get_physical_device_image_format_properties(
-                ctx.physical,
+        let block_views = (vk::Format::BC1_RGB_UNORM_BLOCK.as_raw()
+            ..=vk::Format::BC7_SRGB_BLOCK.as_raw())
+            .contains(&format.as_raw())
+            && desc.flags.contains(vk::ImageCreateFlags::MUTABLE_FORMAT);
+        let mut formats = Vec::new();
+        if block_views {
+            // NVN draws integer texels containing compressed bits directly into the BC image.
+            let small = matches!(
                 format,
-                desc.kind,
-                tiling,
-                desc.usage,
-                desc.flags,
+                vk::Format::BC1_RGB_UNORM_BLOCK
+                    | vk::Format::BC1_RGB_SRGB_BLOCK
+                    | vk::Format::BC1_RGBA_UNORM_BLOCK
+                    | vk::Format::BC1_RGBA_SRGB_BLOCK
+                    | vk::Format::BC4_UNORM_BLOCK
+                    | vk::Format::BC4_SNORM_BLOCK
+            );
+            let integer = if small {
+                vk::Format::R16G16B16A16_UINT
+            } else {
+                vk::Format::R32G32B32A32_UINT
+            };
+            formats = native_vk::graphics::compatible_texture_view_formats(format);
+            formats.push(format);
+            formats.extend(native_vk::graphics::compatible_texture_view_formats(
+                integer,
+            ));
+            formats.push(integer);
+            formats.sort_unstable_by_key(|f| f.as_raw());
+            formats.dedup();
+            desc.flags |= vk::ImageCreateFlags::BLOCK_TEXEL_VIEW_COMPATIBLE
+                | vk::ImageCreateFlags::EXTENDED_USAGE;
+            desc.usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        }
+        let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
+        let mut query = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(format)
+            .ty(desc.kind)
+            .tiling(tiling)
+            .usage(desc.usage)
+            .flags(desc.flags);
+        if block_views {
+            query = query.push_next(&mut list);
+        }
+        let mut properties = vk::ImageFormatProperties2::default();
+        unsafe {
+            ctx.instance.get_physical_device_image_format_properties2(
+                ctx.physical,
+                &query,
+                &mut properties,
             )
         }?;
+        let limits = properties.image_format_properties;
         if width > limits.max_extent.width
             || height > limits.max_extent.height
             || depth > limits.max_extent.depth
@@ -113,7 +158,7 @@ impl Image {
             height,
             depth,
         };
-        let info = vk::ImageCreateInfo::default()
+        let mut info = vk::ImageCreateInfo::default()
             .image_type(desc.kind)
             .format(format)
             .flags(desc.flags)
@@ -124,6 +169,9 @@ impl Image {
             .samples(samples)
             .usage(desc.usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        if block_views {
+            info = info.push_next(&mut list);
+        }
         let handle = unsafe { ctx.vk.create_image(&info, None) }?;
         let r = unsafe { ctx.vk.get_image_memory_requirements(handle) };
         let memory =

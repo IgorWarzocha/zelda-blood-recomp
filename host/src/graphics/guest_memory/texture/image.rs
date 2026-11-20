@@ -13,6 +13,7 @@ pub(in crate::graphics) struct PreparedTextureView {
     binding: TextureBinding,
     usage: TextureUsage,
     info: nvn::TextureViewInfo,
+    pub(in crate::graphics) extent: [u32; 2],
 }
 
 impl PreparedTextureView {
@@ -212,10 +213,24 @@ impl TextureBinding {
         &self,
         usage: TextureUsage,
     ) -> Result<PreparedTextureView, BootFault> {
+        let info = self.view_info(usage)?;
+        let base = layout::block_geometry(self.desc.format).map_err(fault)?;
+        let view = layout::block_geometry(self.view.format(self.desc.format)).map_err(fault)?;
+        let [mut w, mut h, _] = extent(&self.desc, info.levels.start);
+        if base.width > 1 && view.width == 1 {
+            if base.bytes != view.bytes || info.levels.len() != 1 || info.layers.len() != 1 {
+                return Err(fault(
+                    "raw compressed block view requires equal byte width and one subresource",
+                ));
+            }
+            w = w.div_ceil(base.width);
+            h = h.div_ceil(base.height);
+        }
         Ok(PreparedTextureView {
             binding: self.clone(),
             usage,
-            info: self.view_info(usage)?,
+            info,
+            extent: [w, h],
         })
     }
 

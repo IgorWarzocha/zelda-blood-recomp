@@ -116,7 +116,19 @@ impl Device {
             .base_array_layer(info.layers.start)
             .layer_count(info.layers.end - info.layers.start);
         if info.usage.is_empty() || !image.info.usage.contains(info.usage) {
-            return Err(Error::Invalid("view usage outside image usage"));
+            return Err(Error::Loader(format!(
+                "view usage outside image usage: image={:?} {:?} {:?} samples={} extent={:?} view={:?} {:?} {:?} levels={:?} layers={:?}",
+                image.info.format,
+                image.info.kind,
+                image.info.usage,
+                image.info.samples,
+                image.extent,
+                info.format,
+                info.kind,
+                info.usage,
+                info.levels,
+                info.layers
+            )));
         }
         let mut usage = vk::ImageViewUsageCreateInfo::default().usage(info.usage);
         let create = vk::ImageViewCreateInfo::default()
