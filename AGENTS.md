@@ -71,9 +71,10 @@ correctness and benchmark wins are not game acceptance.
   workloads and scoped builds. Validate bug fixes in the game; benchmark performance
   changes only when measurement informs a decision. Keep module benchmarks runnable
   as repo scripts. Coordinate short uncontended CPU/GPU windows directly with peers.
-- Benchmark to decide, not exhaustively characterise. Keep each comparison
-  short and stop once decisive. Run the next targeted capture when it answers
-  a new question; there is no cumulative measurement budget or approval gate.
+- Commit coherent experiments separately; validate compatible changes together
+  in the game, not once per commit or counter. Reuse a suitable baseline.
+  Split a run out only when its result would change the implementation or
+  isolate a regression the combined run exposed.
 - Whole-game acceptance belongs to the integrating agent. While movie throughput
   remains below target, use short movie runs; do not routinely load the forest.
   Run forest gameplay when the change specifically needs it or for whole-game
