@@ -54,7 +54,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     index: usize,
     raw: Vec<nvn::PhysicalAccess>,
     images: Vec<Access>,
-    material: Arc<[Access]>,
+    materials: Vec<Arc<[Access]>>,
 }
 
 pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
@@ -116,9 +116,10 @@ impl Resources {
         }
         let mut cut = self.aliases.cut();
         let mut bridges = Vec::new();
-        cut.operation(&raw, images.iter())?
+        cut.operation::<false>(&raw, images.iter(), &mut [0; 4])?
             .append(0, &mut bridges)?;
         if bridges.is_empty() {
+            self.aliases.replicas = cut.finish().replicas;
             return Ok(());
         }
         let work = device
@@ -155,11 +156,14 @@ pub(super) struct Copies {
 type Groups = BTreeMap<usize, (Image, Vec<Range<u64>>)>;
 
 impl Aliases {
-    fn cut(&self) -> Cut<'_> {
+    fn cut(&mut self) -> Cut<'_> {
+        // Only the accepted byte ledger is authoritative. Loan the optional
+        // readiness index to this cut; on failure discard it, never promote it.
+        let replicas = std::mem::take(&mut self.replicas);
         Cut {
             accepted: self,
             pending: Self {
-                replicas: self.replicas.clone(),
+                replicas,
                 ..Default::default()
             },
             saved_probes: 0,
@@ -207,7 +211,7 @@ impl Aliases {
     }
 
     pub fn prepare<'a, 'p>(
-        &self,
+        &mut self,
         device: &nvn::Device,
         programs: &'a [nvn::Program],
         points: impl IntoIterator<Item = &'p [AliasPoint]>,
@@ -228,8 +232,17 @@ impl Aliases {
         for (index, points) in points.into_iter().enumerate() {
             let mut bridges = Vec::new();
             for point in points {
-                cut.operation(&point.raw, point.material.iter().chain(point.images.iter()))?
-                    .append(point.index, &mut bridges)?;
+                let images = point
+                    .materials
+                    .iter()
+                    .flat_map(|g| g.iter())
+                    .chain(&point.images);
+                let copies = if let Some(audit) = &mut audit {
+                    cut.operation::<true>(&point.raw, images, &mut audit.source_visits)?
+                } else {
+                    cut.operation::<false>(&point.raw, images, &mut [0; 4])?
+                };
+                copies.append(point.index, &mut bridges)?;
             }
             if bridges.is_empty() {
                 continue;
@@ -279,10 +292,11 @@ impl Cut<'_> {
         self.pending
     }
 
-    pub fn operation<'a>(
+    fn operation<'a, const AUDIT: bool>(
         &mut self,
         raw: &[nvn::PhysicalAccess],
         images: impl Iterator<Item = &'a Access> + Clone,
+        source_visits: &mut [u64; 4],
     ) -> Result<Copies, BootFault> {
         let mut work = Copies::default();
         replicas::check_writers(raw, images.clone())?;
@@ -317,6 +331,15 @@ impl Cut<'_> {
                             group(&mut work.to_raw, prior, part.clone());
                         }
                         _ => {}
+                    }
+                    if AUDIT {
+                        let index = match source {
+                            OwnerPlane::CpuSeed => 0,
+                            OwnerPlane::Raw => 1,
+                            OwnerPlane::Image(_) => 2,
+                            OwnerPlane::Mirrored(_) => 3,
+                        };
+                        source_visits[index] += part.end - part.start;
                     }
                     group(&mut work.to_image, image, part);
                 },

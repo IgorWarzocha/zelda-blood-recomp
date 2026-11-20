@@ -7,6 +7,7 @@ static ENABLED: LazyLock<bool> =
 
 #[derive(Default)]
 pub(super) struct Audit {
+    pub source_visits: [u64; 4],
     transfers: usize,
     dispatch: u64,
     owned: u64,
@@ -89,11 +90,11 @@ impl Audit {
                 for g in p
                     .access_points()
                     .iter()
-                    .filter_map(|a| a.material.as_ref())
-                    .filter(|g| seen.insert(g.as_ptr()))
+                    .flat_map(|a| a.materials.iter())
+                    .filter(|g| seen.insert(g.identity()))
                 {
-                    material_rows += g.len();
-                    material_writes += g.iter().filter(|a| a.write).count();
+                    material_rows += g.texture_accesses().len();
+                    material_writes += g.texture_writes().len();
                 }
             }
             eprintln!(
@@ -124,10 +125,70 @@ impl Audit {
             );
         }
         if stop {
+            self.explain(&batch[at], transfers);
             return Err(fault(
                 "diagnostic alias preflight stopped before device recording and queue submission",
             ));
         }
         Ok(())
+    }
+
+    fn explain(&self, program: &nvn::Program, bridges: &[Bridge]) {
+        let mut by_operation: Vec<_> = bridges
+            .chunk_by(|a, b| a.index == b.index)
+            .map(|group| {
+                let exact: u64 = group
+                    .iter()
+                    .flat_map(|b| &b.mask)
+                    .map(|r| r.end - r.start)
+                    .sum();
+                (exact, group)
+            })
+            .collect();
+        by_operation.sort_unstable_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
+        eprintln!(
+            "nvn.alias_origins image_acquisition_visited_bytes_cpu_raw_exclusive_mirror={:?}",
+            self.source_visits
+        );
+        for (bytes, group) in by_operation.into_iter().take(4) {
+            let index = group[0].index;
+            let Some(point) = program.access_points().iter().find(|p| p.index == index) else {
+                continue;
+            };
+            let surfaces: HashSet<_> = group
+                .iter()
+                .filter(|b| !b.to_raw)
+                .map(|b| b.image.surface.identity())
+                .collect();
+            let mut formats = BTreeMap::new();
+            for bridge in group {
+                let shape = bridge.image.geometry.region.as_ref().unwrap();
+                *formats
+                    .entry(shape.dispatch_shape(&bridge.mask).2.as_raw())
+                    .or_insert(0u64) += bridge.mask.iter().map(|r| r.end - r.start).sum::<u64>();
+            }
+            let mut formats: Vec<_> = formats.into_iter().collect();
+            formats.sort_unstable_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+            eprintln!(
+                "nvn.alias_operation index={index} regions={} exact_bytes={bytes} acquired_surfaces={} top_formats_by_bytes={:?}",
+                group.len(),
+                surfaces.len(),
+                &formats[..formats.len().min(8)]
+            );
+            for g in point.materials.iter() {
+                let rows = g.texture_accesses();
+                let matched: HashSet<_> = rows
+                    .iter()
+                    .map(|r| r.surface.identity())
+                    .filter(|id| surfaces.contains(id))
+                    .collect();
+                eprintln!(
+                    "nvn.alias_material index={index} id={:x} rows={} acquired_surface_intersection={}",
+                    g.identity(),
+                    rows.len(),
+                    matched.len()
+                );
+            }
+        }
     }
 }

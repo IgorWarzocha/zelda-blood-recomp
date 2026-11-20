@@ -1,6 +1,6 @@
 use super::*;
+use std::collections::BTreeSet;
 
-#[derive(Clone)]
 struct Ready {
     geometry: Weak<AliasGeometry>,
     surface: u64,
@@ -9,35 +9,83 @@ struct Ready {
 
 /// The image already represents these bytes; this does not grant raw authority.
 /// Weak geometry identity cannot be recycled while the entry exists.
-#[derive(Clone, Default)]
-pub(super) struct Replicas(Arc<Vec<Ready>>);
+#[derive(Default)]
+pub(super) struct Replicas {
+    ready: HashMap<usize, Ready>,
+    /// Index each envelope once. A write searches only starts within one
+    /// maximum envelope length of its range in each populated size class.
+    starts: BTreeMap<u32, BTreeSet<(u64, usize)>>,
+    admissions: u64,
+}
+
+fn class(r: &Range<u64>) -> u32 {
+    (r.end - r.start)
+        .saturating_sub(1)
+        .checked_ilog2()
+        .map_or(0, |v| v + 1)
+}
 
 impl Replicas {
     pub(super) fn has(&self, image: &Image) -> bool {
-        self.0.iter().any(|r| {
-            r.geometry.as_ptr() == Arc::as_ptr(&image.geometry)
-                && r.surface == image.surface.identity()
-        })
+        let k = Arc::as_ptr(&image.geometry) as usize;
+        self.ready
+            .get(&k)
+            .is_some_and(|r| r.surface == image.surface.identity())
     }
 
     pub(super) fn admit(&mut self, image: &Image) {
-        if !self.has(image) {
-            let entries = Arc::make_mut(&mut self.0);
-            if entries.len() == 64 {
-                entries.remove(0);
+        let id = Arc::as_ptr(&image.geometry) as usize;
+        let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(id) else {
+            return;
+        };
+        let span = bounds(image);
+        self.starts
+            .entry(class(&span))
+            .or_default()
+            .insert((span.start, id));
+        slot.insert(Ready {
+            geometry: Arc::downgrade(&image.geometry),
+            surface: image.surface.identity(),
+            bounds: span,
+        });
+        self.admissions += 1;
+        if self.admissions >= self.ready.len().max(4096) as u64 {
+            self.admissions = 0;
+            let expired: Vec<_> = self
+                .ready
+                .iter()
+                .filter_map(|(&id, r)| (r.geometry.strong_count() == 0).then_some(id))
+                .collect();
+            for id in expired {
+                self.remove(id);
             }
-            entries.push(Ready {
-                geometry: Arc::downgrade(&image.geometry),
-                surface: image.surface.identity(),
-                bounds: bounds(image),
-            });
         }
     }
 
     pub(super) fn invalidate(&mut self, range: &Range<u64>, writer: Option<u64>) {
-        let stale = |r: &Ready| Some(r.surface) != writer && overlap(&r.bounds, range);
-        if self.0.iter().any(stale) {
-            Arc::make_mut(&mut self.0).retain(|r| !stale(r));
+        let mut stale = Vec::new();
+        for (&power, starts) in &self.starts {
+            let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
+            let first = range.start.saturating_sub(max - 1);
+            for &(_, id) in starts.range((first, 0)..(range.end, 0)) {
+                let r = &self.ready[&id];
+                if Some(r.surface) != writer && overlap(&r.bounds, range) {
+                    stale.push(id);
+                }
+            }
+        }
+        for id in stale {
+            self.remove(id);
+        }
+    }
+
+    fn remove(&mut self, id: usize) {
+        let span = self.ready.remove(&id).unwrap().bounds;
+        let class = class(&span);
+        let starts = self.starts.get_mut(&class).unwrap();
+        starts.remove(&(span.start, id));
+        if starts.is_empty() {
+            self.starts.remove(&class);
         }
     }
 }
