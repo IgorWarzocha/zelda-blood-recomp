@@ -1,0 +1,8 @@
+{
+  "source": "259c2f63",
+  "identities": "../20261120T003410.653038Z-performance/guarded-store.json",
+  "mode": "Native-only normal FSR Quality, 28 seconds after first actual guest display, no GPU operation or replay profiling. Game and sole active monitor both on workspace 5.",
+  "movie": "First nonblank video delivery 19.6 s after launch. During active playback (excluding shutdown), rate rose from 42.6-47.2 displayed/s to 53.9-56.3, reached 63.4-67.6 for four seconds, then returned to 53.7-57.3. Movie PTS delivery tracked actual displays. Not sustained full speed.",
+  "comparison": "Same host and guest on inactive workspace: late 20-22 displayed while delivering 55-59 pictures/s. The inactive-workspace display rate was not the normal desktop rate. Historical legacy smoke on visible workspace also slowed early but reached over 70 displayed/s in the middle.",
+  "exit": 0
+}
