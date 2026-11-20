@@ -3,8 +3,10 @@ mod abi;
 pub(super) use abi::invoke as invoke_abi;
 mod coherency;
 mod descriptor;
+mod pointers;
 mod pool;
 mod predicate;
+pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::Operand;
 mod residency;
 mod texture;
@@ -17,6 +19,7 @@ use super::{
 #[derive(Default)]
 pub(super) struct Resources {
     pools: pool::Pools,
+    space: Option<crate::map::SharedSpace>,
     coherence: coherency::Coherence,
     textures: texture::Textures,
     descriptors: descriptor::Descriptors,

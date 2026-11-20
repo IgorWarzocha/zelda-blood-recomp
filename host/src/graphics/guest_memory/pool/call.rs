@@ -11,6 +11,8 @@ impl Resources {
         let obj = x[0];
         let result = match name {
             "nvnMemoryPoolInitialize" => {
+                self.space
+                    .get_or_insert_with(|| crate::active::with_rest(|r| r.space.clone()));
                 let b = call.read(x[1], 32)?;
                 Some(self.pools.install(
                     device,
@@ -57,9 +59,18 @@ impl Resources {
                 bytes[..4].copy_from_slice(b"BUF\0");
                 bytes[8..].copy_from_slice(&b[8..]);
                 call.write(obj, &bytes)?;
+                self.pools.drop_buffer(obj)?;
+                pool.change_buffers()?;
+                pool.largest_buffer.fetch_max(size, Ordering::Relaxed);
+                self.pools
+                    .buffer_starts
+                    .entry(pool.address + offset)
+                    .or_default()
+                    .insert(obj);
                 self.pools.buffers.insert(
                     obj,
                     Buffer {
+                        incarnation: Arc::new(()),
                         pool,
                         object,
                         offset,
@@ -70,7 +81,7 @@ impl Resources {
             }
             "nvnBufferFinalize" => {
                 call.write(obj, &[0; 4])?;
-                self.pools.buffers.remove(&obj);
+                self.pools.drop_buffer(obj)?;
                 None
             }
             "nvnBufferGetAddress"

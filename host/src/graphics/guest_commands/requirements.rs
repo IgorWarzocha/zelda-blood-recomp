@@ -9,6 +9,7 @@ pub(super) struct Requirements {
     pools: BTreeMap<u64, DescriptorWitness>,
     holes: BTreeMap<usize, nvn::MapVacancy>,
     contextual: bool,
+    pointers: BTreeMap<usize, std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
 }
 
 impl Requirements {
@@ -47,6 +48,16 @@ impl Requirements {
         Ok(())
     }
 
+    pub fn pointers(
+        &mut self,
+        witness: &Option<std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
+    ) {
+        if let Some(w) = witness {
+            self.pointers
+                .entry(std::sync::Arc::as_ptr(w) as usize)
+                .or_insert_with(|| w.clone());
+        }
+    }
     pub fn holes(&mut self, holes: &[nvn::MapVacancy]) {
         for hole in holes {
             self.holes
@@ -57,6 +68,8 @@ impl Requirements {
 
     pub fn include(&mut self, child: &Self) -> Result<(), BootFault> {
         self.contextual |= child.contextual;
+        self.pointers
+            .extend(child.pointers.iter().map(|(&id, v)| (id, v.clone())));
         self.holes
             .extend(child.holes.iter().map(|(&id, v)| (id, v.clone())));
         if let Some(modes) = child.modes {
@@ -71,5 +84,6 @@ impl Requirements {
     pub fn current(&self, resources: &Resources) -> bool {
         self.pools.values().all(|proof| proof.current(resources))
             && self.holes.values().all(nvn::MapVacancy::current)
+            && self.pointers.values().all(|w| w.current(resources))
     }
 }

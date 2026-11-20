@@ -65,6 +65,7 @@ impl Dispatch {
         )?;
         requirements.bind(prepared.descriptor_witnesses())?;
         requirements.holes(&prepared.holes);
+        requirements.pointers(&prepared.pointers);
         let pipeline = shaders.compute_pipeline(device, &prepared)?;
         let packet = prepared.single_stage();
         let indirect = match self {

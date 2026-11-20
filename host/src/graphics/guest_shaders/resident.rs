@@ -120,6 +120,7 @@ pub(crate) struct StagePacket {
     pub holes: Vec<nvn::MapVacancy>,
     has_guest_mappings: bool,
     witnesses: Arc<[DescriptorWitness]>,
+    pub pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     pub(super) scene: Option<Box<scene::Original>>,
     pub(super) scene_origin_reader: bool,
 }
@@ -420,6 +421,7 @@ impl Recipe<CheckedView> {
             subgroup32: device.caps().subgroup32_stages.contains(stage),
             has_guest_mappings,
             witnesses: Arc::clone(&self.witnesses),
+            pointers: self.pointer_witness.clone(),
             scene,
             scene_origin_reader,
         })

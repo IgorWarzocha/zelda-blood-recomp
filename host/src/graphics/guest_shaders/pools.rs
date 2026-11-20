@@ -16,7 +16,7 @@ pub(super) enum CheckedView {
 }
 
 pub(super) struct Pools<'a> {
-    resources: &'a Resources,
+    pub(super) resources: &'a Resources,
     textures: Option<&'a DescriptorPool>,
     samplers: Option<&'a DescriptorPool>,
     opaque_images: OnceCell<BTreeMap<u32, TextureBinding>>,

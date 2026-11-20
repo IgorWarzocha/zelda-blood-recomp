@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -30,6 +30,8 @@ pub(super) struct Pool {
     native: Option<nvn::Pool>,
     directly_mapped: bool,
     live: AtomicBool,
+    pub(super) buffer_version: Arc<AtomicU64>,
+    largest_buffer: AtomicU64,
 }
 
 pub(super) struct StorageSpan {
@@ -52,7 +54,7 @@ impl Pool {
         add(self.address, offset)
     }
 
-    fn cpu(&self) -> Option<u64> {
+    pub(super) fn cpu(&self) -> Option<u64> {
         self.source.filter(|_| self.flags & CPU_NO_ACCESS == 0)
     }
 
@@ -73,6 +75,7 @@ impl Pool {
 }
 
 pub(super) struct Buffer {
+    incarnation: Arc<()>,
     pool: Arc<Pool>,
     object: u64,
     offset: u64,
@@ -84,9 +87,11 @@ pub(super) struct Pools {
     entries: BTreeMap<u64, Arc<Pool>>,
     addresses: BTreeMap<u64, Arc<Pool>>,
     buffers: BTreeMap<u64, Buffer>,
+    buffer_starts: BTreeMap<u64, BTreeSet<u64>>,
+
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
     cpu_pages: BTreeSet<u64>,
-    serial: u64,
+    pub(super) serial: u64,
     next_va: u64,
     descriptor_map_revision: u64,
     physical_ranges: BTreeMap<u64, u64>,
@@ -99,7 +104,7 @@ impl Pools {
             .ok_or_else(|| fault(("unknown NVN memory pool", object)))
     }
 
-    pub fn lookup(&self, address: u64, size: u64) -> Result<&Arc<Pool>, BootFault> {
+    pub fn find(&self, address: u64, size: u64) -> Option<&Arc<Pool>> {
         self.addresses
             .range(..=address)
             .next_back()
@@ -109,6 +114,10 @@ impl Pools {
                     && address < p.address + p.size
                     && size <= p.size - (address - p.address)
             })
+    }
+
+    pub fn lookup(&self, address: u64, size: u64) -> Result<&Arc<Pool>, BootFault> {
+        self.find(address, size)
             .ok_or_else(|| fault(("NVN GPU address outside a live pool", address, size)))
     }
 
@@ -210,6 +219,8 @@ impl Pools {
             native,
             directly_mapped,
             live: AtomicBool::new(true),
+            buffer_version: Default::default(),
+            largest_buffer: Default::default(),
         });
         self.serial = serial;
         if address >= GPU_BASE {
@@ -238,6 +249,7 @@ impl Pools {
         put64(&mut bytes, 8, reservation);
         put64(&mut bytes, 40, 0);
         call.write(object, &bytes)?;
+        pool.change_buffers()?;
         pool.live.store(false, Ordering::Release);
         let aliases = self
             .pages

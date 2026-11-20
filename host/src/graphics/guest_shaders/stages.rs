@@ -24,6 +24,7 @@ pub(super) struct Recipe<V> {
     pub graphics_request: Option<[u8; 32]>,
     pub banks: Banks,
     pub windows: Vec<Window>,
+    pub pointer_witness: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     pub hint_pointers: Vec<Option<u64>>,
     pub descriptors: Descriptors<V>,
     pub words: RootWords,
@@ -52,11 +53,14 @@ struct Entry<V> {
     recipe: Recipe<V>,
 }
 
-pub(super) struct Cache<V>([VecDeque<Entry<V>>; n::STAGE_COUNT]);
+pub(super) struct Cache<V>(
+    [VecDeque<Entry<V>>; n::STAGE_COUNT],
+    crate::graphics::guest_memory::PointerHistory,
+);
 
 impl<V> Default for Cache<V> {
     fn default() -> Self {
-        Self(std::array::from_fn(|_| VecDeque::new()))
+        Self(std::array::from_fn(|_| VecDeque::new()), Default::default())
     }
 }
 
@@ -100,6 +104,11 @@ impl Cache<CheckedView> {
                 && entry.recipe.words == input.words
                 && entry.graphics.as_ref().map(Arc::as_ptr) == input.graphics.map(Arc::as_ptr)
                 && entry.descriptor_witness == descriptor_witness
+                && entry
+                    .recipe
+                    .pointer_witness
+                    .as_ref()
+                    .is_none_or(|w| w.current(directory.resources))
         }) {
             let entry = entries.remove(hit).unwrap();
             entries.push_front(entry);
@@ -127,14 +136,25 @@ impl Cache<CheckedView> {
         let graphics_request = (info.stage != n::Stage::Compute && !specialization.fault_capture)
             .then(|| n::GraphicsRequest::key(input.source.identity(), &specialization));
         let artifact = compilation.compile(input.source, &specialization, caps)?;
-        let windows = roots::windows(
+        let mut windows = roots::windows(
             &analysis,
             input.bindings,
             &banks,
             input.source,
             input.launch,
         );
+        let pointer_witness = roots::indexed::append(
+            &analysis,
+            &banks,
+            input.source,
+            input.launch,
+            directory.resources,
+            &mut self.1,
+            &mut windows,
+        )?;
+
         let recipe = Recipe {
+            pointer_witness,
             source: Arc::clone(input.source),
             artifact,
             graphics_request,

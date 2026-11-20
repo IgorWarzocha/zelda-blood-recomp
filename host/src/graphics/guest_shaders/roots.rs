@@ -1,5 +1,6 @@
 //! The compiler's guarded global directory includes only currently bound
 //! storage and uniform ranges, and additional source-proven range candidates.
+pub(super) mod indexed;
 use super::*;
 use std::{
     cmp::Reverse,
