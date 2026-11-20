@@ -26,6 +26,12 @@ When a native guest store faults on a page with pending GPU results, compare its
 
 Capture dependencies when work seals. Later unrelated submissions must not widen an earlier receipt. Batch host calls while preserving each producer's completion and failure boundary.
 
+Before fusing recordings, count first-use buffers, retained replays and late
+re-encodes separately at the issue cut. Few adjacent late misses does not mean
+the already-encoded inputs were cheap or reused. Move the recording boundary
+only for inputs that have not been encoded; preserve existing encodings, each
+original dependency and every guest observation.
+
 Separate logical eviction from actual physical retirement. A gap between logical and physical accounting does not prove pending destruction will free memory: live presentation or other owners may hold it. Recheck real headroom and track retirement through the last consumer before waiting for reclaimed capacity.
 
 Tie staging, descriptors, present sources and deferred releases to their last physical consumer. Cache eviction and return of a renderer loan do not retire device use. Skipping an unchanged upload needs both exact content-version identity and a safely retired destination slot. Requested draws still execute.
