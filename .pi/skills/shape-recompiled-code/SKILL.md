@@ -9,7 +9,7 @@ For shaders, run `tools/scan_suspicious_shaders.py` on retained native sources b
 
 Remove work before expansion. Construct reporting outputs after fixed-point convergence, not on discarded transient visits. Express exact Boolean and word operations directly. Intern literals by type, width and raw bits. Unused results do not make faultable operand reads unobservable. Preserve floating-point rounding, denormals, signed zero, NaNs and instruction-specific saturation.
 
-Recover general control-flow classes instead of recognising shader hashes. Preserve every legal entry, dominance, joins and exits. End shared regions at predicate changes, faults, ordering and participation boundaries. Uniformity and subgroup size need proof in the exact execution scope, not a device-wide assumption.
+Recover general control-flow classes instead of recognising shader hashes. Preserve every legal entry, dominance, joins and exits. End shared regions at predicate changes, faults, ordering and participation boundaries. Uniformity and subgroup size need proof in the exact execution scope, not a device-wide assumption. Join looped ballots, reservations and stores by dynamic iteration as well as subgroup; each lane's last hit can belong to a different vote.
 
 Inspect why a whole region falls back. Implementing one common unsupported instruction class can recover more native execution than polishing dispatch.
 
