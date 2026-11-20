@@ -1,0 +1,51 @@
+{
+  "baseline_capture": "20261120T200910.793085Z-performance",
+  "baseline_build": {
+    "capture": "20261120T200400.449481Z-performance",
+    "revision": "a06f92b776927ba67583c289951d540117ec20c8",
+    "tracked_diff_sha256": "594d58959d92d9331a890c4bdb32b1e53d9e3d6f1274d52e727ada5c89474e66",
+    "host_sha256": "efe81f9f8617a021e4bb3f718d8332e8e5f56d9613918d541d36954744b45485",
+    "input_log_sha256": "46e337f80bd4cce844649b743a4dcbd420b9a0b073bf2aa59b5e6ab9cc16c03d"
+  },
+  "candidate_build": {
+    "revision": "ef162f6226715a8648b7e4805d2d28367ebf2cd8",
+    "tracked_diff_sha256": "0f85924002d9ef48b02f09c0cc078271428ff341ea89eedf76f78da663ae3469",
+    "astc_only_binary_diff_sha256": "3ba4afe6048b901a53b21cee8754d21ae2a2c965101d3f81007956a7072d5234",
+    "host_sha256": "85a43237477729656d339bdabdfe8a733bc1cbcb940e6bc2f331c4c20951f9cd",
+    "input_log_sha256": "a4c844422dd42e7f7d3a9069cce9be79828eb2405802087f9d50727179f09d58",
+    "utility_spirv_sha256": "d33e650751eb21b264340acbbb592506e73ff5fab2f4a69705ebbaedcf921eb8",
+    "utility_spirv_validation": "spirv-val --target-env vulkan1.4, passed"
+  },
+  "route": {
+    "backend": "nvn",
+    "display": "gamescope-headless",
+    "fsr": "Quality",
+    "input": "three A pulses starting 32 seconds after first guest present",
+    "verified_guest_shader_compiler_id": "0d3fcee6c9f18bed82a0e2ccf2d3066d9fa6118f8675bd23581111ba813847d3",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "game_exit": { "baseline": 0, "candidate": 0 },
+    "scene_attestation": {
+      "baseline": "window-139: Kokiri Forest trail, Link and the child, fairies, existing sparse canopy",
+      "candidate": "window-116: same Kokiri Forest trail, Link and the child, fairies; no obvious new texture corruption"
+    }
+  },
+  "baseline_all_astc_recording": {
+    "decode_ops": 6609,
+    "chunks": 13910,
+    "multi_layer_ops": 2,
+    "measurement": "Temporary probe at Decode::record: count per-op uploads, capture flag, mip, layer, pitch, encoded byte offset, copy origin, strip extent and decoded bytes. This counts recordings, not physical completions."
+  },
+  "matched_array_work": {
+    "records_each_run": 2,
+    "layers_per_record": 90,
+    "mips_per_layer": 11,
+    "uploads_per_record": 990,
+    "original_strips_per_record": 1080,
+    "decoded_rgba_bytes_per_record": 893912400,
+    "scratch_bytes_each_run": 4194304,
+    "dispatch_and_copy_groups_per_record": { "baseline": 1080, "candidate": 245 },
+    "barrier_calls_per_record_from_recording_structure": { "baseline": 3150, "candidate": 490 },
+    "candidate_log_lines": [2671, 2672]
+  },
+  "boundary": "Equal recorded ASTC work for the two 90-layer arrival inputs, not a claim about GPU time, wall-clock arrival latency or steady FPS. The candidate also contains host-wait changes. Larger scratch would save only 236 additional groups across the two arrays at 8 MiB, as modelled from the baseline strips; it was not allocated or benchmarked."
+}

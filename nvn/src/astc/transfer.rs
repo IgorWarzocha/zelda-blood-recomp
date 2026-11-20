@@ -74,6 +74,7 @@ impl Recorder<'_> {
             workspace: self.astc.workspace(dst)?,
             format,
             uploads: vec![upload],
+            layers: Vec::new(),
         })
     }
 }

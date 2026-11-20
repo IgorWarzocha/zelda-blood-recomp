@@ -43,7 +43,7 @@ layout(push_constant) uniform Params {
 } pc;
 
 #ifdef ASTC_BLOCK_PLANE
-#define block_at(x,y) pc.input_plane.blk[(y) * pc.pitch + (x)]
+#define block_at(x,y) pc.input_plane.blk[gl_WorkGroupID.z * pc.bslice + (y) * pc.pitch + (x)]
 #define tab pc.tables.tab
 #define px pc.output_plane.px
 #else

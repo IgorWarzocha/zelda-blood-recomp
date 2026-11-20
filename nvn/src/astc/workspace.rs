@@ -1,8 +1,5 @@
 //! One descriptorless decoder and bounded pixel strip per native device.
-use super::{
-    Format,
-    plan::{Chunk, PIXEL_BYTES},
-};
+use super::{Format, plan::PIXEL_BYTES};
 use crate::{Error, allocation::Buffer, context::Context, kernel::Kernel};
 use ash::vk;
 use native_vk::graphics::{ASTC_BLOCK_PLANE_SPIRV, ASTC_TABLES};
@@ -22,12 +19,30 @@ impl Workspace {
             tables: Buffer::upload(ctx, &ASTC_TABLES)?,
         })
     }
-    pub fn dispatch(&self, cmd: vk::CommandBuffer, c: &Chunk, src: u64, pitch: u32, f: Format) {
-        let [width, height] = c.extent;
+    pub fn dispatch(
+        &self,
+        cmd: vk::CommandBuffer,
+        [width, height]: [u32; 2],
+        src: u64,
+        pitch: u32,
+        f: Format,
+        [layers, stride]: [u32; 2],
+    ) {
         let [bw, bh] = f.block;
         let bx = width.div_ceil(bw);
         let by = height.div_ceil(bh);
-        let words = [0, 0, width, height, bw, bh, bx, 0, u32::from(f.srgb), pitch];
+        let words = [
+            0,
+            0,
+            width,
+            height,
+            bw,
+            bh,
+            bx,
+            stride,
+            u32::from(f.srgb),
+            pitch,
+        ];
         let addresses = [src, self.pixels.address, self.tables.address];
         let push: [u8; 64] = std::array::from_fn(|i| {
             if i < 40 {
@@ -46,7 +61,7 @@ impl Workspace {
                 0,
                 &push,
             );
-            d.cmd_dispatch(cmd, bx.div_ceil((64 / (bw * bh)).max(1)), by, 1);
+            d.cmd_dispatch(cmd, bx.div_ceil((64 / (bw * bh)).max(1)), by, layers);
         }
     }
 }

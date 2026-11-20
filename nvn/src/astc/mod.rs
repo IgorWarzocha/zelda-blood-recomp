@@ -68,6 +68,7 @@ impl Decoder {
             workspace,
             format,
             uploads: vec![upload],
+            layers: Vec::new(),
         })
     }
 
@@ -91,6 +92,7 @@ pub(crate) struct Decode {
     workspace: Arc<Workspace>,
     format: Format,
     uploads: Vec<Upload>,
+    layers: Vec<plan::LayerBatch>,
 }
 
 struct Upload {
@@ -173,6 +175,7 @@ impl Recorder<'_> {
             .zip(uploads)
             .map(|(p, u)| p.bind(plane.blocks(format, u.region)?.span))
             .collect::<Result<Vec<_>, _>>()?;
+        let layers = plan::LayerBatch::seeded(image, &planned);
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static SEEDED: AtomicU64 = AtomicU64::new(0);
         static BYTES: AtomicU64 = AtomicU64::new(0);
@@ -189,6 +192,7 @@ impl Recorder<'_> {
             workspace,
             format,
             uploads: planned,
+            layers,
         })));
         Ok(())
     }
@@ -217,6 +221,7 @@ impl Recorder<'_> {
             workspace,
             format,
             uploads: planned,
+            layers: Vec::new(),
         })));
         Ok(())
     }
@@ -247,6 +252,7 @@ impl Recorder<'_> {
             workspace,
             format,
             uploads: vec![upload],
+            layers: Vec::new(),
         })));
         Ok(())
     }

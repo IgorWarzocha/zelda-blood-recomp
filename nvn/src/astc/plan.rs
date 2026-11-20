@@ -2,6 +2,7 @@
 use super::{Format, Upload};
 use crate::{Error, Surface, TextureRegion, allocation::Span};
 use ash::vk;
+use std::sync::Arc;
 
 pub(super) const PIXEL_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -20,6 +21,87 @@ pub(super) struct Chunk {
     pub decoded: u64,
     pub extent: [u32; 2],
     pub copy: vk::BufferImageCopy,
+}
+
+pub(super) struct LayerBatch {
+    pub upload: usize,
+    pub source: u64,
+    pub source_len: u64,
+    pub stride: u32,
+    pub pixels: u64,
+    pub extent: [u32; 2],
+    pub copy: vk::BufferImageCopy,
+}
+
+impl LayerBatch {
+    /// Seeded uploads have no ordered captures and write distinct subresources.
+    /// Only these uploads may be reordered from layer-major to mip/strip-major.
+    pub fn seeded(image: &Surface, uploads: &[Upload]) -> Vec<Self> {
+        let info = image.0.info;
+        if info.kind != vk::ImageType::TYPE_2D || info.layers < 2 || uploads.len() < 2 {
+            return Vec::new();
+        }
+        let mut strips = uploads
+            .iter()
+            .enumerate()
+            .flat_map(|(i, u)| u.chunks.iter().map(move |c| (i, c)))
+            .collect::<Vec<_>>();
+        strips.sort_unstable_by_key(|&(i, c)| {
+            let r = uploads[i].region;
+            (r.level, c.copy.image_offset.y, r.layer)
+        });
+        let max_layers = image.0.ctx.caps.limits.max_compute_work_group_count[2];
+        let mut batches: Vec<Self> = Vec::new();
+        for &(i, c) in &strips {
+            let u = &uploads[i];
+            let source = u.source.offset + c.source;
+            let source_end = u.source.offset + u.source.len;
+            if let Some(batch) = batches.last_mut() {
+                let first = &uploads[batch.upload];
+                let region = &mut batch.copy.image_subresource;
+                let n = region.layer_count;
+                let step = source.checked_sub(batch.source).filter(|&d| d > 0);
+                let stride = if n == 1 {
+                    step.filter(|d| d % 16 == 0)
+                        .and_then(|d| (d / 16).try_into().ok())
+                } else {
+                    step.filter(|&d| d == u64::from(batch.stride) * 16 * u64::from(n))
+                        .map(|_| batch.stride)
+                };
+                if let Some(stride) = stride
+                    && n < max_layers
+                    && region.mip_level == u.region.level
+                    && region.base_array_layer + n == u.region.layer
+                    && batch.copy.image_offset == c.copy.image_offset
+                    && batch.extent == c.extent
+                    && first.pitch == u.pitch
+                    && Arc::ptr_eq(&first.source.buffer, &u.source.buffer)
+                    && batch.pixels + c.decoded <= PIXEL_BYTES
+                    && (source_end - batch.source) / 16 <= u64::from(u32::MAX)
+                {
+                    region.layer_count += 1;
+                    batch.stride = stride;
+                    batch.source_len = source_end - batch.source;
+                    batch.pixels += c.decoded;
+                    continue;
+                }
+            }
+            batches.push(Self {
+                upload: i,
+                source,
+                source_len: source_end - source,
+                stride: 0,
+                pixels: c.decoded,
+                extent: c.extent,
+                copy: c.copy,
+            });
+        }
+        if batches.len() == strips.len() {
+            Vec::new()
+        } else {
+            batches
+        }
+    }
 }
 
 impl Plan {

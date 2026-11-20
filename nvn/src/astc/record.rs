@@ -14,11 +14,14 @@ fn buffer_range(buffer: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryB
 
 impl Decode {
     pub fn record(&self, command: vk::CommandBuffer) {
+        if !self.layers.is_empty() {
+            self.record_layers(command);
+            return;
+        }
         let image = &self.image.0;
         let d = &image.ctx.vk;
         let w = &self.workspace;
         let pixels = w.pixels.handle;
-        let scratch = P::COPY | P::COMPUTE_SHADER;
         for upload in &self.uploads {
             if let Some(copy) = &upload.capture {
                 copy.record(command);
@@ -37,17 +40,7 @@ impl Decode {
                 .level_count(1)
                 .base_array_layer(upload.region.layer)
                 .layer_count(1);
-            let writes = [vk::ImageMemoryBarrier2::default()
-                .image(image.handle)
-                .subresource_range(image_range)
-                .old_layout(vk::ImageLayout::GENERAL)
-                .new_layout(vk::ImageLayout::GENERAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .src_stage_mask(P::ALL_COMMANDS)
-                .src_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
-                .dst_stage_mask(P::COPY)
-                .dst_access_mask(A::TRANSFER_WRITE)];
+            let writes = [image_write(image.handle, image_range)];
             unsafe {
                 d.cmd_pipeline_barrier2(
                     command,
@@ -57,16 +50,7 @@ impl Decode {
                 );
             }
             for c in &upload.chunks {
-                let before = [buffer_range(pixels, 0, c.decoded)
-                    .src_stage_mask(scratch)
-                    .src_access_mask(A::TRANSFER_READ | A::SHADER_STORAGE_WRITE)
-                    .dst_stage_mask(P::COMPUTE_SHADER)
-                    .dst_access_mask(A::SHADER_STORAGE_WRITE)];
-                let after = [buffer_range(pixels, 0, c.decoded)
-                    .src_stage_mask(P::COMPUTE_SHADER)
-                    .src_access_mask(A::SHADER_STORAGE_WRITE)
-                    .dst_stage_mask(P::COPY)
-                    .dst_access_mask(A::TRANSFER_READ)];
+                let before = [scratch_write(pixels, c.decoded)];
                 unsafe {
                     d.cmd_pipeline_barrier2(
                         command,
@@ -74,24 +58,128 @@ impl Decode {
                     );
                     w.dispatch(
                         command,
-                        c,
+                        c.extent,
                         upload.source.buffer.address + upload.source.offset + c.source,
                         upload.pitch,
                         self.format,
+                        [1, 0],
                     );
-                    d.cmd_pipeline_barrier2(
-                        command,
-                        &vk::DependencyInfo::default().buffer_memory_barriers(&after),
-                    );
-                    d.cmd_copy_buffer_to_image(
-                        command,
-                        pixels,
-                        image.handle,
-                        vk::ImageLayout::GENERAL,
-                        &[c.copy],
-                    );
+                    self.copy_pixels(command, c.decoded, &c.copy);
                 }
             }
         }
     }
+
+    fn record_layers(&self, command: vk::CommandBuffer) {
+        let image = &self.image.0;
+        let d = &image.ctx.vk;
+        let w = &self.workspace;
+        let mut chunks = 0u64;
+        let mut pixels = 0u64;
+        for batch in &self.layers {
+            let upload = &self.uploads[batch.upload];
+            let buffer = &upload.source.buffer;
+            let region = batch.copy.image_subresource;
+            let reads = [
+                buffer_range(buffer.handle, batch.source, batch.source_len)
+                    .src_stage_mask(P::ALL_COMMANDS)
+                    .src_access_mask(A::MEMORY_WRITE)
+                    .dst_stage_mask(P::COMPUTE_SHADER)
+                    .dst_access_mask(A::SHADER_STORAGE_READ),
+                scratch_write(w.pixels.handle, batch.pixels),
+            ];
+            let writes = [image_write(
+                image.handle,
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(region.aspect_mask)
+                    .base_mip_level(region.mip_level)
+                    .level_count(1)
+                    .base_array_layer(region.base_array_layer)
+                    .layer_count(region.layer_count),
+            )];
+            unsafe {
+                d.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default()
+                        .buffer_memory_barriers(&reads)
+                        .image_memory_barriers(&writes),
+                );
+                w.dispatch(
+                    command,
+                    batch.extent,
+                    buffer.address + batch.source,
+                    upload.pitch,
+                    self.format,
+                    [region.layer_count, batch.stride],
+                );
+                self.copy_pixels(command, batch.pixels, &batch.copy);
+            }
+            chunks += u64::from(region.layer_count);
+            pixels += batch.pixels;
+        }
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static RECORDS: AtomicU64 = AtomicU64::new(0);
+        let records = RECORDS.fetch_add(1, Relaxed) + 1;
+        if records.is_power_of_two() {
+            eprintln!(
+                "nvn: ASTC layered record={records} uploads={} chunks={chunks} groups={} rgba_bytes={pixels}",
+                self.uploads.len(),
+                self.layers.len(),
+            );
+        }
+    }
+
+    unsafe fn copy_pixels(
+        &self,
+        command: vk::CommandBuffer,
+        size: u64,
+        copy: &vk::BufferImageCopy,
+    ) {
+        let image = &self.image.0;
+        let d = &image.ctx.vk;
+        let pixels = self.workspace.pixels.handle;
+        let after = [buffer_range(pixels, 0, size)
+            .src_stage_mask(P::COMPUTE_SHADER)
+            .src_access_mask(A::SHADER_STORAGE_WRITE)
+            .dst_stage_mask(P::COPY)
+            .dst_access_mask(A::TRANSFER_READ)];
+        unsafe {
+            d.cmd_pipeline_barrier2(
+                command,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&after),
+            );
+            d.cmd_copy_buffer_to_image(
+                command,
+                pixels,
+                image.handle,
+                vk::ImageLayout::GENERAL,
+                std::slice::from_ref(copy),
+            );
+        }
+    }
+}
+
+fn scratch_write(buffer: vk::Buffer, size: u64) -> vk::BufferMemoryBarrier2<'static> {
+    buffer_range(buffer, 0, size)
+        .src_stage_mask(P::COPY | P::COMPUTE_SHADER)
+        .src_access_mask(A::TRANSFER_READ | A::SHADER_STORAGE_WRITE)
+        .dst_stage_mask(P::COMPUTE_SHADER)
+        .dst_access_mask(A::SHADER_STORAGE_WRITE)
+}
+
+fn image_write(
+    image: vk::Image,
+    range: vk::ImageSubresourceRange,
+) -> vk::ImageMemoryBarrier2<'static> {
+    vk::ImageMemoryBarrier2::default()
+        .image(image)
+        .subresource_range(range)
+        .old_layout(vk::ImageLayout::GENERAL)
+        .new_layout(vk::ImageLayout::GENERAL)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .src_stage_mask(P::ALL_COMMANDS)
+        .src_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
+        .dst_stage_mask(P::COPY)
+        .dst_access_mask(A::TRANSFER_WRITE)
 }
