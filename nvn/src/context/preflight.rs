@@ -7,6 +7,11 @@ use std::{
 };
 
 pub(super) struct Guard(Mutex<Option<(Instant, u64)>>);
+impl crate::Device {
+    pub fn local_memory_budget(&self) -> Option<[u64; 2]> {
+        self.context().renderer.device_memory_budget()
+    }
+}
 impl Guard {
     pub(super) fn enabled() -> Option<Self> {
         std::env::var_os("ZELDA_NVN_PREFLIGHT_HEADROOM").map(|_| Self(Mutex::default()))

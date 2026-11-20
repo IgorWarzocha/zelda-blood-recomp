@@ -224,7 +224,8 @@ impl<'a> Dispatcher<'a> {
                     let key = Key::new(
                         refs,
                         descriptors.into(),
-                        Arc::new(Fetch::new(&record.bindings, &record.attributes)),
+                        (!self.caps.dynamic_vertex_input && refs[0].is_some())
+                            .then(|| Arc::new(Fetch::new(&record.bindings, &record.attributes))),
                         record.colors.clone(),
                         record.fixed.clone(),
                     );
@@ -269,6 +270,8 @@ impl<'a> Dispatcher<'a> {
         reply: Reply,
         shaders: &mut guest_shaders::State,
         cache: &mut HashMap<Key, Installed>,
+        residency: &mut residency::Residency,
+        device: &Device,
     ) -> Result<(), BootFault> {
         match reply {
             Reply::Stage(key, product) => {
@@ -296,7 +299,9 @@ impl<'a> Dispatcher<'a> {
             }
             Reply::Driver(job, result) => {
                 match result {
-                    Ok(Install::Created(pipeline)) if self.totals.installed < RESIDENT_PSOS => {
+                    Ok(Install::Created(pipeline))
+                        if residency.retain(device, self.totals.installed) =>
+                    {
                         cache.insert(job.key, pipeline);
                         self.totals.installed += 1;
                     }

@@ -1,6 +1,7 @@
 //! Drive native graphics preparation without parking the window owner.
 mod dispatch;
 pub(super) mod record;
+mod residency;
 
 use super::*;
 use crate::graphics::guest_commands::State;
@@ -16,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RESIDENT_PSOS: usize = 128;
 const RETAINED_STAGES: usize = 64;
 
 impl State {
@@ -61,6 +61,7 @@ impl State {
         let started = Instant::now();
         let workers = guest_shaders::startup_workers(total).max(1);
         let compiler = device.pipeline_compiler();
+        let mut residency = residency::Residency::new(device);
         let cancel = AtomicBool::new(false);
         let measurements = Measurements::default();
         let totals = std::thread::scope(|scope| {
@@ -123,9 +124,13 @@ impl State {
                     break;
                 }
                 match replies.recv_timeout(Duration::from_millis(75)) {
-                    Ok(reply) => {
-                        dispatch.receive(reply, shaders, &mut self.render.pipelines.installed)?
-                    }
+                    Ok(reply) => dispatch.receive(
+                        reply,
+                        shaders,
+                        &mut self.render.pipelines.installed,
+                        &mut residency,
+                        device,
+                    )?,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         return Err(fault("native graphics preparation workers stopped"));
