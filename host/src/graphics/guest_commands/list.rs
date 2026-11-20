@@ -95,6 +95,7 @@ pub(super) struct List {
     pub control: Option<u64>,
     pub patch: Context,
     parts: Box<[Part]>,
+    state_only: Option<Option<u8>>,
     inputs: Inputs,
     // Hold the incoming context with a variant so identity comparisons cannot
     // confuse a retired allocation with a new SDK state at the same address.
@@ -135,9 +136,18 @@ pub(super) struct Realize<'a> {
 impl Draft {
     pub fn finish(self, device: DeviceRef, control: Option<u64>) -> List {
         let mut inputs = Inputs::default();
+        let mut state_only = Some(None);
         let mut fixed = HashSet::new();
         let mut programmable = HashSet::new();
         for part in &self.parts {
+            state_only = state_only.and_then(|prior| {
+                let engine = match part {
+                    Part::Point(Point::Engine(engine)) => Some(*engine),
+                    Part::Call { list, .. } => list.state_only?,
+                    _ => return None,
+                };
+                (prior.is_none() || engine.is_none() || prior == engine).then_some(prior.or(engine))
+            });
             match part {
                 Part::Launch { operation, prefix } => {
                     let (draw, clear, stages) = match operation {
@@ -175,6 +185,7 @@ impl Draft {
             command_bytes: self.command_bytes,
             patch: self.context,
             parts: self.parts.into_boxed_slice(),
+            state_only,
             inputs,
             variants: Default::default(),
         }
@@ -352,11 +363,22 @@ impl List {
                     native.programs.push(program.clone());
                 }
                 Part::Point(point) => {
+                    if matches!(point, Point::Engine(engine) if native.engine == Some(*engine)) {
+                        continue;
+                    }
                     native.flush(owner.device, &mut pending)?;
                     native.point(native.programs.len(), point);
                 }
                 Part::Call { list, prefix } => {
-                    native.flush(owner.device, &mut pending)?;
+                    // A state-only call with no ordering transition does not end
+                    // its caller's Vulkan recording. The following launch already
+                    // carries the called list's outgoing graphics/register state.
+                    if !list
+                        .state_only
+                        .is_some_and(|engine| engine.is_none() || engine == native.engine)
+                    {
+                        native.flush(owner.device, &mut pending)?;
+                    }
                     let context = resolve(prefix)?;
                     let (child, _) = list.realize(&context, owner)?;
                     native.append(&child)?;
@@ -402,6 +424,25 @@ impl List {
             }
         }
         native.flush(owner.device, &mut pending)?;
+        if native.programs.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some()
+        {
+            let mut kinds = [0usize; 6];
+            for part in &self.parts {
+                kinds[match part {
+                    Part::Barrier => 0,
+                    Part::Native(_) => 1,
+                    Part::Call { list, .. } if list.state_only.is_some() => 2,
+                    Part::Call { .. } => 3,
+                    Part::Launch { .. } => 4,
+                    Part::Point(_) => 5,
+                }] += 1;
+            }
+            eprintln!(
+                "nvn.list_shape programs={} points={} barrier_native_statecall_call_launch_point={kinds:?}",
+                native.programs.len(),
+                native.points.len()
+            );
+        }
         let modes = native.requirements.modes;
         let native = Arc::new(native);
         let outgoing = incoming.applied(&self.patch, owner.values)?;
