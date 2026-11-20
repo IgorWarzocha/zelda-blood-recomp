@@ -1,15 +1,21 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
 #include "gob.glsl"
 
 layout(local_size_x = 64) in;
-layout(set = 0, binding = 0, std430) buffer Packed { uint packed_words[]; };
-layout(set = 0, binding = 1, std430) buffer Tight { uint tight_words[]; };
-layout(set = 0, binding = 2, std430) readonly buffer Owned { uvec2 owned[]; };
+layout(buffer_reference, std430, buffer_reference_align=4) buffer Words { uint data[]; };
+layout(buffer_reference, std430, buffer_reference_align=8) readonly buffer Owned { uvec2 runs[]; };
 layout(push_constant) uniform Params {
     uint base, full_row, full_rows, tile_h, tile_d, stride;
     uint x, y, z, row_bytes, rows, size, first_word, reverse, masks, aligned;
+    Words packed, tight;
+    Owned mask;
 } p;
+
+#define packed_words p.packed.data
+#define tight_words p.tight.data
+#define owned p.mask.runs
 
 uint raw_address(uint byte_index) {
     uint row = byte_index / p.row_bytes;

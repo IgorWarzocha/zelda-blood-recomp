@@ -72,7 +72,7 @@ impl Transfer {
                     .buffer_memory_barriers(&raw),
             );
         }
-        self.workspace.bind(cmd, &self.binding);
+        self.workspace.bind(cmd, &self.addresses);
         for (i, c) in self.chunks.iter().enumerate() {
             let dense = buffer(scratch, 0, u64::from(c.size).next_multiple_of(4));
             let seed = self.reverse || c.masked;
@@ -111,7 +111,7 @@ impl Transfer {
                 Target::Decode(decode) => {
                     decode.record(cmd);
                     if i + 1 < self.chunks.len() {
-                        self.workspace.bind(cmd, &self.binding);
+                        self.workspace.bind(cmd, &self.addresses);
                     }
                     continue;
                 }

@@ -15,10 +15,9 @@ use crate::{
 use ash::vk;
 use region::{intersection, merge};
 use std::{ops::Range, sync::Arc};
-use workspace::Binding;
 
 pub(crate) struct Transfer {
-    binding: Binding,
+    addresses: [u64; 3],
     workspace: Arc<Workspace>,
     image: Surface,
     raw: Arc<Buffer>,
@@ -166,38 +165,19 @@ impl Recorder<'_> {
         }
         let g = region.geometry;
         let buffer = &raw.span.buffer;
-        let alignment = self
-            .ctx
-            .caps
-            .limits
-            .min_storage_buffer_offset_alignment
-            .max(4);
-        let max_range = u64::from(self.ctx.caps.limits.max_storage_buffer_range);
         let base = raw.span.offset + g.base;
         let first = raw.span.offset + exact[0].start;
-        let aligned = first / alignment * alignment;
+        let aligned = first & !3;
         let end = (raw.span.offset + last)
             .checked_next_multiple_of(4)
-            .ok_or(Error::Invalid("GPU alias descriptor end"))?;
-        if end > buffer.size || end - aligned > max_range || end - aligned > u64::from(u32::MAX - 3)
-        {
+            .ok_or(Error::Invalid("GPU alias address end"))?;
+        if end > buffer.size || end - aligned > u64::from(u32::MAX - 3) {
             return Err(Error::Invalid(
-                "GPU alias exceeds device storage descriptor window",
+                "GPU alias exceeds rebased 32-bit byte window",
             ));
         }
-        let descriptor = Span {
-            buffer: buffer.clone(),
-            offset: aligned,
-            len: end - aligned,
-        };
         let masks = if masked {
-            let len = exact.len() as u64 * 8;
-            if len > max_range {
-                return Err(Error::Invalid(
-                    "GPU alias mask exceeds device storage descriptor window",
-                ));
-            }
-            let mut bytes = Vec::with_capacity(len as usize);
+            let mut bytes = Vec::with_capacity(exact.len() * 8);
             for run in exact {
                 for at in [run.start, run.end] {
                     let at = (raw.span.offset + at - aligned) as u32;
@@ -224,7 +204,7 @@ impl Recorder<'_> {
             let prepared = c.image.prepare(image)?;
             debug_assert_eq!(prepared.size, u64::from(c.size));
             let [x, y, z] = c.origin;
-            // The descriptor starts at the first admitted word, possibly
+            // The device address starts at the first admitted word, possibly
             // after the mip base. GLSL uint arithmetic rebases the calculated
             // addresses modulo 2^32; only proven in-window bytes are used.
             let base = (base as u32).wrapping_sub(aligned as u32);
@@ -266,7 +246,11 @@ impl Recorder<'_> {
                 ],
             });
         }
-        let binding = workspace.binding(&descriptor, masks.as_ref())?;
+        let addresses = [
+            buffer.address + aligned,
+            workspace.scratch.address,
+            masks.as_ref().map_or(0, |m| m.buffer.address + m.offset),
+        ];
         let aligned_access = merge(
             exact
                 .iter()
@@ -286,7 +270,7 @@ impl Recorder<'_> {
             )?;
         }
         self.ops.push(Op::TileTransfer(Arc::new(Transfer {
-            binding,
+            addresses,
             workspace,
             image: image.clone(),
             raw: buffer.clone(),
