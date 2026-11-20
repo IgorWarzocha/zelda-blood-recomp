@@ -152,26 +152,8 @@ impl ImageFootprint {
                 }
             }
             Op::CopyImage(c) => {
-                let r = c.region;
-                let extent = [r.extent.width, r.extent.height, r.extent.depth];
-                for (s, sub, o, w) in [
-                    (&c.src, r.src_subresource, r.src_offset, false),
-                    (&c.dst, r.dst_subresource, r.dst_offset, true),
-                ] {
-                    self.add(
-                        s,
-                        TextureRegion {
-                            level: sub.mip_level,
-                            layer: sub.base_array_layer,
-                            aspects: sub.aspect_mask,
-                            offset: [o.x as u32, o.y as u32, o.z as u32],
-                            extent,
-                        },
-                        !w,
-                        w,
-                        w,
-                    );
-                }
+                self.add(&c.src, c.from, true, false, false);
+                self.add(&c.dst, c.to, false, true, true);
             }
             Op::Launch(l) => l.footprint(self),
             Op::Clear(c) => c.footprint(self),

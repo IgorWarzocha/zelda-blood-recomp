@@ -133,7 +133,6 @@ impl Recorder<'_> {
         let b = to.prepare(dst)?.copy;
         if src.0.format != dst.0.format
             || src.0.info.samples != dst.0.info.samples
-            || from.extent != to.extent
             || from.aspects != to.aspects
             || !src.0.info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
             || !dst.0.info.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
@@ -150,47 +149,95 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("overlapping image copy"));
         }
+        let command = if from.extent == to.extent {
+            Command::Copy(
+                vk::ImageCopy::default()
+                    .src_offset(a.image_offset)
+                    .src_subresource(a.image_subresource)
+                    .dst_offset(b.image_offset)
+                    .dst_subresource(b.image_subresource)
+                    .extent(a.image_extent),
+            )
+        } else {
+            let features = unsafe {
+                self.ctx
+                    .instance
+                    .get_physical_device_format_properties(self.ctx.physical, src.0.format)
+            }
+            .optimal_tiling_features;
+            if src.0.info.samples != 1
+                || src.0.info.kind != dst.0.info.kind
+                || !features
+                    .contains(vk::FormatFeatureFlags::BLIT_SRC | vk::FormatFeatureFlags::BLIT_DST)
+            {
+                return Err(Error::Invalid("unsupported scaled image blit"));
+            }
+            Command::Blit(
+                vk::ImageBlit::default()
+                    .src_subresource(a.image_subresource)
+                    .src_offsets(offsets(from)?)
+                    .dst_subresource(b.image_subresource)
+                    .dst_offsets(offsets(to)?),
+            )
+        };
         self.ops.push(Op::CopyImage(ImageCopy {
             src: src.clone(),
             dst: dst.clone(),
-            region: vk::ImageCopy::default()
-                .src_offset(a.image_offset)
-                .src_subresource(a.image_subresource)
-                .dst_offset(b.image_offset)
-                .dst_subresource(b.image_subresource)
-                .extent(a.image_extent),
+            from,
+            to,
+            command,
         }));
         Ok(())
     }
 }
+fn offsets(r: TextureRegion) -> Result<[vk::Offset3D; 2], Error> {
+    let xyz = |end: bool| -> Result<vk::Offset3D, Error> {
+        let axis = |i: usize| {
+            i32::try_from(r.offset[i] + if end { r.extent[i] } else { 0 })
+                .map_err(|_| Error::Invalid("image blit offset overflow"))
+        };
+        Ok(vk::Offset3D {
+            x: axis(0)?,
+            y: axis(1)?,
+            z: axis(2)?,
+        })
+    };
+    Ok([xyz(false)?, xyz(true)?])
+}
+enum Command {
+    Copy(vk::ImageCopy),
+    Blit(vk::ImageBlit),
+}
 pub(crate) struct ImageCopy {
     pub src: Surface,
     pub dst: Surface,
-    pub region: vk::ImageCopy,
+    pub from: TextureRegion,
+    pub to: TextureRegion,
+    command: Command,
 }
 impl ImageCopy {
     pub fn record(&self, cmd: vk::CommandBuffer) {
-        self.src.0.barrier(
-            cmd,
-            false,
-            vk::PipelineStageFlags2::COPY,
-            vk::AccessFlags2::TRANSFER_READ,
-        );
-        self.dst.0.barrier(
-            cmd,
-            false,
-            vk::PipelineStageFlags2::COPY,
-            vk::AccessFlags2::TRANSFER_WRITE,
-        );
+        let stage = match self.command {
+            Command::Copy(_) => vk::PipelineStageFlags2::COPY,
+            Command::Blit(_) => vk::PipelineStageFlags2::BLIT,
+        };
+        self.src
+            .0
+            .barrier(cmd, false, stage, vk::AccessFlags2::TRANSFER_READ);
+        self.dst
+            .0
+            .barrier(cmd, false, stage, vk::AccessFlags2::TRANSFER_WRITE);
+        let src = self.src.0.handle;
+        let dst = self.dst.0.handle;
+        let gpu = &self.src.0.ctx.vk;
+        let layout = vk::ImageLayout::GENERAL;
         unsafe {
-            self.src.0.ctx.vk.cmd_copy_image(
-                cmd,
-                self.src.0.handle,
-                vk::ImageLayout::GENERAL,
-                self.dst.0.handle,
-                vk::ImageLayout::GENERAL,
-                &[self.region],
-            )
+            match self.command {
+                Command::Copy(r) => gpu.cmd_copy_image(cmd, src, layout, dst, layout, &[r]),
+                Command::Blit(r) => {
+                    gpu.cmd_blit_image(cmd, src, layout, dst, layout, &[r], vk::Filter::NEAREST)
+                }
+            }
         }
     }
 }
