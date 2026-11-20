@@ -8,8 +8,8 @@ const MAX_OPS: usize = 64;
 
 /// Only the small compute/tiling packets, never the UI draw lists or a
 /// program with guest timestamps or a one-shot scene operation.
-pub(super) fn eligible(p: &Compiled) -> bool {
-    let (mut dispatches, mut tiles) = (0, false);
+pub(super) fn eligible(p: &Compiled, indirect_detail: bool) -> bool {
+    let (mut dispatches, mut indirect, mut tiles) = (0, 0, false);
     for (i, op) in p.ops().enumerate() {
         if i >= MAX_OPS {
             return false;
@@ -18,10 +18,15 @@ pub(super) fn eligible(p: &Compiled) -> bool {
             Op::Timestamp(_) | Op::Scene(_) => return false,
             Op::TileTransfer(_) => tiles = true,
             Op::Launch(l) if l.kind() == "dispatch" => dispatches += 1,
+            Op::Launch(l) if l.kind() == "dispatch_indirect" => indirect += 1,
             _ => {}
         }
     }
-    dispatches >= 8 && tiles
+    if indirect_detail {
+        indirect >= 4
+    } else {
+        dispatches >= 8 && tiles
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -21,6 +21,7 @@ pub(crate) struct Probe {
     remaining: usize,
     phased: bool,
     detailed_remaining: usize,
+    indirect_detail: bool,
     pending: VecDeque<(u64, Sample)>,
     pending_marks: usize,
     cache: Cache,
@@ -34,6 +35,8 @@ impl Probe {
     pub(crate) fn arm(&mut self, generation: fn() -> u64) {
         self.generation = Some(generation);
         self.phased = std::env::var_os("ZELDA_NVN_PROBE_PHASE_FILE").is_some();
+        self.indirect_detail =
+            std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("indirect-compute");
     }
 
     pub(crate) fn begin(
@@ -51,7 +54,7 @@ impl Probe {
             self.planes.gap();
             self.remaining = MAX_MARKS;
             // The route controller uses generation 1 for verified Options.
-            self.detailed_remaining = if self.phased && generation == 1 {
+            self.detailed_remaining = if (self.phased && generation == 1) || self.indirect_detail {
                 MAX_DETAILED
             } else {
                 0
@@ -81,7 +84,11 @@ impl Probe {
         }
         self.remaining -= count;
         let detail_slot = (self.detailed_remaining != 0)
-            .then(|| lists.iter().position(|p| detail::eligible(&p.0)))
+            .then(|| {
+                lists
+                    .iter()
+                    .position(|p| detail::eligible(&p.0, self.indirect_detail))
+            })
             .flatten();
         self.detailed_remaining -= usize::from(detail_slot.is_some());
         let stamps = self.cache.acquire(ctx, capacity)?;
