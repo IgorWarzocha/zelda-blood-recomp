@@ -1,9 +1,9 @@
-"""Retain five completed game runs; leave active runs and named captures alone."""
+"""Keep raw data for five completed game runs, plus explicitly justified baselines."""
 import argparse
 import json
 from pathlib import Path
 import re
-import shutil
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1] / "build/diagnostics"
 RUN = re.compile(r"\d{8}T\d{6}\.\d{6}Z-(load|performance)")
@@ -25,32 +25,30 @@ def completed(path):
              type(result.get("runner_exit")) is int))
 
 
-def size(path):
-    return sum(p.stat().st_size for p in path.rglob("*")
-               if not p.is_symlink() and p.is_file())
+def pinned(path):
+    marker = path / ".keep"
+    if marker.is_symlink() or not marker.is_file():
+        return False
+    with marker.open("rb") as stream:
+        return bool(stream.read(1024).strip())
 
 
 def prune(root=ROOT, keep=KEEP, apply=True):
     if keep < 1:
         raise ValueError("retain at least one completed run")
     runs = sorted((p for p in root.iterdir() if completed(p)), reverse=True)
-    selected = [p for p in runs[keep:] if not (p / ".keep").exists()]
-    report = dict(keep_latest=keep, apply=apply, removed=[], errors=[],
-                  retained=[p.name for p in runs if p not in selected],
-                  boundary="only completed timestamped runs; active runs, named captures and caches untouched")
-    for path in selected:
-        try:
-            count = size(path)
-            if apply:
-                shutil.rmtree(path)
-            report["removed"].append(dict(run=path.name, logical_bytes=count))
-        except OSError as error:
-            report["errors"].append(dict(run=path.name, error=str(error)))
-    total = sum(item["logical_bytes"] for item in report["removed"])
-    if report["removed"] or report["errors"]:
-        verb = "removed" if apply else "would remove"
-        print(f"Artifact retention: {verb} {len(report['removed'])} completed runs "
-              f"({total / 1024 ** 3:.2f} GiB logical), errors={len(report['errors'])}", flush=True)
+    selected = [p.name for p in runs[keep:] if not pinned(p)]
+    report = dict(keep_latest=keep, apply=apply, eligible=len(selected),
+                  pinned_older=len(runs[keep:]) - len(selected), errors=[])
+    if selected:
+        # Preserve indexed summaries, even if the rest of their run is ignored.
+        # Restrict cleanup to the diagnosed paths, never the build or profile roots.
+        clean = subprocess.run(["git", "clean", "-fdXq" if apply else "-ndX", "--", *selected],
+                               cwd=root, stdout=subprocess.DEVNULL if apply else None,
+                               stderr=subprocess.PIPE, text=True)
+        if clean.returncode:
+            report["errors"].append(clean.stderr.strip() or f"git clean exited {clean.returncode}")
+            print(f"Artifact retention failed: {report['errors'][0]}", flush=True)
     if apply:
         pending = root / "retention.pending"
         pending.write_text(json.dumps(report, indent=2) + "\n")

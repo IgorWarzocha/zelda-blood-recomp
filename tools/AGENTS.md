@@ -1,4 +1,4 @@
-- Run long builds and game checks with `hc run --bg`, without `--rm`. Use the printed run path. Pin evidence with a run-local `.keep` before retention removes it.
+- Run long builds and game checks with `hc run --bg`, without `--rm`. The latest five completed runs keep raw data; commit bounded evidence. Pin an older raw baseline only for a named consumer: write the reason in its `.keep`, then unpin it when that consumer finishes. Don't archive build or shader caches inside captures.
 - Use `run-game.py --build` for a host rebuild before a capture. It gives Cargo the run's CPU budget; do not put a smaller fixed job cap on a separate prebuild.
 - Reports archive automatically. Use `--report-to scope=TERMINAL` only for active owners and `--checkpoint-to vulkan=INTEGRATOR_TERMINAL` for text checkpoints, not image inspection prompts.
 - A checkpoint or report naming a screenshot is not a request to open it. For a necessary visual check, use one downscaled image of the actual game window; request it with `touch RUN/window-capture-now` only if no existing capture answers the question. Nonblank pixels and input pulses do not establish the scene.
