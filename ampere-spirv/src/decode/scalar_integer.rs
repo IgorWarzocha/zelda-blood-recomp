@@ -299,7 +299,7 @@ pub(super) fn bit_count(word: Word, guard: Guard, mode: Error) -> Result<Inst, E
     let invert = word.bits(63, 1) != 0;
     let op = match opcode {
         0x300 | 0xd00 | 0x2bd => Alu::Flo {
-            signed: opcode != 0x2bd && word.bits(73, 1) == 0,
+            signed: opcode != 0x2bd && word.bits(73, 1) != 0,
             distance: word.bits(74, 1) != 0,
             invert: opcode != 0x2bd && invert,
         },
