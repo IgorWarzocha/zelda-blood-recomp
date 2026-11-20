@@ -55,14 +55,36 @@ pub struct ShaderPacket {
     pub qualifiers: Arc<[Arc<dyn TextureQualifier>]>,
 }
 
+/// A four-byte selector operand at its original guest and admitted physical address.
+#[derive(Clone, Copy, Debug)]
+pub struct TextureInput {
+    pub physical: u64,
+    pub guest: u64,
+    pub origin: TextureInputOrigin,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TextureInputOrigin {
+    ConstantBank {
+        bank: u8,
+        byte: u32,
+    },
+    GlobalLoad {
+        instruction: u32,
+        width: u32,
+        word_offset: u32,
+    },
+}
+
 /// Optional proof over the original queued shader inputs. This does not
 /// change the descriptor set or replace an executed guest read.
 pub trait TextureQualifier: Send + Sync {
     fn material(&self) -> usize;
+    fn source(&self) -> &[u8; 32];
     /// The callback supplies an authoritative, operation-local physical word.
     /// Returns the conservative union of surface identities, or `None` to
     /// consume this material's complete footprint.
-    fn select(&self, read: &mut dyn FnMut(u64) -> Option<u32>) -> Option<Vec<u64>>;
+    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<u64>>;
 }
 
 pub(crate) struct Bound {

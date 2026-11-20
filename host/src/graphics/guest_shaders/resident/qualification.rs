@@ -1,5 +1,6 @@
 //! Bind compiler-proven handle expressions to the unmodified queued launch.
 use super::*;
+use nvn::{TextureInput, TextureInputOrigin};
 use std::collections::{BTreeMap, BTreeSet};
 
 const TIC_MASK: u32 = (1 << 20) - 1;
@@ -184,11 +185,12 @@ pub(super) struct Selector {
 
 enum Input {
     Constant(u32),
-    Queued(u64),
+    Queued(TextureInput),
 }
 
 struct BoundSelector {
     selector: Arc<Selector>,
+    source: [u8; 32],
     words: BTreeMap<BankWord, Input>,
     spans: Arc<[n::MemorySpan]>,
 }
@@ -217,12 +219,16 @@ impl Selector {
                     .immutable_word(&recipe.source, recipe.driver_patch, bank, byte)
             {
                 Input::Constant(word)
-            } else if matches!(&recipe.banks.banks[slot], Bank::Guest(_)) {
+            } else if let Bank::Guest(range) = &recipe.banks.banks[slot] {
                 let at = mapped.address.checked_add(u64::from(byte))?;
                 if !at.is_multiple_of(4) {
                     return None;
                 }
-                Input::Queued(at)
+                Input::Queued(TextureInput {
+                    physical: at,
+                    guest: range.address.checked_add(u64::from(byte))?,
+                    origin: TextureInputOrigin::ConstantBank { bank, byte },
+                })
             } else {
                 // Includes GPU-patched indirect driver words.
                 return None;
@@ -231,6 +237,7 @@ impl Selector {
         }
         Some(Arc::new(BoundSelector {
             selector: self.clone(),
+            source: recipe.source.identity(),
             words,
             spans: spans.into(),
         }))
@@ -242,7 +249,11 @@ impl nvn::TextureQualifier for BoundSelector {
         self.selector.material
     }
 
-    fn select(&self, read: &mut dyn FnMut(u64) -> Option<u32>) -> Option<Vec<u64>> {
+    fn source(&self) -> &[u8; 32] {
+        &self.source
+    }
+
+    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<u64>> {
         let mut selected = self.selector.fixed.clone();
         for pick in &self.selector.plan.picks {
             let key = self.word(pick, read)? & TIC_MASK;
@@ -265,7 +276,7 @@ impl nvn::TextureQualifier for BoundSelector {
 }
 
 impl BoundSelector {
-    fn word(&self, pick: &Pick, read: &mut dyn FnMut(u64) -> Option<u32>) -> Option<u32> {
+    fn word(&self, pick: &Pick, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<u32> {
         let mut cbuf = |bank, byte| match self.words.get(&(bank, byte))? {
             Input::Constant(value) => Some(*value),
             Input::Queued(address) => read(*address),
@@ -300,7 +311,16 @@ impl BoundSelector {
                 if base == 0 || !base.is_multiple_of(4) {
                     return None;
                 }
-                read(base.checked_add(u64::from(pick.word_offset))?)
+                let word = u64::from(pick.word_offset);
+                read(TextureInput {
+                    physical: base.checked_add(word)?,
+                    guest: guest.checked_add(word)?,
+                    origin: TextureInputOrigin::GlobalLoad {
+                        instruction: root.instruction,
+                        width: root.extent.bytes,
+                        word_offset: pick.word_offset,
+                    },
+                })
             }
         }
     }

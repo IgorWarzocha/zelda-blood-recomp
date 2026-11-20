@@ -30,7 +30,8 @@ pub use null_slot::NullCheck;
 mod physical;
 mod texture_copy;
 pub use descriptor::{
-    Descriptor, DescriptorMaterial, DescriptorValue, Sampler, ShaderPacket, TextureQualifier,
+    Descriptor, DescriptorMaterial, DescriptorValue, Sampler, ShaderPacket, TextureInput,
+    TextureInputOrigin, TextureQualifier,
 };
 mod pipeline;
 mod upload_arena;
@@ -68,7 +69,7 @@ pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{AccessPoint, AliasTransfer, PhysicalAccess, Program, RawProducer};
 pub use timeline::Submission;
-pub use upload_arena::UploadWitness;
+pub use upload_arena::{UploadMiss, UploadWitness};
 
 use ash::vk;
 #[derive(Debug)]
