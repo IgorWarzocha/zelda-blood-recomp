@@ -96,7 +96,8 @@ pub(super) fn sync_wait(
     timeout: u64,
 ) -> Result<(), BootFault> {
     let Some(issue) = issue else {
-        call.cpu.x[0] = 2;
+        // No fence exists to wait for: FAILED, not TIMEOUT_EXPIRED.
+        call.cpu.x[0] = 3;
         return Ok(());
     };
     match issue.receipt()? {
