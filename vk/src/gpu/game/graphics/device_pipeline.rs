@@ -14,6 +14,7 @@ pub struct DeviceShaderStage<'a> {
 }
 
 pub struct DeviceGraphicsOptions {
+    pub rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
     pub layout: vk::PipelineLayout,
     pub samples: vk::SampleCountFlags,
     pub sample_shading: bool,
@@ -24,6 +25,7 @@ pub struct DeviceGraphicsOptions {
 impl Default for DeviceGraphicsOptions {
     fn default() -> Self {
         Self {
+            rate_op: None,
             layout: vk::PipelineLayout::null(),
             samples: vk::SampleCountFlags::TYPE_1,
             sample_shading: false,
@@ -138,7 +140,17 @@ pub unsafe fn create_device_graphics(
         recipe.negative_one_to_one,
         &DYNAMIC_RECTANGLES,
     );
-    let info = fixed.info(&stage_infos, options.layout, mesh);
+    let mut info = fixed.info(&stage_infos, options.layout, mesh);
+    let mut rates =
+        vk::PipelineFragmentShadingRateStateCreateInfoKHR::default().fragment_size(vk::Extent2D {
+            width: 1,
+            height: 1,
+        });
+    if let Some(op) = options.rate_op {
+        rates.combiner_ops = [vk::FragmentShadingRateCombinerOpKHR::REPLACE, op];
+        info.flags |= vk::PipelineCreateFlags::RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_KHR;
+        info = info.push_next(&mut rates);
+    }
     pipeline_result(
         device,
         match &shard {

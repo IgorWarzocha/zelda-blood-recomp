@@ -10,7 +10,9 @@ mod context;
 mod descriptor;
 mod execute;
 mod fault;
+mod rate;
 mod region;
+pub use rate::RateBinding;
 pub use region::{TextureRegion, TextureRegionUpload};
 mod draw;
 pub use draw::{Draw, DrawArgs};
@@ -34,7 +36,8 @@ pub use physical::{PhysicalSlice, PhysicalUse};
 pub use pipeline::{BindingLayout, Pipeline, PipelineCompiler};
 pub mod graphics {
     pub use native_vk::graphics::{
-        ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState,
+        ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState, ShadingRateState,
+        rate_palette,
     };
 }
 mod program;

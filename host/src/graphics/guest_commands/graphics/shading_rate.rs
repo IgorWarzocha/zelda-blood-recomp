@@ -44,25 +44,7 @@ impl Graphics {
         Ok(())
     }
 
-    pub(in crate::graphics::guest_commands) fn check_rate_image(&self) -> Result<(), BootFault> {
-        if let Some(Some(image)) = &self.rate_image {
-            let rows = if self.rate_viewport == Some(true) {
-                1
-            } else {
-                16
-            };
-            if self.palettes[..rows]
-                .iter()
-                .any(|row| row.unwrap_or(FULL) != FULL)
-            {
-                return Err(fault((
-                    "native draw requires shading-rate attachment",
-                    image.0.storage,
-                    self.rate_viewport,
-                    self.palettes,
-                )));
-            }
-        }
-        Ok(())
+    pub(in crate::graphics::guest_commands) fn rate_source(&self) -> Option<&TextureBinding> {
+        self.rate_image.as_ref()?.as_ref().map(|i| i.0.as_ref())
     }
 }

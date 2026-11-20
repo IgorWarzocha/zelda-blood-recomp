@@ -1,6 +1,7 @@
 //! Assemble one native graphics launch from retained stage and target products.
 mod arguments;
 mod pipelines;
+mod rate;
 use super::{
     BootFault,
     attachments::Attachments,
@@ -24,6 +25,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Cache {
+    rates: rate::Rates,
     pipelines: pipelines::Cache,
     interfaces: HashMap<InterfaceKey, Arc<InputLayout>>,
     assembly: Option<Assembly>,
@@ -44,6 +46,7 @@ struct InputLayout {
 }
 
 struct Assembly {
+    selector: nvn::graphics::rate_palette::Selector,
     stages: pipelines::StageSet<Arc<StagePacket>>,
     packet: ShaderPacket,
     layouts: Arc<[BindingLayout]>,
@@ -72,6 +75,7 @@ impl Assembly {
             null_checks.extend_from_slice(&stage.null_checks);
         }
         Self {
+            selector: rate::selector(&stages),
             stages,
             packet: ShaderPacket {
                 null_checks: null_checks.into(),
@@ -110,7 +114,6 @@ impl Cache {
         if next.empty() || graphics.render_enable == Some(false) {
             return Ok(None);
         }
-        graphics.check_rate_image()?;
         let mesh = next.topology.is_none();
         let topology = next
             .topology
@@ -260,6 +263,9 @@ impl Cache {
         } else {
             false
         };
+        let (primitive, rate) =
+            self.rates
+                .prepare(device, graphics, assembly, &attachments, !modes.upper_left)?;
         let pipeline = self.pipelines.live(
             device,
             graphics,
@@ -270,12 +276,14 @@ impl Cache {
             &attachments,
             assembly,
             scene_enabled,
+            primitive,
         )?;
         let (viewport, scissor) =
             raster::viewport_and_scissor(graphics, attachments.extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
         let area = attachments.area();
         let draw = nvn::Draw {
+            rate,
             colors: attachments.colors.clone(),
             depth: attachments.depth.clone(),
             stencil: attachments.stencil.clone(),

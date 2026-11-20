@@ -38,11 +38,14 @@ pub struct GpuCaps {
     pub task_groups: [u32; 3],
     pub task_group_total: u32,
     pub null_descriptor: bool,
+    pub fragment_rates: Option<Arc<super::FragmentRateCaps>>,
+    pub mesh_rate: bool,
     pub index8: bool,
     /// Nonzero only when DEVICE calibration is enabled on the graphics device.
     pub timestamp_bits: u32,
     pub fsr: Option<fsr::Facts>,
 }
+#[derive(Clone)]
 pub struct RetainedDevice {
     owner: Arc<DeviceLifetime>,
     pub physical: vk::PhysicalDevice,
@@ -100,6 +103,8 @@ impl GameRenderer {
                 task_groups: mesh.map_or([0; 3], |m| m.task_count),
                 task_group_total: mesh.map_or(0, |m| m.task_total),
                 null_descriptor: l.null_descriptor,
+                fragment_rates: l.shading_rate.as_ref().map(|rates| Arc::new(rates.clone())),
+                mesh_rate: l.primitive_rate_mesh,
                 index8: l.index_type_uint8,
                 timestamp_bits,
                 fsr: l.fsr.clone(),
@@ -108,6 +113,9 @@ impl GameRenderer {
     }
 }
 impl RetainedDevice {
+    pub(super) fn pipeline_cache(&self) -> &crate::gpu::pipeline_cache::PipelineCache {
+        &self.owner.logical.pipeline_cache
+    }
     /// # Safety
     /// Commands and synchronization objects must belong to this device, and
     /// their caller must retain them through the submitted signal.

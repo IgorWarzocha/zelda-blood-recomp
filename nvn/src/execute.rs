@@ -25,6 +25,18 @@ impl Launch {
         }
     }
     pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
+        if let Action::Draw(d) = &self.action
+            && let Some(rate) = &d.rate
+        {
+            f.view(
+                rate.source(),
+                None,
+                1,
+                vk::ImageAspectFlags::COLOR,
+                false,
+                false,
+            );
+        }
         if let Some(set) = &self.set {
             for a in &set.texture_accesses {
                 f.add(&a.surface, a.region, a.read, a.write, false)
@@ -61,6 +73,11 @@ impl Launch {
         }
     }
     pub fn images(&self, mut visit: impl FnMut(&Surface, bool)) {
+        if let Action::Draw(d) = &self.action
+            && let Some(rate) = &d.rate
+        {
+            visit(rate.source().surface(), false)
+        }
         if let Some(set) = &self.set {
             for (s, w) in &set.images {
                 visit(s, *w)
@@ -78,6 +95,11 @@ impl Launch {
     pub fn encode(&self, cmd: vk::CommandBuffer) {
         let p = &self.pipeline.0;
         let vk = &p.ctx.vk;
+        if let Action::Draw(d) = &self.action
+            && let Some(rate) = &d.rate
+        {
+            rate.convert(cmd)
+        }
         unsafe {
             vk.cmd_bind_pipeline(cmd, p.point, p.handle);
             if let Some(set) = &self.set {

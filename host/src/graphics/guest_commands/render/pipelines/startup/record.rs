@@ -107,8 +107,39 @@ impl Record {
             });
         }
         let rates = r.words::<16>()?;
-        let _combiner = r.word()?;
-        if rates.iter().any(|&n| n != 0) {
+        let op = vk::FragmentShadingRateCombinerOpKHR::from_raw(r.word()? as i32);
+        let rate = super::super::super::rate::Primitive {
+            rates,
+            op: if (pending || &header[..8] == COMPLETE)
+                && rates == [0; 16]
+                && op == vk::FragmentShadingRateCombinerOpKHR::REPLACE
+            {
+                vk::FragmentShadingRateCombinerOpKHR::KEEP
+            } else {
+                op
+            },
+        };
+        if rate != Default::default()
+            && !caps.fragment_rates.as_ref().is_some_and(|c| {
+                (rate.op == vk::FragmentShadingRateCombinerOpKHR::REPLACE
+                    || c.nontrivial_combiners
+                        && matches!(
+                            rate.op,
+                            vk::FragmentShadingRateCombinerOpKHR::MIN
+                                | vk::FragmentShadingRateCombinerOpKHR::MAX
+                        ))
+                    && rates.iter().all(|&v| {
+                        v <= 10
+                            && c.supports(
+                                vk::Extent2D {
+                                    width: 1 << (v >> 2),
+                                    height: 1 << (v & 3),
+                                },
+                                vk::SampleCountFlags::from_raw(samples),
+                            )
+                    })
+            })
+        {
             return Ok(None);
         }
         let mut graphics = Graphics {
@@ -166,7 +197,7 @@ impl Record {
         if !r.0.is_empty() {
             return Err(malformed());
         }
-        let fixed = Fixed::key(
+        let mut fixed = Fixed::key(
             &graphics,
             topology,
             restart,
@@ -175,6 +206,7 @@ impl Record {
             stencil,
             negative,
         );
+        fixed.rate = rate;
         let result = Self {
             mesh,
             requests,
@@ -313,7 +345,8 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         .chain(key.fetch.bindings.iter().flatten().copied())
         .chain([key.fetch.attributes.len() as u32])
         .chain(key.fetch.attributes.iter().flatten().copied())
-        .chain([0; 17])
+        .chain(f.rate.rates)
+        .chain([f.rate.op.as_raw() as u32])
     {
         put(v, &mut payload);
     }

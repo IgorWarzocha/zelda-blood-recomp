@@ -5,6 +5,7 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::graphics) enum TextureUsage {
     Sampled,
+    Rate,
     Storage,
     Attachment,
 }
@@ -145,7 +146,15 @@ impl TextureBinding {
         };
         // NVN attachment layers of a volume name depth slices at this mip.
         // A Vulkan 3D view can sample the volume but cannot render to a slice.
-        let kind = if desc.target == 2 && usage == TextureUsage::Attachment {
+        let kind = if usage == TextureUsage::Rate
+            && matches!(
+                kind,
+                vk::ImageViewType::TYPE_2D | vk::ImageViewType::TYPE_2D_ARRAY
+            )
+            && layers.len() == 1
+        {
+            vk::ImageViewType::TYPE_2D
+        } else if desc.target == 2 && usage == TextureUsage::Attachment {
             if layers.len() == 1 {
                 vk::ImageViewType::TYPE_2D
             } else {
@@ -155,7 +164,7 @@ impl TextureBinding {
             kind
         };
         let usage = match usage {
-            TextureUsage::Sampled => vk::ImageUsageFlags::SAMPLED,
+            TextureUsage::Sampled | TextureUsage::Rate => vk::ImageUsageFlags::SAMPLED,
             TextureUsage::Storage => vk::ImageUsageFlags::STORAGE,
             TextureUsage::Attachment if info.depth || info.stencil => {
                 vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT

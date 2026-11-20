@@ -179,9 +179,7 @@ impl<'a> Dispatcher<'a> {
                         n::Stage::Mesh if input.record().mesh => Some(3),
                         _ => None,
                     };
-                    if let Some(slot) = slot.filter(|&i| {
-                        artifacts[i].is_none() && !artifact.interface.writes_shading_rate
-                    }) {
+                    if let Some(slot) = slot.filter(|&i| artifacts[i].is_none()) {
                         artifacts[slot] = Some(artifact.clone());
                     } else {
                         incompatible = true;

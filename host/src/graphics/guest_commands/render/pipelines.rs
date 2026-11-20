@@ -62,6 +62,7 @@ impl Fetch {
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Fixed {
+    rate: super::rate::Primitive,
     topology: vk::PrimitiveTopology,
     restart: bool,
     samples: vk::SampleCountFlags,
@@ -97,6 +98,7 @@ impl Fixed {
         use super::super::state_objects::{BLEND, COLOR, DEPTH, POLYGON};
         Self {
             topology,
+            rate: Default::default(),
             restart,
             samples,
             depth,
@@ -210,12 +212,36 @@ impl Key {
             alpha_to_coverage: p.coverage,
             negative_one_to_one: p.negative,
         };
+        let constants: Vec<_> = p
+            .rate
+            .rates
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (0x56520000 + i as u32, v))
+            .collect();
         let shaders = e
             .artifacts
             .into_iter()
             .flatten()
-            .map(|s| guest_shaders::device_stage(s, device.caps()))
-            .collect::<Vec<_>>();
+            .map(|s| {
+                let mut stage = guest_shaders::device_stage(s, device.caps());
+                if s.interface.writes_shading_rate {
+                    if !device
+                        .caps()
+                        .fragment_rates
+                        .as_ref()
+                        .is_some_and(|c| c.primitive)
+                        || s.stage == n::Stage::Mesh && !device.caps().mesh_rate
+                    {
+                        return Err(InstallError::State(fault(
+                            "native primitive shading rate is not enabled for stage",
+                        )));
+                    }
+                    stage.specialization = &constants;
+                }
+                Ok(stage)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let writes = e
             .artifacts
             .iter()
@@ -223,7 +249,15 @@ impl Key {
             .any(|s| s.interface.global_access & n::ACCESS_WRITE != 0);
         Ok(Installed {
             pipeline: device
-                .graphics(&recipe, &shaders, &self.descriptors, p.samples, false, 0)
+                .graphics(
+                    &recipe,
+                    &shaders,
+                    &self.descriptors,
+                    p.samples,
+                    false,
+                    0,
+                    p.rate.op,
+                )
                 .map_err(InstallError::Device)?,
             effects: Effects::from_pipeline(&recipe, writes),
             prepared,
@@ -280,6 +314,7 @@ impl Cache {
         attachments: &Attachments,
         assembly: &Assembly,
         scene_enabled: bool,
+        rate: super::rate::Primitive,
     ) -> Result<DrawPipeline, BootFault> {
         let artifacts = assembly
             .stages
@@ -290,15 +325,18 @@ impl Cache {
             assembly.layouts.clone(),
             inputs.fetch.clone(),
             inputs.colors.clone(),
-            Fixed::key(
-                graphics,
-                topology,
-                restart,
-                attachments.samples,
-                attachments.depth_format,
-                attachments.stencil_format,
-                modes.negative_one_to_one,
-            ),
+            Fixed {
+                rate,
+                ..Fixed::key(
+                    graphics,
+                    topology,
+                    restart,
+                    attachments.samples,
+                    attachments.depth_format,
+                    attachments.stencil_format,
+                    modes.negative_one_to_one,
+                )
+            },
         );
         let installed = match self.installed.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),

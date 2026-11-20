@@ -3,7 +3,8 @@ use super::{adapter::Adapter, instance::Loaded};
 use crate::Error;
 use ash::vk;
 
-pub(super) struct Capabilities {
+#[derive(Clone)]
+pub struct Capabilities {
     pub primitive: bool,
     pub nontrivial_combiners: bool,
     pub texel: vk::Extent2D,
@@ -37,13 +38,13 @@ impl Capabilities {
     /// Keep supported rates exact; otherwise choose the largest native fragment
     /// that tiles the requested fragment. Never merge coverage or skip work.
     /// This is a fidelity fallback, not exact invocation-frequency emulation.
-    pub(super) fn supports(&self, rate: vk::Extent2D, samples: vk::SampleCountFlags) -> bool {
+    pub fn supports(&self, rate: vk::Extent2D, samples: vk::SampleCountFlags) -> bool {
         self.rate_samples
             .iter()
             .any(|(size, counts)| *size == rate && counts.contains(samples))
     }
 
-    pub(super) fn refine_for(
+    pub fn refine_for(
         &self,
         encoded: u32,
         sample_mask_full_rate: bool,

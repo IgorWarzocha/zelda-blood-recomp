@@ -31,6 +31,7 @@ pub enum DrawArgs {
 }
 #[derive(Clone)]
 pub struct Draw {
+    pub rate: Option<crate::RateBinding>,
     pub colors: Arc<[Option<TextureView>]>,
     pub depth: Option<TextureView>,
     pub stencil: Option<TextureView>,
@@ -107,6 +108,10 @@ impl Draw {
             .layer_count(1)
             .render_area(self.area)
             .color_attachments(&colors);
+        let mut rate = self.rate.as_ref().map(|r| r.attachment());
+        if let Some(r) = &mut rate {
+            info = info.push_next(r);
+        }
         if let Some(v) = &depth {
             info = info.depth_attachment(v)
         }

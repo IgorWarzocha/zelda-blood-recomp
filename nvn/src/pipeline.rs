@@ -73,6 +73,7 @@ impl Device {
             samples,
             sample_shading,
             patch_control_points,
+            vk::FragmentShadingRateCombinerOpKHR::REPLACE,
         )
     }
 
@@ -227,6 +228,7 @@ impl PipelineCompiler {
         samples: vk::SampleCountFlags,
         sample_shading: bool,
         patch_control_points: u32,
+        rate_op: vk::FragmentShadingRateCombinerOpKHR,
     ) -> Result<Pipeline, Error> {
         if recipe.negative_one_to_one && !self.caps().depth_clip_control
             || recipe.raster.provoking_vertex_last && !self.caps().provoking_last
@@ -266,6 +268,8 @@ impl PipelineCompiler {
                         samples,
                         sample_shading,
                         patch_control_points,
+                        rate_op: (rate_op != vk::FragmentShadingRateCombinerOpKHR::KEEP)
+                            .then_some(rate_op),
                     },
                     self.0.artifacts.get(),
                 )
