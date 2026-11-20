@@ -118,30 +118,28 @@ impl Gen {
         for component in 0..words {
             let bump = self.native_u64(u64::from(component * bytes));
             let guest = self.native_add(address, bump);
-            let physical = self.native_resolve(guest, bytes, access, site);
+            let physical = self.native_find_span(guest, bytes, access, site, false);
             let zero64 = self.native_u64(0);
             let resident = self.module.with_id(171, self.bool_ty, &[physical, zero64]);
-            let mask = self.native_u64(u64::from(bytes - 1));
-            let ty = self.native.as_ref().unwrap().uint64;
-            let alignment = self.module.with_id(199, ty, &[physical, mask]);
-            let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero64]);
-            let valid = self.module.with_id(167, self.bool_ty, &[resident, aligned]);
-            let unaligned = self.module.with_id(168, self.bool_ty, &[aligned]);
-            let unaligned = self
-                .module
-                .with_id(167, self.bool_ty, &[resident, unaligned]);
+            let valid = if bytes == 1 {
+                resident
+            } else {
+                let mask = self.native_u64(u64::from(bytes - 1));
+                let ty = self.native.as_ref().unwrap().uint64;
+                let alignment = self.module.with_id(199, ty, &[physical, mask]);
+                let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero64]);
+                self.module.with_id(167, self.bool_ty, &[resident, aligned])
+            };
+            // Missing and unaligned components report the same guest fault
+            // before touching this component's destination or physical bytes.
             let fault = self.module.id();
-            let checked = self.module.id();
-            self.module.selection_merge(checked);
-            self.module.branch_cond(unaligned, fault, checked);
-            self.module.label_id(fault);
-            self.native_fault(guest, bytes, access, site);
-            self.module.branch(checked);
-            self.module.label_id(checked);
             let body = self.module.id();
             let done = self.module.id();
             self.module.selection_merge(done);
-            self.module.branch_cond(valid, body, done);
+            self.module.branch_cond(valid, body, fault);
+            self.module.label_id(fault);
+            self.native_fault(guest, bytes, access, site);
+            self.module.branch(done);
             self.module.label_id(body);
             let n = self.native.as_ref().unwrap();
             let (value_ty, pointer_ty) = match bytes {
