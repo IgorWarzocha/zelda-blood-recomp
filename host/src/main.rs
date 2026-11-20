@@ -71,6 +71,10 @@ fn main() -> ExitCode {
         return status;
     }
     match args::parse(std::env::args_os().skip(1)) {
+        Ok(args::Command::CompilerId) => {
+            println!("{}", shader::native::compiler_identity());
+            ExitCode::SUCCESS
+        }
         Ok(args::Command::Help) => {
             print!("{}", args::USAGE);
             ExitCode::SUCCESS
