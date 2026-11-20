@@ -142,6 +142,17 @@ impl TextureBinding {
         } else {
             [vk::ComponentSwizzle::IDENTITY; 4]
         };
+        // NVN attachment layers of a volume name depth slices at this mip.
+        // A Vulkan 3D view can sample the volume but cannot render to a slice.
+        let kind = if desc.target == 2 && usage == TextureUsage::Attachment {
+            if layers.len() == 1 {
+                vk::ImageViewType::TYPE_2D
+            } else {
+                vk::ImageViewType::TYPE_2D_ARRAY
+            }
+        } else {
+            kind
+        };
         let usage = match usage {
             TextureUsage::Sampled => vk::ImageUsageFlags::SAMPLED,
             TextureUsage::Storage => vk::ImageUsageFlags::STORAGE,
