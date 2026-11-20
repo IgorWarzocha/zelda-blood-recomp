@@ -1,0 +1,34 @@
+{
+  "question": "Does the first visible foliage dispatch still diverge when Rust and the C reference both render natively at 1920x1080?",
+  "result": "Unanswered. Native 1080 Rust device reset during Load before the first visible forest and before the diagnostic operand trigger. No 1080 visual comparison or performance claim.",
+  "route": "Official native NVN only, 1920x1080 scene and output, FSR off, private display, real save and three A pulses. Desktop VRAM reserve and live shader fault detection enabled. Normal alias submission path; optional diagnostic alias stop omitted.",
+  "device_reset": {
+    "error": "GameRenderer device fault: DeviceReset { flags: 1 }",
+    "exit": 1,
+    "post_input_black_at_s": 82.44,
+    "first_forest_visible": false,
+    "armed": false,
+    "named_shader_fault": false,
+    "diagnostic_headroom_stop": false
+  },
+  "exact_executable": {
+    "build": "20261120T203205.945417Z-performance",
+    "sha256": "c298cc9f83e6fc63473087a1bd82494772637d5e9dd41b53c174b8b04a38cfb7",
+    "compiler_id": "f2214e7fe6d775672c0b1a2765a34e4a425117d518e18c05391ad7e419e2cacb",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "build_source": "1fba142269b41155d2ee148ce537801ca7ffb141",
+    "tracked_diff_sha256": "db592288f0fa7812bbc4e1a927f11633bdffd31260ab254ae086dfb3fda994a9",
+    "note": "Build/run revision difference was a receipt-only commit. Temporary probe edits removed after build; no observation was armed in either failed warm launch."
+  },
+  "preceding_attempts": [
+    {
+      "run": "20261120T203205.945417Z-performance",
+      "result": "Cold startup exceeded the 180-second ceiling before guest movie, leaving 706 compilation completions for a warm retry."
+    },
+    {
+      "run": "20261120T203620.534443Z-performance",
+      "result": "Warm run played the movie and reached Load black. The optional diagnostic alias preflight stopped before recording/submission: 262629444 dispatch bytes for an 85725560-byte ownership mask, and no encoded partial/reverse path. This refusal is not a device failure."
+    }
+  ],
+  "usable_evidence": "20261120T200113.097164Z-performance/foliage-cut.json shows the earlier matched visible trail on native FSR Quality. The actual compute outputs were already missing foliage work before mesh dispatch and raster. Render-resolution equivalence remains untested."
+}
