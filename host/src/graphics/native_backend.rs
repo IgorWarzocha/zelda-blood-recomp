@@ -283,6 +283,29 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     }
     let device = active::with_rest(|rest| rest.native_graphics.clone())
         .ok_or_else(|| fault("native callback registered without native NVN device"))?;
+    if name == "nvnQueueSubmitCommands" {
+        let address = cpu.x[0];
+        let mut prepared = with_owner(cpu, &device.recorders, "NVN recorder book", |book, cpu| {
+            guest_commands::Prepared::capture(
+                book,
+                &Call {
+                    cpu,
+                    deferred: None,
+                    can_retry: false,
+                },
+            )
+        })?;
+        // Resolving a GPU-guarded operand may require the device worker.
+        // Retain the selected lists but hold neither SDK owner while reading.
+        prepared.snapshot(&mut Call {
+            cpu,
+            deferred: None,
+            can_retry: false,
+        })?;
+        return with_owner(cpu, &device.gpu, "native NVN device", |gpu, _| {
+            prepared.issue(gpu, address)
+        });
+    }
     let mut retry = false;
     loop {
         let deferred = if matches!(owner, Owner::Recorder) {

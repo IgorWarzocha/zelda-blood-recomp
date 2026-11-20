@@ -4,6 +4,7 @@ use super::{BootFault, Call, fault};
 use crate::graphics::guest_memory::{DescriptorPool, Resources};
 use crate::graphics::guest_shaders::{self, Bindings, Range};
 use shader::native::Source;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 mod slots;
 use slots::Mask;
@@ -25,6 +26,7 @@ enum Value {
     Program(Option<Arc<Source>>),
     Buffer(Range),
     Handle(u64),
+    Deferred(u64),
     Word(u32),
 }
 
@@ -35,6 +37,7 @@ impl PartialEq for Value {
             (Self::Program(None), Self::Program(None)) => true,
             (Self::Buffer(a), Self::Buffer(b)) => a == b,
             (Self::Handle(a), Self::Handle(b)) => a == b,
+            (Self::Deferred(a), Self::Deferred(b)) => a == b,
             (Self::Word(a), Self::Word(b)) => a == b,
             _ => false,
         }
@@ -50,6 +53,7 @@ pub(super) struct Patch {
 
 #[derive(Clone, Default)]
 pub(super) struct Stage {
+    deferred: Option<Arc<BTreeMap<Slot, u64>>>,
     pub source: Option<Arc<Source>>,
     pub bindings: Arc<Bindings>,
 }
@@ -82,7 +86,20 @@ impl Registers {
 
     fn set(&mut self, stage: usize, slot: Slot, value: Value) {
         let current = &mut self.stages[stage];
+        if !matches!(value, Value::Deferred(_))
+            && let Some(symbols) = &mut current.deferred
+            && symbols.contains_key(&slot)
+        {
+            Arc::make_mut(symbols).remove(&slot);
+            if symbols.is_empty() {
+                current.deferred = None;
+            }
+        }
         match (&value, slot) {
+            (Value::Deferred(address), Slot::Texture(_) | Slot::Sampler(_) | Slot::Image(_)) => {
+                Arc::make_mut(current.deferred.get_or_insert_with(Default::default))
+                    .insert(slot, *address);
+            }
             (Value::Program(source), Slot::Program) => current.source.clone_from(source),
             (Value::Buffer(value), Slot::Uniform(index)) => {
                 if current.bindings.ubo[index] != *value {
@@ -120,6 +137,52 @@ impl Registers {
         if !mask.contains(slot) {
             Arc::make_mut(mask).insert(slot);
         }
+    }
+
+    pub fn resolve(
+        registers: &mut Arc<Self>,
+        values: &BTreeMap<u64, u64>,
+    ) -> Result<(), BootFault> {
+        for stage in 0..8 {
+            if let Some(symbols) = registers.stages[stage].deferred.clone() {
+                let out = Arc::make_mut(registers);
+                out.stages[stage].deferred = None;
+                for (&slot, address) in symbols.iter() {
+                    out.set(
+                        stage,
+                        slot,
+                        Value::Handle(
+                            *values
+                                .get(address)
+                                .ok_or_else(|| fault("missing submit-time NVN handle"))?,
+                        ),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn defer_handles(
+        &mut self,
+        call: &Call<'_>,
+        name: &str,
+        sources: &mut std::collections::BTreeSet<u64>,
+    ) -> Result<(), BootFault> {
+        let x = call.cpu.x;
+        let stage = super::count(x[1], 7)?;
+        let (slot, limit) = descriptor_slots(name);
+        let first = super::count(x[2], limit)?;
+        let count = super::count(x[3], limit - first)?;
+        if count > 0 {
+            super::add(x[4], (count * 8 - 1) as u64)?;
+        }
+        for index in 0..count {
+            let at = x[4] + (index * 8) as u64;
+            self.set(stage, slot(first + index), Value::Deferred(at));
+            sources.insert(at);
+        }
+        Ok(())
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -239,13 +302,7 @@ impl Registers {
             | "nvnCommandBufferBindSeparateTextures"
             | "nvnCommandBufferBindSeparateSamplers" => {
                 let stage = super::count(x[1], 7)?;
-                let (slot, limit): (fn(usize) -> Slot, _) = if name.contains("Image") {
-                    (Slot::Image, 32)
-                } else if name.contains("Sampler") {
-                    (Slot::Sampler, 128)
-                } else {
-                    (Slot::Texture, 128)
-                };
+                let (slot, limit) = descriptor_slots(name);
                 let first = super::count(x[2], limit)?;
                 if name.ends_with('s') {
                     let count = super::count(x[3], limit - first)?;
@@ -290,6 +347,16 @@ impl Registers {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+}
+
+fn descriptor_slots(name: &str) -> (fn(usize) -> Slot, usize) {
+    if name.contains("Image") {
+        (Slot::Image, 32)
+    } else if name.contains("Sampler") {
+        (Slot::Sampler, 128)
+    } else {
+        (Slot::Texture, 128)
     }
 }
 

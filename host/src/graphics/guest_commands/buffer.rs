@@ -314,6 +314,7 @@ pub(super) fn invoke(
                 for list in called {
                     let draft = buffer.list()?;
                     let prefix = draft.context.clone();
+                    draft.sources.extend(list.sources.iter().copied());
                     draft.context = draft.context.apply(&list.patch);
                     draft.parts.push(Part::Call { list, prefix });
                 }

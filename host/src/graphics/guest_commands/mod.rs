@@ -30,6 +30,7 @@ use super::{
     native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
 use list::List;
+pub(super) use queue::Prepared;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 pub(crate) use worker::Worker;

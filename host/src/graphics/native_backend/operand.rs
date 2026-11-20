@@ -20,7 +20,7 @@ fn ordinary<const N: usize>(
 }
 
 impl Call<'_> {
-    pub(super) fn observe_array<const N: usize>(
+    pub(in crate::graphics) fn observe_array<const N: usize>(
         &mut self,
         address: u64,
     ) -> Result<[u8; N], BootFault> {

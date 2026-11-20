@@ -1,5 +1,5 @@
 use super::{
-    BootFault, Call, DeviceRef, GuestDevice, List, State, add, fault, handles,
+    BootFault, Call, DeviceRef, GuestDevice, List, State, add, fault,
     list::{Context, Realize},
     schedule::{self, Batch, Work},
     sync::{self, Issue, SyncPoint},
@@ -167,33 +167,6 @@ pub(super) fn invoke(
             // Submit accepts the actual command buffers before returning.
             device.retire().map_err(fault)?;
         }
-        "nvnQueueSubmitCommands" => {
-            let lists = {
-                let book = state
-                    .recorders
-                    .lock()
-                    .map_err(|_| fault("poisoned NVN recorders"))?;
-                handles(&book, call)?
-            };
-            let queue = state
-                .queues
-                .get_mut(&x[0])
-                .ok_or_else(|| fault(("invalid NVN queue", x[0])))?;
-            let modes = queue.device.modes()?;
-            submit(
-                queue,
-                &mut Realize {
-                    device,
-                    resources: &mut guest.resources,
-                    shaders: &mut guest.shaders,
-                    render: &mut state.render,
-                    modes,
-                    scene_enabled: guest.scene.is_some(),
-                },
-                &lists,
-            )?;
-            wake_queue(guest, x[0])?;
-        }
         "nvnQueueFenceSync" => {
             fence_parameters(x[2], x[3])?;
             let queue = state.queue(x[0])?;
@@ -355,6 +328,61 @@ fn submit(
     queue.command_bytes = bytes;
     queue.control_bytes = control_bytes;
     Ok(())
+}
+
+pub(in crate::graphics) struct Prepared {
+    lists: Vec<Arc<List>>,
+    values: std::collections::BTreeMap<u64, u64>,
+}
+
+impl Prepared {
+    pub(in crate::graphics) fn capture(
+        book: &super::Recorders,
+        call: &Call<'_>,
+    ) -> Result<Self, BootFault> {
+        Ok(Self {
+            lists: super::handles(book, call)?,
+            values: Default::default(),
+        })
+    }
+
+    pub(in crate::graphics) fn snapshot(&mut self, call: &mut Call<'_>) -> Result<(), BootFault> {
+        for list in &self.lists {
+            for &at in &*list.sources {
+                if let std::collections::btree_map::Entry::Vacant(e) = self.values.entry(at) {
+                    e.insert(u64::from_le_bytes(call.observe_array(at)?));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::graphics) fn issue(
+        self,
+        guest: &mut GuestDevice,
+        address: u64,
+    ) -> Result<(), BootFault> {
+        let state = &mut guest.commands;
+        let queue = state
+            .queues
+            .get_mut(&address)
+            .ok_or_else(|| fault(("invalid NVN queue", address)))?;
+        let modes = queue.device.modes()?;
+        submit(
+            queue,
+            &mut Realize {
+                values: &self.values,
+                device: &mut guest.device,
+                resources: &mut guest.resources,
+                shaders: &mut guest.shaders,
+                render: &mut state.render,
+                modes,
+                scene_enabled: guest.scene.is_some(),
+            },
+            &self.lists,
+        )?;
+        wake_queue(guest, address)
+    }
 }
 
 fn wake_queue(guest: &mut GuestDevice, address: u64) -> Result<(), BootFault> {

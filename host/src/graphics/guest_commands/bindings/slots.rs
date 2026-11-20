@@ -36,6 +36,9 @@ impl Slot {
 
 impl Stage {
     pub(super) fn value(&self, slot: Slot) -> Value {
+        if let Some(at) = self.deferred.as_ref().and_then(|s| s.get(&slot)) {
+            return Value::Deferred(*at);
+        }
         match slot {
             Slot::Program => Value::Program(self.source.clone()),
             Slot::Uniform(i) => Value::Buffer(self.bindings.ubo[i]),
@@ -78,7 +81,9 @@ impl Mask {
         })
     }
     pub(super) fn equal_values(&self, a: &Stage, b: &Stage) -> bool {
-        if Arc::ptr_eq(&a.bindings, &b.bindings) {
+        if Arc::ptr_eq(&a.bindings, &b.bindings)
+            && a.deferred.as_ref().map(Arc::as_ptr) == b.deferred.as_ref().map(Arc::as_ptr)
+        {
             return !self.contains(Slot::Program)
                 || a.source.as_ref().map(Arc::as_ptr) == b.source.as_ref().map(Arc::as_ptr);
         }

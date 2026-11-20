@@ -8,7 +8,7 @@ use super::{
 };
 use crate::graphics::{guest_memory::Resources, guest_shaders};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -33,6 +33,14 @@ impl Default for Context {
 type ContextKey = (*const Graphics, *const Registers, texture_copy::Strides);
 
 impl Context {
+    fn applied(&self, prefix: &Self, values: &BTreeMap<u64, u64>) -> Result<Self, BootFault> {
+        let mut result = self.apply(prefix);
+        if !values.is_empty() {
+            Registers::resolve(&mut result.registers, values)?;
+        }
+        Ok(result)
+    }
+
     fn identity(&self) -> ContextKey {
         (
             Arc::as_ptr(&self.graphics),
@@ -58,6 +66,7 @@ impl Context {
 
 #[derive(Default)]
 pub(super) struct Draft {
+    pub sources: BTreeSet<u64>,
     pub parts: Vec<Part>,
     pub command_bytes: u64,
     pub context: Context,
@@ -79,6 +88,7 @@ pub(super) enum Launch {
 }
 
 pub(super) struct List {
+    pub sources: Box<[u64]>,
     pub device: DeviceRef,
     pub command_bytes: u64,
     pub control: Option<u64>,
@@ -91,6 +101,7 @@ pub(super) struct List {
 }
 
 struct Variant {
+    values: Box<[u64]>,
     incoming: Context,
     outgoing: Context,
     modes: Option<DeviceModes>,
@@ -108,6 +119,7 @@ pub(super) struct Native {
 }
 
 pub(super) struct Realize<'a> {
+    pub values: &'a BTreeMap<u64, u64>,
     pub device: &'a mut nvn::Device,
     pub resources: &'a mut Resources,
     pub shaders: &'a mut guest_shaders::State,
@@ -151,6 +163,7 @@ impl Draft {
             }
         }
         List {
+            sources: self.sources.into_iter().collect(),
             device,
             control,
             command_bytes: self.command_bytes,
@@ -269,6 +282,11 @@ impl List {
                 .map_err(|_| fault("poisoned native list variants"))?;
             if let Some(hit) = variants.iter().find(|entry| {
                 entry.modes.is_none_or(|mode| mode == owner.modes)
+                    && self
+                        .sources
+                        .iter()
+                        .zip(&entry.values)
+                        .all(|(address, value)| owner.values.get(address) == Some(value))
                     && (entry.native.requirements.is_static()
                         || (entry.mapping == owner.device.mapping_revision()
                             && self.inputs.equal(incoming, &entry.incoming)))
@@ -277,7 +295,7 @@ impl List {
                 let outgoing = if incoming.identity() == hit.incoming.identity() {
                     hit.outgoing.clone()
                 } else {
-                    incoming.apply(&self.patch)
+                    incoming.applied(&self.patch, owner.values)?
                 };
                 return Ok((hit.native.clone(), outgoing));
             }
@@ -285,6 +303,14 @@ impl List {
         let mut native = Native::default();
         let mut pending = None;
         let mut resolved = HashMap::new();
+        let mut resolve = |prefix: &Context| -> Result<Context, BootFault> {
+            use std::collections::hash_map::Entry;
+            Ok(match resolved.entry(prefix.identity()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(incoming.applied(prefix, owner.values)?),
+            }
+            .clone())
+        };
         let mut parts = self.parts.iter().peekable();
         while let Some(part) = parts.next() {
             match part {
@@ -311,16 +337,12 @@ impl List {
                 }
                 Part::Call { list, prefix } => {
                     native.flush(owner.device, &mut pending)?;
-                    let context = resolved
-                        .entry(prefix.identity())
-                        .or_insert_with(|| incoming.apply(prefix));
-                    let (child, _) = list.realize(context, owner)?;
+                    let context = resolve(prefix)?;
+                    let (child, _) = list.realize(&context, owner)?;
                     native.append(&child)?;
                 }
                 Part::Launch { operation, prefix } => {
-                    let context = resolved
-                        .entry(prefix.identity())
-                        .or_insert_with(|| incoming.apply(prefix));
+                    let context = &resolve(prefix)?;
                     let condition = context.graphics.condition.flatten().filter(|_| {
                         context.graphics.render_enable != Some(false)
                             && match operation {
@@ -362,7 +384,7 @@ impl List {
         native.flush(owner.device, &mut pending)?;
         let modes = native.requirements.modes;
         let native = Arc::new(native);
-        let outgoing = incoming.apply(&self.patch);
+        let outgoing = incoming.applied(&self.patch, owner.values)?;
         if native.unstable {
             return Ok((native, outgoing));
         }
@@ -371,6 +393,7 @@ impl List {
             .lock()
             .map_err(|_| fault("poisoned native list variants"))?;
         variants.push_front(Variant {
+            values: self.sources.iter().map(|a| owner.values[a]).collect(),
             incoming: incoming.clone(),
             outgoing: outgoing.clone(),
             mapping: owner.device.mapping_revision(),

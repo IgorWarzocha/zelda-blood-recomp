@@ -39,6 +39,22 @@ pub(in crate::graphics) fn record_local(
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN command buffer", address)))?;
     let result = match name {
+        "nvnCommandBufferBindTexturesDeferred"
+        | "nvnCommandBufferBindImagesDeferred"
+        | "nvnCommandBufferBindSeparateTexturesDeferred"
+        | "nvnCommandBufferBindSeparateSamplersDeferred" => {
+            if !buffer.can_charge(16) {
+                return buffer.refill_command(call, 16);
+            }
+            buffer.charge(16)?;
+            let list = buffer.list()?;
+            Arc::make_mut(&mut list.context.registers).defer_handles(
+                call,
+                name,
+                &mut list.sources,
+            )?;
+            None
+        }
         "nvnCommandBufferBarrier" => {
             if !buffer.can_charge(32) {
                 return buffer.refill_command(call, 32);
