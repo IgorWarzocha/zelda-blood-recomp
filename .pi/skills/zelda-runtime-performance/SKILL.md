@@ -35,10 +35,12 @@ machine-routing skill before offloading builds or accessing another machine.
   perf control acknowledgement precedes the causal trigger. Verify actual sample
   overlap and lost-event counts before joining tickets to stacks. Parent tool
   round trips and manually relayed paths previously missed the entire window.
-- When memcpy or Vec cloning is hot, identify what is moving. Match the exact
-  ELF and libc, prove return-slot locations from disassembly and inspect DWARF
-  type sizes. Do not scan arbitrary stack words or trust nearest-symbol labels.
-  A rare enum variant inflated every ordinary admission result to almost 58 KiB.
+- If a driver or libc leaf hides its caller, check the exported callchain before
+  collecting again. For older desktop DWARF captures, re-export the existing
+  `perf.data` with `perf script --unwind-style libdw`; the default unwinder
+  can omit callers. For unresolved copies, match the exact ELF and libc, prove
+  return slots from disassembly and check DWARF type sizes, not nearby symbols
+  or arbitrary stack words.
 
 ## Change the owning path
 
