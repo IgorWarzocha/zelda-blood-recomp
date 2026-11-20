@@ -75,7 +75,7 @@ impl GameRenderer {
                 );
                 vk::QueryPool::null()
             };
-            self.trace_calibrate();
+            self.lifetime.trace_calibrate(self.adapter.physical);
             self.submissions.trace_queries = Some(Queries {
                 pool,
                 next: 0,
@@ -167,8 +167,10 @@ impl GameRenderer {
             }
         });
     }
+}
 
-    fn trace_calibrate(&self) {
+impl super::submission::DeviceLifetime {
+    pub(super) fn trace_calibrate(&self, physical: vk::PhysicalDevice) {
         if !self.logical.calibrated_timestamps {
             trace::event(
                 "missing_edge",
@@ -180,9 +182,7 @@ impl GameRenderer {
             self.loaded.entry(),
             self.loaded.instance(),
         );
-        let domains = unsafe {
-            instance.get_physical_device_calibrateable_time_domains(self.adapter.physical)
-        };
+        let domains = unsafe { instance.get_physical_device_calibrateable_time_domains(physical) };
         if !domains.as_ref().is_ok_and(|d| {
             d.contains(&vk::TimeDomainEXT::DEVICE)
                 && d.contains(&vk::TimeDomainEXT::CLOCK_MONOTONIC)
@@ -207,7 +207,7 @@ impl GameRenderer {
                 "gpu_clock",
                 format_args!(
                     "owner={} device_tick={} host_ns={} max_deviation_ns={deviation}",
-                    self.lifetime.owner, ticks[0], ticks[1]
+                    self.owner, ticks[0], ticks[1]
                 ),
             ),
             Err(error) => trace::event(

@@ -5,6 +5,8 @@ use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 
+const MAX_MARKS: usize = 4096;
+
 #[derive(Default)]
 pub(crate) struct Probe {
     pub active: Option<fn() -> bool>,
@@ -15,7 +17,7 @@ pub(crate) struct Probe {
 impl Probe {
     pub(crate) fn arm(&mut self, active: fn() -> bool) {
         self.active = Some(active);
-        self.remaining = 4096;
+        self.remaining = MAX_MARKS;
     }
 
     pub(crate) fn begin(
@@ -26,6 +28,9 @@ impl Probe {
         let count = lists.len() + 1;
         if count > self.remaining || !self.active.is_some_and(|active| active()) {
             return Ok(None);
+        }
+        if self.remaining == MAX_MARKS {
+            ctx.renderer.trace_clock();
         }
         self.remaining -= count;
         Sample::new(ctx, lists).map(Some)
@@ -146,9 +151,13 @@ impl Sample {
             return;
         }
         let mask = u64::MAX >> (64 - bits);
+        let owner = self.ctx.renderer.trace_owner();
         for (slot, (w, label)) in times.windows(2).zip(&self.labels).enumerate() {
             let ns = ((w[1].wrapping_sub(w[0]) & mask) as f64 * period).round() as u64;
-            eprintln!("nvn.gpu_program batch={value} slot={slot} ns={ns} ops={label}");
+            eprintln!(
+                "nvn.gpu_program batch={value} slot={slot} ns={ns} ops={label} owner={owner} ticks_begin={} ticks_end={} period_ns={period} valid_bits={bits}",
+                w[0], w[1]
+            );
         }
     }
 }

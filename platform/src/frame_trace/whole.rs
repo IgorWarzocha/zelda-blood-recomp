@@ -127,6 +127,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_ordered_material"
             | "nvn_pool_issue_retirement"
             | "nvn_publication_bytes"
+            | "nvn_queue_submit"
             | "native_dependencies"
             | "native_enqueue_result"
             | "gpu_clock"

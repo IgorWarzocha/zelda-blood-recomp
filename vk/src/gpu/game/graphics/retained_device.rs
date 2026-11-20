@@ -132,10 +132,34 @@ impl RetainedDevice {
         &self,
         infos: &[vk::SubmitInfo2<'_>],
         fence: vk::Fence,
+        timeline_value: u64,
     ) -> Result<(), vk::Result> {
+        use platform::frame_trace as trace;
         self.check().map_err(|_| vk::Result::ERROR_DEVICE_LOST)?;
-        let _lock = self.queue_lock();
-        unsafe { self.device().queue_submit2(self.queue(), infos, fence) }
+        let tracing = trace::event_enabled("nvn_queue_submit");
+        let begin = tracing.then(trace::now_ns);
+        let lock = self.queue_lock();
+        let locked = tracing.then(trace::now_ns);
+        let result = unsafe { self.device().queue_submit2(self.queue(), infos, fence) };
+        let returned = tracing.then(trace::now_ns);
+        drop(lock);
+        if let (Some(begin), Some(locked), Some(returned)) = (begin, locked, returned) {
+            trace::event(
+                "nvn_queue_submit",
+                format_args!(
+                    "owner={} batch={timeline_value} before_lock_ns={begin} locked_ns={locked} returned_ns={returned} result={result:?}",
+                    self.owner.owner
+                ),
+            );
+        }
+        result
+    }
+    /// Matches this loan to its renderer calibration and native queue events.
+    pub fn trace_owner(&self) -> u64 {
+        self.owner.owner
+    }
+    pub fn trace_clock(&self) {
+        self.owner.trace_calibrate(self.physical);
     }
     pub(super) fn belongs_to(&self, renderer: &GameRenderer) -> bool {
         Arc::ptr_eq(&self.owner, &renderer.lifetime)

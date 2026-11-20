@@ -360,7 +360,7 @@ impl Device {
             .command_buffer_infos(&buffers)
             .wait_semaphore_infos(wait.as_slice())
             .signal_semaphore_infos(&signals)];
-        let submitted = unsafe { self.ctx.renderer.submit(&submit, vk::Fence::null()) };
+        let submitted = unsafe { self.ctx.renderer.submit(&submit, vk::Fence::null(), value) };
         if let Err(error) = submitted {
             if let Some(slot) = epoch {
                 self.timestamps
