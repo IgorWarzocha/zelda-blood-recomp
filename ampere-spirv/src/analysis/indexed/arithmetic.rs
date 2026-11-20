@@ -2,6 +2,7 @@
 //! but never supply an address for a subsequent CPU pointer-table read.
 use super::*;
 mod add;
+mod wide;
 
 pub(super) fn address(
     w: Word,
@@ -181,18 +182,14 @@ pub(super) fn transfer(
             add::transfer(w, g, u, carries, scalars);
         }
         0x225 | 0x825 | 0x2a5 | 0x8a5 => {
-            let regs = if matches!(op, 0x2a5 | 0x8a5) { u } else { g };
-            let mut value = pair(regs, w.bits(64, 8) as usize);
-            for origin in &mut value.0 {
-                origin.delta = None;
-            }
-            regs[dst] = value.clone();
-            if dst < 254 {
-                for origin in &mut value.0 {
-                    origin.part = 1;
-                }
-                regs[dst + 1] = value;
-            }
+            let uniform = matches!(op, 0x2a5 | 0x8a5);
+            wide::transfer(
+                w,
+                if uniform { u } else { g },
+                &mut carries[usize::from(uniform)],
+                scalars,
+                uniform,
+            );
         }
         _ => return false,
     }

@@ -367,6 +367,7 @@ pub(super) fn step(
                     | 0xa09
                     | 0xc09
                     | 0x219
+                    | 0x419
                     | 0x819
                     | 0xa19
                     | 0xc19
