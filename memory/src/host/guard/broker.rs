@@ -98,6 +98,8 @@ impl CpuGuard {
 
     fn dispatch(&self, stop: &AtomicBool, queue: &progress::Queue) -> io::Result<()> {
         let mut prefer_sync = false;
+        let mut successor = None;
+        let mut mapped_ahead = 0u64;
         while !stop.load(Ordering::Acquire) {
             prefer_sync = !prefer_sync;
             let fds = [self.fd(prefer_sync), self.fd(!prefer_sync)];
@@ -108,11 +110,58 @@ impl CpuGuard {
                     // Unrelated WP/COW remains independent of GPU admission.
                     // A queued same-page predecessor always keeps event order,
                     // even if another owner has already released its guard.
-                    self.finish_event(&mut state, &event)?;
+                    let mut installed = None;
+                    if !event.write_protect && !(event.write && state.sync.contains(event.address))
+                    {
+                        if successor == Some((event.tid, event.address)) {
+                            installed = self.stream_minor(&state, queue, event.address)?;
+                        }
+                        successor =
+                            Some((event.tid, event.address + installed.unwrap_or(PAGE_SIZE)));
+                    } else {
+                        successor = None;
+                    }
+                    if let Some(extent) = installed {
+                        mapped_ahead += extent / PAGE_SIZE - 1;
+                    } else {
+                        self.finish_event(&mut state, &event)?;
+                    }
                 }
             }
         }
+        if mapped_ahead != 0 {
+            eprintln!(
+                "memory: sequential minor faults installed {mapped_ahead} additional protected PTEs"
+            );
+        }
         Ok(())
+    }
+
+    fn stream_minor(
+        &self,
+        state: &State,
+        queue: &progress::Queue,
+        start: u64,
+    ) -> io::Result<Option<u64>> {
+        let Some(view) = state
+            .views
+            .iter()
+            .find(|v| v.start <= start && start < v.end)
+        else {
+            return Ok(None);
+        };
+        let limit = (start + 64 * PAGE_SIZE).min(view.end);
+        let (_, end, synchronous) = state.sync.spans(start, limit)[0];
+        let end = state
+            .pages
+            .intersections(start, end)
+            .next()
+            .map_or(end, |(lo, _)| lo);
+        let end = queue.unqueued_end(start, end)?;
+        if end <= start + PAGE_SIZE {
+            return Ok(None);
+        }
+        guard_linux::resume_run(self.fd(synchronous), start, end - start).map(Some)
     }
 
     fn finish_event(&self, state: &mut State, event: &Event) -> io::Result<()> {

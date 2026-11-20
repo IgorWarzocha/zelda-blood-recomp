@@ -105,17 +105,8 @@ pub(super) fn resume_write(fd: RawFd, address: u64) -> io::Result<()> {
 }
 
 fn resume_impl(fd: RawFd, address: u64, protected: bool) -> io::Result<()> {
-    let mut request = Continue {
-        start: address,
-        len: super::PAGE_SIZE,
-        mode: if protected { 2 } else { 0 },
-        mapped: 0,
-    };
-    let number = ((3u64 << 30) | (32 << 16) | (0xaa << 8) | 7) as c_ulong;
-    if unsafe { ioctl(fd, number, &mut request) } < 0 {
-        let error = io::Error::last_os_error();
-        // Another serviced event can refer to this same physical page. EEXIST
-        // proves the PTE is already installed; it does not publish GPU bytes.
+    if let Err(error) = install(fd, address, super::PAGE_SIZE, protected) {
+        // A serviced duplicate can already have a PTE but still need a wake.
         if error.raw_os_error() != Some(17) {
             return Err(error);
         }
@@ -126,4 +117,34 @@ fn resume_impl(fd: RawFd, address: u64, protected: bool) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Only the faulting prefix is mandatory. Crossing a VMA boundary or a hole
+/// can reject a longer CONTINUE even when its first page is admissible.
+pub(super) fn resume_run(fd: RawFd, start: u64, len: u64) -> io::Result<u64> {
+    match install(fd, start, len, true) {
+        Ok(count) if count != 0 => Ok(count),
+        _ => {
+            resume(fd, start)?;
+            Ok(super::PAGE_SIZE)
+        }
+    }
+}
+
+fn install(fd: RawFd, address: u64, len: u64, protected: bool) -> io::Result<u64> {
+    let mut request = Continue {
+        start: address,
+        len,
+        mode: if protected { 2 } else { 0 },
+        mapped: 0,
+    };
+    let number = ((3u64 << 30) | (32 << 16) | (0xaa << 8) | 7) as c_ulong;
+    if unsafe { ioctl(fd, number, &mut request) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mapped = request.mapped as u64;
+    if mapped == 0 || mapped > len || mapped % super::PAGE_SIZE != 0 {
+        return Err(io::Error::other("invalid UFFDIO_CONTINUE byte count"));
+    }
+    Ok(mapped)
 }

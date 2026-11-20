@@ -1,0 +1,69 @@
+{
+  "capture": "Visible FSR Quality, native NVN; guest_present_complete displayed=true completed_ns measured against third A load trigger. Loading only, not forest acceptance.",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "runs": [
+    {
+      "run": "20261120T015853.606210Z-performance",
+      "base_revision": "50b25af015bb250458ab89556a96ab9d46eaa666",
+      "host_sha256": "7005ab4cf69c8c1d7059eec25c20b96302374e64d8d6d76db743e093a8380c5d",
+      "longest_gaps": [
+        {
+          "after_load_s": 3.565,
+          "ms": 603.08
+        },
+        {
+          "after_load_s": 2.293,
+          "ms": 377.51
+        },
+        {
+          "after_load_s": 4.851,
+          "ms": 101.71
+        }
+      ]
+    },
+    {
+      "run": "20261120T020138.695720Z-performance",
+      "base_revision": "5d5d82f2f50f30b17531cb454bd72286e9c35263",
+      "host_sha256": "bfc48e8b56e89c7e6e6e0c740c743b4e47d44efa3d94f7525ab8d9e9281da7fe",
+      "longest_gaps": [
+        {
+          "after_load_s": 3.4,
+          "ms": 602.72
+        },
+        {
+          "after_load_s": 2.346,
+          "ms": 151.82
+        },
+        {
+          "after_load_s": 4.676,
+          "ms": 104.66
+        }
+      ]
+    },
+    {
+      "run": "20261120T020746.110585Z-performance",
+      "base_revision": "54a4a9e24b95c717e68edb4d227cb7bcff522785",
+      "host_sha256": "ffac5295a22b290e1a6d81fc254fd637823fcbaa932fe1f3586de5274386e888",
+      "longest_gaps": [
+        {
+          "after_load_s": 3.339,
+          "ms": 254.4
+        },
+        {
+          "after_load_s": 2.289,
+          "ms": 149.29
+        },
+        {
+          "after_load_s": 0.694,
+          "ms": 59.33
+        }
+      ]
+    }
+  ],
+  "changes": [
+    "Baseline: in the 378 ms gap 41 sampled IPs in GPU readback memcpy; in the separate 603 ms gap 18 of 26 samples at Linux UFFDIO_CONTINUE with sequential 4 KiB request addresses.",
+    "Prefer host-cached coherent readback buffers. First gap 152 ms; second still 603 ms.",
+    "Base revision plus broker change in this commit; 50715 extra protected page table entries installed across the game run. First gap 149 ms; second 254 ms. No claim that all remaining time is fault handling."
+  ]
+}

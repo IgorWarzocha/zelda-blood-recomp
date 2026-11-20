@@ -89,6 +89,15 @@ impl Queue {
         ))
     }
 
+    pub(super) fn unqueued_end(&self, start: u64, end: u64) -> io::Result<u64> {
+        Ok(self
+            .state()?
+            .pending
+            .range(start..end)
+            .next()
+            .map_or(end, |(&addr, _)| addr))
+    }
+
     pub(super) fn finish(&self, address: u64) -> io::Result<()> {
         let mut state = self.state()?;
         let count = state
