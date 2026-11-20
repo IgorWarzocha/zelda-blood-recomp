@@ -5,6 +5,8 @@ description: "Use for inflated generated IR, native fallback, repeated dispatch 
 
 Follow an actual workload input through analysis, emission, optimisation and execution. Find the first stage that loses a useful semantic fact. Count the structures causing expansion, not just total instructions.
 
+For shaders, run `tools/scan_suspicious_shaders.py` on the retained native-source store before inspecting individual programs. Use prep receipts and their compiler ID for emitted-code findings, or the run's `shader-dispatches-private.json` for measured candidates. Rank static expansion and barriers separately from GPU time; never substitute a different variant for a missing artifact.
+
 Remove work before expansion. Construct reporting outputs after fixed-point convergence, not on discarded transient visits. Express exact Boolean and word operations directly. Intern literals by type, width and raw bits. Unused results do not make faultable operand reads unobservable. Preserve floating-point rounding, denormals, signed zero, NaNs and instruction-specific saturation.
 
 Recover general control-flow classes instead of recognising shader hashes. Preserve every legal entry, dominance, joins and exits. End shared regions at predicate changes, faults, ordering and participation boundaries. Uniformity and subgroup size need proof in the exact execution scope, not a device-wide assumption.
