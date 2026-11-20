@@ -1,0 +1,26 @@
+{
+  "revision": "c544e7e7686063e04d00b48710bc458d3c29edb8",
+  "host_sha256": "2f6862097ab77f528e877fc1a03307e7346bd2913a1906d42f4b26a6b972a7b0",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+  "reference": "20261120T141031.174074Z-performance/shader-fault-attribution.json",
+  "route": "Native NVN on private display, FSR Quality, three A presses after 30 seconds, headroom and alias guards enabled. All-live fault attribution plus one named mesh packet. Not a timing comparison.",
+  "mesh": {
+    "source": "50d1977d9d629220cd3cb3b4d16e8580ab69a98701f63a7353bd65c11f5ae2cd",
+    "pointer_load_pc": 4160,
+    "dereference_pc": 7280,
+    "pointer_load_width": 8,
+    "target_width": 16,
+    "stage": "Mesh",
+    "path": "C0 + 0x780 (SSBO1 base), followed by an 8-byte load at base + 24; index-dependent leaf displacement is unknown.",
+    "runtime": "Fresh pointer nominee in the actual mesh packet. The resident directory contained the 35192832-byte read-only SDK buffer from the prior fault. Original loads and dynamic address checks remain. No shader fault reported through the next cutoff."
+  },
+  "next_cut": {
+    "programs": 2, "native_commands": 4, "stop_program_index": 0, "stop_op_index": 0,
+    "material_rows": 47364, "image_qualifiers_failed": 1, "unavailable_words": 1,
+    "observed_operand_plane": "previously accepted CPU seed, no overlay in this cut",
+    "planned_bridges": 31978, "planned_exact_bytes": 856295790, "planned_dispatch_bytes": 894894062,
+    "acquired_surface_intersection": 2011
+  },
+  "player_result": "Previously faulting forest-load batch passed. Before the next draw, an unavailable selector word forced the full image-directory fallback; guard stopped before recording or submitting that batch. Movie delivery and loading were visible, not a verified forest frame."
+}
