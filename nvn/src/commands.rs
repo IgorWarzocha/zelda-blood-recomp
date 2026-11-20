@@ -214,11 +214,21 @@ impl Recorder<'_> {
         let (mut i, mut j, mut a, mut b) = (0, 0, 0, 0);
         while i < src.len() {
             let n = (src[i].len - a).min(dst[j].len - b);
-            let src = src[i].slice(a, n);
-            let dst = dst[j].slice(b, n);
-            crate::program::note(self.physical, self.ops.len(), &src, true, false, false);
-            crate::program::note(self.physical, self.ops.len(), &dst, false, true, true);
-            self.ops.push(Op::Copy { src, dst });
+            let source = src[i].slice(a, n);
+            let destination = dst[j].slice(b, n);
+            crate::program::note(self.physical, self.ops.len(), &source, true, false, false);
+            crate::program::note(
+                self.physical,
+                self.ops.len(),
+                &destination,
+                false,
+                true,
+                true,
+            );
+            self.ops.push(Op::Copy {
+                src: source,
+                dst: destination,
+            });
             a += n;
             b += n;
             if a == src[i].len {
