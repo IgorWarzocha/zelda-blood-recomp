@@ -93,7 +93,7 @@ impl Slot {
             record_copy(ctx, command, source.handle, staging.handle, source.size)?;
             let mapped = unsafe {
                 ctx.vk
-                    .map_memory(staging.memory, 0, source.size, vk::MemoryMapFlags::empty())
+                    .map_memory(staging.memory.raw, 0, source.size, vk::MemoryMapFlags::empty())
             }?;
             // On success Vulkan returns a valid mapped address.
             let mapped = NonNull::<u32>::new(mapped.cast()).expect("Vulkan map returned null");
@@ -144,7 +144,7 @@ impl Drop for Slot {
         unsafe {
             let vk = &self.staging.ctx.vk;
             vk.destroy_command_pool(self.pool, None);
-            vk.unmap_memory(self.staging.memory);
+            vk.unmap_memory(self.staging.memory.raw);
         }
     }
 }

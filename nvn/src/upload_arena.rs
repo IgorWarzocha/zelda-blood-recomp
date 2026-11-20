@@ -19,7 +19,7 @@ struct Page {
 unsafe impl Send for Page {}
 impl Drop for Page {
     fn drop(&mut self) {
-        unsafe { self.buffer.ctx.vk.unmap_memory(self.buffer.memory) }
+        unsafe { self.buffer.ctx.vk.unmap_memory(self.buffer.memory.raw) }
     }
 }
 
@@ -70,7 +70,7 @@ impl Uploads {
             }?;
             let dest = unsafe {
                 ctx.vk
-                    .map_memory(buffer.memory, 0, buffer.size, vk::MemoryMapFlags::empty())
+                    .map_memory(buffer.memory.raw, 0, buffer.size, vk::MemoryMapFlags::empty())
             }?;
             *slot = Some(Page {
                 buffer,

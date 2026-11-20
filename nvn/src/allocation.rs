@@ -1,6 +1,11 @@
 use super::{Error, context::Context};
 use ash::vk;
 use std::sync::Arc;
+mod audit;
+pub(crate) struct Memory {
+    pub raw: vk::DeviceMemory,
+    _charge: Option<audit::Charge>,
+}
 
 #[derive(Clone)]
 pub struct Pool(pub(crate) Arc<Buffer>);
@@ -15,10 +20,11 @@ pub(crate) fn allocate(
     r: vk::MemoryRequirements,
     required: vk::MemoryPropertyFlags,
     bda: bool,
-) -> Result<vk::DeviceMemory, Error> {
+    site: &'static std::panic::Location<'static>,
+) -> Result<Memory, Error> {
     let index =
         memory_type(ctx, r, required).ok_or(Error::NoDevice("no suitable Vulkan memory type"))?;
-    allocate_type(ctx, r.size, index, bda)
+    allocate_type(ctx, r.size, index, bda, site)
 }
 
 fn memory_type(
@@ -39,7 +45,8 @@ fn allocate_type(
     size: u64,
     index: u32,
     bda: bool,
-) -> Result<vk::DeviceMemory, Error> {
+    site: &'static std::panic::Location<'static>,
+) -> Result<Memory, Error> {
     let mut flags =
         vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
     let mut alloc = vk::MemoryAllocateInfo::default()
@@ -48,30 +55,42 @@ fn allocate_type(
     if bda {
         alloc = alloc.push_next(&mut flags)
     }
-    Ok(unsafe { ctx.vk.allocate_memory(&alloc, None) }?)
+    let raw = unsafe { ctx.vk.allocate_memory(&alloc, None) }?;
+    Ok(Memory {
+        raw,
+        _charge: audit::Charge::new(
+            ctx.heaps.memory_types[index as usize].heap_index,
+            site,
+            size,
+        ),
+    })
 }
 
 pub(crate) struct Buffer {
     pub ctx: Arc<Context>,
     pub handle: vk::Buffer,
-    pub(crate) memory: vk::DeviceMemory,
+    pub(crate) memory: Memory,
     pub size: u64,
     pub address: u64,
     host: bool,
 }
 impl Buffer {
+    #[track_caller]
     pub fn new(ctx: &Arc<Context>, size: u64, host: bool) -> Result<Arc<Self>, Error> {
         Self::create(ctx, size, host, vk::MemoryPropertyFlags::empty())
     }
 
+    #[track_caller]
     pub(crate) fn readback(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
         Self::create(ctx, size, true, vk::MemoryPropertyFlags::HOST_CACHED)
     }
 
+    #[track_caller]
     pub(crate) fn shader_data(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
         Self::create(ctx, size, true, vk::MemoryPropertyFlags::DEVICE_LOCAL)
     }
 
+    #[track_caller]
     fn create(
         ctx: &Arc<Context>,
         size: u64,
@@ -96,6 +115,7 @@ impl Buffer {
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
+        let site = std::panic::Location::caller();
         let allocate = || {
             let r = unsafe { ctx.vk.get_buffer_memory_requirements(handle) };
             let required = if host {
@@ -126,12 +146,12 @@ impl Buffer {
                         selected.property_flags
                     );
                 }
-                allocate_type(ctx, r.size, index, true)?
+                allocate_type(ctx, r.size, index, true, site)?
             } else {
-                allocate(ctx, r, required, true)?
+                allocate(ctx, r, required, true, site)?
             };
-            if let Err(e) = unsafe { ctx.vk.bind_buffer_memory(handle, mem, 0) } {
-                unsafe { ctx.vk.free_memory(mem, None) };
+            if let Err(e) = unsafe { ctx.vk.bind_buffer_memory(handle, mem.raw, 0) } {
+                unsafe { ctx.vk.free_memory(mem.raw, None) };
                 return Err(e.into());
             }
             Ok(mem)
@@ -171,9 +191,12 @@ impl Buffer {
     fn initialize(buffer: Arc<Self>, chunks: &[(u64, &[u8])]) -> Result<Arc<Self>, Error> {
         let ctx = &buffer.ctx;
         unsafe {
-            let dest =
-                ctx.vk
-                    .map_memory(buffer.memory, 0, buffer.size, vk::MemoryMapFlags::empty())?;
+            let dest = ctx.vk.map_memory(
+                buffer.memory.raw,
+                0,
+                buffer.size,
+                vk::MemoryMapFlags::empty(),
+            )?;
             for &(offset, bytes) in chunks {
                 assert!(offset <= buffer.size && bytes.len() as u64 <= buffer.size - offset);
                 std::ptr::copy_nonoverlapping(
@@ -182,7 +205,7 @@ impl Buffer {
                     bytes.len(),
                 );
             }
-            ctx.vk.unmap_memory(buffer.memory);
+            ctx.vk.unmap_memory(buffer.memory.raw);
         }
         Ok(buffer)
     }
@@ -194,12 +217,14 @@ impl Buffer {
         let mut bytes =
             vec![0u8; usize::try_from(self.size).map_err(|_| Error::Invalid("readback size"))?];
         unsafe {
-            let source =
-                self.ctx
-                    .vk
-                    .map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty())?;
+            let source = self.ctx.vk.map_memory(
+                self.memory.raw,
+                0,
+                self.size,
+                vk::MemoryMapFlags::empty(),
+            )?;
             std::ptr::copy_nonoverlapping(source.cast(), bytes.as_mut_ptr(), bytes.len());
-            self.ctx.vk.unmap_memory(self.memory);
+            self.ctx.vk.unmap_memory(self.memory.raw);
         }
         Ok(bytes)
     }
@@ -208,7 +233,7 @@ impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
             self.ctx.vk.destroy_buffer(self.handle, None);
-            self.ctx.vk.free_memory(self.memory, None);
+            self.ctx.vk.free_memory(self.memory.raw, None);
         }
     }
 }

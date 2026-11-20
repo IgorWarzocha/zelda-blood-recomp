@@ -33,7 +33,7 @@ pub(crate) struct Image {
     pub astc: Option<crate::astc::Format>,
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
-    memory: vk::DeviceMemory,
+    memory: allocation::Memory,
     pub extent: vk::Extent3D,
     pub format: vk::Format,
     pub bytes: u64,
@@ -65,6 +65,7 @@ impl Image {
             },
         )
     }
+    #[track_caller]
     pub(crate) fn allocate(
         ctx: &Arc<Context>,
         mut desc: crate::TextureInfo,
@@ -174,18 +175,23 @@ impl Image {
         }
         let handle = unsafe { ctx.vk.create_image(&info, None) }?;
         let r = unsafe { ctx.vk.get_image_memory_requirements(handle) };
-        let memory =
-            match allocation::allocate(ctx, r, vk::MemoryPropertyFlags::DEVICE_LOCAL, false) {
-                Ok(memory) => memory,
-                Err(e) => {
-                    unsafe { ctx.vk.destroy_image(handle, None) };
-                    return Err(e);
-                }
-            };
-        if let Err(e) = unsafe { ctx.vk.bind_image_memory(handle, memory, 0) } {
+        let memory = match allocation::allocate(
+            ctx,
+            r,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            false,
+            std::panic::Location::caller(),
+        ) {
+            Ok(memory) => memory,
+            Err(e) => {
+                unsafe { ctx.vk.destroy_image(handle, None) };
+                return Err(e);
+            }
+        };
+        if let Err(e) = unsafe { ctx.vk.bind_image_memory(handle, memory.raw, 0) } {
             unsafe {
                 ctx.vk.destroy_image(handle, None);
-                ctx.vk.free_memory(memory, None)
+                ctx.vk.free_memory(memory.raw, None)
             };
             return Err(e.into());
         }
@@ -216,7 +222,7 @@ impl Drop for Image {
     fn drop(&mut self) {
         unsafe {
             self.ctx.vk.destroy_image(self.handle, None);
-            self.ctx.vk.free_memory(self.memory, None)
+            self.ctx.vk.free_memory(self.memory.raw, None)
         }
     }
 }
