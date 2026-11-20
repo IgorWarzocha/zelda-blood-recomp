@@ -101,13 +101,13 @@ impl Device {
     }
     pub fn constant(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
         Ok(PhysicalSlice::private(
-            self.uploads.capture(self.context(), bytes)?,
+            self.shader_data.capture(self.context(), bytes)?,
             false,
         ))
     }
     pub fn private_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
         Ok(PhysicalSlice::private(
-            self.uploads.capture(self.context(), bytes)?,
+            self.shader_data.capture(self.context(), bytes)?,
             true,
         ))
     }

@@ -24,8 +24,17 @@ impl Drop for Page {
 }
 
 #[derive(Default)]
-pub(crate) struct Uploads(Mutex<Option<Page>>);
+pub(crate) struct Uploads {
+    page: Mutex<Option<Page>>,
+    shader_data: bool,
+}
 impl Uploads {
+    pub fn shader_data() -> Self {
+        Self {
+            shader_data: true,
+            ..Self::default()
+        }
+    }
     pub fn capture(&self, ctx: &Arc<Context>, bytes: &[u8]) -> Result<Span, Error> {
         let n = bytes.len() as u64;
         if n == 0 {
@@ -35,7 +44,7 @@ impl Uploads {
             .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
             .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
         let mut slot = self
-            .0
+            .page
             .lock()
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
         if let Some(p) = slot.as_mut()
@@ -53,7 +62,12 @@ impl Uploads {
         {
             offset
         } else {
-            let buffer = Buffer::new(ctx, n.max(1024 * 1024), true)?;
+            let size = n.max(1024 * 1024);
+            let buffer = if self.shader_data {
+                Buffer::shader_data(ctx, size)
+            } else {
+                Buffer::new(ctx, size, true)
+            }?;
             let dest = unsafe {
                 ctx.vk
                     .map_memory(buffer.memory, 0, buffer.size, vk::MemoryMapFlags::empty())
