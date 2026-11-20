@@ -1,3 +1,0 @@
-- Update the shared `player::preparation` model during callbacks and timed waits. The current explicit phase owns display until newer active work starts. Do not carry offline counts into startup.
-- Keep examined requests, checked CPU artifacts and owner-installed PSOs separate. An open stream or claimed subset has no fixed session denominator. Use supervisor telemetry for isolated children, not parent optimizer atomics.
-- Keep `transport.rs` aligned with the phase publications in the server preparation tools. Unknown phases fail by name. Transport/bootstrap waits are not pipeline readiness.

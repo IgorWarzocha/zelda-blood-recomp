@@ -337,14 +337,8 @@ impl GameRenderer {
         match result {
             Ok(_) => Ok(PresentOutcome::Displayed(PresentTimings {
                 acquire_ns,
-                // Submission is not a hardware-completion wait. The NVN
-                // completion owner fills this after waiting the physical prefix.
-                gpu_ns: 0,
                 present_ns,
-                replay_ns: 0,
                 vram_usage_budget,
-                native_pipelines: None,
-                preparation_capture_only: false,
                 gpu_frame_ns: self.frame_timing.completed_ns(),
             })),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {

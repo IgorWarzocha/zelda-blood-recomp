@@ -34,8 +34,8 @@ class Desktop:
             # Cargo validates the default producer; explicit binaries and
             # frozen revisions instead require an exact prebuilt match.
             self.session.run(self.command([
-                "cargo", "build", "--manifest-path", self.session.root / "host/Cargo.toml",
-                "--release", "--locked", "--offline", "--features", "legacy-nvn",
+                "cargo", "build", "--manifest-path", self.session.root / "shader-prep/Cargo.toml",
+                "--release", "--locked", "--offline",
                 "--bin", "prepare-shaders",
             ]))
         output = self.session.directory / "desktop-compiler-id"

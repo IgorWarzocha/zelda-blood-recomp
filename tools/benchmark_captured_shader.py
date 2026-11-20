@@ -66,7 +66,7 @@ def captured_inputs(args, output, producer):
     request_path.write_text("\n".join(
         "source_root\t" + str(source) if line.startswith("source_root\t") else line
         for line in original.splitlines()) + "\n")
-    request, _ = transport.parse_request(request_path, None)
+    request, _ = transport.parse_request(request_path, None, recorded_exact=True)
     compiler = subprocess.check_output(
         [str(producer), "--compiler-id"], text=True, timeout=5).strip()
     if not HEX.fullmatch(compiler):

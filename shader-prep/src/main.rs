@@ -1,0 +1,125 @@
+//! Offline shader preparation. Uses the live compiler store, never a GPU or guest.
+#![deny(unsafe_code)]
+
+mod discovery;
+mod isolated;
+mod recipes;
+mod request;
+mod sources;
+mod stream;
+mod work;
+
+use recipes::Recipe;
+use shader::native as n;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+type Error = String;
+
+fn main() -> std::process::ExitCode {
+    if let Some(status) = isolated::worker() {
+        return status;
+    }
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [flag] if flag == "--compiler-id" => {
+            println!("{}", n::compiler_identity());
+            return std::process::ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    match request::run(&args) {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::from(2),
+        Err(error) => {
+            eprintln!("prepare-shaders: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CpuPreparationTarget {
+    compute_subgroup_size: u32,
+    dynamic_texture_offsets: bool,
+    cooperative_matrix: bool,
+    preserved_float16: bool,
+    denorm_flush_32: bool,
+    sampled_limit: u32,
+}
+
+impl CpuPreparationTarget {
+    fn original_specialization(self, source: &n::Source) -> Result<n::Specialization, String> {
+        // Archive-eligible compute uses no typed descriptors.
+        self.project_native(source, Default::default(), self.compute_subgroup_size, 0)
+    }
+
+    fn project_native(
+        self,
+        source: &n::Source,
+        spec: n::Specialization,
+        subgroup_size: u32,
+        sampled_limit: u32,
+    ) -> Result<n::Specialization, String> {
+        n::NativeDeviceSpecialization {
+            sampled_limit,
+            subgroup_size,
+            cooperative_matrix: self.cooperative_matrix,
+            preserved_float16: self.preserved_float16,
+            denorm_flush_32: self.denorm_flush_32,
+            dynamic_texture_offsets: self.dynamic_texture_offsets,
+        }
+        .project(source, spec)
+        .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug)]
+enum NativePreparationScope {
+    Known {
+        recipe_files: Vec<PathBuf>,
+    },
+    Archive,
+    PreparedArchive {
+        recipe_files: Vec<PathBuf>,
+        graphics_keys: Vec<[u8; 32]>,
+    },
+}
+
+impl NativePreparationScope {
+    fn is_archive(&self) -> bool {
+        !matches!(self, Self::Known { .. })
+    }
+
+    fn recipe_files(&self) -> Option<&[PathBuf]> {
+        match self {
+            Self::Archive => None,
+            Self::Known { recipe_files } | Self::PreparedArchive { recipe_files, .. } => {
+                Some(recipe_files)
+            }
+        }
+    }
+
+    fn digests(&self, root: &Path) -> Result<Vec<[u8; 32]>, Error> {
+        if !self.is_archive() {
+            return Ok(Vec::new());
+        }
+        let inventory = shader::archive::SourceInventory::load_native(root)
+            .map_err(|error| format!("native source inventory: {error:?}"))?;
+        let unique: HashSet<_> = inventory
+            .programs
+            .iter()
+            .flat_map(|program| program.stages.iter().map(|stage| stage.source))
+            .collect();
+        let mut digests: Vec<_> = unique.into_iter().collect();
+        digests.sort_unstable();
+        Ok(digests)
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

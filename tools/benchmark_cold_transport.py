@@ -142,7 +142,7 @@ def run(args):
     original = args.request_tsv.read_text()
     request_path.write_text("\n".join("source_root\t" + str(source) if line.startswith("source_root\t")
                                      else line for line in original.splitlines()) + "\n")
-    request, _ = transport.parse_request(request_path, None)
+    request, _ = transport.parse_request(request_path, None, recorded_exact=True)
     target = [request[key] for key in TARGET]
     previous = json.loads(args.compare.read_text()) if args.compare else None
     report = dict(version=1, ok=False, source_run=captured["source_run"], tools_root=str(tools_root),

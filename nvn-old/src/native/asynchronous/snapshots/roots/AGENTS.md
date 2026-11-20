@@ -1,2 +1,0 @@
-- Rebuild the direct catalogue from every original run in capture order, including duplicate, prefix and unresolved entries. Deferred membership follows the original recipe even after closure resolves a leaf.
-- Keep the first unconditional fallback and only scalar predicates preceding it. Replay rereads current pointers in sorted low/high order. Catalogue membership grants no value or admission authority.

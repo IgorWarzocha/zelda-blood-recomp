@@ -22,13 +22,12 @@ members = [
     "lifter",
     "memory",
     "nvn",
-    "nvn-old",
-    "nvn-old/command",
     "platform",
     "player",
     "range-watch",
     "rt-module",
     "shader",
+    "shader-prep",
     "vk",
 ]
 

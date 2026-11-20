@@ -97,17 +97,10 @@ pub struct PresentOverlay {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PresentTimings {
     pub acquire_ns: u64,
-    /// Host time spent waiting for physical completion, not GPU busy time.
-    /// Async submission leaves this zero for the completion owner to fill.
-    pub gpu_ns: u64,
     pub present_ns: u64,
-    pub replay_ns: u64,
     /// Driver estimates for this process's device-local heaps, not residency.
     /// None when VK_EXT_memory_budget is unavailable.
     pub vram_usage_budget: Option<[u64; 2]>,
-    /// Filled by the NVN executor, not by host presentation itself.
-    pub native_pipelines: Option<[u64; 2]>,
-    pub preparation_capture_only: bool,
     /// Completed GPU timeline span of guest work, not GPU busy time.
     pub gpu_frame_ns: Option<u64>,
 }

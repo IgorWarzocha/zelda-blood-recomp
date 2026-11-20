@@ -12,10 +12,8 @@ machine-routing skill before offloading builds or accessing another machine.
 
 - Use official `perf` CPU samples before attributing high process CPU to native
   guest execution. Source-analysis workers previously dominated that aggregate.
-  The legacy replay HUD sums elapsed command replay slices, not CPU busy
-  time. The retained NVN HUD instead shows sealed operations, accepted
-  programs and the latest observed physical queue timeline point. This is a
-  lower bound without extra polling, not GPU time or instantaneous backlog.
+  The NVN HUD uses the latest observed physical queue timeline point. This is
+  a lower bound without extra polling, not GPU time or instantaneous backlog.
 - When displays are late despite low utilisation, follow one late frame. The HUD
   reports process CPU as a share of all logical CPUs. Estimate GPU engine activity
   from the same DRM client's engine-time delta divided by elapsed time between

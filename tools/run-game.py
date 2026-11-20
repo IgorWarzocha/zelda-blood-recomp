@@ -103,8 +103,6 @@ def main():
     parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
-    parser.add_argument("--no-replay-phase-profile", action="store_true",
-                        help="disable replay CPU phase spans and summaries without changing other profiling")
     operation_profile = parser.add_mutually_exclusive_group()
     operation_profile.add_argument("--no-gpu-operation-profile", action="store_true",
                                    help="disable per-operation GPU profiling so native generated draws can run; frame causal tracing is unchanged")
@@ -214,7 +212,6 @@ def main():
                           args.gpu_telemetry_after, capture is not None,
                           native_fault_source=args.native_fault_source,
                           gpu_memory_audit=args.gpu_memory_audit,
-                          replay_phase_profile=not args.no_replay_phase_profile,
                           gpu_operation_profile=not args.no_gpu_operation_profile,
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
         metadata_audit = run_capture.audit_environment(args, env, out)
@@ -222,18 +219,14 @@ def main():
         parser.error(str(error))
     causal_trigger = run_capture.causal_environment(args, env, out)
     causal_input_at = None
-    env.pop("ZELDA_NATIVE_PREP_STREAM", None)
-    env.pop("ZELDA_NATIVE_PREP_SERVER_SHARE", None)
     env.pop("ZELDA_HOST_BDA_LEDGER", None)
     if args.host_bda_ledger:
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
-    env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build, profile=str(profile),
                     visual_failure_observation=observation.metadata(),
                     gpu_metadata_audit=metadata_audit,
                     instrumentation=dict(
                         gpu_memory_audit=env.get("ZELDA_GPU_MEMORY_AUDIT") == "1",
-                        replay_phase_profile=env.get("ZELDA_REPLAY_PHASE_PROFILE") == "1",
                         gpu_operation_profile=env.get("ZELDA_GPU_OPERATION_PROFILE") == "1",
                         gpu_operation_causal_profile=env.get("ZELDA_GPU_OPERATION_PROFILE_CAUSAL") == "1",
                         cpu_stats=env.get("ZELDA_CPU_STATS") == "1",

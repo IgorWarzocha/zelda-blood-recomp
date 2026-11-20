@@ -44,7 +44,7 @@ class Pipeline:
         self.session._status("desktop-producer-check")
         self.desktop.verify()
         session = self.session
-        command = self.desktop.command(["env", "-u", "ZELDA_NATIVE_PREP_STREAM", "-u", "ZELDA_NATIVE_PREP_SERVER_SHARE",
+        command = self.desktop.command(["env",
             "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + self.request["optimize"],
             session.cpu_executable, "--stream", session.directory / "request.tsv",
             session.game_root / "oot-update/romfs", session.source_root.parent], work=True)
@@ -70,7 +70,7 @@ class Pipeline:
                         "ZELDA_OFFLINE_DISCOVERY_PLAN_SHA256=" + digest,
                         "ZELDA_OFFLINE_INPUT_SELECTION=" + session.remote + "/prepared-input-selection.tsv",
                         "ZELDA_OFFLINE_INPUT_SELECTION_SHA256=" + session.input_selection_sha]
-        command = remote_command(["env", "-u", "ZELDA_NATIVE_PREP_STREAM", "-u", "ZELDA_NATIVE_PREP_SERVER_SHARE",
+        command = remote_command(["env",
             "ZELDA_OFFLINE_PRODUCER_REVISION=" + revision, "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + self.request["optimize"],
             *prepared,
             session.remote + "/prepare-shaders", "--stream", session.remote + "/request.tsv",

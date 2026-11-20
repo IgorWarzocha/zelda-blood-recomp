@@ -154,10 +154,6 @@ impl Session {
             now_ns.saturating_sub(self.last_present_ns)
         };
         self.last_present_ns = now_ns;
-        let (gpu, replay) = sample
-            .legacy
-            .as_ref()
-            .map_or((0, 0), |legacy| (legacy.gpu_ns, legacy.replay_ns));
         self.frame = self.frame.saturating_add(1);
         Sampler::new().set_present_frame(self.frame);
         if self.frame == 1 {
@@ -167,12 +163,11 @@ impl Session {
         let mut waits = [HostNanos::new(0); diag::perf::WAIT_KINDS];
         waits[diag::perf::WaitKind::Pace.index()] =
             HostNanos::new(sample.acquire_ns.saturating_add(sample.present_ns));
-        waits[diag::perf::WaitKind::Fence.index()] = HostNanos::new(gpu);
         self.timing.note_present(diag::perf::FrameWaits {
             frame: PresentFrame::new(self.frame),
             interval: HostNanos::new(interval),
             waits,
-            replay: HostNanos::new(replay),
+            replay: HostNanos::new(0),
         });
         self.metrics.presented(sample);
         self.log.note(&self.timing);

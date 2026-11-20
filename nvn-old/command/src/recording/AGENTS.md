@@ -1,4 +1,0 @@
-- Inline calls charge no command memory. Copies charge the callee's lifetime recording total, not its current pool counter. Publish structural recipes and semantic leases together. In-flight work retains the old immutable Block.
-- `actions.rs` preserves consumer order against inherited queue state. Stable invalid operands fail at their original apply/fetch boundary. Deferred reads are invocation patches after logical waits and CPU admission, never published values.
-- Seal pure setter runs at publication. Partial execution budgets use original commands. Deferred operand slots never belong to a register run.
-- `buffers.rs` shares checked extents across capture and replay. Uniform bindings round to 256 bytes within the 64 KiB bound. Admit the real tail, never zero-pad it. Storage sizes stay exact.

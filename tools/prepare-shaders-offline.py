@@ -32,17 +32,7 @@ def run(args, resume=None):
     captured_compiler = request["compiler"]
     if not HEX.fullmatch(args.expected_compiler_id):
         raise ValueError("expected compiler identity must be 64 lowercase hex digits")
-    if (args.graphics_subgroups is None) != (args.sampled_capacity_limit is None):
-        raise ValueError("supply both graphics subgroup widths and sampled capacity limit")
-    if args.graphics_subgroups is not None:
-        if request.get("target_route") == "native":
-            raise ValueError("native exact target facts must come from the desktop capture")
-        request.update(graphics_subgroups=args.graphics_subgroups,
-                       sampled_capacity_limit=str(args.sampled_capacity_limit))
-    if not {"graphics_subgroups", "sampled_capacity_limit"} <= request.keys():
-        raise ValueError("whole-title preparation needs actual execution-device graphics subgroup widths and sampled capacity limit")
-    request.update(version=request["version"] if request["version"] == "7" else "6",
-                   scope="archive", compiler=args.expected_compiler_id)
+    request.update(scope="archive", compiler=args.expected_compiler_id)
     out = args.out.resolve()
     if out == source or out.is_relative_to(source) or source.is_relative_to(out):
         raise ValueError("offline evidence must be separate from the shader source cache")
@@ -56,7 +46,7 @@ def run(args, resume=None):
                       producer_revision=args.producer_revision, resume=resume,
                       desktop_only=args.desktop_only, cpu_executable=args.cpu_executable)
     report = dict(ok=False, compiler=request["compiler"], scope=request["scope"],
-                  target_route=request.get("target_route", "legacy"),
+                  target_route=request["target_route"],
                   source_root=str(source), placement="desktop-only" if args.desktop_only else "desktop-and-server-offline",
                   captured_compiler=captured_compiler,
                   captured_request_sha256=hashlib.sha256(args.request_tsv.read_bytes()).hexdigest(),
@@ -153,8 +143,6 @@ if __name__ == "__main__":
                         help="revalidate and finish an interrupted run's exact request using its verified cached producer")
     parser.add_argument("--producer-revision",
                         help="complete committed producer revision; requires an existing verified binary, never rebuilds")
-    parser.add_argument("--graphics-subgroups", help="actual V,TC,TE,G,F,C,T,M subgroup widths, comma-separated; zero means unsupported")
-    parser.add_argument("--sampled-capacity-limit", type=int, help="actual graphics sampled-capacity limit; zero selects exact descriptor fallback")
     parser.add_argument("--expected-compiler-id")
     parser.add_argument("--out", type=Path, help="fresh offline evidence directory")
     parser.add_argument("--server", default="server", help="offline CPU producer SSH alias")

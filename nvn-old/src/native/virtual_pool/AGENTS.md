@@ -1,5 +1,0 @@
-- Mapping witnesses prove address identity only. Resolve extents and serials under one catalogue guard. Logical uniqueness does not prove physical coverage, CPU/GPU ownership or content.
-- Retire every virtual alias before a guest object address can name replacement storage. Validate the whole ordered mapping batch before publication. Physical CPU alias indexing includes CPU-inaccessible imported wrappers.
-- Maintain physical canonical versions beside the bytes, invalidating before any store or merge. Later NVN visibility publication is not the memory proof. Renew a page proof only after checking its original witness before the store and observing the result under the same AddressSpace lock.
-- `PublishedSource` carries the exact post-store `CpuSourceStamp`, not a whole-page ownership proof. Clipping does not renew it. Even an empty inherited delta needs original CPU and mapping validation.
-- Pool/builder ABI operations use shared CPU-only admission and ordinary checked guest memory, not frontend capture admission. Do not cache mutable ABI fields.

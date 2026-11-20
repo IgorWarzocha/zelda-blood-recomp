@@ -1,0 +1,86 @@
+//! One actual cold compiler job, before host/SDL/Vulkan initialization.
+use super::*;
+
+pub(super) fn run() -> Result<(), String> {
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    if args.len() != 9 {
+        return Err("invalid native preparation job arguments".into());
+    }
+    let root = Path::new(&args[0]);
+    let kind = args[1].to_str().ok_or("invalid job kind")?;
+    let token = args[2].to_str().ok_or("invalid job token")?;
+    let target = CpuPreparationTarget {
+        sampled_limit: 0,
+        compute_subgroup_size: args[3]
+            .to_str()
+            .ok_or("invalid subgroup")?
+            .parse()
+            .map_err(|_| "invalid subgroup")?,
+        dynamic_texture_offsets: args[4].to_str() == Some("1"),
+        cooperative_matrix: args[5].to_str() == Some("1"),
+        preserved_float16: args[6].to_str() == Some("1"),
+        denorm_flush_32: args[7].to_str() == Some("1"),
+    };
+    if !target.compute_subgroup_size.is_power_of_two()
+        || target.compute_subgroup_size > 128
+        || !["0", "1"].contains(&args[4].to_str().unwrap_or(""))
+        || !["0", "1"].contains(&args[5].to_str().unwrap_or(""))
+        || !["0", "1"].contains(&args[6].to_str().unwrap_or(""))
+        || !["0", "1"].contains(&args[7].to_str().unwrap_or(""))
+    {
+        return Err("invalid native compiler target".into());
+    }
+    if args[8] != "-" {
+        return Err("offline native jobs do not support fault instrumentation".into());
+    }
+    let mut owner = n::Compiler::default();
+    owner.set_directory(root);
+    let mut compiler = owner.fork_worker();
+    match kind {
+        "exact" | "exact-record" | "candidate" => {
+            let identity = digest(token)?;
+            let request = if kind == "candidate" {
+                n::ColdRequest::load_candidate(root, &identity)?
+            } else {
+                n::ColdRequest::load(root, &identity)?
+            };
+            let source = request.load_source(root)?;
+            let artifact = if kind == "candidate" {
+                compiler.compile_candidate(&source, &request.specialization)
+            } else {
+                compiler.compile(&source, &request.specialization)
+            }
+            .map_err(|e| e.to_string())?;
+            if kind == "exact-record" {
+                let (_, key) = compiler
+                    .prepared_record(&source, &request.specialization)
+                    .map_err(|e| e.to_string())?;
+                println!("artifact\t{}\t{}", hex(&artifact.fingerprint), hex(&key));
+            } else {
+                println!("artifact\t{}", hex(&artifact.fingerprint));
+            }
+        }
+        "original" => {
+            match sources::compile_one_direct(root, &digest(token)?, target, &mut compiler)? {
+                sources::Outcome::Compute(artifact) => {
+                    println!("compute\t{}", hex(&artifact.fingerprint))
+                }
+                sources::Outcome::Unavailable(detail) => {
+                    println!("unavailable\t{}", hex(bounded_detail(&detail).as_bytes()))
+                }
+                sources::Outcome::Typed => {
+                    return Err("compute job became a typed-only source".into());
+                }
+            }
+        }
+        _ => return Err("unknown native preparation job kind".into()),
+    }
+    Ok(())
+}
+
+fn digest(text: &str) -> Result<[u8; 32], String> {
+    let bytes = decode_bytes(text)?;
+    bytes
+        .try_into()
+        .map_err(|_| "native preparation identity width".into())
+}

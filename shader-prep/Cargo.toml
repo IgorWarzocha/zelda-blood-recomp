@@ -1,0 +1,17 @@
+[package]
+name = "shader-prep"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+description = "Offline, device-targeted shader preparation for Zelda."
+
+[[bin]]
+name = "prepare-shaders"
+path = "src/main.rs"
+
+[dependencies]
+fs = { path = "../fs" }
+platform = { path = "../platform" }
+shader = { path = "../shader" }

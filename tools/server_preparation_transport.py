@@ -158,7 +158,7 @@ def _publish_files(session, records, verified, root, node):
                     os.unlink(temporary)
 
 
-def parse_request(path, expected):
+def parse_request(path, expected, *, recorded_exact=False):
     request = {}
     for line in path.read_text().splitlines():
         key, value = line.split("\t", 1)
@@ -169,6 +169,8 @@ def parse_request(path, expected):
                 "cooperative_matrix", "preserved_float16", "denorm_flush_32", "fault_source",
                 "optimize", "policy", "chunk_size", "scope"}
     version = request.get("version")
+    if not recorded_exact and (version != "7" or request.get("target_route") != "native"):
+        raise ValueError("use native-preparation-target.tsv captured by the retained NVN host")
     if version in ("6", "7"):
         required |= {"graphics_subgroups", "sampled_capacity_limit"}
     if version == "7":

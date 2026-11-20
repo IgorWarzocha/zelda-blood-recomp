@@ -1,3 +1,0 @@
-- Cache windows use weak capture identity and the eviction generation. Hashes select candidates only, with full byte comparison on every hit. Clip all reads/copies to admitted intervals, never expose chunk edges.
-- Copy-first host-cached chunks are transfer sources only. Qualified BDA reads promote separately. Retire each ID after its actual use.
-- Route evicted prepared direct-binding IDs to the enclosing operation's transients even across nested texture uploads, suspensions or errors. The earlier upload prefix cannot retire a later draw/dispatch input.

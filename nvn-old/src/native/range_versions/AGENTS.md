@@ -1,3 +1,0 @@
-- `same_snapshot` relies on retained root identity. Mutate shared paths only through `Arc::make_mut`, and never compare unowned addresses.
-- `uniform` requires one stored interval or untouched gap, not a subtree maximum. Retain selection bounds when interpreting implicit zero gaps. Bounded collection must not publish a partial witness.
-- Validate a sorted write batch before moving the root. Keep original per-range versions, untouched branches and zero gaps.

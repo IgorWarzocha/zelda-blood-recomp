@@ -1,5 +1,0 @@
-- `record_operands` shares validation and read sizes with `CpuApi`. The caller admits exact CPU operands before decoding. GPU targets are not CPU operands. Deferred handle arrays keep their record-time capture and original submit-time source. Deferred push constants stay unread at record time.
-- Queue full source analysis after successful `BindProgram` recording, outside the command owner. Constructor catalogue preload is not analysis demand.
-- Only typed operand recording may use the read-only `CpuAccess` release. Generic SDK calls keep their existing source-publication boundaries.
-- `CommandStore` keeps one permanent slot per address. Release the registry before waiting on a slot. Lock command owner before AddressSpace, and only for already-admitted nonfaulting reads. Leave the command loan before visibility, renderer/frontend admission, retirement, runtime resume or guest callbacks.
-- Packed setters keep checked read/modify/write under one AddressSpace loan. Reservations are neither mapping pins nor permission proofs. The loan does not make native guest stores atomic with the setter.

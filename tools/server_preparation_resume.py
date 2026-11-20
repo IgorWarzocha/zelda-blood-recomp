@@ -117,8 +117,6 @@ def configure(args):
     if args.resume_run is None:
         return None
     resume = Resume(args.resume_run)
-    if args.graphics_subgroups is not None or args.sampled_capacity_limit is not None:
-        raise ValueError("resume preserves the frozen request's exact device facts")
     if args.request_tsv is not None and args.request_tsv.resolve() != resume.request_path:
         raise ValueError("resume request must be the interrupted run's frozen request")
     if args.expected_compiler_id not in (None, resume.request["compiler"]):

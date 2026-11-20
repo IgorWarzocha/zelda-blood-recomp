@@ -49,7 +49,7 @@ def binary_identity(binary, expected):
 
 
 def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
-                replay_phase_profile=True, gpu_operation_profile=True, gpu_operation_causal_profile=False,
+                gpu_operation_profile=True, gpu_operation_causal_profile=False,
                 gpu_memory_audit=False):
     if gpu_operation_causal_profile and not gpu_operation_profile:
         raise ValueError("causal GPU operation profiling requires GPU operation profiling")
@@ -58,7 +58,7 @@ def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
         raise ValueError("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1")
     env = {key: value for key, value in inherited.items() if not key.startswith((
         "ZELDA_FRAME_DUMP_", "ZELDA_FRAME_CAUSAL_", "ZELDA_GPU_AUDIT_", "ZELDA_VIDEO_AUDIT_",
-        "ZELDA_GPU_OPERATION_PROFILE", "ZELDA_REPLAY_PHASE_"))}
+        "ZELDA_GPU_OPERATION_PROFILE"))}
     if capture:
         env.update({key: value for key, value in inherited.items()
                     if key.startswith("ZELDA_FRAME_DUMP_")})
@@ -71,11 +71,7 @@ def environment(inherited, delay=0, capture=False, native_fault_source=None, *,
                ZELDA_GPU_OPERATION_PROFILE_CAUSAL="1" if gpu_operation_causal_profile else "0",
                ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT="1",
                ZELDA_GPU_OPERATION_PROFILE_AFTER_MS=str(int(delay * 1000)),
-               ZELDA_GPU_OPERATION_PROFILE_DURATION_MS="60000",
-               ZELDA_REPLAY_PHASE_PROFILE="1" if replay_phase_profile else "0",
-               ZELDA_REPLAY_PHASE_AFTER_PRESENT="1",
-               ZELDA_REPLAY_PHASE_AFTER_MS=str(int(delay * 1000)),
-               ZELDA_REPLAY_PHASE_DURATION_MS="60000")
+               ZELDA_GPU_OPERATION_PROFILE_DURATION_MS="60000")
     return env
 
 

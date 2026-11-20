@@ -8,14 +8,6 @@ publish = false
 license = "GPL-3.0-or-later"
 description = "Native compiled guest host with Rust services and Vulkan rendering."
 
-[features]
-legacy-nvn = ["dep:nvn-old"]
-
-[[bin]]
-name = "prepare-shaders"
-path = "src/bin/prepare-shaders.rs"
-required-features = ["legacy-nvn"]
-
 [dependencies]
 cpu = { path = "../cpu" }
 cfg = { path = "../cfg" }
@@ -30,7 +22,6 @@ lifter = { path = "../lifter" }
 memory = { path = "../memory" }
 vk = { path = "../vk" }
 nvn = { path = "../nvn" }
-nvn-old = { path = "../nvn-old", optional = true }
 platform = { path = "../platform" }
 player = { path = "../player" }
 rt-module = { path = "../rt-module" }
