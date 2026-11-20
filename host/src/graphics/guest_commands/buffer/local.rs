@@ -4,6 +4,15 @@ use super::*;
 use crate::graphics::guest_commands::{Recorders, bindings};
 
 impl Buffer {
+    fn ordered_barrier(&mut self) -> Result<(), BootFault> {
+        if let Some(recording) = self.recording.as_mut() {
+            recording.barrier();
+        } else {
+            self.list()?.parts.push(Part::Barrier);
+        }
+        Ok(())
+    }
+
     pub(super) fn set(
         &mut self,
         call: &mut Call<'_>,
@@ -61,11 +70,27 @@ pub(in crate::graphics) fn record_local(
             }
             buffer.charge(32)?;
             if x[1] as u32 != 0 {
-                if let Some(recording) = buffer.recording.as_mut() {
-                    recording.barrier();
-                } else {
-                    buffer.list()?.parts.push(Part::Barrier);
+                buffer.ordered_barrier()?;
+            }
+            None
+        }
+        "nvnCommandBufferSetTiledCacheAction" | "nvnCommandBufferSetTiledCacheTileSize" => {
+            let flush = if name.ends_with("Action") {
+                match x[1] as u32 {
+                    // Vulkan controls tile allocation and render-target binning.
+                    1 | 5 | 6 => false,
+                    2..=4 => true,
+                    action => return Err(fault(("invalid NVN tiled-cache action", action))),
                 }
+            } else {
+                false
+            };
+            if !buffer.can_charge(8) {
+                return buffer.refill_command(call, 8);
+            }
+            buffer.charge(8)?;
+            if flush {
+                buffer.ordered_barrier()?;
             }
             None
         }
