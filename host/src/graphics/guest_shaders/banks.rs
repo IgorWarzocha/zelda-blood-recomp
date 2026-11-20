@@ -7,7 +7,7 @@ pub(crate) struct Range {
     pub size: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Bindings {
     pub ubo: [Range; 18],
     pub ssbo: [Range; 16],

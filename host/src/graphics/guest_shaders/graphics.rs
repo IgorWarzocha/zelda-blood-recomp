@@ -2,7 +2,7 @@
 use super::*;
 use nvn::abi as vk;
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct GraphicsInterface {
     pub inputs: Vec<n::Io>,
     pub colors: Vec<n::Scalar>,

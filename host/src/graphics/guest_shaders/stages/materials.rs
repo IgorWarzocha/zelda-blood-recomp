@@ -1,5 +1,6 @@
 //! Exact material selections outlive the per-draw packet and its mutable roots.
 use super::*;
+use std::collections::VecDeque;
 
 // Charge retained rows (including room for the lookup and native descriptor
 // owners) rather than counting a singleton and a whole directory equally.
