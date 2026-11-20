@@ -52,6 +52,8 @@ pub fn cold_source_bytes(source: &Source) -> usize {
 /// Exact compute and graphics specialization for the native NVN backend.
 #[derive(Clone, Copy)]
 pub struct NativeDeviceSpecialization {
+    /// Zero when runtime descriptor arrays are not enabled on the execution device.
+    pub sampled_limit: u32,
     pub subgroup_size: u32,
     /// Device support for cooperative F16 with a required full wave32.
     pub cooperative_matrix: bool,
@@ -71,7 +73,16 @@ impl NativeDeviceSpecialization {
         spec.preserved_float16 = self.preserved_float16;
         spec.denorm_flush_32 = self.denorm_flush_32;
         spec.dynamic_texture_offsets = self.dynamic_texture_offsets;
-        spec.runtime_sampled_images = false;
+        spec.runtime_sampled_images = self.sampled_limit != 0
+            && matches!(info.stage, Stage::Vertex | Stage::Fragment)
+            && spec.images.iter().any(|b| b.runtime_array(true))
+            && spec
+                .images
+                .iter()
+                .filter(|b| b.kind == ImageKind::Sampled)
+                .map(|b| u64::from(b.count))
+                .sum::<u64>()
+                <= u64::from(self.sampled_limit);
         spec.fault_capture = false;
         spec.cooperative_matrix = self.cooperative_matrix
             && self.subgroup_size == 32

@@ -96,9 +96,6 @@ impl Pipeline {
         for b in p.bindings.values() {
             *counts.entry(b.kind).or_default() += b.count;
         }
-        if counts.values().map(|n| *n as usize).sum::<usize>() != entries.len() {
-            return Err(Error::Invalid("incomplete descriptor packet"));
-        }
         let sizes = counts
             .into_iter()
             .map(|(ty, descriptor_count)| vk::DescriptorPoolSize {
@@ -135,6 +132,7 @@ impl Pipeline {
         let mut images = Vec::with_capacity(entries.len());
         let mut buffers = Vec::with_capacity(entries.len());
         let mut used = HashSet::new();
+        let mut occupied = HashMap::<u32, (u32, u32)>::new();
         let mut image_access = HashMap::new();
         let mut accesses = crate::image_footprint::ImageFootprint::default();
         for d in entries.iter() {
@@ -145,6 +143,9 @@ impl Pipeline {
             if d.element >= b.count || !used.insert((d.binding, d.element)) {
                 return Err(Error::Invalid("descriptor array element"));
             }
+            let (n, end) = occupied.entry(d.binding).or_default();
+            *n += 1;
+            *end = (*end).max(d.element + 1);
             use DescriptorValue as V;
             use vk::DescriptorType as T;
             if d.write && !matches!(b.kind, T::STORAGE_IMAGE | T::STORAGE_BUFFER) {
@@ -199,6 +200,13 @@ impl Pipeline {
             }
             images.push(img);
             buffers.push(buf);
+        }
+        for b in p.bindings.values() {
+            let (n, end) = occupied.get(&b.binding).copied().unwrap_or_default();
+            if n == 0 || end != n || (n != b.count && !(b.runtime && ctx.caps.partial_descriptors))
+            {
+                return Err(Error::Invalid("descriptor packet missing bound prefix"));
+            }
         }
         let writes = entries
             .iter()

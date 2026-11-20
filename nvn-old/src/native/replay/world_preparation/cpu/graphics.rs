@@ -67,7 +67,8 @@ pub(super) fn inputs(
         ));
     }
     if target.native_exact {
-        let spec = target.project_native(&source, request.specialization.clone(), subgroup)?;
+        let spec =
+            target.project_native(&source, request.specialization.clone(), subgroup, device.1)?;
         return Ok((request, source, spec));
     }
     let mut spec = request.for_device(

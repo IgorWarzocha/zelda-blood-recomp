@@ -255,7 +255,6 @@ impl Logical {
         let mut rendering = policy::v13(&supported13, native_subgroup32);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
-        eprintln!("vk: native sampled-image descriptor arrays enabled={native_bindless}");
         let mut timeline = policy::v12(&supported12, native_bindless, cooperative_matrix);
         let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default()
             .provoking_vertex_last(provoking_last);
@@ -479,6 +478,7 @@ impl Logical {
             null_descriptor,
             storage_nonuniform: timeline.shader_storage_image_array_non_uniform_indexing != 0,
             native_bindless,
+            partial_descriptors: timeline.descriptor_binding_partially_bound != 0,
             native_graphics,
             shader_draw_parameters: supported11.shader_draw_parameters != 0,
             sampler_anisotropy,

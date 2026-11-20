@@ -34,7 +34,7 @@ impl CpuPreparationTarget {
         fault: Option<[u8; 32]>,
     ) -> Result<shader::native::Specialization, String> {
         if self.native_exact {
-            return self.project_native(source, spec, self.compute_subgroup_size);
+            return self.project_native(source, spec, self.compute_subgroup_size, 0);
         }
         spec.subgroup_size = self.compute_subgroup_size;
         spec.cooperative_matrix = self.cooperative_matrix;
@@ -50,8 +50,10 @@ impl CpuPreparationTarget {
         source: &shader::native::Source,
         spec: shader::native::Specialization,
         subgroup_size: u32,
+        sampled_limit: u32,
     ) -> Result<shader::native::Specialization, String> {
         shader::native::NativeDeviceSpecialization {
+            sampled_limit,
             subgroup_size,
             cooperative_matrix: self.cooperative_matrix,
             preserved_float16: self.preserved_float16,

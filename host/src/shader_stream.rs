@@ -80,11 +80,11 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     };
     if target.native_exact
         && (fault.is_some()
-            || graphics.is_none_or(|(_, capacity)| capacity != 0)
+            || graphics.is_none()
             || (target.cooperative_matrix && target.compute_subgroup_size != 32))
     {
         return Err(
-            "invalid native exact target (fault capture, sampled capacity or matrix subgroup)"
+            "invalid native exact target (fault capture, missing graphics target or matrix subgroup)"
                 .into(),
         );
     }

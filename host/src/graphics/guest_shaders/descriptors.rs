@@ -82,28 +82,17 @@ pub(super) struct Descriptors<V> {
 }
 
 impl<V: Clone> Descriptors<V> {
-    pub fn select<D: Directory<View = V>>(
+    pub fn handle_words(
         source: &n::Source,
         analysis: &n::Analysis,
         banks: &Banks,
         launch: Launch,
-        directory: &D,
-        null_supported: bool,
-    ) -> Result<Self, BootFault> {
-        let stage = analysis.program.stage;
-        let mut result = Self {
-            images: Vec::new(),
-            samplers: None,
-        };
-        let mut sampler_ids = BTreeSet::new();
-        let mut opaque_samplers = false;
-        let mut null_sampler = false;
-        let mut ordinary_sampler_zero = false;
-        let mut ids = [None, None];
-        let mut views = [HashMap::new(), HashMap::new()];
+    ) -> Vec<Option<u32>> {
         let mut read_word = |bank, byte| banks.word(source, launch, bank, byte);
-        for &usage in &analysis.images {
-            let word = match usage.handle {
+        analysis
+            .images
+            .iter()
+            .map(|usage| match usage.handle {
                 n::ImageHandle::Constant { bank, byte } => read_word(bank, byte),
                 n::ImageHandle::Register { .. } => analysis
                     .image_handle_sources
@@ -122,7 +111,28 @@ impl<V: Clone> Descriptors<V> {
                         }
                         n::ImageHandleValue::Loaded(_) => None,
                     }),
-            };
+            })
+            .collect()
+    }
+
+    pub fn select<D: Directory<View = V>>(
+        analysis: &n::Analysis,
+        words: &[Option<u32>],
+        directory: &D,
+        null_supported: bool,
+    ) -> Result<Self, BootFault> {
+        let stage = analysis.program.stage;
+        let mut result = Self {
+            images: Vec::new(),
+            samplers: None,
+        };
+        let mut sampler_ids = BTreeSet::new();
+        let mut opaque_samplers = false;
+        let mut null_sampler = false;
+        let mut ordinary_sampler_zero = false;
+        let mut ids = [None, None];
+        let mut views = [HashMap::new(), HashMap::new()];
+        for (&usage, &word) in analysis.images.iter().zip(words) {
             let direct = word.map(|word| word & TIC_MASK);
             let kind = usize::from(usage.kind == n::ImageKind::Storage);
             let selected = match &direct {
@@ -276,7 +286,6 @@ impl<V: Clone> Descriptors<V> {
     }
 
     pub fn specialize(&self, spec: &mut n::Specialization) {
-        spec.runtime_sampled_images = false;
         spec.images = self.images.iter().map(|g| g.declaration.clone()).collect();
         spec.samplers = self.samplers.iter().map(|(decl, _)| decl.clone()).collect();
     }
@@ -307,5 +316,46 @@ impl<V: Clone> Descriptors<V> {
                         sampler_policy: n::SamplerBinding::encode_policy(decl.address_modes[i]),
                     })
             }))
+    }
+
+    pub fn directory_words(&self, runtime: bool) -> Result<(usize, Vec<u8>), BootFault> {
+        let mut words = Vec::new();
+        let mut headers = 0;
+        if runtime {
+            // Groups are assigned bindings in insertion order; the sampler
+            // follows every image. Both the header and the entries use it.
+            headers = self.images.len() + usize::from(self.samplers.is_some());
+            let counts = self
+                .images
+                .iter()
+                .map(|g| (g.declaration.binding, g.declaration.count))
+                .chain(self.samplers.iter().map(|(s, _)| (s.binding, s.count)));
+            let total = counts
+                .clone()
+                .try_fold(headers as u32, |n, (_, count)| n.checked_add(count))
+                .ok_or_else(|| fault("NVN image directory overflow"))?;
+            let mut first = headers as u32;
+            for (binding, count) in counts {
+                let end = first + count;
+                words.extend(
+                    n::ImageMapGroup {
+                        binding,
+                        first,
+                        end,
+                        total,
+                    }
+                    .words()
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes),
+                );
+                first = end;
+            }
+        }
+        words.extend(
+            self.map()
+                .flat_map(n::ImageMapEntry::words)
+                .flat_map(u32::to_le_bytes),
+        );
+        Ok((headers, words))
     }
 }

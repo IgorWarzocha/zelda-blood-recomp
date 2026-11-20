@@ -21,10 +21,9 @@ pub(super) fn capture(root: &Path, caps: &nvn::GpuCaps) -> Result<(), BootFault>
     ]
     .map(|stage| caps.stage_width(stage).to_string())
     .join(",");
-    // This field denotes extra normalization capacity, not a Vulkan limit.
-    // Native NVN binds exact descriptor counts and has no extra slot route.
+    let sampled = caps.sampled_limit;
     let request = format!(
-        "version\t7\nscope\tarchive\ncompiler\t{}\nsource_root\t{root_text}\ntarget_route\tnative\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\ndenorm_flush_32\t{}\nfault_source\t-\noptimize\t{}\npolicy\tchunks\nchunk_size\t5000\ngraphics_subgroups\t{subgroups}\nsampled_capacity_limit\t0\n",
+        "version\t7\nscope\tarchive\ncompiler\t{}\nsource_root\t{root_text}\ntarget_route\tnative\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\ndenorm_flush_32\t{}\nfault_source\t-\noptimize\t{}\npolicy\tchunks\nchunk_size\t5000\ngraphics_subgroups\t{subgroups}\nsampled_capacity_limit\t{sampled}\n",
         n::compiler_identity(),
         caps.stage_width(n::Stage::Compute),
         u8::from(caps.dynamic_texture_offsets),

@@ -201,9 +201,9 @@ def parse_request(path, expected):
     route = request.get("target_route", "legacy")
     if route not in ("native", "legacy"):
         raise ValueError("invalid preparation target route")
-    if route == "native" and (request["fault_source"] != "-" or int(capacity) != 0
+    if route == "native" and (request["fault_source"] != "-"
                               or (request["cooperative_matrix"] == "1" and subgroup != 32)):
-        raise ValueError("invalid native exact target (fault capture, sampled capacity or matrix subgroup)")
+        raise ValueError("invalid native exact target (fault capture or matrix subgroup)")
     root = Path(request["source_root"])
     if not root.is_absolute() or root.name != "native-source" or root.resolve() != root:
         raise ValueError("native source root must be absolute, canonical native-source directory")

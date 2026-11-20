@@ -56,6 +56,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) null_descriptor: bool,
     pub(in crate::gpu) storage_nonuniform: bool,
     pub(in crate::gpu) native_bindless: bool,
+    pub(in crate::gpu) partial_descriptors: bool,
     pub(in crate::gpu) native_graphics: Option<super::super::native_graphics::Native>,
     pub(in crate::gpu) shader_draw_parameters: bool,
     pub(in crate::gpu) sampler_anisotropy: bool,

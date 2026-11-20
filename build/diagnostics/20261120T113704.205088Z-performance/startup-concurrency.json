@@ -1,0 +1,31 @@
+{
+  "source_base": "a745b2a94f0ce1c42b637a50ce7683eeb0ac73d7",
+  "compiled_guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "before": {
+    "capture": "20261120T113019.806755Z-performance",
+    "host_sha256": "70ade62818de50b3fd6cf1411e724d255febf8b1207da0a424b9d745fbc36ad2",
+    "sample": "At 200 s, 106% process CPU, no guest frame. A later half-second task sample showed one running thread, 26 sleeping; about one CPU in aggregate. Across parseable graphics admissions before interruption, 2068 had active=1 versus 24 overlapping.",
+    "outcome": "Stopped this run during productive but serialized startup. Not a timeout or deadlock."
+  },
+  "candidate": {
+    "capture": "20261120T113704.205088Z-performance",
+    "host_sha256": "75765a4297ec4d27cd256222963400e829782374ff154b6a5f386247f620708b",
+    "graphics_inventory": 5336,
+    "graphics_resident": 128,
+    "graphics_driver_only": 3137,
+    "duplicate": 1122,
+    "incompatible": 949,
+    "errors": 0,
+    "pressure_retried": 0,
+    "pressure_deferred": 0,
+    "workers": 12,
+    "peak_stage_preparations": 12,
+    "peak_driver_calls": 12,
+    "graphics_phase_ms": 46505,
+    "total_preparation_finished_s": 62.1,
+    "first_guest_present_s": 70.9,
+    "material_selections_reused_minimum": 1024
+  },
+  "boundary": "The second run reused cache entries from the interrupted run. Actual admission overlap and startup completion, not a controlled cold-start speedup or gameplay acceptance. The executable-sharing shortcut and merged material descriptor reuse were built after this host was launched."
+}

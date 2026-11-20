@@ -6,9 +6,12 @@ use native_vk::graphics::{
     create_device_graphics,
 };
 use std::{collections::BTreeMap, sync::Arc};
+mod layout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingLayout {
+    /// Only reflected runtime arrays can have a guarded, unaddressable tail.
+    pub runtime: bool,
     pub binding: u32,
     pub kind: vk::DescriptorType,
     pub count: u32,
@@ -121,9 +124,23 @@ impl PipelineCompiler {
                     .stage_flags(b.stages)
             })
             .collect::<Vec<_>>();
+        let flags: Vec<_> = slots
+            .values()
+            .map(|b| {
+                if b.runtime && ctx.caps.partial_descriptors {
+                    vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                } else {
+                    vk::DescriptorBindingFlags::empty()
+                }
+            })
+            .collect();
+        let mut flag_info =
+            vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
         let set = unsafe {
             ctx.vk.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&rows),
+                &vk::DescriptorSetLayoutCreateInfo::default()
+                    .bindings(&rows)
+                    .push_next(&mut flag_info),
                 None,
             )
         }?;

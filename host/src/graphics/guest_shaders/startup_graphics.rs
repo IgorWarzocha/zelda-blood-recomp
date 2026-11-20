@@ -16,10 +16,6 @@ pub(in crate::graphics) struct GraphicsStartupProduct {
 }
 
 impl GraphicsStartupProduct {
-    pub(in crate::graphics) fn artifact(&self) -> &Arc<n::Artifact> {
-        &self.artifact
-    }
-
     pub(in crate::graphics) fn qualify(&self, caps: &nvn::GpuCaps) -> Result<(), BootFault> {
         graphics::qualify(&self.artifact, caps)
     }
@@ -95,15 +91,16 @@ impl State {
         &mut self,
         request: [u8; 32],
         result: Option<GraphicsStartupProduct>,
-    ) -> Option<Arc<n::Artifact>> {
+    ) -> Option<(Arc<n::Artifact>, Arc<[nvn::BindingLayout]>)> {
         self.compilation.startup_graphics_checked.insert(request);
         let prepared = result?;
+        let layout = stage_layout(prepared.artifact.stage, &prepared.spec);
         self.compilation.install_startup(
             prepared.source,
             prepared.spec,
             Arc::clone(&prepared.artifact),
         );
-        Some(prepared.artifact)
+        Some((prepared.artifact, layout))
     }
 
     pub(in crate::graphics) fn prepare_graphics_inventory(

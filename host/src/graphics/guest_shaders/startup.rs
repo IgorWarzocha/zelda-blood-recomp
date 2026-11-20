@@ -20,14 +20,17 @@ pub(super) fn hex(key: [u8; 32]) -> String {
     key.into_iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(in crate::graphics) fn artifact_layout(artifact: &n::Artifact) -> Arc<[BindingLayout]> {
+pub(in crate::graphics) fn stage_layout(
+    stage: n::Stage,
+    spec: &n::Specialization,
+) -> Arc<[BindingLayout]> {
     use vk::DescriptorType as T;
-    let stages = graphics::stage_flags(artifact.stage);
-    artifact
-        .interface
-        .images
+    let stages = graphics::stage_flags(stage);
+    let directory = spec.runtime_image_directory();
+    spec.images
         .iter()
         .map(|image| BindingLayout {
+            runtime: image.runtime_array(directory),
             binding: image.binding,
             count: image.count,
             stages,
@@ -38,18 +41,13 @@ pub(in crate::graphics) fn artifact_layout(artifact: &n::Artifact) -> Arc<[Bindi
                 (_, n::ImageKind::Storage) => T::STORAGE_IMAGE,
             },
         })
-        .chain(
-            artifact
-                .interface
-                .samplers
-                .iter()
-                .map(|sampler| BindingLayout {
-                    binding: sampler.binding,
-                    count: sampler.count,
-                    stages,
-                    kind: T::SAMPLER,
-                }),
-        )
+        .chain(spec.samplers.iter().map(|sampler| BindingLayout {
+            runtime: sampler.runtime_array(directory),
+            binding: sampler.binding,
+            count: sampler.count,
+            stages,
+            kind: T::SAMPLER,
+        }))
         .collect()
 }
 
@@ -191,7 +189,7 @@ impl State {
                     cancel,
                 )?;
                 graphics::qualify(&artifact, driver.caps())?;
-                let layout = artifact_layout(&artifact);
+                let layout = stage_layout(artifact.stage, spec);
                 let new = claimed
                     .lock()
                     .map_err(|_| fault("startup compute claims poisoned"))?
@@ -406,6 +404,7 @@ pub(super) fn capability_spec(
 
 #[derive(Clone, Copy)]
 pub(super) struct ShaderCaps {
+    pub sampled_limit: u32,
     pub subgroup32_stages: vk::ShaderStageFlags,
     pub subgroup_size: u32,
     pub preserved_float16: bool,
@@ -417,6 +416,13 @@ pub(super) struct ShaderCaps {
 impl From<&nvn::GpuCaps> for ShaderCaps {
     fn from(caps: &nvn::GpuCaps) -> Self {
         Self {
+            sampled_limit: if caps.runtime_arrays && caps.sampled_nonuniform {
+                caps.limits
+                    .max_per_stage_descriptor_sampled_images
+                    .min(caps.limits.max_descriptor_set_sampled_images)
+            } else {
+                0
+            },
             subgroup32_stages: caps.subgroup32_stages,
             subgroup_size: caps.subgroup_size,
             preserved_float16: caps.preserved_float16,
@@ -452,6 +458,7 @@ impl ShaderCaps {
         spec: n::Specialization,
     ) -> Result<n::Specialization, BootFault> {
         n::NativeDeviceSpecialization {
+            sampled_limit: self.sampled_limit,
             subgroup_size: self.stage_width(source.info().map_err(fault)?.stage),
             cooperative_matrix: self.matrix_wave32(),
             preserved_float16: self.preserved_float16,

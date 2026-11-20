@@ -133,8 +133,9 @@ impl Candidates {
                 let inputs = &input_groups[groups[0]].inputs;
                 result.metadata.counts.input_analyses += 1;
                 let candidate = (|| -> Result<_, String> {
-                    let subgroup_size =
-                        device.ok_or("missing execution-device vertex subgroup")?.0[0];
+                    let (widths, sampled_limit) =
+                        device.ok_or("missing execution-device vertex subgroup")?;
+                    let subgroup_size = widths[0];
                     let mut candidate = prepared
                         .candidate(
                             inputs,
@@ -152,6 +153,7 @@ impl Candidates {
                             &source,
                             candidate.specialization,
                             subgroup_size,
+                            sampled_limit,
                         )?;
                     } else {
                         candidate.specialization.fault_capture = fault == Some(source.identity());

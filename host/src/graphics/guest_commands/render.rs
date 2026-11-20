@@ -61,19 +61,53 @@ pub(super) enum SceneDraw {
 }
 
 impl Assembly {
-    fn new(stages: pipelines::StageSet<Arc<StagePacket>>) -> Self {
+    fn new(
+        stages: pipelines::StageSet<Arc<StagePacket>>,
+        caps: &nvn::GpuCaps,
+        previous: Option<&Self>,
+    ) -> Self {
         let mut layouts = Vec::new();
         let mut uses = Vec::new();
-        let mut descriptors = Vec::new();
+        let mut materials = stages
+            .iter()
+            .flatten()
+            .map(|s| &s.descriptors)
+            .filter(|s| !s.is_empty());
+        let descriptors = match (materials.next(), materials.next()) {
+            (None, _) => Arc::default(),
+            (Some(only), None) => only.clone(),
+            _ => {
+                if let Some(last) = previous.filter(|last| {
+                    fn owners(
+                        stages: &pipelines::StageSet<Arc<StagePacket>>,
+                    ) -> impl Iterator<Item = *const nvn::Descriptor> + '_ {
+                        stages
+                            .iter()
+                            .flatten()
+                            .filter(|s| !s.descriptors.is_empty())
+                            .map(|s| s.descriptors.as_ptr())
+                    }
+                    owners(&last.stages).eq(owners(&stages))
+                }) {
+                    last.packet.descriptors.clone()
+                } else {
+                    stages
+                        .iter()
+                        .flatten()
+                        .flat_map(|s| s.descriptors.iter().cloned())
+                        .collect()
+                }
+            }
+        };
         let mut null_checks = Vec::new();
         let mut roots = [0; 8];
         for stage in stages.iter().flatten() {
             roots[stage.artifact.stage.native_index()] = stage.root;
             layouts.extend_from_slice(&stage.layout);
             uses.extend_from_slice(&stage.uses);
-            descriptors.extend_from_slice(&stage.descriptors);
             null_checks.extend_from_slice(&stage.null_checks);
         }
+        BindingLayout::bucket_arrays(&mut layouts, caps);
         Self {
             selector: rate::selector(&stages),
             stages,
@@ -81,7 +115,7 @@ impl Assembly {
                 null_checks: null_checks.into(),
                 roots,
                 uses: uses.into(),
-                descriptors: descriptors.into(),
+                descriptors,
             },
             layouts: layouts.into(),
         }
@@ -247,7 +281,7 @@ impl Cache {
             .as_ref()
             .is_none_or(|assembly| !assembly.matches(&stages))
         {
-            self.assembly = Some(Assembly::new(stages));
+            self.assembly = Some(Assembly::new(stages, device.caps(), self.assembly.as_ref()));
         }
         let assembly = self.assembly.as_ref().unwrap();
         let restart = if let Some(index_value) = graphics.restart.flatten() {

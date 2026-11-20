@@ -108,8 +108,12 @@ impl State {
                 });
             }
             drop(out);
-            let mut dispatch =
-                Dispatcher::new(paths.into_iter().map(|(_, _, p)| p), workers, &send);
+            let mut dispatch = Dispatcher::new(
+                paths.into_iter().map(|(_, _, p)| p),
+                workers,
+                compiler.caps(),
+                &send,
+            );
             progress(device, 0, total)?;
             let mut last_progress = Instant::now();
             loop {

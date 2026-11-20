@@ -84,6 +84,8 @@ pub(super) fn run() -> Result<(), String> {
         }
         "graphics" => {
             let (key, subgroup) = token.split_once(':').ok_or("graphics job token")?;
+            let (subgroup, limit) = subgroup.split_once(':').unwrap_or((subgroup, "0"));
+            let limit: u32 = limit.parse().map_err(|_| "invalid graphics device limit")?;
             let subgroup_size: u32 = subgroup.parse().map_err(|_| "graphics subgroup size")?;
             if !subgroup_size.is_power_of_two() || subgroup_size > 128 {
                 return Err("graphics subgroup size range".into());
@@ -94,7 +96,7 @@ pub(super) fn run() -> Result<(), String> {
                 return Err("compute source in graphics job".into());
             }
             let spec = if target.native_exact {
-                target.project_native(&source, request.specialization, subgroup_size)?
+                target.project_native(&source, request.specialization, subgroup_size, limit)?
             } else {
                 request.for_device(
                     subgroup_size,

@@ -10,11 +10,13 @@ use super::{
 use crate::graphics::guest_memory::DescriptorWitness;
 use nvn::{
     BindingLayout, Descriptor, DescriptorValue, Device, PhysicalSlice, PhysicalUse, Pipeline,
-    Sampler, abi as vk,
+    Sampler,
 };
 use std::collections::VecDeque;
 mod mappings;
+mod material;
 use mappings::resident_uses;
+pub(super) use material::Material;
 
 #[derive(Default)]
 pub(super) struct StableCache {
@@ -156,7 +158,7 @@ impl StagePacket {
     }
 }
 
-impl Recipe<CheckedView> {
+impl Recipe {
     pub(super) fn packet(
         &mut self,
         cache: &mut StableCache,
@@ -263,21 +265,15 @@ impl Recipe<CheckedView> {
         let memory_offset = seed.add(&roots::span_bytes(&spans));
         let hints = roots::hint_spans(&self.hint_pointers, &spans);
         let hint_offset = seed.add(&roots::span_bytes(&hints));
-        let image_offset = seed.add(&roots::words(
-            self.descriptors.map().flat_map(n::ImageMapEntry::words),
-        ));
-        let (mut memory, mut image) = ((0, 0), (0, 0));
+        let mut memory = (0, 0);
         let mut hint_address = 0;
-        let guarded = self.descriptors.images.iter().any(|g| g.null);
         let mut null_checks = Vec::new();
-        has_guest_mappings |= guarded;
+        let image =
+            self.material
+                .lookup(self.runtime_directory, device, &mut uses, &mut null_checks)?;
+        has_guest_mappings |= !null_checks.is_empty();
         if !seed.bytes.is_empty() {
-            let slice = if guarded {
-                device.private_data(&seed.bytes)
-            } else {
-                device.constant(&seed.bytes)
-            }
-            .map_err(fault)?;
+            let slice = device.constant(&seed.bytes).map_err(fault)?;
             for (slot, offset) in offsets
                 .into_iter()
                 .enumerate()
@@ -291,24 +287,6 @@ impl Recipe<CheckedView> {
             if hint_offset.1 != 0 {
                 hint_address = slice.address() + hint_offset.0;
             }
-            if image_offset.1 != 0 {
-                let mut index = 0u64;
-                for g in self.descriptors.images.iter().filter(|_| guarded) {
-                    for (view, _) in g.elements.values() {
-                        if let CheckedView::NullSlot(at) = view {
-                            let element = slice
-                                .slice(image_offset.0 + index * 16 + 8, 4)
-                                .map_err(fault)?;
-                            null_checks.push(device.null_check(*at, element).map_err(fault)?);
-                        }
-                        index += 1;
-                    }
-                }
-                image = (
-                    slice.address() + image_offset.0,
-                    (image_offset.1 / 16) as u32,
-                );
-            }
             uses.push(PhysicalUse {
                 range: slice,
                 write: false,
@@ -316,54 +294,7 @@ impl Recipe<CheckedView> {
         }
 
         let stage = graphics::stage_flags(self.artifact.stage);
-        let mut layout = Vec::new();
-        let mut descriptors = Vec::new();
-        for group in &self.descriptors.images {
-            let spec = &group.declaration;
-            let kind = match spec.kind {
-                n::ImageKind::Sampled => vk::DescriptorType::SAMPLED_IMAGE,
-                n::ImageKind::Storage => vk::DescriptorType::STORAGE_IMAGE,
-            };
-            layout.push(BindingLayout {
-                binding: spec.binding,
-                kind,
-                count: spec.count,
-                stages: stage,
-            });
-            for (element, (view, access)) in group.elements.values().enumerate() {
-                descriptors.push(Descriptor {
-                    write: access & n::ACCESS_WRITE != 0,
-                    binding: spec.binding,
-                    element: element as u32,
-                    value: match view {
-                        CheckedView::Image(image) => {
-                            DescriptorValue::Texture(image.realize(device)?)
-                        }
-                        CheckedView::NullSlot(_) => DescriptorValue::NullSampledImage,
-                    },
-                });
-            }
-        }
-        if let Some((decl, entries)) = &self.descriptors.samplers {
-            layout.push(BindingLayout {
-                binding: decl.binding,
-                kind: vk::DescriptorType::SAMPLER,
-                count: decl.count,
-                stages: stage,
-            });
-            for (element, &params) in entries.values().enumerate() {
-                let sampler = cached(&mut cache.samplers, params, || {
-                    let info = sampler::native(&params, device.caps())?;
-                    device.sampler(&info).map_err(fault)
-                })?;
-                descriptors.push(Descriptor {
-                    write: false,
-                    binding: decl.binding,
-                    element: element as u32,
-                    value: DescriptorValue::Sampler(sampler),
-                });
-            }
-        }
+        let descriptors = self.material.native(cache, device)?;
         let mut state = roots::state(
             constants,
             memory,
@@ -414,8 +345,8 @@ impl Recipe<CheckedView> {
             graphics_request: self.graphics_request,
             root: address,
             uses: uses.into(),
-            layout: layout.into(),
-            descriptors: descriptors.into(),
+            layout: self.layout.clone(),
+            descriptors,
             indirect_driver,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),

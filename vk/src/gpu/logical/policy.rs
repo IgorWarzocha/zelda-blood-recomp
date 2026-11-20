@@ -47,6 +47,9 @@ pub(super) fn v12(
         .host_query_reset(supported12.host_query_reset != 0)
         .sampler_mirror_clamp_to_edge(supported12.sampler_mirror_clamp_to_edge != 0)
         .runtime_descriptor_array(native_bindless)
+        .descriptor_binding_partially_bound(
+            native_bindless && supported12.descriptor_binding_partially_bound != 0,
+        )
         .shader_sampled_image_array_non_uniform_indexing(native_bindless)
         .shader_storage_image_array_non_uniform_indexing(
             supported12.shader_storage_image_array_non_uniform_indexing != 0,

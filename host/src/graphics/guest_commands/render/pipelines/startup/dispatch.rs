@@ -7,6 +7,7 @@ use std::{
 };
 
 pub(super) struct Dispatcher<'a> {
+    caps: &'a nvn::GpuCaps,
     send: &'a mpsc::Sender<Work>,
     paths: VecDeque<PathBuf>,
     parked: VecDeque<Box<Job>>,
@@ -41,7 +42,7 @@ struct Stage {
 
 enum StageState {
     Preparing(Vec<usize>),
-    Ready(Result<Option<Arc<n::Artifact>>, String>),
+    Ready(Result<Option<(Arc<n::Artifact>, Arc<[BindingLayout]>)>, String>),
 }
 
 struct Candidate {
@@ -67,9 +68,11 @@ impl<'a> Dispatcher<'a> {
     pub fn new(
         paths: impl IntoIterator<Item = PathBuf>,
         workers: usize,
+        caps: &'a nvn::GpuCaps,
         send: &'a mpsc::Sender<Work>,
     ) -> Self {
         Self {
+            caps,
             send,
             paths: paths.into_iter().collect(),
             parked: Default::default(),
@@ -94,10 +97,7 @@ impl<'a> Dispatcher<'a> {
             self.retry = true;
             self.totals.retried = self.parked.len();
         }
-        // Final retries run with the other driver calls drained: a deferred
-        // key must not lose its last attempt to another retry's reservation.
-        let window = if self.retry { 1 } else { self.window };
-        while self.inflight < window {
+        while self.inflight < self.window {
             let input = if self.retry {
                 let Some(job) = self.parked.pop_front() else {
                     break;
@@ -162,6 +162,7 @@ impl<'a> Dispatcher<'a> {
 
     fn ready(&mut self, input: Input) -> Result<(), BootFault> {
         let mut artifacts: Artifacts = Default::default();
+        let mut layouts: StageSet<Arc<[BindingLayout]>> = Default::default();
         let mut bad = None;
         let mut missing = false;
         let mut incompatible = false;
@@ -171,7 +172,7 @@ impl<'a> Dispatcher<'a> {
                 unreachable!("all stage dependencies are complete")
             };
             match result {
-                Ok(Some(artifact)) => {
+                Ok(Some((artifact, layout))) => {
                     let slot = match artifact.stage {
                         n::Stage::Vertex => Some(0),
                         n::Stage::Fragment => Some(1),
@@ -181,6 +182,7 @@ impl<'a> Dispatcher<'a> {
                     };
                     if let Some(slot) = slot.filter(|&i| artifacts[i].is_none()) {
                         artifacts[slot] = Some(artifact.clone());
+                        layouts[slot] = Some(layout.clone());
                     } else {
                         incompatible = true;
                     }
@@ -213,14 +215,15 @@ impl<'a> Dispatcher<'a> {
             let refs = artifacts.each_ref().map(Option::as_deref);
             let job = match input {
                 Input::Fresh(path, record) => {
-                    let descriptors = refs
-                        .into_iter()
+                    let mut descriptors: Vec<_> = layouts
+                        .iter()
                         .flatten()
-                        .flat_map(|a| guest_shaders::artifact_layout(a).to_vec())
-                        .collect::<Arc<_>>();
+                        .flat_map(|s| s.iter().copied())
+                        .collect();
+                    BindingLayout::bucket_arrays(&mut descriptors, self.caps);
                     let key = Key::new(
                         refs,
-                        descriptors,
+                        descriptors.into(),
                         Arc::new(Fetch::new(&record.bindings, &record.attributes)),
                         record.colors.clone(),
                         record.fixed.clone(),
@@ -369,16 +372,24 @@ impl Job {
             let words = artifacts.iter().flatten().map(|a| a.spirv.len()).sum();
             DriverAdmissionRequest::for_pipeline(words, DriverKind::Graphics, workers, true)
         });
-        let mut permit = match request
-            .poll(cancel)
-            .map_err(|e| InstallError::Startup(fault(e)))?
-        {
-            DriverAdmission::Granted(permit) => permit,
-            DriverAdmission::Waiting(wait) => {
-                // Park just the checked recipe/key when other jobs can progress;
-                // an oversized job may never fit this machine's headroom.
-                request.set_required(false);
-                return Ok(Install::Pressure(wait));
+        let mut permit = loop {
+            match request
+                .poll(cancel)
+                .map_err(|e| InstallError::Startup(fault(e)))?
+            {
+                DriverAdmission::Granted(permit) => break permit,
+                DriverAdmission::Waiting(wait) if wait.active != 0 || !wait.ordered => {
+                    // A busy cohort or an older ticket is not a failed job.
+                    // Keep the fair ticket until the owning permit changes.
+                    request
+                        .wait_for_change(cancel)
+                        .map_err(|e| InstallError::Startup(fault(e)))?;
+                }
+                DriverAdmission::Waiting(wait) => {
+                    // First in line, all credits returned, still cannot fit.
+                    request.set_required(false);
+                    return Ok(Install::Pressure(wait));
+                }
             }
         };
         let _running = measurements.driver.enter();

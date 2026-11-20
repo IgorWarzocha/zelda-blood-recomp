@@ -28,7 +28,7 @@ pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
 pub(super) use scene::{SceneImage, ScenePatch, SceneSpan};
 pub(super) use stages::{RootWords, StageRequest};
-pub(super) use startup::{artifact_layout, device_stage};
+pub(super) use startup::{device_stage, stage_layout};
 pub(super) use startup_graphics::GraphicsStartupProduct;
 pub(super) use startup_work::startup_workers;
 
@@ -36,7 +36,7 @@ pub(super) use startup_work::startup_workers;
 pub(crate) struct State {
     programs: HashMap<u64, Arc<Program>>,
     compilation: Compilation,
-    recipes: stages::Cache<pools::CheckedView>,
+    recipes: stages::Cache,
     stable: resident::StableCache,
     mesh_pairs: HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>,
 }
@@ -135,6 +135,26 @@ impl Compilation {
                 }
                 return Ok(hit);
             }
+        }
+        if specialization.runtime_image_directory()
+            && let Some(hit) = products.iter().find_map(|p| {
+                p.specialization
+                    .same_executable(specialization)
+                    .then(|| p.artifact.upgrade())
+                    .flatten()
+            })
+        {
+            // A new live material still needs its exact offline pipeline link;
+            // only the proven executable, not its descriptor layout, is shared.
+            self.compiler
+                .remember_live_request(source, specialization)
+                .map_err(fault)?;
+            products.push(Product {
+                specialization: specialization.clone(),
+                artifact: Arc::downgrade(&hit),
+                from_startup: false,
+            });
+            return Ok(hit);
         }
         if source.info().map_err(fault)?.stage == n::Stage::Compute {
             self.compiler.remember(source).map_err(fault)?;
