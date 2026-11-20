@@ -79,6 +79,10 @@ correctness and benchmark wins are not game acceptance.
   Run forest gameplay when the change specifically needs it or for whole-game
   acceptance. At 60 seconds inspect progress, crashes and responsiveness before
   continuing. Loading or a black screen never proves playable FPS.
+- Read FPS, frame times, stalls and progress from logs, traces or counters.
+  Never open an image to confirm a metric. Inspect pixels only when a decision
+  depends on a visual fact the text cannot establish. One owner checks it and
+  records the finding; other agents use that finding, not the image.
 - Own compiler sources and build recipes here. Never use the C checkout as an include
   path or borrow its runtime tools. Keep private generated game inputs separate.
   C reference sources are read-only at `/home/igorw/Work/zelda-pc`, the desktop SSHFS
