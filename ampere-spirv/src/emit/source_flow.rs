@@ -1,23 +1,47 @@
 //! Task- and specialization-independent structured emission plan.
-use super::flow::{self, Node};
-use crate::{blocks::Call, decode::Inst};
+use super::flow::{self, Island, Node};
+use crate::{
+    blocks::{Call, ConstantTargets},
+    decode::Inst,
+    instruction::Word,
+};
 use std::{
     collections::{BTreeMap, HashSet},
     mem::size_of,
     sync::Arc,
 };
 
-pub(crate) struct SourceFlow(pub(super) Option<(Vec<Node>, bool)>);
+pub(crate) struct SourceFlow(
+    pub(super) Option<(Vec<Node>, bool)>,
+    pub(super) BTreeMap<usize, Island>,
+);
 
 impl SourceFlow {
-    pub(crate) fn new(instructions: &[Inst], calls: Option<&BTreeMap<usize, Call>>) -> Self {
-        Self(flow::plan(instructions, calls))
+    pub(crate) fn new(
+        words: &[Word],
+        instructions: &[Inst],
+        calls: Option<&BTreeMap<usize, Call>>,
+        targets: Option<&ConstantTargets>,
+    ) -> Self {
+        let structured = flow::plan(instructions, calls);
+        let islands = if structured.is_none() && (calls.is_some() || targets.is_some()) {
+            flow::reconvergence_islands(words, instructions, targets)
+        } else {
+            BTreeMap::new()
+        };
+        Self(structured, islands)
+    }
+
+    pub(crate) fn block_boundaries(&self) -> impl Iterator<Item = usize> + '_ {
+        self.1.iter().flat_map(|(&at, island)| [at, island.end])
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.0
+        let structured = self
+            .0
             .as_ref()
-            .map_or(0, |(nodes, _)| node_bytes(nodes, &mut HashSet::new()))
+            .map_or(0, |(nodes, _)| node_bytes(nodes, &mut HashSet::new()));
+        structured.saturating_add(self.1.len().saturating_mul(size_of::<(usize, Island)>()))
     }
 }
 

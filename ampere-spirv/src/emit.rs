@@ -138,7 +138,7 @@ fn module_inner(
             code.module.ret();
         }
     } else {
-        code.dispatch_flow(guest, insts, dispatch)?;
+        code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
     }
     code.module.function_end();
     code.native_outlined_spans_emit();

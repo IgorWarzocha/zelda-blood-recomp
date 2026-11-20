@@ -1,12 +1,13 @@
 //! Unknown PCs retain every legal entry without merging every register at each one.
 use super::*;
 
-struct Region {
+struct Region<'a> {
     index: usize,
     entry_end: usize,
     body_end: usize,
     term: Term,
     straight: bool,
+    island: Option<&'a flow::Island>,
 }
 
 fn straight(instruction: &Inst) -> bool {
@@ -32,8 +33,20 @@ impl Gen {
         guest: &Guest,
         instructions: &[Inst],
         plan: &crate::blocks::Plan,
+        islands: &BTreeMap<usize, flow::Island>,
     ) -> Result<(), Error> {
-        let regions = self.dispatch_regions(instructions, plan);
+        let regions = self.dispatch_regions(instructions, plan, islands);
+        self.pc_dispatch(guest, instructions, plan, &regions, None)
+    }
+
+    fn pc_dispatch(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        plan: &crate::blocks::Plan,
+        regions: &[Region<'_>],
+        finish: Option<usize>,
+    ) -> Result<(), Error> {
         let labels: Vec<_> = regions.iter().map(|_| self.module.id()).collect();
         let case_labels: BTreeMap<_, _> = regions
             .iter()
@@ -50,10 +63,20 @@ impl Gen {
         let exit = self.module.id();
         self.module.branch(head);
         self.module.label_id(head);
+        let checked_pc = finish.map(|finish| {
+            let pc = self.load(self.fn_uint, self.pc);
+            let finish = self.uconst(finish as u32);
+            let done = self.module.with_id(170, self.bool_ty, &[pc, finish]);
+            (pc, done)
+        });
         self.module.loop_merge(exit, cont);
-        self.module.branch(dispatch);
+        if let Some((_, done)) = checked_pc {
+            self.module.branch_cond(done, exit, dispatch);
+        } else {
+            self.module.branch(dispatch);
+        }
         self.module.label_id(dispatch);
-        let pc = self.load(self.fn_uint, self.pc);
+        let pc = checked_pc.map_or_else(|| self.load(self.fn_uint, self.pc), |(pc, _)| pc);
         let cases: Vec<_> = case_labels
             .iter()
             .map(|(&index, &label)| (index as u32, label))
@@ -70,7 +93,9 @@ impl Gen {
         self.module.ret();
         for (region, &label) in regions.iter().zip(&labels) {
             self.module.label_id(label);
-            if region.entry_end > region.index + 1 {
+            if let Some(island) = region.island {
+                self.dispatch_island(guest, instructions, plan, region.index, island)?;
+            } else if region.entry_end > region.index + 1 {
                 self.dispatch_suffix(guest, instructions, region.index, region.body_end, pc)?;
             } else {
                 self.guest_span(guest, instructions, region.index, region.body_end)?;
@@ -91,11 +116,56 @@ impl Gen {
         self.module.label_id(cont);
         self.module.branch(head);
         self.module.label_id(exit);
-        self.native_return();
+        if finish.is_none() {
+            self.native_return();
+        }
         Ok(())
     }
 
-    fn dispatch_regions(&self, instructions: &[Inst], plan: &crate::blocks::Plan) -> Vec<Region> {
+    fn dispatch_island(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        plan: &crate::blocks::Plan,
+        start: usize,
+        island: &flow::Island,
+    ) -> Result<(), Error> {
+        let split = island.split;
+        let sync = island.end - 1;
+        let Inst::Branch { guard, .. } = instructions[split] else {
+            return Err(Error::Code);
+        };
+        self.guest_span(guest, instructions, start, split)?;
+        if self.shared_branch_barrier.contains(&split) {
+            self.subgroup_shared_barrier();
+        }
+        let condition = self.branch_guard(guard);
+        let run = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(condition, merge, run);
+        self.module.label_id(run);
+        let first = split + 1;
+        let pc = self.uconst(first as u32);
+        self.store(self.pc, pc);
+        let body: Vec<_> = plan
+            .steps
+            .iter()
+            .filter(|step| (first..sync).contains(&step.index))
+            .map(|step| Region::step(step))
+            .collect();
+        self.pc_dispatch(guest, instructions, plan, &body, Some(sync))?;
+        self.module.branch(merge);
+        self.module.label_id(merge);
+        self.guest_span(guest, instructions, sync, island.end)
+    }
+
+    fn dispatch_regions<'a>(
+        &self,
+        instructions: &[Inst],
+        plan: &crate::blocks::Plan,
+        islands: &'a BTreeMap<usize, flow::Island>,
+    ) -> Vec<Region<'a>> {
         let targets: BTreeSet<_> = instructions
             .iter()
             .filter_map(|inst| match inst {
@@ -103,8 +173,24 @@ impl Gen {
                 _ => None,
             })
             .collect();
-        let mut regions = Vec::<Region>::new();
+        let mut regions = Vec::<Region<'_>>::new();
+        let mut island_end = 0;
         for step in &plan.steps {
+            if step.index < island_end {
+                continue;
+            }
+            if let Some(island) = islands.get(&step.index) {
+                island_end = island.end;
+                regions.push(Region {
+                    index: step.index,
+                    entry_end: step.index + 1,
+                    body_end: island.end,
+                    term: Term::Fall(island.end),
+                    straight: false,
+                    island: Some(island),
+                });
+                continue;
+            }
             // No collective, derivative, fence, predicate writer or unknown
             // operation may move into separate full-entry/interior-entry arms.
             // Barriers keep their original convergence boundary on both sides.
@@ -131,6 +217,7 @@ impl Gen {
                     body_end: step.body_end,
                     term: step.term,
                     straight,
+                    island: None,
                 });
             }
         }
@@ -178,5 +265,18 @@ impl Gen {
         // also reunites the full and partial paths before the next region.
         self.guest_sequence(guest, instructions, end - 1, 1)?;
         Ok(())
+    }
+}
+
+impl Region<'_> {
+    fn step(step: &crate::blocks::Step) -> Self {
+        Self {
+            index: step.index,
+            entry_end: step.index + 1,
+            body_end: step.body_end,
+            term: step.term,
+            straight: false,
+            island: None,
+        }
     }
 }

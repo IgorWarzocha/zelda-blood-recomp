@@ -7,6 +7,7 @@ pub(crate) use ir::*;
 mod operands;
 use operands::*;
 mod control;
+pub(crate) use control::target_index;
 use control::*;
 mod scalar_float;
 use scalar_float::*;

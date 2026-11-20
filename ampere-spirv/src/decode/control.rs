@@ -12,7 +12,7 @@ pub(super) fn relative(word: Word, opcode: u32) -> i64 {
     }
 }
 
-pub(super) fn target_index(
+pub(crate) fn target_index(
     index: usize,
     word: Word,
     opcode: u32,

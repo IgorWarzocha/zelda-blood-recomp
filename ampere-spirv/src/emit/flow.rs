@@ -2,7 +2,9 @@
 use super::*;
 mod loops;
 mod planner;
+mod reconvergence;
 pub(super) use planner::plan;
+pub(super) use reconvergence::{Island, prove as reconvergence_islands};
 
 #[derive(Clone, Copy)]
 pub(super) struct ExitTails {

@@ -33,7 +33,18 @@ impl Prepared {
             .is_none()
             .then(|| crate::blocks::ConstantTargets::prove(&guest, code, &instructions))
             .flatten();
-        let dispatch = crate::blocks::plan(&instructions, calls.as_ref(), constant_targets);
+        let flow = crate::emit::SourceFlow::new(
+            &guest.words,
+            &instructions,
+            calls.as_ref(),
+            constant_targets.as_ref(),
+        );
+        let dispatch = crate::blocks::plan(
+            &instructions,
+            calls.as_ref(),
+            constant_targets,
+            flow.block_boundaries(),
+        );
         let shared_barriers = crate::blocks::barriers(&guest.words, &dispatch, calls.as_ref());
         let analysis = Arc::new(analysis::analyze_program(
             &guest,
@@ -41,7 +52,6 @@ impl Prepared {
             &dispatch,
             calls.as_ref(),
         ));
-        let flow = crate::emit::SourceFlow::new(&instructions, calls.as_ref());
         let mut prepared = Self {
             guest,
             instructions,

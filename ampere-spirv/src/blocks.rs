@@ -48,9 +48,11 @@ pub(crate) fn plan(
     insts: &[Inst],
     calls: Option<&std::collections::BTreeMap<usize, Call>>,
     constant_targets: Option<ConstantTargets>,
+    extra_entries: impl Iterator<Item = usize>,
 ) -> Plan {
     let indirect = calls.is_none() && constant_targets.is_none();
     let mut leaders = std::collections::BTreeSet::from([0, insts.len()]);
+    leaders.extend(extra_entries);
     if let Some(targets) = &constant_targets {
         leaders.extend(targets.entries().iter().copied());
     }
