@@ -1,0 +1,13 @@
+{
+  "revision": "b8e54a07bcbb881156e6ff85ae9f98d1b16c9035",
+  "host_sha256": "6614cbedef7d2e8acc695947c94d03f8277253e2885e4764f7ca6e3953805eb5",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "route": "Private native-only FSR Quality display, three A presses at 30s, guarded alias and GPU budget checks. 98s from first present maximum, terminated earlier by alias preflight.",
+  "last_sampled_native_image_bytes": 7983811840,
+  "last_sampled_native_image_count": 3578,
+  "late_batch": {"programs":43, "native_commands":1343, "material_rows_per_distinct_group_per_program":12479643, "material_writers":0},
+  "prefix_at_stop": {"program_index":3, "bridges":35658, "raw_to_image":35605, "image_to_raw":53, "partial":298, "geometries":34409, "surfaces":2292, "exact_bytes":3482305456, "kernel_bytes":3845892416, "compressed_partial_or_reverse":false},
+  "official_cpu": {"event":"cpu-clock:u", "delay_from_third_A_s":36, "sample_seconds":12, "ips":4641, "guest_f_700058eea0_leaf":1652, "DefaultHasher_write_leaf":268, "ImageFootprint_add_leaf":98, "Entries_collect_use_leaf":67},
+  "boundary": "The kernel bytes are work planned, not issued. The GPU reserve did not stop this run. Perf enabled before the manual causal trigger; no subsequent guest present started the causal window. No guest frame-time attribution or verified forest."
+}
