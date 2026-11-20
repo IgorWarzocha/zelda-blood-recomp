@@ -1,0 +1,26 @@
+{
+  "revision": "87447ab00ba45deb5df93e8dc355252f145b5ba0",
+  "host_sha256": "e0c8819cb49ef9b76e5e662060908b9a6f22e3aaa78679bfd5d976853fffc5ce",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "e1409bccae6cd201783d4c1079e15e6125d675aebae726942802fb8918d2c7f7",
+  "reference": "20261120T141851.724413Z-performance/mesh-admission.json",
+  "route": "Native NVN, private FSR Quality; guest inputs and both guards as in reference; all-live shader fault and SDK owner tracing.",
+  "after_previous_mesh_batch": {
+    "previous_successful_program_zero_selector_reports_before_cutoff": 0,
+    "successful_program_zero_selector_reports_before_cutoff": 20,
+    "candidate_rows": 946900,
+    "selected_rows": 2514,
+    "source_memo_word_hits": 139,
+    "small_seed_word_hits": 44
+  },
+  "next_cutoff": {
+    "shader": "dd2d34a0dbe9dd2353d638ee8642a7fcf10f5b35ddfcbf78ae26ebeecf28f4de",
+    "original_global_load_pc": 288, "load_width": 8, "requested_word_offset": 0,
+    "observed_plane": "accepted CPU seed",
+    "original_upload": "released",
+    "cpu_witness": "present, address-space lock unavailable; mutation was not established",
+    "fallback_planned_exact_bytes": 811947834,
+    "fallback_planned_bridges": 31782
+  },
+  "result": "The original first-draw stop was passed. The guard stopped a later draw before its conversions were submitted. No verified forest frame or gameplay FPS."
+}
