@@ -194,9 +194,12 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
         .filter(|slot| slot.acquired)
         .ok_or_else(|| fault(("NVN QueuePresentTexture: texture not acquired", window, i)))?;
     let source = slot.binding.present_source()?;
-    if let Some(scene) = &guest.scene {
+    let pixels = if let Some(scene) = &mut guest.scene {
         scene.before_present()?;
-    }
+        scene.take_pixels()
+    } else {
+        None
+    };
     let copy = guest.window.display.present(
         &mut guest.device,
         &mut guest.renderer,
@@ -204,6 +207,7 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
         window,
         w.crop,
         w.interval,
+        pixels,
     )?;
     guest.commands.record_present_copy(queue, copy.clone())?;
     slot.consumer = Some(copy);

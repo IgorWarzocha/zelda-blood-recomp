@@ -6,7 +6,9 @@ use ash::vk;
 impl GameRenderer {
     /// # Safety
     /// Source is mip 0, layer 0 of a single-sample colour image on this loan's
-    /// graphics queue, in GENERAL with TRANSFER_SRC. Hold it through the copy.
+    /// graphics queue, in GENERAL with TRANSFER_SRC. Hold it and any optional
+    /// copy destination through physical completion in `keep`. The observer
+    /// may only record a read of this source and writes to private staging.
     pub unsafe fn present_retained_attachment<T: Send + 'static>(
         &mut self,
         loan: &RetainedDevice,
@@ -18,6 +20,7 @@ impl GameRenderer {
         window: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
         spacing: std::time::Duration,
+        observe_source: impl FnOnce(vk::CommandBuffer),
         validate: impl FnOnce() -> Result<(), Error> + Send + 'static,
         publish: impl FnOnce(Result<PresentOutcome<PresentTimings>, Error>) -> Result<(), Error>
         + Send
@@ -71,6 +74,7 @@ impl GameRenderer {
                     .extent(extent)],
             );
         }
+        observe_source(command);
         self.note_image_uses(command, [dest]);
         self.defer_release(move |_| drop(keep));
         self.finish_graphics()?;

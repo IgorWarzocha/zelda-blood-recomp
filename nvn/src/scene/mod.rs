@@ -12,6 +12,10 @@ use ash::vk;
 use native_vk::scene::{SLOTS, SceneDevice, SceneGpu};
 use std::sync::{Arc, Mutex};
 
+pub use crate::{
+    readback::{ImageSamples, PixelSummary},
+    renderer::{PresentPixelReport, ScenePixelSamples},
+};
 pub use input::{SceneHdr, SceneOrigin, whole_2d_extent};
 pub use native_vk::SceneSettings;
 pub use native_vk::scene::CAMERA_BYTES;
@@ -219,6 +223,11 @@ impl SceneFrame {
 
     pub fn hdr_identity(&self) -> u64 {
         self.0.origin.hdr_identity()
+    }
+
+    /// The exact original HDR sampled at resolve, not the reconstructed image.
+    pub fn original_hdr(&self) -> &crate::Surface {
+        self.0.origin.hdr.surface()
     }
 
     /// Before that canvas is published, the caller records the real composite

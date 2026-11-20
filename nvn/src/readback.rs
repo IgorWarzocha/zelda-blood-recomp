@@ -1,9 +1,34 @@
+mod pixels;
+pub(crate) use pixels::PixelRead;
+pub use pixels::{ImageSamples, PixelSummary};
+
 use crate::{
     Device, Error, PhysicalSlice, Program, Submission,
     allocation::{Buffer, Span},
     commands::Op,
+    context::Context,
 };
+use ash::vk;
 use std::sync::Arc;
+
+pub(crate) fn host_visibility(ctx: &Context, cmd: vk::CommandBuffer, span: &Span) {
+    let release = [vk::BufferMemoryBarrier2::default()
+        .buffer(span.buffer.handle)
+        .offset(span.offset)
+        .size(span.len)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+        .dst_access_mask(vk::AccessFlags2::HOST_READ)];
+    unsafe {
+        ctx.vk.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().buffer_memory_barriers(&release),
+        )
+    }
+}
 
 /// Private staging and its producing submission travel together; no global device borrow to publish.
 pub struct Readback {

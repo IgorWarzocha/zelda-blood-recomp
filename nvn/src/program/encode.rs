@@ -197,24 +197,7 @@ pub(super) fn record_op(
             dependency(ctx, cmd, stages, stages, access, access);
             seen.clear()
         }
-        Op::HostRead(s) => {
-            let release = [vk::BufferMemoryBarrier2::default()
-                .buffer(s.buffer.handle)
-                .offset(s.offset)
-                .size(s.len)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .src_stage_mask(TRANSFER)
-                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-                .dst_access_mask(vk::AccessFlags2::HOST_READ)];
-            unsafe {
-                ctx.vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().buffer_memory_barriers(&release),
-                )
-            }
-        }
+        Op::HostRead(s) => crate::readback::host_visibility(ctx, cmd, s),
     }
     Ok(())
 }

@@ -63,7 +63,8 @@ impl Marker {
                     return Ok(Materialize::Unrelated);
                 };
                 let mut recording = device.begin_recording();
-                companion.encode(device, &mut recording, pipeline)?;
+                let hdr = scene.sample_hdr(device, &companion);
+                companion.encode(device, &mut recording, pipeline, hdr.as_ref())?;
                 let program = device.finish(recording).map_err(fault)?;
                 scene.composed(companion, |original| {
                     resources
@@ -87,6 +88,9 @@ impl Marker {
                 };
                 let mut recording = device.begin_recording();
                 companion.encode(device, &mut recording, packet, pipeline)?;
+                if let Some(canvas) = &companion.canvas {
+                    scene.sample_canvas(device, &mut recording, canvas)?;
+                }
                 let program = device.finish(recording).map_err(fault)?;
                 let publishes_canvas = companion.canvas.is_some();
                 scene.computed(*stage, companion.canvas)?;

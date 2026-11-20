@@ -1,4 +1,5 @@
 use super::{BootFault, GameWindow, fault};
+use crate::graphics::native_scene::PixelJoin;
 use std::{
     sync::{
         Arc,
@@ -19,6 +20,7 @@ impl Display {
         guest_window: u64,
         crop: Option<[u32; 4]>,
         interval: u32,
+        pixels: Option<(PixelJoin, nvn::scene::ScenePixelSamples)>,
     ) -> Result<nvn::Submission, BootFault> {
         let window = GameWindow::attached();
         if window.close_requested() {
@@ -33,23 +35,55 @@ impl Display {
         } else {
             Duration::ZERO
         };
-        device.present_attachment(renderer, source, crop, drawable_size(&window), overlay.as_ref(), spacing, move |result| {
-            match result? {
-                vk::PresentOutcome::Displayed(timings) => {
-                    let frame = frames.fetch_add(1, Ordering::Relaxed) + 1;
-                    if frame == 1 {
-                        eprintln!("nvn: first guest image successfully presented (vk::GameRenderer, retained attachment)");
+        let (join, samples) = pixels.unzip();
+        if let Some(join) = &join {
+            eprintln!(
+                "nvn.scene_pixels queued_for_wsi epoch={} scene={} guest_window={guest_window:#x} window_id={id:#x} window_writer={writer:?}; outcome pending",
+                join.epoch, join.scene,
+            );
+        }
+        device
+            .present_attachment(
+                renderer,
+                source,
+                crop,
+                drawable_size(&window),
+                overlay.as_ref(),
+                spacing,
+                samples,
+                move |result, report| {
+                    match result {
+                        Ok(vk::PresentOutcome::Displayed(timings)) => {
+                            let frame = frames.fetch_add(1, Ordering::Relaxed) + 1;
+                            if frame == 1 {
+                                eprintln!("nvn: first guest image successfully presented (vk::GameRenderer, retained attachment)");
+                            }
+                            if let Some(join) = &join {
+                                join.report(guest_window, id, writer, "accepted", Some(frame), report);
+                            }
+                            crate::presentation::after(timings).map_err(|e| {
+                                eprintln!("present publication: {e}");
+                                vk::Error::Device
+                            })?;
+                            platform::frame_trace::guest_presented(guest_window, frame, id, true, writer);
+                        }
+                        Ok(vk::PresentOutcome::NotDisplayed(reason)) => {
+                            if let Some(join) = &join {
+                                join.report(guest_window, id, writer, &format!("{reason:?}"), None, report);
+                            }
+                            platform::frame_trace::event("wsi_unavailable", format_args!("reason={reason:?} window={guest_window}"));
+                        }
+                        Err(error) => {
+                            if let Some(join) = &join {
+                                join.report(guest_window, id, writer, &format!("error({error:?})"), None, None);
+                            }
+                            return Err(error);
+                        }
                     }
-                    crate::presentation::after(timings).map_err(|e| {
-                        eprintln!("present publication: {e}");
-                        vk::Error::Device
-                    })?;
-                    platform::frame_trace::guest_presented(guest_window, frame, id, true, writer);
-                }
-                vk::PresentOutcome::NotDisplayed(reason) => platform::frame_trace::event("wsi_unavailable", format_args!("reason={reason:?} window={guest_window}")),
-            }
-            Ok(())
-        }).map_err(fault)
+                    Ok(())
+                },
+            )
+            .map_err(fault)
     }
 }
 pub(super) fn drawable_size(window: &GameWindow) -> [u32; 2] {

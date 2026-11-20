@@ -4,12 +4,16 @@ mod buffers;
 mod composite;
 mod marker;
 mod origin;
+mod pixels;
 mod postprocess;
 
 use super::{BootFault, fault};
 use nvn::{
     Device, Draw, Pipeline, Recording, ShaderPacket, Submission, Surface, TextureView,
-    scene::{FRAME_SLOTS, Scene, SceneAdmission, SceneFrame, SceneOrigin, SceneSettings},
+    scene::{
+        FRAME_SLOTS, ImageSamples, Scene, SceneAdmission, SceneFrame, SceneOrigin,
+        ScenePixelSamples, SceneSettings,
+    },
 };
 use shader::native::ScenePostprocessStage as Stage;
 
@@ -17,6 +21,7 @@ pub(super) use super::guest_memory::SceneImageKey as ImageKey;
 pub(crate) use buffers::Dispatch;
 pub(crate) use composite::Effects;
 pub(crate) use marker::{Marker, Materialize};
+pub(super) use pixels::Join as PixelJoin;
 pub(crate) use postprocess::Compute;
 
 pub(crate) struct State {
@@ -24,6 +29,8 @@ pub(crate) struct State {
     epoch: u64,
     accepted: u64,
     branch: Option<Branch>,
+    pixel_capture: bool,
+    pixels: Option<pixels::Capture>,
     lineages: [postprocess::Lineage; FRAME_SLOTS],
     composites: [composite::Cache; FRAME_SLOTS],
 }
@@ -64,10 +71,16 @@ impl Composite {
         device: &Device,
         recording: &mut Recording,
         pipeline: &Pipeline,
+        sample_hdr: Option<&ImageSamples>,
     ) -> Result<(), BootFault> {
         device
             .record(recording, |recorder| {
                 recorder.reconstruct_scene(&self.frame)?;
+                // The qualified resolve has already made the exact original
+                // HDR representation current. Nothing here writes that HDR.
+                if let Some(sample) = sample_hdr {
+                    recorder.record_image_samples(sample)?;
+                }
                 recorder.draw(pipeline, &self.shaders, &self.draw)
             })
             .map_err(fault)
@@ -85,6 +98,8 @@ impl State {
             epoch: 0,
             accepted: 0,
             branch: None,
+            pixel_capture: std::env::var_os("ZELDA_NVN_SCENE_PIXELS").is_some_and(|v| v == "1"),
+            pixels: None,
             lineages: std::array::from_fn(|_| Default::default()),
             composites: std::array::from_fn(|_| Default::default()),
         })
@@ -159,6 +174,31 @@ impl State {
         let key = image_key(&proof.output.original)?;
         self.lineages[branch.frame.slot()].composite(key, proof.output.private)?;
         branch.phase = Phase::Compute(Stage::TileClassify);
+        Ok(())
+    }
+
+    fn sample_hdr(&mut self, device: &Device, composite: &Composite) -> Option<ImageSamples> {
+        let hdr = composite.frame.original_hdr();
+        let mut pixels = pixels::Capture::begin(
+            self.pixel_capture,
+            self.epoch,
+            self.accepted.saturating_add(1),
+            hdr,
+        )?;
+        let sample = pixels.hdr(device, hdr);
+        self.pixels = Some(pixels);
+        sample
+    }
+
+    fn sample_canvas(
+        &mut self,
+        device: &Device,
+        recording: &mut Recording,
+        canvas: &Surface,
+    ) -> Result<(), BootFault> {
+        if let Some(pixels) = &mut self.pixels {
+            pixels.canvas(device, recording, canvas)?;
+        }
         Ok(())
     }
 
@@ -237,6 +277,22 @@ impl State {
         }
         let producer = receipt.value();
         branch.frame.finish(receipt).map_err(fault)?;
+        if let Some(pixels) = &mut self.pixels {
+            // This receipt is after the source copy. A stable accepted writer
+            // brackets it; a refresh or intervening write makes it ambiguous.
+            if branch.frame.original_hdr().last_write_value() != pixels.join.hdr_writer {
+                pixels.join.hdr_writer = None;
+            }
+            pixels.join.canvas_writer = Some(producer);
+            eprintln!(
+                "nvn.scene_pixels canvas_accepted epoch={} scene={} hdr_id={:#x} hdr_writer={:?} canvas_id={:#x} canvas_writer={producer}; guest present pending",
+                pixels.join.epoch,
+                pixels.join.scene,
+                pixels.join.hdr_id,
+                pixels.join.hdr_writer,
+                canvas.identity(),
+            );
+        }
         self.accepted = self.accepted.saturating_add(1);
         if self.accepted.is_power_of_two() {
             eprintln!(
@@ -276,7 +332,12 @@ impl State {
         Ok(())
     }
 
-    /// Advance on actual guest present, not internal HUD redraw or failed WSI.
+    pub(super) fn take_pixels(&mut self) -> Option<(PixelJoin, ScenePixelSamples)> {
+        self.pixels.take().map(|p| (p.join, p.samples))
+    }
+
+    /// Advance after the guest's retained present handoff, not a HUD redraw.
+    /// The host presentation owner reports eventual WSI acceptance separately.
     pub(crate) fn after_present(&mut self) {
         self.epoch += 1;
         self.branch = None;
