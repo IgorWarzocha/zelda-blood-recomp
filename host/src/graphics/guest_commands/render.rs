@@ -106,6 +106,7 @@ impl Cache {
         if next.empty() || graphics.render_enable == Some(false) {
             return Ok(None);
         }
+        graphics.check_rate_image()?;
         let topology = next
             .topology
             .ok_or_else(|| fault("native NVN mesh dispatch is not qualified"))?;

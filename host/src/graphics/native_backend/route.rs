@@ -22,12 +22,14 @@ pub(crate) const fn owner(name: &str) -> Owner {
             return Owner::ResourceAbi;
         }
         b"nvnDeviceFinalizeCommandHandle"
+        | b"nvnCommandBufferShadingRateImagePalette"
         | b"nvnCommandBufferBarrier"
         | b"nvnCommandBufferBeginRecording"
         | b"nvnCommandBufferAddControlMemory"
         | b"nvnCommandBufferFinalize"
         | b"nvnCommandBufferIsRecording" => return Owner::Recorder,
         b"nvnCommandBufferBindProgram"
+        | b"nvnCommandBufferBindShadingRateImage"
         | b"nvnCommandBufferSetRenderTargets"
         | b"nvnCommandBufferSetTexturePool"
         | b"nvnCommandBufferSetSamplerPool"

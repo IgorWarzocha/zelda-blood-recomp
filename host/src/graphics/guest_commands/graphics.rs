@@ -5,6 +5,9 @@ use crate::graphics::guest_memory::{Resources, TextureBinding};
 use crate::graphics::guest_shaders::Range;
 use std::sync::{Arc, OnceLock};
 
+pub(super) mod shading_rate;
+use shading_rate::RateImage;
+
 pub(super) struct Targets {
     pub colors: Box<[Option<TextureBinding>]>,
     pub depth: Option<TextureBinding>,
@@ -24,6 +27,9 @@ pub(super) struct Graphics {
     pub scissor: Option<[i32; 4]>,
     pub depth_range: Option<[f32; 2]>,
     pub depth_bounds: Option<Option<[u32; 2]>>,
+    pub rate_image: Option<Option<RateImage>>,
+    pub rate_viewport: Option<bool>,
+    pub palettes: [Option<u64>; 16],
     pub render_enable: Option<bool>,
     pub condition: Option<Option<super::predicate::Condition>>,
     pub raster_discard: Option<bool>,
@@ -65,6 +71,8 @@ impl Graphics {
                 scissor,
                 depth_range,
                 depth_bounds,
+                rate_image,
+                rate_viewport,
                 render_enable,
                 condition,
                 raster_discard,
@@ -87,6 +95,7 @@ impl Graphics {
                 streams
             )
             && covered(&self.blend, &patch.blend)
+            && covered(&self.palettes, &patch.palettes)
             && covered(&self.vertices, &patch.vertices)
             && self
                 .stencil
@@ -107,6 +116,8 @@ impl Graphics {
             scissor,
             depth_range,
             depth_bounds,
+            rate_image,
+            rate_viewport,
             render_enable,
             condition,
             raster_discard,
@@ -129,6 +140,7 @@ impl Graphics {
             streams,
         );
         merge_slice(&mut self.blend, &next.blend);
+        merge_slice(&mut self.palettes, &next.palettes);
         merge_slice(&mut self.vertices, &next.vertices);
         for (stencil, next) in self.stencil.iter_mut().zip(&next.stencil) {
             merge_slice(stencil, next);
@@ -194,6 +206,10 @@ impl Graphics {
             }
             "nvnCommandBufferSetRasterizerDiscard" => self.raster_discard = Some(x[1] as u8 != 0),
             "nvnCommandBufferSetDepthClamp" => self.depth_clamp = Some(x[1] as u8 != 0),
+            "nvnCommandBufferSetShadingRatePaletteMode" => {
+                self.rate_viewport = Some(x[1] as u32 == 1)
+            }
+            "nvnCommandBufferShadingRateImagePalette" => self.set_palette(call)?,
             "nvnCommandBufferSetDepthBounds" => {
                 self.depth_bounds = Some(if x[1] as u8 != 0 {
                     let limits = [float(0), float(1)];

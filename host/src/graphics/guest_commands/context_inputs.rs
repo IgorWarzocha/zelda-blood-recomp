@@ -50,6 +50,7 @@ impl Inputs {
 struct FixedNeeds {
     fields: u32,
     blends: u16,
+    palettes: u16,
     vertices: u16,
     stencil: [u16; 2],
 }
@@ -80,12 +81,14 @@ macro_rules! fixed_fields {
             (20, attributes),
             (21, streams),
             (22, condition),
-            (23, depth_bounds)
+            (23, depth_bounds),
+            (24, rate_image),
+            (25, rate_viewport)
         )
     };
 }
 
-const TARGETS: u32 = 1 << 24;
+const TARGETS: u32 = 1 << 26;
 const CLEAR: u32 = TARGETS | (1 << 22) | 0b11;
 
 impl FixedNeeds {
@@ -94,6 +97,7 @@ impl FixedNeeds {
             Self {
                 fields: (TARGETS << 1) - 1,
                 blends: 255,
+                palettes: u16::MAX,
                 vertices: u16::MAX,
                 stencil: [7; 2],
             }
@@ -116,6 +120,7 @@ impl FixedNeeds {
             self.fields &= !TARGETS;
         }
         self.blends &= !slots(&local.blend);
+        self.palettes &= !slots(&local.palettes);
         self.vertices &= !slots(&local.vertices);
         for (out, provided) in self.stencil.iter_mut().zip(&local.stencil) {
             *out &= !slots(provided);
@@ -126,6 +131,7 @@ impl FixedNeeds {
     fn include(&mut self, child: Self) {
         self.fields |= child.fields;
         self.blends |= child.blends;
+        self.palettes |= child.palettes;
         self.vertices |= child.vertices;
         for (out, slot) in self.stencil.iter_mut().zip(child.stencil) {
             *out |= slot;
@@ -142,6 +148,7 @@ impl FixedNeeds {
         let target = |state: &Graphics| state.targets.as_ref().map(Arc::as_ptr);
         (self.fields & TARGETS == 0 || target(a) == target(b))
             && equal_slots(self.blends, &a.blend, &b.blend)
+            && equal_slots(self.palettes, &a.palettes, &b.palettes)
             && equal_slots(self.vertices, &a.vertices, &b.vertices)
             && self
                 .stencil

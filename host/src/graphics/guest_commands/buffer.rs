@@ -379,6 +379,10 @@ pub(super) fn invoke(
                     if name == "nvnCommandBufferSetRenderTargets" {
                         Arc::make_mut(&mut context.graphics).set_targets(&guest.resources, call)?;
                         Ok(true)
+                    } else if name == "nvnCommandBufferBindShadingRateImage" {
+                        Arc::make_mut(&mut context.graphics)
+                            .set_rate_image(&guest.resources, call)?;
+                        Ok(true)
                     } else {
                         Arc::make_mut(&mut context.registers).record_owned(
                             &guest.shaders,
