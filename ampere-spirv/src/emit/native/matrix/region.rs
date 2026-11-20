@@ -56,7 +56,8 @@ impl Gen {
         }
         let words = &guest.words[start..start + count];
         let groups = state.groups;
-        let mut layout = self.native_matrix_layout(groups);
+        let mut layouts = vec![self.native_matrix_layout(groups, 0)];
+        let mut bank = 0;
         let mut live: Vec<Accumulator> = Vec::new();
         let mut cursor = 0;
         let mut scratch_reusable = true;
@@ -84,7 +85,7 @@ impl Gen {
                     if !scratch_reusable && !same_scratch_slots(&export, &current) {
                         self.native_matrix_barrier();
                     }
-                    self.native_matrix_export(&export, &layout);
+                    self.native_matrix_export(&export, &layouts[bank]);
                     scratch_reusable = true;
                 }
                 let native = self.native.as_mut().unwrap();
@@ -152,15 +153,23 @@ impl Gen {
                     // on the latest batch's load from the overwritten scratch.
                     self.native_matrix_barrier();
                 }
-                self.native_matrix_export(&export, &layout);
+                self.native_matrix_export(&export, &layouts[bank]);
                 scratch_reusable = true;
             }
             if !scratch_reusable {
-                // The previous batch may still read A/B scratch on another
-                // invocation. Retaining C in SSA does not order those accesses.
-                self.native_matrix_barrier();
+                if state.banks == 2 {
+                    // Stage into the other bank. The previous batch's
+                    // publication barrier already retired this bank's reads.
+                    bank ^= 1;
+                    if bank == layouts.len() {
+                        layouts.push(self.native_matrix_layout(groups, bank));
+                    }
+                } else {
+                    // Retaining C in SSA does not order other lanes' reads.
+                    self.native_matrix_barrier();
+                }
             }
-            let values = self.native_matrix_batch(batch, depth, &initial, &mut layout);
+            let values = self.native_matrix_batch(batch, depth, &initial, &layouts[bank]);
             current = values.iter().map(|value| value.value).collect();
             live.extend(values);
             scratch_reusable = false;
@@ -169,7 +178,7 @@ impl Gen {
         if !same_scratch_slots(&live, &current) {
             self.native_matrix_barrier();
         }
-        self.native_matrix_export(&live, &layout);
+        self.native_matrix_export(&live, &layouts[bank]);
         Ok(count)
     }
 }

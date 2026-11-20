@@ -18,7 +18,7 @@ pub(super) struct Layout {
 }
 
 impl Gen {
-    pub(super) fn native_matrix_layout(&mut self, groups: usize) -> Layout {
+    pub(super) fn native_matrix_layout(&mut self, groups: usize, bank: usize) -> Layout {
         let state = self.native.as_ref().unwrap().matrix.unwrap();
         let lane = self.native_lane();
         let two = self.uconst(2);
@@ -29,8 +29,13 @@ impl Gen {
         let r = self.module.with_id(132, self.uint_ty, &[row, eight]);
         let index = self.module.with_id(128, self.uint_ty, &[r, pair]);
         let subgroup = self.module.load(self.uint_ty, state.subgroup);
-        let words = self.uconst(state.tile_words);
+        let words = self.uconst(state.tile_words * state.banks as u32);
         let base = self.module.with_id(132, self.uint_ty, &[subgroup, words]);
+        let base = if bank == 0 {
+            base
+        } else {
+            self.native_matrix_index(base, state.tile_words * bank as u32)
+        };
         let abase: Vec<_> = (0..state.kplanes)
             .map(|plane| self.native_matrix_index(base, plane as u32 * 128))
             .collect();
@@ -72,17 +77,19 @@ impl Gen {
         let Some(state) = self.native.as_ref().and_then(|native| native.matrix) else {
             return;
         };
-        let layout = self.native_matrix_layout(state.groups);
         // Guest code cannot address this separate scratch variable. Only the
         // live K8 halves are overwritten later, so padding stays zero for the
         // entire invocation. The first staging barrier publishes these stores.
-        for plane in 0..state.kplanes {
-            for row in 0..2 {
-                self.native_matrix_put(layout.ai[plane], row * 64 + 4, self.zero);
-            }
-            for tile in &layout.tiles {
-                for column in 0..2 {
-                    self.native_matrix_put(tile.bi[plane], column * 64 + 4, self.zero);
+        for bank in 0..state.banks {
+            let layout = self.native_matrix_layout(state.groups, bank);
+            for plane in 0..state.kplanes {
+                for row in 0..2 {
+                    self.native_matrix_put(layout.ai[plane], row * 64 + 4, self.zero);
+                }
+                for tile in &layout.tiles {
+                    for column in 0..2 {
+                        self.native_matrix_put(tile.bi[plane], column * 64 + 4, self.zero);
+                    }
                 }
             }
         }
@@ -114,7 +121,7 @@ impl Gen {
         words: &[Word],
         depth: u8,
         initial: &[Option<u32>],
-        layout: &mut Layout,
+        layout: &Layout,
     ) -> Vec<Accumulator> {
         let state = layout.state;
         let groups = words.len().div_ceil(2);

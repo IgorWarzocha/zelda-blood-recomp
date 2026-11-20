@@ -41,6 +41,7 @@ pub(super) struct State {
     tile_words: u32,
     groups: usize,
     kplanes: usize,
+    banks: usize,
 }
 
 impl State {
@@ -94,11 +95,28 @@ impl State {
         };
         let tile_words = 128 * (kplanes + groups * (kplanes + 1)) as u32;
         let words = threads.checked_div(32)?.checked_mul(tile_words)?;
+        // Leave LDS room for two workgroups at Vulkan's guaranteed budget.
+        // Otherwise keep one bank and order each overwrite explicitly.
+        let banks = if words
+            .checked_mul(2 * 4)?
+            .checked_add(guest.info.shared_bytes.div_ceil(4).checked_mul(4)?)?
+            <= 32768 / 2
+            && guest
+                .words
+                .iter()
+                .filter(|&&word| depth(word).is_some())
+                .nth(1)
+                .is_some()
+        {
+            2
+        } else {
+            1
+        };
         module.extension("SPV_KHR_cooperative_matrix");
         module.capability_raw(6022);
         module.capability_raw(9);
         let half = module.type_half();
-        let length = module.constant(uint, words);
+        let length = module.constant(uint, words.checked_mul(banks as u32)?);
         // KHR cooperative load/store interpret the pointed-to storage as matrix
         // components. A u32 therefore carries two F16 components without an
         // unpack-to-F32 conversion or separate scalar shared-memory accesses.
@@ -122,6 +140,7 @@ impl State {
             tile_words,
             groups,
             kplanes,
+            banks,
         })
     }
     pub fn interface(&self) -> [u32; 2] {
@@ -150,8 +169,8 @@ impl Gen {
         self.module.code(224, &[scope, scope, semantics]);
     }
     pub(super) fn native_cooperative_hmma(&mut self, word: Word, depth: u8) -> Result<(), Error> {
-        let mut layout = self.native_matrix_layout(1);
-        let values = self.native_matrix_batch(&[word], depth, &[None], &mut layout);
+        let layout = self.native_matrix_layout(1, 0);
+        let values = self.native_matrix_batch(&[word], depth, &[None], &layout);
         self.native_matrix_export(&values, &layout);
         Ok(())
     }
