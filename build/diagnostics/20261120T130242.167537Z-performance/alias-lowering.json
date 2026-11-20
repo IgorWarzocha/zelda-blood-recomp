@@ -1,0 +1,30 @@
+{
+  "baseline": "20261120T125524.707832Z-performance",
+  "baseline_revision": "9885a026d91544565ad32ae8cc587ae4f289fe59",
+  "baseline_host_sha256": "21098ea19c8ca66c35fd5a21a68fa602b72c44c905a0b6768e89ce806e3e5c17",
+  "revision": "d430b10bf72d95715a9f75fdfe8a2d246f795c5a",
+  "host_sha256": "e4dea189367cc535eca3d45807a8e1e328a538f4688dff8b4520d7e23a028c88",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "route": "Native NVN, private hardware display, FSR Quality, three A pulses from 30s after first present, driver headroom and alias preflight enabled.",
+  "matched_prefix": {
+    "program": "6/35",
+    "raw_to_image_regions": 1982,
+    "exact_bytes": 112731856,
+    "dispatched_bytes": 112731856,
+    "exact_spans": 74342,
+    "partial_regions": 0,
+    "old_raw_barrier_records_required_before_guard": 148684,
+    "new_ungrouped_raw_barrier_records_upper_bound": 3964,
+    "note": "Baseline stopped before encoding this prefix. Candidate preserved every span. The 1980 regions at the late recording still required 1980 separate transfer groups."
+  },
+  "earlier_candidate_region_to_recorded_group_counts": [[4768, 2], [3024, 1], [216, 1], [704, 1], [378, 1]],
+  "later_stop": {
+    "reason": "The next 18493440-byte local allocation would violate the 20% driver budget reserve.",
+    "driver_used_bytes": 12984205312,
+    "driver_budget_bytes": 16239243264,
+    "reserved_bytes": 3247848652,
+    "last_sampled_live_bytes": {"raw_pools": 5231059040, "native_images": 7037977088, "original_astc_planes": 119957984}
+  },
+  "acceptance": "Eight accepted scene composites, black window at 76s. Not verified world, responsive input, audio, or 60 FPS."
+}
