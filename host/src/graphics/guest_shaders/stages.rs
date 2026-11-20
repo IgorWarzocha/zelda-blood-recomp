@@ -103,7 +103,8 @@ impl Cache {
         let source = Arc::as_ptr(input.source) as usize;
         let entries = recipes.source(source);
         let mut analyzed = None;
-        let descriptor_usage = if let Some(entry) = entries.front() {
+        let descriptor_usage = if let Some(entry) = entries.as_deref().and_then(|rows| rows.front())
+        {
             entry.descriptor_usage
         } else {
             let analysis = input.source.analysis().map_err(fault)?;
@@ -122,27 +123,29 @@ impl Cache {
         let descriptor_witness = stamps
             .each_ref()
             .map(|stamp| stamp.as_ref().map_or([0; 3], DescriptorStamp::key));
-        if let Some((hit, packet)) = entries.iter_mut().enumerate().find_map(|(i, entry)| {
-            let matches = entry.launch == input.launch
-                && entry.words == input.words
-                && entry.descriptor_witness == descriptor_witness
-                && (Arc::ptr_eq(&entry.bindings, input.bindings)
-                    || &entry.bindings == input.bindings)
-                && entry.graphics.as_ref() == input.graphics;
-            if !matches {
-                return None;
-            }
-            entry
-                .recipe
-                .with_mut(|recipe| {
-                    recipe
-                        .pointer_witness
-                        .as_ref()
-                        .is_none_or(|w| w.current(directory.resources))
-                        .then(|| (i, recipe.packet(stable, device)))
-                })
-                .flatten()
-        }) {
+        if let Some(entries) = entries
+            && let Some((hit, packet)) = entries.iter_mut().enumerate().find_map(|(i, entry)| {
+                let matches = entry.launch == input.launch
+                    && entry.words == input.words
+                    && entry.descriptor_witness == descriptor_witness
+                    && (Arc::ptr_eq(&entry.bindings, input.bindings)
+                        || &entry.bindings == input.bindings)
+                    && entry.graphics.as_ref() == input.graphics;
+                if !matches {
+                    return None;
+                }
+                entry
+                    .recipe
+                    .with_mut(|recipe| {
+                        recipe
+                            .pointer_witness
+                            .as_ref()
+                            .is_none_or(|w| w.current(directory.resources))
+                            .then(|| (i, recipe.packet(stable, device)))
+                    })
+                    .flatten()
+            })
+        {
             self.recipe_hits += 1;
             let entry = entries.remove(hit).unwrap();
             entries.push_front(entry);

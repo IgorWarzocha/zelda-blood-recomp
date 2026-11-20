@@ -14,18 +14,26 @@ pub(super) struct Recipes {
 }
 
 impl Recipes {
-    pub(super) fn source(&mut self, id: usize) -> &mut VecDeque<Entry> {
+    fn touch(&mut self, id: usize) {
         if let Some(previous) = self.order.iter().position(|&key| key == id) {
             self.order.remove(previous);
         }
         self.order.push_back(id);
-        self.sources.entry(id).or_default()
+    }
+
+    pub(super) fn source(&mut self, id: usize) -> Option<&mut VecDeque<Entry>> {
+        if !self.sources.contains_key(&id) {
+            return None;
+        }
+        self.touch(id);
+        self.sources.get_mut(&id)
     }
 
     pub(super) fn install(&mut self, id: usize, recipe: Entry) {
         // The exact Source Arc retained in every entry makes the source ID
         // non-recyclable for the life of a bucket.
-        let entries = self.sources.get_mut(&id).expect("selected recipe source");
+        self.touch(id);
+        let entries = self.sources.entry(id).or_default();
         self.entries -= entries.len();
         entries.push_front(recipe);
         entries.truncate(RECIPES_PER_SOURCE);
