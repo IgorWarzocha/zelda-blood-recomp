@@ -67,11 +67,6 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
         state.native_device()
     };
-    #[cfg(feature = "legacy-nvn")]
-    let legacy_graphics = graphics
-        .lock()
-        .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-        .legacy_cpu();
     let mut ipc = ipc::SessionStore::new();
     ipc.register_runtime_services()
         .map_err(|detail| BootFault::Ipc { detail })?;
@@ -84,44 +79,14 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
         .map_err(|detail| BootFault::Ipc { detail })?;
     let failure = Arc::new(Mutex::new(None));
-    #[cfg(feature = "legacy-nvn")]
-    let replay = legacy_graphics
-        .is_some()
-        .then(|| {
-            crate::graphics::ReplayWorker::start(
-                graphics.clone(),
-                failure.clone(),
-                workers.graphics_progress().clone(),
-            )
-        })
-        .transpose()?;
-    let page_broker = native_graphics
-        .as_ref()
-        .map(|device| crate::graphics::native_guard::start_native(space.clone(), device.clone()))
-        .transpose()?;
-    let native_queue = native_graphics
-        .as_ref()
-        .map(|device| {
-            crate::graphics::NativeQueueWorker::start(
-                device.clone(),
-                space.clone(),
-                failure.clone(),
-                workers.graphics_progress().clone(),
-            )
-        })
-        .transpose()?;
-    #[cfg(feature = "legacy-nvn")]
-    let native_guard = legacy_graphics
-        .is_some()
-        .then(|| {
-            crate::graphics::legacy_guard::start(
-                &space,
-                graphics.clone(),
-                workers.graphics_progress().clone(),
-                failure.clone(),
-            )
-        })
-        .transpose()?;
+    let page_broker =
+        crate::graphics::native_guard::start_native(space.clone(), native_graphics.clone())?;
+    let native_queue = crate::graphics::NativeQueueWorker::start(
+        native_graphics.clone(),
+        space.clone(),
+        failure.clone(),
+        workers.graphics_progress().clone(),
+    )?;
     let mut boot = Boot {
         registry: Arc::new(registry),
         rest: Rest {
@@ -142,8 +107,6 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             graphics,
             procedures: Arc::new(procedures),
             native_graphics,
-            #[cfg(feature = "legacy-nvn")]
-            legacy_graphics,
             fibers: Arc::new(Mutex::new(crate::native_fibers::State::default())),
             native,
             overrides,
@@ -162,14 +125,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     // No native instruction can fault after the main call and workers return.
     // Stop retained queue issue before removing native CPU publication.
     drop(native_queue);
-    // Keep the legacy completion owner alive through the legacy broker's join.
-    #[cfg(feature = "legacy-nvn")]
-    drop(native_guard);
     drop(page_broker);
-    // Guest continuations cannot outlive their renderer. Join it before any
-    // graphics/window/mapping owner is released, without holding its mutex.
-    #[cfg(feature = "legacy-nvn")]
-    drop(replay);
     // Service destruction joins audio producers. Keep the kernel alive, but
     // hold neither its lock nor the session-store lock across those joins.
     let (services, ipc_poisoned) = {

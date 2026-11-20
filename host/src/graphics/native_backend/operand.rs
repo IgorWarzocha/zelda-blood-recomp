@@ -37,7 +37,6 @@ impl Call<'_> {
             )
         });
         self.cpu.gpu_operand_page = address / memory::PAGE_SIZE;
-        let native = native.ok_or_else(|| fault("missing NVN operand owner"))?;
         workers.wait_host_once(self.cpu, || {
             loop {
                 let work = {
@@ -67,7 +66,6 @@ impl Call<'_> {
 /// the ordinary native store fault and publication path.
 pub(crate) fn try_zero_pair(address: u64) -> Result<bool, BootFault> {
     let (space, owner) = active::with_rest(|r| (r.space.clone(), r.native_graphics.clone()));
-    let Some(owner) = owner else { return Ok(false) };
     let gpu = match owner.gpu.try_lock() {
         Ok(gpu) => gpu,
         Err(TryLockError::WouldBlock) => return Ok(false),

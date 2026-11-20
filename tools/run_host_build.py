@@ -58,8 +58,6 @@ def build(out, env, jobs):
         env.pop(name, None)
     argv = ["cargo", "build", "--jobs", str(jobs), "--timings", "--release",
             "--offline", "--locked", "-p", "host", "--bin", "host"]
-    if env.get("ZELDA_NVN_BACKEND") == "nvn-old":
-        argv += ["--features", "legacy-nvn"]
     group = cgroup_directory(next(line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
                                   if line.startswith("0::")))
     print(f"Rust host build: {jobs} Cargo jobs; CPU samples: {out / 'build-cpu.jsonl'}", flush=True)

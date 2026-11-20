@@ -13,7 +13,7 @@ pub mod preparation;
 mod runtime;
 mod session;
 
-pub use frame::{Error, LegacyPresent, MovieState, NativeWork, OverlayFrame, PresentSample};
+pub use frame::{Error, MovieState, NativeWork, OverlayFrame, PresentSample};
 pub use install::install;
 pub use runtime::register_native_work;
 pub use runtime::register_scene_consumer;

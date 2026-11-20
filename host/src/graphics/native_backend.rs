@@ -32,31 +32,6 @@ impl Owners {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Selection {
-    Native,
-    #[cfg(feature = "legacy-nvn")]
-    Legacy,
-}
-
-impl Selection {
-    pub(crate) fn configured() -> Result<Self, BootFault> {
-        match std::env::var("ZELDA_NVN_BACKEND") {
-            Ok(name) if name == "nvn" => Ok(Self::Native),
-            #[cfg(feature = "legacy-nvn")]
-            Ok(name) if name == "nvn-old" => Ok(Self::Legacy),
-            #[cfg(not(feature = "legacy-nvn"))]
-            Ok(name) if name == "nvn-old" => Err(fault(
-                "nvn-old requires building host with --features legacy-nvn",
-            )),
-            Err(std::env::VarError::NotPresent) => Ok(Self::Native),
-            _ => Err(BootFault::Graphics {
-                detail: "ZELDA_NVN_BACKEND must be nvn or nvn-old".into(),
-            }),
-        }
-    }
-}
-
 pub(crate) struct GuestDevice {
     pub(crate) device: nvn::Device,
     pub(super) renderer: vk::GameRenderer,
@@ -273,8 +248,7 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     if matches!(owner, Owner::Unsupported) {
         return Err(unsupported());
     }
-    let device = active::with_rest(|rest| rest.native_graphics.clone())
-        .ok_or_else(|| fault("native callback registered without native NVN device"))?;
+    let device = active::with_rest(|rest| rest.native_graphics.clone());
     if name == "nvnQueueSubmitCommands" {
         let address = cpu.x[0];
         let mut prepared = with_owner(cpu, &device.recorders, "NVN recorder book", |book, cpu| {
@@ -294,10 +268,8 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
             deferred: None,
             can_retry: false,
         })?;
-        let lock = platform::frame_trace::Span::begin(
-            "nvn_submit_owner",
-            format_args!("queue={address}"),
-        );
+        let lock =
+            platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
         return with_owner(cpu, &device.gpu, "native NVN device", |gpu, _| {
             drop(lock);
             prepared
@@ -377,9 +349,8 @@ fn unsupported() -> BootFault {
 }
 
 pub(super) fn publish_native_cpu_range(address: u64, size: u64) -> Result<(), BootFault> {
-    let (space, native) =
+    let (space, device) =
         active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
-    let device = native.ok_or_else(|| fault("no native NVN device for CPU publication"))?;
     let work = {
         let mut guest = lock_device(&device)?;
         let GuestDevice {

@@ -2,18 +2,13 @@
 #![allow(non_snake_case)]
 
 macro_rules! procedures {
-    ($($name:ident => $route:ident),* $(,)?) => {
-        $(#[cfg(feature = "legacy-nvn")] extern "C" fn $name(cpu: *mut cpu::Cpu) { crate::graphics::run(cpu, |cpu| crate::graphics::invoke(nvn_old::native::Route::$route,stringify!($name), cpu)); })*
-        #[cfg(feature = "legacy-nvn")]
-        pub(super) const PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
-        pub(super) mod native {
+    ($($name:ident),* $(,)?) => {
             use crate::graphics::{native_backend, run};
             $(extern "C" fn $name(cpu: *mut cpu::Cpu) {
                 const OWNER: native_backend::Owner = native_backend::owner(stringify!($name));
                 run(cpu, |cpu| native_backend::invoke(OWNER, stringify!($name), cpu));
             })*
             pub(crate) const PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
-        }
     };
 }
 
@@ -29,9 +24,7 @@ mod group08;
 
 macro_rules! catalogues {
     ($($group:ident),+) => {
-        #[cfg(feature = "legacy-nvn")]
-        pub(super) const PROCEDURE_GROUPS: &[&[(&str, cpu::GuestFn)]] = &[$($group::PROCEDURES),+];
-        pub(super) const NATIVE_GROUPS: &[&[(&str, cpu::GuestFn)]] = &[$($group::native::PROCEDURES),+];
+        pub(super) const GROUPS: &[&[(&str, cpu::GuestFn)]] = &[$($group::PROCEDURES),+];
     }
 }
 catalogues!(

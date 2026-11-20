@@ -13,8 +13,6 @@ mod wake;
 mod worker;
 
 pub(crate) use events::EventNotifier;
-#[cfg(feature = "legacy-nvn")]
-pub(crate) use wake::CallbackSubscription;
 pub(crate) use wake::Wake;
 
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -1,8 +1,6 @@
 //! Short frontend admission; yield a guest core only on real contention/waits.
 use super::{BootFault, State, active};
 use std::sync::{Mutex, TryLockError};
-#[cfg(feature = "legacy-nvn")]
-use {super::Progress, crate::native_threads::Wake, std::sync::Arc};
 
 pub(super) fn try_state<T>(
     graphics: &Mutex<State>,
@@ -54,31 +52,4 @@ pub(super) fn state<T>(
     cpu.x = registers.x;
     cpu.v = registers.v;
     result
-}
-
-#[cfg(feature = "legacy-nvn")]
-pub(super) fn wait_until(
-    cpu: &mut cpu::Cpu,
-    ready: impl FnMut(&mut State) -> Result<bool, BootFault>,
-) -> Result<(), BootFault> {
-    wait_on(cpu, |progress| &progress.guest, ready)
-}
-
-#[cfg(feature = "legacy-nvn")]
-pub(super) fn wait_on(
-    cpu: &mut cpu::Cpu,
-    source: fn(&Progress) -> &Arc<Wake>,
-    mut ready: impl FnMut(&mut State) -> Result<bool, BootFault>,
-) -> Result<(), BootFault> {
-    let graphics = active::with_rest(|rest| rest.graphics.clone());
-    if try_state(&graphics, &mut ready)? == Some(true) {
-        return Ok(());
-    }
-    let workers = active::with_rest(|rest| rest.workers.clone());
-    workers.wait_host_on(cpu, source(workers.graphics_progress()), None, || {
-        let mut state = graphics
-            .lock()
-            .map_err(|_| BootFault::Poisoned { what: "graphics" })?;
-        ready(&mut state).map(|ready| ready.then_some(()))
-    })
 }

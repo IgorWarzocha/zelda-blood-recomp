@@ -66,10 +66,6 @@ fn main() -> ExitCode {
     if let Some(status) = graphics::startup_shader_worker() {
         return status;
     }
-    #[cfg(feature = "legacy-nvn")]
-    if let Some(status) = nvn_old::native::native_preparation_worker() {
-        return status;
-    }
     match args::parse(std::env::args_os().skip(1)) {
         Ok(args::Command::CompilerId) => {
             println!("{}", shader::native::compiler_identity());
@@ -121,7 +117,6 @@ fn run(
     native: &Path,
     profile: &Path,
 ) -> Result<(), Error> {
-    let selection = graphics::Selection::configured().map_err(Error::Boot)?;
     if let Err(error) = platform::time::precise_timers() {
         eprintln!("host: precise timer slack unavailable: {error}; OS timer coalescing retained");
     }
@@ -135,7 +130,7 @@ fn run(
         parameters,
     } = resolution::configure(&mut native, profile, fsr_assets)?;
     let native = Arc::new(native);
-    presentation::install(settings, profile, fsr_assets, selection).map_err(Error::Boot)?;
+    presentation::install(settings, profile, fsr_assets).map_err(Error::Boot)?;
     let audio = audio::host::Host::uninitialized().init().map_err(|error| {
         Error::Boot(fault::BootFault::Media {
             detail: error.to_string(),
@@ -166,7 +161,7 @@ fn run(
     drop(out);
     let space = map::reserve(&layout)?;
     let mut entries = Vec::new();
-    entries.extend_from_slice(copy_calls::overrides(selection));
+    entries.extend_from_slice(copy_calls::OVERRIDES);
     entries.extend_from_slice(fs_calls::OVERRIDES);
     entries.extend_from_slice(media_calls::OVERRIDES);
     entries.extend_from_slice(media_calls::VIDEO_OVERRIDES);
@@ -176,11 +171,8 @@ fn run(
     entries.extend_from_slice(network_calls::OVERRIDES);
     let bindings = bindings::Bindings::new(&entries).map_err(Error::Boot)?;
     let _window = input::GameWindow::open();
-    let mut graphics =
-        graphics::State::new(selection, space.clone(), &profile.join("shader-cache"))
-            .map_err(Error::Boot)?;
-    let procedures =
-        graphics::register_procs(&bindings.registry, selection).map_err(Error::Boot)?;
+    let mut graphics = graphics::State::new(&profile.join("shader-cache")).map_err(Error::Boot)?;
+    let procedures = graphics::register_procs(&bindings.registry).map_err(Error::Boot)?;
     presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;
     graphics
         .open_renderer(&profile.join("shader-cache"), scene)

@@ -4,65 +4,29 @@ mod access;
 mod guest_commands;
 mod guest_memory;
 mod guest_shaders;
-#[cfg(feature = "legacy-nvn")]
-mod invoke;
-#[cfg(feature = "legacy-nvn")]
-pub(crate) mod legacy_guard;
-#[cfg(feature = "legacy-nvn")]
-mod legacy_renderer;
 pub(crate) mod native_backend;
 pub(crate) mod native_guard;
 mod native_scene;
 mod native_window;
-#[cfg(feature = "legacy-nvn")]
-mod preparation;
 mod progress;
-#[cfg(feature = "legacy-nvn")]
-mod visibility;
 use access::state;
-#[cfg(feature = "legacy-nvn")]
-use access::{try_state, wait_on, wait_until};
 mod procs;
-#[cfg(feature = "legacy-nvn")]
-mod worker;
 pub(crate) use guest_commands::Worker as NativeQueueWorker;
 pub(crate) use guest_shaders::startup_shader_worker;
-#[cfg(feature = "legacy-nvn")]
-pub(crate) use invoke::drive_cpu_access;
-#[cfg(feature = "legacy-nvn")]
-use invoke::invoke;
 pub(crate) use progress::Progress;
-#[cfg(feature = "legacy-nvn")]
-pub(crate) use worker::ReplayWorker;
 mod sdk;
 mod table;
 mod vi;
 
 use crate::{active, fault::BootFault};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 
 pub(crate) use table::OVERRIDES;
 
-pub(crate) use native_backend::Selection;
-
 pub(crate) type Procedures = BTreeMap<&'static str, u64>;
 
-enum Backend {
-    Native(native_backend::SharedDevice),
-    #[cfg(feature = "legacy-nvn")]
-    Legacy(Box<nvn_old::native::Runtime>),
-}
-
-#[cfg(feature = "legacy-nvn")]
-#[derive(Clone)]
-pub(crate) struct LegacyCpu {
-    pub(crate) api: nvn_old::native::CpuApi,
-    pub(crate) reservations: nvn_old::CpuAccessReservations,
-}
-
 pub(crate) struct State {
-    backend: Backend,
+    device: native_backend::SharedDevice,
     pub(super) nv: ipc::graphics::Nv,
     pub(super) identities: Option<[u64; 3]>,
     pub(super) event_functions: Option<(u64, u64)>,
@@ -71,18 +35,9 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub(crate) fn new(
-        selection: Selection,
-        _space: Arc<Mutex<memory::AddressSpace>>,
-        cache: &std::path::Path,
-    ) -> Result<Self, BootFault> {
-        let backend = match selection {
-            Selection::Native => Backend::Native(native_backend::Owners::open(cache)?),
-            #[cfg(feature = "legacy-nvn")]
-            Selection::Legacy => Backend::Legacy(Box::new(nvn_old::native::Runtime::new(_space))),
-        };
+    pub(crate) fn new(cache: &std::path::Path) -> Result<Self, BootFault> {
         Ok(Self {
-            backend,
+            device: native_backend::Owners::open(cache)?,
             nv: ipc::graphics::Nv::install(),
             identities: None,
             event_functions: None,
@@ -91,34 +46,10 @@ impl State {
         })
     }
 
-    #[cfg(feature = "legacy-nvn")]
-    pub(crate) fn legacy_cpu(&self) -> Option<LegacyCpu> {
-        match &self.backend {
-            Backend::Legacy(runtime) => Some(LegacyCpu {
-                api: runtime.cpu_api(),
-                reservations: runtime.cpu_access_reservations(),
-            }),
-            Backend::Native(_) => None,
-        }
+    pub(crate) fn native_device(&self) -> native_backend::SharedDevice {
+        self.device.clone()
     }
 
-    pub(crate) fn native_device(&self) -> Option<native_backend::SharedDevice> {
-        match &self.backend {
-            Backend::Native(device) => Some(device.clone()),
-            #[cfg(feature = "legacy-nvn")]
-            Backend::Legacy(_) => None,
-        }
-    }
-
-    // These callers are the registered legacy SDK callbacks and workers,
-    // which are installed only alongside a legacy runtime.
-    #[cfg(feature = "legacy-nvn")]
-    fn legacy(&mut self) -> &mut nvn_old::native::Runtime {
-        match &mut self.backend {
-            Backend::Legacy(runtime) => runtime,
-            Backend::Native(_) => unreachable!("legacy graphics owner on native backend"),
-        }
-    }
     pub(crate) fn set_symbols(
         &mut self,
         symbols: &rt_module::SymbolTable,
@@ -141,81 +72,61 @@ impl State {
         cache: &std::path::Path,
         scene: Option<crate::resolution::Scene>,
     ) -> Result<(), BootFault> {
-        match &mut self.backend {
-            Backend::Native(device) => {
-                let mut guest = native_backend::lock_device(device)?;
-                let guest = &mut *guest;
-                crate::presentation::observe_native_work(&guest.device)?;
-                let root = cache.join("native-source");
-                guest
-                    .device
-                    .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
-                    .map_err(fault)?;
-                let mut preparation = native_window::Screen::new();
-                let renderer = &mut guest.renderer;
-                eprintln!(
-                    "nvn: pipeline preparation PREPARING; vk::GameRenderer, retained NVN lists"
-                );
-                guest.shaders.prepare_startup(
-                    &mut guest.device,
-                    &root,
-                    |_, phase, done, total| {
-                        preparation
-                            .show(renderer, phase, done, total)
-                            .map_err(fault)
-                    },
-                )?;
-                guest.commands.prepare_graphics_startup(
-                    &mut guest.shaders,
-                    &mut guest.device,
-                    &root,
-                    |_, done, total| {
-                        preparation
-                            .show(renderer, "Known graphics pipelines", done, total)
-                            .map_err(fault)
-                    },
-                )?;
-                guest.shaders.prepare_graphics_inventory(
-                    &mut guest.device,
-                    &root,
-                    |_, done, total| {
-                        preparation
-                            .show(renderer, "Known graphics shaders", done, total)
-                            .map_err(fault)
-                    },
-                )?;
-                preparation.finish(renderer).map_err(fault)?;
-                eprintln!(
-                    "nvn: pipeline preparation finished native=true compiler={}; known executable products only",
-                    shader::native::compiler_identity()
-                );
-                if let Some(scene) = scene {
-                    guest.scene = Some(native_scene::State::new(
-                        &mut guest.device,
-                        &scene.settings,
-                        scene.input,
-                    )?);
-                    player::register_scene_consumer();
-                }
-                Ok(())
-            }
-            #[cfg(feature = "legacy-nvn")]
-            Backend::Legacy(runtime) => legacy_renderer::open(runtime, cache, scene),
+        let mut guest = native_backend::lock_device(&self.device)?;
+        let guest = &mut *guest;
+        crate::presentation::observe_native_work(&guest.device)?;
+        let root = cache.join("native-source");
+        guest
+            .device
+            .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
+            .map_err(fault)?;
+        let mut preparation = native_window::Screen::new();
+        let renderer = &mut guest.renderer;
+        eprintln!("nvn: pipeline preparation PREPARING; vk::GameRenderer, retained NVN lists");
+        guest
+            .shaders
+            .prepare_startup(&mut guest.device, &root, |_, phase, done, total| {
+                preparation
+                    .show(renderer, phase, done, total)
+                    .map_err(fault)
+            })?;
+        guest.commands.prepare_graphics_startup(
+            &mut guest.shaders,
+            &mut guest.device,
+            &root,
+            |_, done, total| {
+                preparation
+                    .show(renderer, "Known graphics pipelines", done, total)
+                    .map_err(fault)
+            },
+        )?;
+        guest
+            .shaders
+            .prepare_graphics_inventory(&mut guest.device, &root, |_, done, total| {
+                preparation
+                    .show(renderer, "Known graphics shaders", done, total)
+                    .map_err(fault)
+            })?;
+        preparation.finish(renderer).map_err(fault)?;
+        eprintln!(
+            "nvn: pipeline preparation finished native=true compiler={}; known executable products only",
+            shader::native::compiler_identity()
+        );
+        if let Some(scene) = scene {
+            guest.scene = Some(native_scene::State::new(
+                &mut guest.device,
+                &scene.settings,
+                scene.input,
+            )?);
+            player::register_scene_consumer();
         }
+        Ok(())
     }
 }
 
-pub(crate) fn register_procs(
-    registry: &host_cb::HostRegistry,
-    selection: Selection,
-) -> Result<Procedures, BootFault> {
+pub(crate) fn register_procs(registry: &host_cb::HostRegistry) -> Result<Procedures, BootFault> {
     let mut table = BTreeMap::new();
-    let groups = match selection {
-        Selection::Native => procs::NATIVE_GROUPS,
-        #[cfg(feature = "legacy-nvn")]
-        Selection::Legacy => procs::PROCEDURE_GROUPS,
-    };
-    for &(name, function) in groups.iter().flat_map(|group| group.iter()) {
+    for &(name, function) in procs::GROUPS.iter().flat_map(|group| group.iter()) {
         let address = registry
             .register(name, function)
             .map_err(BootFault::Host)?

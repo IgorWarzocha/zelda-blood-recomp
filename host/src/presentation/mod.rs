@@ -16,7 +16,6 @@ pub(crate) fn install(
     settings: cfg::Settings,
     profile: &Path,
     fsr_assets: &Path,
-    _selection: crate::graphics::Selection,
 ) -> Result<(), BootFault> {
     let _ = now_ns();
     player::install(settings, profile, fsr_assets).map_err(|error| BootFault::Media {
@@ -69,31 +68,12 @@ pub(crate) fn before() -> Result<Option<vk::PresentOverlay>, String> {
 }
 
 pub(crate) fn after_native(timings: vk::PresentTimings) -> Result<(), String> {
-    after(timings, None)
-}
-
-#[cfg(feature = "legacy-nvn")]
-pub(crate) fn after_legacy(timings: vk::PresentTimings) -> Result<(), String> {
-    after(
-        timings,
-        Some(player::LegacyPresent {
-            replay_ns: timings.replay_ns,
-            gpu_ns: timings.gpu_ns,
-            native_pipelines: timings.native_pipelines,
-            preparation_capture_only: timings.preparation_capture_only,
-            gpu_frame_ns: timings.gpu_frame_ns,
-        }),
-    )
-}
-
-fn after(timings: vk::PresentTimings, legacy: Option<player::LegacyPresent>) -> Result<(), String> {
     FIRST_DISPLAY.get_or_init(Instant::now);
     player::presented(player::PresentSample {
         now_ns: now_ns(),
         acquire_ns: timings.acquire_ns,
         present_ns: timings.present_ns,
         vram_usage_budget: timings.vram_usage_budget,
-        legacy,
     })
     .map_err(|error| error.to_string())
 }

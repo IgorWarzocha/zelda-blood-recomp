@@ -44,23 +44,12 @@ pub(crate) struct Rest {
     pub system: Arc<Mutex<crate::system_calls::State>>,
     pub graphics: Arc<Mutex<crate::graphics::State>>,
     pub procedures: Arc<crate::graphics::Procedures>,
-    pub native_graphics: Option<crate::graphics::native_backend::SharedDevice>,
-    #[cfg(feature = "legacy-nvn")]
-    pub legacy_graphics: Option<crate::graphics::LegacyCpu>,
+    pub native_graphics: crate::graphics::native_backend::SharedDevice,
     pub fibers: Arc<Mutex<crate::native_fibers::State>>,
     pub native: Arc<compiled_guest::NativeGuest>,
     pub overrides: Arc<Vec<u64>>,
     pub workers: Arc<crate::native_threads::Workers>,
     pub failure: Arc<Mutex<Option<BootFault>>>,
-}
-
-impl Rest {
-    #[cfg(feature = "legacy-nvn")]
-    pub(crate) fn legacy_graphics(&self) -> &crate::graphics::LegacyCpu {
-        self.legacy_graphics
-            .as_ref()
-            .expect("legacy callback registered only with legacy graphics")
-    }
 }
 
 pub(crate) struct Guard;

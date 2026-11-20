@@ -3,14 +3,13 @@
 use diag::perf::{FrameSummary, Overlay, Timing};
 mod progress;
 mod system;
-use crate::{LegacyPresent, NativeWork, PresentSample};
+use crate::{NativeWork, PresentSample};
 
 #[derive(Default)]
 pub struct Metrics {
     system: system::System,
     movie: progress::Progress,
     vram: Option<[u64; 2]>,
-    legacy: Option<LegacyPresent>,
     wsi_ns: Option<u64>,
     pub native_work: Option<Box<dyn Fn() -> Option<NativeWork> + Send>>,
 }
@@ -29,7 +28,6 @@ impl Metrics {
     pub fn presented(&mut self, sample: PresentSample) {
         self.wsi_ns = Some(sample.acquire_ns.saturating_add(sample.present_ns));
         self.vram = sample.vram_usage_budget;
-        self.legacy = sample.legacy;
     }
 }
 
@@ -112,26 +110,6 @@ fn full(window: &WindowRate, metrics: &Metrics) -> String {
         } else {
             format!("GPU queue\tUp to {pending} pending")
         });
-    }
-    if let Some(legacy) = &metrics.legacy {
-        let span = legacy.gpu_frame_ns.map_or_else(
-            || "Unavailable".into(),
-            |ns| format!("{:.1} ms", ns as f64 / 1e6),
-        );
-        lines.push(format!("Last legacy GPU span\t{span}"));
-        lines.push(format!(
-            "Legacy replay / GPU wait\t{:.1} / {:.1} ms",
-            legacy.replay_ns as f64 / 1e6,
-            legacy.gpu_ns as f64 / 1e6,
-        ));
-        if let Some([compute, graphics]) = legacy.native_pipelines {
-            let status = if legacy.preparation_capture_only {
-                format!("{compute} compute / {graphics} graphics captured")
-            } else {
-                format!("{compute} compute / {graphics} graphics installed")
-            };
-            lines.push(format!("Pipelines\t{status}"));
-        }
     }
     lines.join("\n")
 }

@@ -27,15 +27,6 @@ pub struct PresentSample {
     pub present_ns: u64,
     /// Device-local heap usage/budget estimates from VK_EXT_memory_budget.
     pub vram_usage_budget: Option<[u64; 2]>,
-    pub legacy: Option<LegacyPresent>,
-}
-
-pub struct LegacyPresent {
-    pub replay_ns: u64,
-    pub gpu_ns: u64,
-    pub native_pipelines: Option<[u64; 2]>,
-    pub preparation_capture_only: bool,
-    pub gpu_frame_ns: Option<u64>,
 }
 
 /// Cumulative counters from the retained NVN device, independent of WSI.

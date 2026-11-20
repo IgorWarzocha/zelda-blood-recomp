@@ -277,9 +277,8 @@ impl Resources {
         }) {
             return Ok(false);
         }
-        let (space, native) =
+        let (space, owner) =
             active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
-        let owner = native.ok_or_else(|| fault("no native NVN device for CPU publication"))?;
         let publish = move || {
             let work = {
                 let mut guest = lock_device(&owner)?;
