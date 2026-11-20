@@ -232,8 +232,10 @@ impl Resources {
             }
             if inverse {
                 if let Some(surface) = surface {
+                    let regions = region.regions(aspects);
+                    self.prepare_texel_read(device, &[], Some((&surface, &regions)))?;
                     let readback = device
-                        .begin_read_texture_regions(&surface, &region.regions(aspects))
+                        .begin_read_texture_regions(&surface, &regions)
                         .map_err(fault)?;
                     call.defer_host(move || {
                         let packed = readback.finish().map_err(fault)?;
@@ -255,7 +257,7 @@ impl Resources {
                 let work = device
                     .compile(|r| r.upload_texture_regions(&surface, &uploads))
                     .map_err(fault)?;
-                device.submit(&[work]).map_err(fault)?;
+                self.submit_texels(device, work)?;
             }
         }
         Ok(())

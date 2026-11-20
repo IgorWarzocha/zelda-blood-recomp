@@ -126,7 +126,10 @@ impl Resources {
                             .lock()
                             .map_err(fault)?
                             .external_seed()?;
-                        device.write(storage, &bytes).map_err(fault)?;
+                        let work = device
+                            .compile(|r| r.upload(storage, &bytes))
+                            .map_err(fault)?;
+                        self.submit_texels(device, work)?;
                         Some(bytes)
                     }
                 };
