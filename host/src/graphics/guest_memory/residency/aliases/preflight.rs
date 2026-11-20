@@ -57,10 +57,25 @@ impl Audit {
             let programs = batch.len();
             let mut mix = BTreeMap::<String, usize>::new();
             let mut ids = HashSet::new();
+            let mut material_rows = 0;
+            let mut material_writes = 0;
             for p in batch {
                 *mix.entry(p.diagnostic_label()).or_default() += 1;
                 ids.insert(p.lifetime_key().0);
+                let mut seen = HashSet::new();
+                for g in p
+                    .access_points()
+                    .iter()
+                    .filter_map(|a| a.material.as_ref())
+                    .filter(|g| seen.insert(g.as_ptr()))
+                {
+                    material_rows += g.len();
+                    material_writes += g.iter().filter(|a| a.write).count();
+                }
             }
+            eprintln!(
+                "nvn.publication_summary material_rows={material_rows} material_writer_rows={material_writes}"
+            );
             let mut mix: Vec<_> = mix.into_iter().collect();
             mix.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
             eprintln!(

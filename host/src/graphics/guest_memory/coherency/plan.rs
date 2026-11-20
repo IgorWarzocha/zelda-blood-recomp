@@ -73,7 +73,7 @@ impl Plans {
         }
         if images.append_writes(
             pools,
-            program.texture_accesses(),
+            program,
             &mut plan.images,
             &mut plan.pools,
             &mut plan.writes,
@@ -107,9 +107,7 @@ impl Resources {
         );
         self.import_guarded_images(
             device,
-            programs
-                .iter()
-                .flat_map(|p| p.texture_accesses().iter().map(|a| &a.surface)),
+            programs.iter().flat_map(nvn::Program::texture_surfaces),
         )?;
         let select = platform::frame_trace::Span::begin(
             "nvn_issue_plans",

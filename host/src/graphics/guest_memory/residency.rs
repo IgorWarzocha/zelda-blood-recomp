@@ -132,29 +132,33 @@ impl Registry {
     pub fn append_writes(
         &self,
         pools: &Pools,
-        accesses: &[nvn::TextureAccess],
+        program: &nvn::Program,
         targets: &mut BTreeMap<u64, Vec<ImagePage>>,
         owners: &mut Vec<u64>,
         raw: &mut Vec<super::coherency::CpuSpan>,
     ) -> Result<bool, BootFault> {
-        if accesses.is_empty() {
+        let mut surfaces = program.texture_surfaces().peekable();
+        if surfaces.peek().is_none() {
             return Ok(false);
         }
         let mut by_surface = self.0.lock().map_err(fault)?;
         let mut virtual_owner = false;
-        for access in accesses {
+        for surface in surfaces {
+            let id = surface.identity();
+            let Some(owner) = by_surface.owners.get(&id) else {
+                continue;
+            };
+            if !owner.pool.is_live() {
+                return Err(fault(("retired NVN image allocation", id)));
+            }
+            owners.push(owner.pool.serial);
+        }
+        for access in program.texture_writes() {
             let id = access.surface.identity();
             let Some(owner) = by_surface.owners.get_mut(&id) else {
                 continue;
             };
             let pool = &owner.pool;
-            if !pool.is_live() {
-                return Err(fault(("retired NVN image allocation", id)));
-            }
-            owners.push(owner.pool.serial);
-            if !access.write {
-                continue;
-            }
             let map_revision = if pool.is_virtual() {
                 virtual_owner = true;
                 pools.descriptor_map_revision()

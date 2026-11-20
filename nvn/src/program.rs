@@ -26,8 +26,17 @@ use std::{
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
-    pub fn texture_accesses(&self) -> &[crate::TextureAccess] {
-        &self.0.source.texture_accesses
+    pub fn texture_writes(&self) -> &[crate::TextureAccess] {
+        &self.0.source.publication.writes
+    }
+    pub fn texture_surfaces(&self) -> impl Iterator<Item = &Surface> {
+        let publication = &self.0.source.publication;
+        publication.local.iter().chain(
+            publication
+                .materials
+                .iter()
+                .flat_map(|m| m.iter().map(|(s, _)| s)),
+        )
     }
     pub fn access_points(&self) -> &[AccessPoint] {
         &self.0.source.points
@@ -49,7 +58,7 @@ impl Program {
 
 struct Source {
     ops: Vec<Op>,
-    texture_accesses: Vec<crate::TextureAccess>,
+    publication: ordered::Publication,
     points: Vec<AccessPoint>,
     accesses: Vec<crate::BufferAccess>,
     mappings: Vec<Arc<Mapping>>,
@@ -112,10 +121,10 @@ impl Compiled {
         Ok(())
     }
     pub fn finish(r: Recording, clock: Option<&crate::timestamp::Clock>) -> Result<Program, Error> {
-        let (points, texture_accesses) = ordered::collect(&r.ops, r.physical);
+        let (points, publication) = ordered::collect(&r.ops, r.physical);
         let source = Arc::new(Source {
             ops: r.ops,
-            texture_accesses,
+            publication,
             points,
             accesses: r.footprint.seal(),
             mappings: r.used.into_values().collect(),

@@ -24,11 +24,10 @@ impl Launch {
             Action::Draw(_) => "draw",
         }
     }
-    pub(crate) fn material_accesses(&self) -> Option<&Arc<[crate::TextureAccess]>> {
+    pub(crate) fn material(&self) -> Option<&Bound> {
         self.set
-            .as_ref()
-            .map(|set| &set.texture_accesses)
-            .filter(|a| !a.is_empty())
+            .as_deref()
+            .filter(|set| !set.texture_accesses.is_empty())
     }
     pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         if let Action::Draw(d) = &self.action
@@ -80,7 +79,7 @@ impl Launch {
             visit(rate.source().surface(), false)
         }
         if let Some(set) = &self.set {
-            for (s, w) in &set.images {
+            for (s, w) in set.images.iter() {
                 visit(s, *w)
             }
         }

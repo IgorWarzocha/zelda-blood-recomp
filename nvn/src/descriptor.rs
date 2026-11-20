@@ -54,11 +54,12 @@ pub struct ShaderPacket {
 
 pub(crate) struct Bound {
     pub texture_accesses: Arc<[crate::TextureAccess]>,
+    pub texture_writes: Box<[usize]>,
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
     pub set: vk::DescriptorSet,
     _descriptors: Arc<[Descriptor]>,
-    pub images: Vec<(crate::Surface, bool)>,
+    pub images: Arc<[(crate::Surface, bool)]>,
     pub buffers: Vec<(PhysicalSlice, bool)>,
 }
 #[derive(Default)]
@@ -114,11 +115,12 @@ impl Pipeline {
         }?;
         let mut bound = Bound {
             texture_accesses: Arc::default(),
+            texture_writes: Box::default(),
             ctx: ctx.clone(),
             pool,
             set: vk::DescriptorSet::null(),
             _descriptors: entries.clone(),
-            images: Vec::new(),
+            images: Arc::default(),
             buffers: Vec::new(),
         };
         let layouts = [p.set];
@@ -227,6 +229,12 @@ impl Pipeline {
         unsafe { ctx.vk.update_descriptor_sets(&writes, &[]) };
         bound.images = image_access.into_values().collect();
         bound.texture_accesses = accesses.finish().into();
+        bound.texture_writes = bound
+            .texture_accesses
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| a.write.then_some(i))
+            .collect();
         let bound = Arc::new(bound);
         if cache.live.len() >= 128 && cache.live.len() % 64 == 0 {
             cache.live.retain(|_, b| b.strong_count() != 0);

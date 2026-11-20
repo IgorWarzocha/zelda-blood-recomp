@@ -67,7 +67,7 @@ impl Resources {
         device: &mut nvn::Device,
         work: nvn::Program,
     ) -> Result<(), BootFault> {
-        self.import_guarded_images(device, work.texture_accesses().iter().map(|a| &a.surface))?;
+        self.import_guarded_images(device, work.texture_surfaces())?;
         let (points, _) = self.images.alias_points(&self.pools, &work)?;
         let programs = [work];
         let batch = self.aliases.prepare(device, &programs, [&*points], &[])?;

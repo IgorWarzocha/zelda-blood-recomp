@@ -127,8 +127,19 @@ pub(super) fn interleaved<'a>(
         .chain(&original[parts.last().map_or(0, |(index, _)| *index)..])
 }
 
-pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Vec<TextureAccess>) {
-    let mut summary = ImageFootprint::default();
+pub(super) type MaterialSurfaces = Arc<[(Surface, bool)]>;
+
+#[derive(Default)]
+pub(super) struct Publication {
+    pub local: Vec<Surface>,
+    pub materials: Vec<MaterialSurfaces>,
+    pub writes: Vec<TextureAccess>,
+}
+
+pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Publication) {
+    let mut publication = Publication::default();
+    let mut writes = ImageFootprint::default();
+    let mut local = HashSet::new();
     let mut step = ImageFootprint::default();
     let mut seen_materials = HashSet::new();
     let mut points = Vec::new();
@@ -137,7 +148,7 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Ve
         step.op(op);
         let images = step.take();
         let material = match op {
-            Op::Launch(launch) => launch.material_accesses(),
+            Op::Launch(launch) => launch.material(),
             _ => None,
         };
         let mut physical = Vec::new();
@@ -147,36 +158,38 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Ve
         if physical.is_empty() && images.is_empty() && material.is_none() {
             continue;
         }
-        // Bound uses never overwrite. After their first occurrence the
-        // aggregate read/write bits can only already be set or masked by an
-        // earlier overwrite. The per-operation use remains on every point.
-        if let Some(group) = material.filter(|g| seen_materials.insert(g.as_ptr())) {
-            for access in group.iter() {
-                summary.add(
-                    &access.surface,
-                    access.region,
-                    access.read,
-                    access.write,
-                    false,
-                );
+        // Publication needs membership at surface granularity and geometry
+        // only for writes. Alias planning still gets *every* use at its op.
+        if let Some(group) = material.filter(|g| seen_materials.insert(g.texture_accesses.as_ptr()))
+        {
+            publication.materials.push(group.images.clone());
+            for &index in &group.texture_writes {
+                let access = &group.texture_accesses[index];
+                writes.add(&access.surface, access.region, false, true, false);
             }
         }
         for access in &images {
-            summary.add(
-                &access.surface,
-                access.region,
-                access.read,
-                access.write,
-                access.overwrite,
-            );
+            if local.insert(access.surface.identity()) {
+                publication.local.push(access.surface.clone());
+            }
+            if access.write {
+                writes.add(
+                    &access.surface,
+                    access.region,
+                    false,
+                    true,
+                    access.overwrite,
+                );
+            }
         }
         points.push(AccessPoint {
             index,
             physical,
             images,
-            material: material.cloned(),
+            material: material.map(|g| g.texture_accesses.clone()),
         });
     }
     debug_assert!(raw.next().is_none(), "footprint has no consuming operation");
-    (points, summary.finish())
+    publication.writes = writes.finish();
+    (points, publication)
 }
