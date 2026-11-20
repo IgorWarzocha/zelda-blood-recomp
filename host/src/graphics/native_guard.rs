@@ -19,7 +19,7 @@ pub(crate) fn start_native(
     };
     let broker = guard
         .start_progress(Arc::new(move |page| {
-            admit_native_page(&space, &device, page.address).map_err(|error| error.to_string())
+            admit_native_page(&space, &device, page).map_err(|error| error.to_string())
         }))
         .map_err(fault)?;
     eprintln!("host: native NVN broker protects CPU-visible GPU writes");
@@ -29,8 +29,16 @@ pub(crate) fn start_native(
 fn admit_native_page(
     space: &SharedSpace,
     native: &SharedDevice,
-    address: u64,
+    page: memory::CpuGuardFault,
 ) -> Result<CpuGuardProgress, BootFault> {
+    let address = page.address;
+    let _admit = platform::frame_trace::Span::begin(
+        "nvn_native_page_admit",
+        format_args!(
+            "page={address} generation={} write={} fault_tid={}",
+            page.generation, page.write, page.tid
+        ),
+    );
     let work = {
         let mut guest = lock_device(native)?;
         let GuestDevice {
@@ -44,6 +52,13 @@ fn admit_native_page(
     let space = space.clone();
     let device = native.clone();
     Ok(CpuGuardProgress::Work(Box::new(move || {
+        let _work = platform::frame_trace::Span::begin(
+            "nvn_native_page_publish",
+            format_args!(
+                "page={address} generation={} fault_tid={}",
+                page.generation, page.tid
+            ),
+        );
         Resources::finish_cpu_publication(work, &device, &space, address, 1)
             .map_err(|error| error.to_string())
     })))

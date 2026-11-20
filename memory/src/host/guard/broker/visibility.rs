@@ -118,6 +118,7 @@ fn poll(guard: &CpuGuard, pending: &mut Pending, callback: &Callback) -> io::Res
     let generation = attempt.generation;
     if let Some(generation) = generation {
         let fault = CpuGuardFault {
+            tid: pending.event.tid,
             address: pending.event.address,
             generation,
             write: pending.event.write,

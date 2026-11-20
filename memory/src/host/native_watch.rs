@@ -4,7 +4,8 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::raw::{c_int, c_long, c_ulong};
 
-const FEATURES: u64 = (1 << 15) | (1 << 13) | (1 << 12) | (1 << 10);
+const THREAD_ID: u64 = 1 << 8;
+const FEATURES: u64 = (1 << 15) | (1 << 13) | (1 << 12) | (1 << 10) | THREAD_ID;
 const WRITTEN: u64 = 1 << 1;
 const PRESENT: u64 = 1 << 3;
 const SWAPPED: u64 = 1 << 4;
@@ -76,7 +77,7 @@ fn open_sync() -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let fd = unsafe { OwnedFd::from_raw_fd(fd as c_int) };
-    let required = (1 << 0) | (1 << 10) | (1 << 12) | (1 << 13);
+    let required = (1 << 0) | (1 << 10) | (1 << 12) | (1 << 13) | THREAD_ID;
     let mut api = Api {
         api: 0xaa,
         features: required,

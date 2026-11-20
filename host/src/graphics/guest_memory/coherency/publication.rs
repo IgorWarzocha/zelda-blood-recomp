@@ -137,6 +137,7 @@ impl Resources {
             .map(nvn::ReadResource::Buffer)
             .collect::<Vec<_>>();
         let mut image_offsets = HashMap::<RegionKey, usize>::new();
+        let raw_bytes = offset;
         let mut native_offset = offset;
         let mut codecs = Vec::new();
         for page in &mut pages {
@@ -174,6 +175,19 @@ impl Resources {
             }
         }
         let readback = device.begin_read_resources(&sources).map_err(fault)?;
+        if platform::frame_trace::event_enabled("nvn_cpu_readback") {
+            platform::frame_trace::event(
+                "nvn_cpu_readback",
+                format_args!(
+                    "first_page={} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={}",
+                    pages[0].address,
+                    pages.len(),
+                    sources.len(),
+                    native_offset - raw_bytes,
+                    pages.iter().map(|p| p.submission).max().unwrap()
+                ),
+            );
+        }
         Ok(Some(PagePublication {
             pages,
             readback,
