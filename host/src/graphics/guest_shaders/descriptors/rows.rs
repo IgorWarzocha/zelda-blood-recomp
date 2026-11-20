@@ -8,6 +8,7 @@ pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
     entries: Entries<V>,
     keys: Arc<[u32]>,
     packed: PackedRows,
+    pub native: std::sync::OnceLock<Arc<nvn::SampledRows>>,
 }
 
 impl<V> CatalogueRows<V> {
@@ -16,6 +17,7 @@ impl<V> CatalogueRows<V> {
             keys: entries.keys().copied().collect(),
             entries,
             packed: PackedRows::default(),
+            native: Default::default(),
         }
     }
 
@@ -125,6 +127,13 @@ impl<V> std::ops::Deref for Rows<V> {
 }
 
 impl<V: Clone> Rows<V> {
+    pub fn catalogue(&self) -> Option<&CatalogueRows<V>> {
+        match self {
+            Self::Catalogue(rows) => Some(rows),
+            Self::Direct(_) => None,
+        }
+    }
+
     pub fn ordinal_keys(&self) -> Arc<[u32]> {
         match self {
             Self::Direct(entries) => entries.keys().copied().collect(),

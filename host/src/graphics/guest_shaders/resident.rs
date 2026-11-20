@@ -23,10 +23,18 @@ pub(super) use material::Material;
 #[derive(Default)]
 pub(super) struct StableCache {
     pub directories: super::descriptors::Directories,
+    pub native_rows: NativeRows,
     constants: VecDeque<([u8; 32], PhysicalSlice)>,
     samplers: VecDeque<([u8; 44], Sampler)>,
     compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
     installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
+}
+
+#[derive(Default)]
+pub(super) struct NativeRows {
+    pub classified: u64,
+    pub lent: u64,
+    pub expanded: u64,
 }
 
 struct InstalledCompute {

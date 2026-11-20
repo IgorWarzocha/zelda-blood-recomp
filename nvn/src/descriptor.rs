@@ -6,7 +6,7 @@ use std::{
 };
 mod material;
 pub use material::DescriptorMaterial;
-pub use material::{MaterialBinding, SampledImage};
+pub use material::{MaterialBinding, SampledGroup, SampledImage, SampledRow, SampledRows};
 
 #[derive(Clone)]
 pub struct Sampler(Arc<SampleState>);
@@ -114,6 +114,9 @@ impl Pipeline {
         materials: &Arc<[DescriptorMaterial]>,
     ) -> Result<Option<Arc<Bound>>, Error> {
         let p = &self.0;
+        if materials.iter().any(|stage| stage.ordered_count() != 0) {
+            return Err(Error::Invalid("binding unresolved descriptor material"));
+        }
         let count = materials
             .iter()
             .map(|stage| stage.descriptors().len())

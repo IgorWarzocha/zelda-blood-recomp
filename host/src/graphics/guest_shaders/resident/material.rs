@@ -2,6 +2,7 @@
 use super::super::descriptors::{Descriptors, Directories};
 use super::*;
 use std::sync::OnceLock;
+mod shared_sampled;
 
 pub(in crate::graphics::guest_shaders) struct Material {
     pub(in crate::graphics::guest_shaders) descriptors: Descriptors<CheckedView>,
@@ -111,6 +112,8 @@ impl Material {
             return Ok(entries);
         }
         let mut descriptors = Vec::new();
+        let mut groups = Vec::new();
+        let mut first = 0;
         for (index, group) in self.descriptors.images.iter().enumerate() {
             let spec = &group.declaration;
             let defer = defer && spec.runtime_array(true);
@@ -119,28 +122,48 @@ impl Material {
             } else {
                 None
             };
+            if deferred.is_some()
+                && let Some(shared) = shared_sampled::lend(
+                    group,
+                    first,
+                    self.qualify.as_ref().unwrap().fixed_keys(index),
+                    &mut descriptors,
+                    &mut cache.native_rows,
+                    device,
+                )?
+            {
+                groups.push(shared);
+                first += group.elements.len();
+                continue;
+            }
             for (element, (&key, (view, access))) in group.elements.iter().enumerate() {
                 let write = access & n::ACCESS_WRITE != 0;
-                descriptors.push(Descriptor {
-                    write,
-                    binding: spec.binding,
-                    element: element as u32,
-                    value: match view {
-                        CheckedView::Image(image) => {
-                            if !write && deferred.as_ref().is_some_and(|eligible| eligible(key)) {
-                                if image.prepare_ordered_sampled(device)? {
-                                    DescriptorValue::DeferredSampled(image.clone())
+                descriptors.push((
+                    first + element,
+                    Descriptor {
+                        write,
+                        binding: spec.binding,
+                        element: element as u32,
+                        value: match view {
+                            CheckedView::Image(image) => {
+                                if !write && deferred.as_ref().is_some_and(|eligible| eligible(key))
+                                {
+                                    if image.prepare_ordered_sampled(device)? {
+                                        DescriptorValue::DeferredSampled(image.clone())
+                                    } else {
+                                        DescriptorValue::OrderedSampled(image.realize(device)?)
+                                    }
                                 } else {
-                                    DescriptorValue::OrderedSampled(image.realize(device)?)
+                                    DescriptorValue::Texture(image.realize(device)?)
                                 }
-                            } else {
-                                DescriptorValue::Texture(image.realize(device)?)
                             }
-                        }
-                        CheckedView::NullSlot(_) => DescriptorValue::NullSampledImage,
+                            CheckedView::NullSlot(_) => DescriptorValue::NullSampledImage,
+                        },
                     },
-                });
+                ));
             }
+            first += group.elements.len();
+            cache.native_rows.expanded += group.elements.len() as u64;
         }
         if let Some((binding, rows)) = &self.descriptors.samplers {
             if rows.native.get().is_none() {
@@ -157,31 +180,38 @@ impl Material {
                 let _ = rows.native.set(samplers);
             }
             for (element, sampler) in rows.native.get().unwrap().iter().enumerate() {
-                descriptors.push(Descriptor {
-                    write: false,
-                    binding: *binding,
-                    element: element as u32,
-                    value: DescriptorValue::Sampler(sampler.clone()),
-                });
+                descriptors.push((
+                    first + element,
+                    Descriptor {
+                        write: false,
+                        binding: *binding,
+                        element: element as u32,
+                        value: DescriptorValue::Sampler(sampler.clone()),
+                    },
+                ));
             }
+            cache.native_rows.expanded += rows.entries.len() as u64;
         }
-        Ok(native.get_or_init(|| {
-            if descriptors.is_empty() {
-                Native {
-                    materials: Arc::default(),
-                    selector: None,
-                }
-            } else {
-                let material = DescriptorMaterial::new(descriptors);
-                let selector = self
-                    .qualify
-                    .as_ref()
-                    .and_then(|plan| plan.realize(&self.descriptors, &material));
-                Native {
-                    materials: Arc::new([material]),
-                    selector,
-                }
+        let installed = if descriptors.is_empty() && groups.is_empty() {
+            Native {
+                materials: Arc::default(),
+                selector: None,
             }
-        }))
+        } else {
+            let material = if groups.is_empty() {
+                DescriptorMaterial::new(descriptors.into_iter().map(|(_, row)| row).collect())
+            } else {
+                DescriptorMaterial::with_sampled_groups(descriptors, groups).map_err(fault)?
+            };
+            let selector = self
+                .qualify
+                .as_ref()
+                .and_then(|plan| plan.realize(&self.descriptors, &material));
+            Native {
+                materials: Arc::new([material]),
+                selector,
+            }
+        };
+        Ok(native.get_or_init(|| installed))
     }
 }

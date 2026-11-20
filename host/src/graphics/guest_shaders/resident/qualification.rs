@@ -27,6 +27,10 @@ impl Plan {
             .then_some(move |key| !fixed.is_some_and(|keys| keys.contains(&key)))
     }
 
+    pub(super) fn fixed_keys(&self, group: usize) -> impl Iterator<Item = u32> + '_ {
+        self.fixed.get(&group).into_iter().flatten().copied()
+    }
+
     pub(super) fn compile(
         descriptors: &super::super::descriptors::Descriptors<CheckedView>,
         analysis: &n::Analysis,
@@ -103,12 +107,11 @@ impl Plan {
             } else {
                 if group.declaration.access & n::ACCESS_WRITE != 0 {
                     fixed.extend(
-                        material
-                            .descriptors()
-                            .get(first..end)?
-                            .iter()
+                        group
+                            .elements
+                            .values()
                             .enumerate()
-                            .filter(|(_, d)| d.write)
+                            .filter(|(_, (_, access))| access & n::ACCESS_WRITE != 0)
                             .map(|(i, _)| first + i),
                     );
                 }

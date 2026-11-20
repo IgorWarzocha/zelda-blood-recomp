@@ -30,8 +30,9 @@ pub use null_slot::NullCheck;
 mod physical;
 mod texture_copy;
 pub use descriptor::{
-    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledImage, Sampler,
-    ShaderPacket, TextureInput, TextureInputOrigin, TextureQualifier,
+    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledGroup, SampledImage,
+    SampledRow, SampledRows, Sampler, ShaderPacket, TextureInput, TextureInputOrigin,
+    TextureQualifier,
 };
 mod pipeline;
 mod upload_arena;

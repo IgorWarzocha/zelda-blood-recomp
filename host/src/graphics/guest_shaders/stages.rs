@@ -86,10 +86,15 @@ impl Cache {
             let (selections, builds, rows) = self.selections.totals();
             let (classified, lent) = self.catalogues.row_totals();
             let (map_reused, map_bytes) = stable.directories.totals();
+            let super::resident::NativeRows {
+                classified: native_classified,
+                lent: native_lent,
+                expanded: native_expanded,
+            } = &stable.native_rows;
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes}",
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded}",
                     self.requests - 1,
                     self.recipe_hits,
                 ),

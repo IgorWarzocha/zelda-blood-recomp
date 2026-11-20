@@ -1,0 +1,73 @@
+//! Prepare ordered readiness once at the catalogue's first admitted use.
+use super::*;
+use crate::graphics::guest_shaders::descriptors::Group;
+use nvn::{SampledGroup, SampledRow, SampledRows};
+
+pub(super) fn lend(
+    group: &Group<CheckedView>,
+    first: usize,
+    fixed: impl Iterator<Item = u32>,
+    descriptors: &mut Vec<(usize, Descriptor)>,
+    stats: &mut NativeRows,
+    device: &mut Device,
+) -> Result<Option<SampledGroup>, BootFault> {
+    let Some(catalogue) = group.elements.catalogue() else {
+        return Ok(None);
+    };
+    // Catalogue membership is read-only and excludes synthetic null slots.
+    let keys = group.elements.ordinal_keys();
+    let fixed: Vec<_> = fixed
+        .filter_map(|key| keys.binary_search(&key).ok())
+        .collect();
+    if fixed.len() == keys.len() {
+        return Ok(None);
+    }
+    let binding = group.declaration.binding;
+    let native = if let Some(native) = catalogue.native.get() {
+        for &i in &fixed {
+            let row = native.get(i).expect("checked sampled catalogue ordinal");
+            let view = row.view(device).map_err(fault)?;
+            descriptors.push((first + i, eager(binding, i, view)));
+        }
+        native.clone()
+    } else {
+        let mut rows = Vec::with_capacity(keys.len());
+        let mut required = fixed.iter().copied().peekable();
+        for (i, (checked, _)) in group.elements.values().enumerate() {
+            let CheckedView::Image(image) = checked else {
+                return Err(fault("null slot in shared sampled catalogue"));
+            };
+            let row = if required.next_if_eq(&i).is_some() {
+                // Fixed or guarded alternatives establish the original eager
+                // import cut before publishing any shared readiness.
+                let view = image.realize(device)?;
+                descriptors.push((first + i, eager(binding, i, view.clone())));
+                SampledRow::Ready(view)
+            } else if image.prepare_ordered_sampled(device)? {
+                SampledRow::Captured(image.clone())
+            } else {
+                SampledRow::Ready(image.realize(device)?)
+            };
+            rows.push(row);
+        }
+        stats.classified += rows.len() as u64;
+        catalogue
+            .native
+            .get_or_init(|| Arc::new(SampledRows::new(rows)))
+            .clone()
+    };
+    stats.lent += (keys.len() - fixed.len()) as u64;
+    stats.expanded += fixed.len() as u64;
+    Ok(Some(
+        SampledGroup::new(native, binding, first, fixed).map_err(fault)?,
+    ))
+}
+
+fn eager(binding: u32, element: usize, view: nvn::TextureView) -> Descriptor {
+    Descriptor {
+        binding,
+        element: element as u32,
+        write: false,
+        value: DescriptorValue::Texture(view),
+    }
+}

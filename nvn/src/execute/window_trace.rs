@@ -5,8 +5,9 @@ use std::fmt::{self, Write};
 impl Launch {
     pub(crate) fn bound_sampled_surface(&self, surface: &WeakSurface) -> bool {
         self.packet.materials.iter().any(|m| {
-            m.surfaces().iter().any(|s| surface.matches(s))
-                && m.descriptors().iter().any(|d| {
+            m.import_surfaces()
+                .any(|group| group.iter().any(|s| surface.matches(s)))
+                && m.diagnostic_descriptors().any(|d| {
                     if d.write {
                         return false;
                     }
@@ -86,8 +87,10 @@ impl Launch {
         let mut bindings = 0;
         let mut preview = 0;
         for material in self.packet.materials.iter() {
-            let mentions_canvas = material.surfaces().iter().any(|s| canvas.matches(s));
-            for (index, descriptor) in material.descriptors().iter().enumerate() {
+            let mentions_canvas = material
+                .import_surfaces()
+                .any(|group| group.iter().any(|s| canvas.matches(s)));
+            for (index, descriptor) in material.diagnostic_descriptors().enumerate() {
                 if !mentions_canvas && (preview == 4 || index == 16) {
                     break;
                 }

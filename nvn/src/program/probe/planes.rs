@@ -92,7 +92,7 @@ impl Planes {
                         self.watched.retain(|u| {
                             let mut found = false;
                             for (material, descriptors) in l.materials().iter().enumerate() {
-                                for d in descriptors.descriptors() {
+                                for d in descriptors.diagnostic_descriptors() {
                                     let view = match &d.value {
                                         DescriptorValue::Texture(v) |
                                         DescriptorValue::OrderedSampled(v) |

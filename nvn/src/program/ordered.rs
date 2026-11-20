@@ -250,6 +250,7 @@ pub(super) fn collect(
     let mut local = HashSet::new();
     let mut step = ImageFootprint::default();
     let mut seen_materials = HashSet::new();
+    let mut seen_imports = HashSet::new();
     let mut points = Vec::new();
     let mut late_launches = Vec::new();
     let mut raw = raw.into_iter().peekable();
@@ -290,9 +291,14 @@ pub(super) fn collect(
         for group in materials
             .into_iter()
             .flat_map(|groups| groups.iter())
-            .filter(|g| !g.surfaces().is_empty() && seen_materials.insert(g.identity()))
+            .filter(|g| seen_materials.insert(g.identity()))
         {
-            publication.import_materials.push(group.surfaces().clone());
+            for surfaces in group.import_surfaces() {
+                let key = Arc::as_ptr(surfaces).cast::<Surface>();
+                if !surfaces.is_empty() && seen_imports.insert(key) {
+                    publication.import_materials.push(surfaces.clone());
+                }
+            }
             if !group.mandatory_surfaces().is_empty() {
                 publication
                     .materials

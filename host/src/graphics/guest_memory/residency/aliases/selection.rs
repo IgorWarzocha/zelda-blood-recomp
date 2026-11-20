@@ -149,7 +149,7 @@ impl AliasPoint {
                         stats.fallbacks += usize::from(allowed.is_none());
                         if allowed.is_some() {
                             stats.groups += 1;
-                            stats.candidates += group.material.descriptors().len();
+                            stats.candidates += group.material.descriptor_count();
                         }
                         allowed
                     })
@@ -180,7 +180,7 @@ impl AliasPoint {
                 stats.ordered += ordered;
                 stats.deferred += group.material.deferred_count();
                 stats.omitted +=
-                    group.material.descriptors().len() - binding.material().descriptors().len();
+                    group.material.descriptor_count() - binding.material().descriptor_count();
                 stats.omitted_deferred += binding.omitted_deferred();
                 stats.reused_materials += usize::from(binding.reused());
                 stats.resolved_materials += 1;

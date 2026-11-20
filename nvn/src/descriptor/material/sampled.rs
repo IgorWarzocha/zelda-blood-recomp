@@ -1,0 +1,161 @@
+//! A catalogue generation supplies read-only, ordered sampled alternatives.
+use super::*;
+
+#[derive(Clone)]
+pub enum SampledRow {
+    Ready(TextureView),
+    Captured(Arc<dyn SampledImage>),
+}
+
+impl SampledRow {
+    pub fn view(&self, device: &mut Device) -> Result<TextureView, Error> {
+        match self {
+            Self::Ready(view) => Ok(view.clone()),
+            Self::Captured(image) => image.realize(device),
+        }
+    }
+
+    fn deferred(&self) -> bool {
+        matches!(self, Self::Captured(_))
+    }
+}
+
+pub struct SampledRows {
+    rows: Box<[SampledRow]>,
+    pub(super) surfaces: Arc<[Surface]>,
+    deferred: usize,
+}
+
+impl SampledRows {
+    pub fn new(rows: Vec<SampledRow>) -> Self {
+        let mut surfaces = HashMap::new();
+        let mut deferred = 0;
+        for row in &rows {
+            match row {
+                SampledRow::Ready(view) => {
+                    let surface = view.surface();
+                    surfaces
+                        .entry(surface.identity())
+                        .or_insert_with(|| surface.clone());
+                }
+                SampledRow::Captured(_) => deferred += 1,
+            }
+        }
+        Self {
+            rows: rows.into_boxed_slice(),
+            surfaces: surfaces.into_values().collect(),
+            deferred,
+        }
+    }
+
+    pub fn get(&self, element: usize) -> Option<&SampledRow> {
+        self.rows.get(element)
+    }
+}
+
+/// Binding and ordinal placement of a shared catalogue. Mandatory exceptions
+/// are in the material's concrete descriptor list, with these same ordinals.
+pub struct SampledGroup {
+    rows: Arc<SampledRows>,
+    binding: u32,
+    first: usize,
+    exceptions: Box<[usize]>,
+    deferred: usize,
+}
+
+impl SampledGroup {
+    pub fn new(
+        rows: Arc<SampledRows>,
+        binding: u32,
+        first: usize,
+        exceptions: Vec<usize>,
+    ) -> Result<Self, Error> {
+        if rows.rows.len() > u32::MAX as usize
+            || rows.rows.len().checked_add(first).is_none()
+            || exceptions.windows(2).any(|w| w[0] >= w[1])
+            || exceptions.last().is_some_and(|&i| i >= rows.rows.len())
+        {
+            return Err(Error::Invalid("invalid shared sampled material group"));
+        }
+        Ok(Self {
+            deferred: rows.deferred
+                - exceptions
+                    .iter()
+                    .filter(|&&i| rows.rows[i].deferred())
+                    .count(),
+            rows,
+            binding,
+            first,
+            exceptions: exceptions.into_boxed_slice(),
+        })
+    }
+
+    pub(super) fn range(&self) -> std::ops::Range<usize> {
+        self.first..self.first + self.rows.rows.len()
+    }
+
+    pub(super) fn slots(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.rows.rows.len())
+            .filter(|i| self.exceptions.binary_search(i).is_err())
+            .map(|i| self.first + i)
+    }
+
+    pub(super) fn lookup(&self, slot: usize) -> Option<(usize, &SampledRow)> {
+        let i = slot.checked_sub(self.first)?;
+        if self.exceptions.binary_search(&i).is_ok() {
+            return None;
+        }
+        Some((i, self.rows.get(i)?))
+    }
+
+    pub(super) fn logical(&self, slot: usize) -> Option<Descriptor> {
+        let (i, row) = self.lookup(slot)?;
+        Some(self.descriptor(
+            i,
+            match row {
+                SampledRow::Ready(view) => DescriptorValue::OrderedSampled(view.clone()),
+                SampledRow::Captured(image) => DescriptorValue::DeferredSampled(image.clone()),
+            },
+        ))
+    }
+
+    pub(super) fn resolve(&self, slot: usize, device: &mut Device) -> Result<Descriptor, Error> {
+        let (i, row) = self
+            .lookup(slot)
+            .ok_or(Error::Invalid("unknown sampled slot"))?;
+        Ok(self.descriptor(i, DescriptorValue::Texture(row.view(device)?)))
+    }
+
+    fn descriptor(&self, i: usize, value: DescriptorValue) -> Descriptor {
+        Descriptor {
+            write: false,
+            binding: self.binding,
+            element: i as u32,
+            value,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.rows.rows.len() - self.exceptions.len()
+    }
+
+    pub(super) fn deferred(&self) -> usize {
+        self.deferred
+    }
+
+    pub(super) fn binding(&self) -> u32 {
+        self.binding
+    }
+
+    pub(super) fn surfaces(&self) -> &Arc<[Surface]> {
+        &self.rows.surfaces
+    }
+
+    pub(super) fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
+        self.surfaces().iter().any(|s| query.surface(s))
+            || self.rows.rows.iter().any(|row| match row {
+                SampledRow::Captured(image) => query.storage(image.storage()),
+                _ => false,
+            })
+    }
+}
