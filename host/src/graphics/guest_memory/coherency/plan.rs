@@ -154,6 +154,10 @@ impl Resources {
         let mut staged = Staging::default();
         let prepare = (|| {
             let mut memory = locked_space(space)?;
+            let arming = platform::frame_trace::Span::begin(
+                "nvn_input_guards",
+                format_args!("spans={}", guards.len()),
+            );
             for span in &guards {
                 for gap in self.coherence.guards.gaps(span.clone()) {
                     let mut lo = gap.start;
@@ -171,6 +175,11 @@ impl Resources {
                     }
                 }
             }
+            drop(arming);
+            let _reads = platform::frame_trace::Span::begin(
+                "nvn_input_capture",
+                format_args!("reads={}", reads.len()),
+            );
             reads.sort_unstable_by_key(|(_, r)| r.start);
             let mut united: Reads = Vec::new();
             for (pool, r) in reads {
@@ -197,6 +206,22 @@ impl Resources {
             Ok(())
         })();
         drop(capture);
+        if platform::frame_trace::event_enabled("nvn_input_bytes") {
+            platform::frame_trace::event(
+                "nvn_input_bytes",
+                format_args!(
+                    "programs={} copied={} unchanged={} copies={}",
+                    programs.len(),
+                    staged
+                        .runs
+                        .iter()
+                        .map(|(_, _, bytes)| bytes.len())
+                        .sum::<usize>(),
+                    staged.reused_bytes,
+                    staged.runs.len()
+                ),
+            );
+        }
         let submit = prepare.and_then(|()| {
             let seed = Coherence::seed(device, staged)?;
             let aliases = self.aliases.prepare(

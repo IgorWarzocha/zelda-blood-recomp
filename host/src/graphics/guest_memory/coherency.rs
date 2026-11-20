@@ -1,5 +1,6 @@
 //! Guest RAM remains canonical for CPU writes. Submitted GPU writes keep
 //! ownership of exact buffer bytes, protecting their enclosing native pages.
+mod capture;
 mod plan;
 mod publication;
 use super::super::native_backend::{SharedDevice, lock_device};
@@ -80,48 +81,6 @@ impl Coherence {
     pub fn retire(&mut self, serial: u64) {
         self.stamps.retain(|(owner, _, _), _| *owner != serial);
         self.plans.retire(serial);
-    }
-
-    fn capture(
-        &self,
-        space: &mut memory::AddressSpace,
-        pool: &Arc<Pool>,
-        range: Range<u64>,
-        force: bool,
-        observation: &mut CpuWriteObservation,
-        staging: &mut Staging,
-    ) -> Result<(), BootFault> {
-        let Some(base) = pool.source else {
-            return Ok(());
-        };
-        debug_assert_eq!(base, pool.address);
-        for gap in self.raw.gaps(range) {
-            let mut start = gap.start;
-            while start < gap.end {
-                let end = gap.end.min((start & !(PAGE_SIZE - 1)) + PAGE_SIZE);
-                let size = end - start;
-                let key = (pool.serial, start, size);
-                let guest = GuestAddr::new(start);
-                start = end;
-                if !force
-                    && let Some(stamp) = self.stamps.get(&key)
-                    && space
-                        .cpu_source_unchanged_observed(stamp, observation)
-                        .map_err(mem)?
-                {
-                    continue;
-                }
-                let stamp = space
-                    .cpu_source_stamp_observed(guest, size, observation)
-                    .map_err(mem)?;
-                let run = staging.append(pool, key.1);
-                space
-                    .canonical_read_append(guest, length(size)?, run)
-                    .map_err(mem)?;
-                staging.stamps.push((key, stamp));
-            }
-        }
-        Ok(())
     }
 
     fn seed(device: &nvn::Device, staged: Staging) -> Result<Option<Seed>, BootFault> {
@@ -224,6 +183,7 @@ struct Seed {
 
 #[derive(Default)]
 struct Staging {
+    reused_bytes: u64,
     runs: Vec<(Arc<Pool>, u64, Vec<u8>)>,
     stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
 }
