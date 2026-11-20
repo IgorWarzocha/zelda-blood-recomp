@@ -12,6 +12,7 @@ pub use broker::{CpuGuardBroker, CpuGuardProgress, CpuGuardWake};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGuardFault {
+    pub offset: u16,
     pub tid: u32,
     pub address: u64,
     pub generation: u64,

@@ -49,6 +49,24 @@ fn admit_native_page(
     let Some(work) = work else {
         return Ok(CpuGuardProgress::Ready);
     };
+    if platform::frame_trace::event_enabled("nvn_fault_site") {
+        let site = std::fs::read_to_string(format!("/proc/self/task/{}/syscall", page.tid))
+            .ok()
+            .and_then(|s| {
+                u64::from_str_radix(s.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()
+            })
+            .and_then(|pc| {
+                let module = platform::host::module_of(platform::Address::from_raw(pc)).ok()??;
+                Some((module.name, pc.checked_sub(module.base.raw())?))
+            });
+        platform::frame_trace::event(
+            "nvn_fault_site",
+            format_args!(
+                "page={address} offset={} write={} tid={} site={site:?}",
+                page.offset, page.write, page.tid
+            ),
+        );
+    }
     let space = space.clone();
     let device = native.clone();
     Ok(CpuGuardProgress::Work(Box::new(move || {

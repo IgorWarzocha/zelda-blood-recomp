@@ -25,6 +25,7 @@ unsafe extern "C" {
 }
 
 pub(super) struct Event {
+    pub offset: u16,
     pub tid: u32,
     pub address: u64,
     pub write: bool,
@@ -86,6 +87,7 @@ fn decode_event(message: &[u8]) -> io::Result<Event> {
         ));
     }
     Ok(Event {
+        offset: (address % super::PAGE_SIZE) as u16,
         tid: u32::from_ne_bytes(message[24..28].try_into().expect("pagefault ptid")),
         address: address & !(super::PAGE_SIZE - 1),
         write: flags & 1 != 0,
