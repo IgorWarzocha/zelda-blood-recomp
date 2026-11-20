@@ -43,6 +43,10 @@ pub struct Recording {
     pub(crate) physical: Vec<crate::program::Positioned>,
 }
 impl Recording {
+    pub fn native_commands(&self) -> usize {
+        self.ops.len()
+    }
+
     /// A queue-wide memory dependency captures no guest mappings.
     pub fn barrier(&mut self) {
         self.ops.push(Op::Barrier);

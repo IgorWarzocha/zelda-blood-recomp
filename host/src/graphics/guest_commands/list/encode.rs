@@ -1,0 +1,113 @@
+//! Stream contextual launches into their owning recording. Called draw leaves use
+//! the caller's retained variant and exact operation positions, not a second primary.
+use super::*;
+
+impl List {
+    pub(super) fn encode_parts(
+        &self,
+        incoming: &Context,
+        owner: &mut Realize<'_>,
+        native: &mut Native,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<(), BootFault> {
+        let mut resolved = HashMap::new();
+        let mut resolve = |prefix: &Context| -> Result<Context, BootFault> {
+            use std::collections::hash_map::Entry;
+            Ok(match resolved.entry(prefix.identity()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(incoming.applied(prefix, owner.values)?),
+            }
+            .clone())
+        };
+        let mut parts = self.parts.iter().peekable();
+        while let Some(part) = parts.next() {
+            match part {
+                Part::Barrier => {
+                    if pending.is_none()
+                        && !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier))
+                    {
+                        native
+                            .programs
+                            .push(owner.device.barrier_program().map_err(fault)?);
+                    } else {
+                        pending
+                            .get_or_insert_with(|| owner.device.begin_recording())
+                            .barrier();
+                    }
+                }
+                Part::Native(program) => {
+                    native.flush(owner.device, pending)?;
+                    native.programs.push(program.clone());
+                }
+                Part::Point(point) => {
+                    if matches!(point, Point::Engine(engine) if native.engine == Some(*engine)) {
+                        continue;
+                    }
+                    native.flush(owner.device, pending)?;
+                    native.point(native.programs.len(), point);
+                }
+                Part::Call { list, prefix } => {
+                    if list.single_launch {
+                        if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
+                            // Limit re-encoding when only part of a long recording needs an alias transfer.
+                            native.flush(owner.device, pending)?;
+                        }
+                        list.encode_parts(&resolve(prefix)?, owner, native, pending)?;
+                        continue;
+                    }
+                    // A state-only call with no ordering transition does not end
+                    // its caller's Vulkan recording. The following launch already
+                    // carries the called list's outgoing graphics/register state.
+                    if !list
+                        .state_only
+                        .is_some_and(|engine| engine.is_none() || engine == native.engine)
+                    {
+                        native.flush(owner.device, pending)?;
+                    }
+                    let context = resolve(prefix)?;
+                    let (child, _) = list.realize(&context, owner)?;
+                    native.append(&child)?;
+                }
+                Part::Launch { operation, prefix } => {
+                    let context = &resolve(prefix)?;
+                    let condition = context.graphics.condition.flatten().filter(|_| {
+                        context.graphics.render_enable != Some(false)
+                            && match operation {
+                                Launch::Draw(d) => !d.empty(),
+                                Launch::Clear(_) => true,
+                                _ => false,
+                            }
+                    });
+                    if let Some(test) = condition {
+                        native.flush(owner.device, pending)?;
+                        let mut body = Native::default();
+                        let mut draw = None;
+                        if let Err(error) = body
+                            .encode(operation, context, owner, &mut draw)
+                            .and_then(|()| body.flush(owner.device, &mut draw))
+                        {
+                            // A disabled draw does not consume its inputs. Raise the
+                            // preparation failure only on entry to this branch.
+                            body = Native::default();
+                            body.unstable = true;
+                            body.point(0, &Point::Failure(Arc::new(error)));
+                        }
+                        native.requirements.contextual();
+                        native.point(
+                            native.programs.len(),
+                            &Point::Conditional {
+                                test,
+                                programs: body.programs.len(),
+                                points: body.points.len(),
+                            },
+                        );
+                        native.append(&body)?;
+                    } else {
+                        native.encode(operation, context, owner, pending)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

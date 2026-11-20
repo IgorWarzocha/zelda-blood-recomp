@@ -1,6 +1,7 @@
 //! Sealed lists retain native chunks and context-sensitive launches, not a
 //! stream of SDK calls. An inherited suffix is realized once per compatible
 //! incoming state and reused by both CallCommands and queue submission.
+mod encode;
 use super::{
     BootFault, DeviceModes, DeviceRef, Point, bindings::Registers, clear::Clear, compute::Dispatch,
     context_inputs::Inputs, draw_args::Draw, fault, graphics::Graphics, render,
@@ -96,6 +97,7 @@ pub(super) struct List {
     pub patch: Context,
     parts: Box<[Part]>,
     state_only: Option<Option<u8>>,
+    single_launch: bool,
     inputs: Inputs,
     // Hold the incoming context with a variant so identity comparisons cannot
     // confuse a retired allocation with a new SDK state at the same address.
@@ -137,9 +139,17 @@ impl Draft {
     pub fn finish(self, device: DeviceRef, control: Option<u64>) -> List {
         let mut inputs = Inputs::default();
         let mut state_only = Some(None);
+        let mut launches = 0usize;
+        let mut straight_line = true;
         let mut fixed = HashSet::new();
         let mut programmable = HashSet::new();
         for part in &self.parts {
+            match part {
+                Part::Launch { .. } => launches += 1,
+                Part::Point(Point::Engine(_)) | Part::Barrier => {}
+                Part::Call { list, .. } if list.state_only.is_some() => {}
+                _ => straight_line = false,
+            }
             state_only = state_only.and_then(|prior| {
                 let engine = match part {
                     Part::Point(Point::Engine(engine)) => Some(*engine),
@@ -186,6 +196,7 @@ impl Draft {
             patch: self.context,
             parts: self.parts.into_boxed_slice(),
             state_only,
+            single_launch: straight_line && launches == 1,
             inputs,
             variants: Default::default(),
         }
@@ -333,96 +344,7 @@ impl List {
         }
         let mut native = Native::default();
         let mut pending = None;
-        let mut resolved = HashMap::new();
-        let mut resolve = |prefix: &Context| -> Result<Context, BootFault> {
-            use std::collections::hash_map::Entry;
-            Ok(match resolved.entry(prefix.identity()) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(incoming.applied(prefix, owner.values)?),
-            }
-            .clone())
-        };
-        let mut parts = self.parts.iter().peekable();
-        while let Some(part) = parts.next() {
-            match part {
-                Part::Barrier => {
-                    if pending.is_none()
-                        && !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier))
-                    {
-                        native
-                            .programs
-                            .push(owner.device.barrier_program().map_err(fault)?);
-                    } else {
-                        pending
-                            .get_or_insert_with(|| owner.device.begin_recording())
-                            .barrier();
-                    }
-                }
-                Part::Native(program) => {
-                    native.flush(owner.device, &mut pending)?;
-                    native.programs.push(program.clone());
-                }
-                Part::Point(point) => {
-                    if matches!(point, Point::Engine(engine) if native.engine == Some(*engine)) {
-                        continue;
-                    }
-                    native.flush(owner.device, &mut pending)?;
-                    native.point(native.programs.len(), point);
-                }
-                Part::Call { list, prefix } => {
-                    // A state-only call with no ordering transition does not end
-                    // its caller's Vulkan recording. The following launch already
-                    // carries the called list's outgoing graphics/register state.
-                    if !list
-                        .state_only
-                        .is_some_and(|engine| engine.is_none() || engine == native.engine)
-                    {
-                        native.flush(owner.device, &mut pending)?;
-                    }
-                    let context = resolve(prefix)?;
-                    let (child, _) = list.realize(&context, owner)?;
-                    native.append(&child)?;
-                }
-                Part::Launch { operation, prefix } => {
-                    let context = &resolve(prefix)?;
-                    let condition = context.graphics.condition.flatten().filter(|_| {
-                        context.graphics.render_enable != Some(false)
-                            && match operation {
-                                Launch::Draw(d) => !d.empty(),
-                                Launch::Clear(_) => true,
-                                _ => false,
-                            }
-                    });
-                    if let Some(test) = condition {
-                        native.flush(owner.device, &mut pending)?;
-                        let mut body = Native::default();
-                        let mut draw = None;
-                        if let Err(error) = body
-                            .encode(operation, context, owner, &mut draw)
-                            .and_then(|()| body.flush(owner.device, &mut draw))
-                        {
-                            // A disabled draw does not consume its inputs. Raise the
-                            // preparation failure only on entry to this branch.
-                            body = Native::default();
-                            body.unstable = true;
-                            body.point(0, &Point::Failure(Arc::new(error)));
-                        }
-                        native.requirements.contextual();
-                        native.point(
-                            native.programs.len(),
-                            &Point::Conditional {
-                                test,
-                                programs: body.programs.len(),
-                                points: body.points.len(),
-                            },
-                        );
-                        native.append(&body)?;
-                    } else {
-                        native.encode(operation, context, owner, &mut pending)?;
-                    }
-                }
-            }
-        }
+        self.encode_parts(incoming, owner, &mut native, &mut pending)?;
         native.flush(owner.device, &mut pending)?;
         if native.programs.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some()
         {
