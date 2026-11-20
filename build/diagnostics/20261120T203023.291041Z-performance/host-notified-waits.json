@@ -1,0 +1,48 @@
+{
+  "combined_build_and_load": {
+    "capture": "20261120T201440.323603Z-performance",
+    "receipt": "../20261120T201440.323603Z-performance/astc-layer-batching.json",
+    "source_revision": "ef162f6226715a8648b7e4805d2d28367ebf2cd8",
+    "tracked_diff_sha256": "0f85924002d9ef48b02f09c0cc078271428ff341ea89eedf76f78da663ae3469",
+    "includes": ["a06f92b7", "cbcd4a73", "d418a405", "e8b4e3c4", "ef162f62"],
+    "tracked_source_unchanged_during_build": true,
+    "release_build_exit": 0,
+    "backend": "nvn",
+    "host_sha256": "85a43237477729656d339bdabdfe8a733bc1cbcb940e6bc2f331c4c20951f9cd",
+    "verified_compiler_id": "0d3fcee6c9f18bed82a0e2ccf2d3066d9fa6118f8675bd23581111ba813847d3",
+    "native_guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "outcome": "Opening movie, active audio, Kokiri Forest trail verified by the ASTC owner, exit 0."
+  },
+  "desktop_close": {
+    "host_and_guest_hashes_match_combined_build": true,
+    "first_guest_present_s": 25.655,
+    "guest_movie_delivery_started_s": 30.368,
+    "nonblank_movie_source_delivered_s": 31.969,
+    "close": "Real Hyprland close targeted to the uniquely mapped SDL Wayland window after matching its live PID to the validated host executable.",
+    "dispatch_ack": "ok",
+    "close_request_to_runner_exit_receipt_s": 1.26,
+    "runner_exit": 0,
+    "runner_escalated_stop": false,
+    "evidence": ["host-close-lua.json", "result.json", "checkpoints.jsonl", "game.err"],
+    "measurement_boundary": "The game window was on an inactive workspace. Guest movie PTS and audio progressed, but this is a shutdown check, not scanout or throughput acceptance."
+  },
+  "movie_causal_trace": {
+    "file": "frame-causal.tsv",
+    "frames": 8,
+    "dropped_records": 69088,
+    "observed_sync_wait_admissions": 199,
+    "observed_sync_wait_wakes": 199,
+    "observed_sync_wait_success_returns": 201,
+    "observed_no_deadline_parks_over_50ms": 2,
+    "longest_observed_no_deadline_park_ms": 245.739,
+    "boundary": "Observations from surviving records, not complete counts or a claim that each admission paired to a recorded wake."
+  },
+  "not_individually_exercised_or_attributed": [
+    "close before subscription",
+    "OE blocking Pop notification delivery",
+    "offline network blocking transfer, descriptor close, Finalize epoch invalidation and finite poll expiry",
+    "same-endpoint IPC waiter on abort or completion",
+    "kernel synchronization cancellation or finite parked deadline expiration",
+    "never-fenced native NVN sync wait"
+  ]
+}
