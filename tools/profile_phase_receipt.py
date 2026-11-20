@@ -7,11 +7,14 @@ import re
 import signal
 
 from diagnostics.frame_causal import guest_boundary, number, read_capture, word
+import profile_phase_metrics
+from profile_phase_summary import SUMMARY, publishable, query_tail, write_json
 
 
 NAMES = ("options", "black-load", "visible-forest")
 PERF_HEADER = re.compile(r"^\s*\d+\s+(\d+)\.(\d{9}):")
 PERF_LOST = re.compile(r"\b(?:PERF_RECORD_LOST(?:_SAMPLES)?|LOST)\b")
+COMPILER = re.compile(r"^nvn: pipeline preparation finished native=true compiler=([a-f0-9]{64})\b")
 
 
 def bounds(name, phase, checkpoints):
@@ -75,7 +78,7 @@ def native_endpoints(result, submit, clocks):
     return (left, right) if left >= begin - tolerance and right >= left else None
 
 
-def native_overlap(run, events, windows, phases):
+def native_overlap(run, events, windows, phases, joined_programs):
     submits, clocks = {}, defaultdict(list)
     for _, _, kind, row in events:
         owner = number(row, "owner")
@@ -85,8 +88,11 @@ def native_overlap(run, events, windows, phases):
             clocks[owner].append(row)
     acknowledgments, accepted = {}, {}
     results, failures = defaultdict(dict), set()
+    compilers = set()
     with (run / "game.err").open(errors="replace") as lines:
         for line in lines:
+            if match := COMPILER.match(line):
+                compilers.add(match[1])
             if line.startswith("nvn.probe_phase "):
                 acknowledgments[number(line, "phase")] = number(line, "monotonic_ns")
                 continue
@@ -126,19 +132,24 @@ def native_overlap(run, events, windows, phases):
             if not inside(window, number(submit, "returned_ns")):
                 continue
             row["joined_in_window_batches"] += 1
-            for result in slots.values():
+            for slot, result in slots.items():
                 endpoints = native_endpoints(result, submit, clocks[owner])
                 if endpoints and all(inside(window, endpoint) for endpoint in endpoints):
                     row["calibrated_in_window_programs"] += 1
+                    joined_programs[(gen, owner, batch, slot)] = result
         summaries[name] = dict(row, generation=generation,
                                host_phase_ack_ns=acknowledgments.get(generation))
-    return summaries
+    return summaries, next(iter(compilers)) if len(compilers) == 1 else None
 
 
-def summarize(run, route):
+def receipts(run, route, annotations=()):
     issues = []
     path = run / "frame-causal.tsv"
-    header, footer, events = read_capture(path) if path.exists() else ("", None, [])
+    try:
+        header, footer, events = read_capture(path) if path.exists() else ("", None, [])
+    except ValueError:
+        issues.append("unreadable causal TSV; cannot attest joined trace windows")
+        header, footer, events = "", None, []
     activation = min((ns for ns, _, kind, _ in events if kind == "capture_start"), default=None)
     cap_ns = number(header, "collection_cap_ns")
     end = min(activation + cap_ns, max(ns for ns, _, _, _ in events)) if activation and cap_ns else None
@@ -182,7 +193,8 @@ def summarize(run, route):
                 overlaps[name] = (start, min(stop, latest + 1)) if latest is not None and start <= latest else None
     if lost:
         issues.append(f"perf reported loss ({lost} records in whole export; per-window loss unknown)")
-    native = native_overlap(run, events, overlaps, phases)
+    joined_programs = {}
+    native, compiler = native_overlap(run, events, overlaps, phases, joined_programs)
     receipt = dict(identity=route["identity"], host_pid=route["host_pid"], clock=route["clock"],
                    controller_sha256=route["controller_sha256"],
                    trigger_request_ns=route.get("trigger_request_ns"), load_input_ns=route.get("load_input_ns"),
@@ -215,19 +227,29 @@ def summarize(run, route):
             issues.append(f"{name}: no host acknowledgment of the native probe generation")
         if any(native.get(name, {}).get(key) for key in ("incomplete_batches", "unavailable_batches")):
             issues.append(f"{name}: native GPU result tail incomplete or unavailable")
+    metrics = profile_phase_metrics.collect(run, events, overlaps, phases, joined_programs)
+    public = publishable(run, route, receipt, query_tail(events, overlaps, footer), metrics,
+                         compiler, annotations)
+    write_json(run / "phased-receipt.json", receipt)
+    write_json(run / SUMMARY, public)
     return receipt
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
+    parser.add_argument("--scene", nargs=2, action="append", default=[], metavar=("CHECKPOINT", "ANSWER"),
+                        help="attach a shareable scene observation to an owned checkpoint; repeat as needed")
     args = parser.parse_args()
-    run = args.run
+    run = args.run.resolve()
     route = json.loads((run / "phased-route.json").read_text())
     if "runner_returncode" not in route:
         parser.error("run and perf export have not finished")
-    receipt = summarize(run, route)
-    print(json.dumps(receipt, indent=2))
+    try:
+        receipt = receipts(run, route, args.scene)
+    except ValueError as error:
+        parser.error(str(error))
+    print(run / SUMMARY)
     return 2 if receipt["issues"] else 0
 
 

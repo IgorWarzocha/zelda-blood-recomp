@@ -11,7 +11,7 @@ import time
 from profile_causal import launch
 from profile_options import InputRoute, live_input
 from profile_recording import Recording, export_recordings
-from profile_phase_receipt import summarize
+from profile_phase_receipt import SUMMARY, receipts
 
 
 class Capture:
@@ -203,7 +203,12 @@ class Capture:
             self.route.held("")
             try:
                 if self.perf.process is not None and self.perf.process.poll() is None:
-                    self.perf.control("disable")
+                    try:
+                        self.perf.control("disable")
+                    except (OSError, RuntimeError, TimeoutError) as error:
+                        # A target exit can race the disable request. Preserve
+                        # official export and classify the missing ACK later.
+                        self.state["perf"]["disable_error"] = str(error)
             finally:
                 self.perf.close()
                 self.save()
@@ -230,9 +235,8 @@ def main():
         export_recordings([capture.perf])
         capture.state["runner_returncode"] = code
         capture.save()
-        receipt = summarize(run, capture.state)
-        (run / "phased-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(f"Phased capture receipt: {run / 'phased-receipt.json'}", flush=True)
+        receipt = receipts(run, capture.state)
+    print(f"Phased run summary: {run / SUMMARY}", flush=True)
     return code or (2 if receipt["issues"] else 0)
 
 

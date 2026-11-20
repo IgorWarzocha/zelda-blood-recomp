@@ -1,5 +1,6 @@
 """Build the actual host and retain CPU use and affinity from Cargo startup."""
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,22 @@ import subprocess
 import time
 
 from run_memory import cgroup_directory, table
+
+
+def source_identity():
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    changes = subprocess.check_output(["git", "diff", "--no-ext-diff", "--binary", revision])
+    untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"])
+    return dict(revision=revision, tracked_dirty=bool(changes),
+                tracked_diff_sha256=hashlib.sha256(changes).hexdigest(),
+                untracked_content_unattested=bool(untracked))
+
+
+def attest_binary(out, sha256):
+    path = out / "build-result.json"
+    result = json.loads(path.read_text())
+    result["executable_sha256"] = sha256
+    path.write_text(json.dumps(result, indent=2) + "\n")
 
 
 def sample(group, started):
@@ -35,6 +52,7 @@ def sample(group, started):
 
 
 def build(out, env, jobs):
+    source = source_identity()
     env = env | {"CARGO_PROFILE_RELEASE_DEBUG": "2"}
     for name in ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
         env.pop(name, None)
@@ -64,5 +82,6 @@ def build(out, env, jobs):
                     break
         record()
     (out / "build-result.json").write_text(json.dumps(dict(
-        exit_code=cargo.returncode, jobs=jobs, elapsed_seconds=time.monotonic() - started)))
+        exit_code=cargo.returncode, jobs=jobs, elapsed_seconds=time.monotonic() - started,
+        source_at_start=source, tracked_source_unchanged=source == source_identity())))
     return cargo.returncode

@@ -263,6 +263,9 @@ def main():
             return build_code
         gate.checkpoint("build-complete", 0, duration=time.monotonic() - build_start)
     manifest["executable"] = binary_identity(ROOT / "target/release/host", args.expected_compiler_id)
+    if args.build:
+        run_host_build.attest_binary(out, manifest["executable"]["sha256"])
+    manifest["launch_source"] = run_host_build.source_identity()
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     if args.expected_compiler_id and not manifest["executable"]["compiler_id_verified"]:
         (out / "result.json").write_text(json.dumps(dict(
