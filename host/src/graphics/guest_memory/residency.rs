@@ -14,6 +14,7 @@ use std::{
 };
 mod alias_geometry;
 mod aliases;
+mod initial;
 mod intervals;
 pub(super) use intervals::Intervals;
 mod packing;
@@ -23,7 +24,7 @@ pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
 #[derive(Clone, Default)]
-pub(super) struct Registry(Arc<Mutex<Entries>>);
+pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>);
 
 #[derive(Default)]
 struct Entries {
@@ -99,8 +100,13 @@ impl Registry {
         layout: Layout,
         storage: u64,
         pool: Arc<Pool>,
+        guarded: bool,
     ) -> Result<(), BootFault> {
         let (id, life) = surface.lifetime_key();
+        if guarded {
+            self.1
+                .register(id, life.clone(), &pool, storage, layout.size)?;
+        }
         let mut set = self.0.lock().map_err(fault)?;
         set.installs = set.installs.wrapping_add(1);
         if set.installs % 64 == 0 {

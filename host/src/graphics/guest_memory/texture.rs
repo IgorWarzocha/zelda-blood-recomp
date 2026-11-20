@@ -20,6 +20,7 @@ pub(super) struct Textures {
 
 struct Texture {
     serial: u64,
+    space: crate::map::SharedSpace,
     pool: Arc<Pool>,
     desc: TexDesc,
     layout: Layout,
@@ -142,6 +143,10 @@ impl Resources {
                     obj,
                     Arc::new(Texture {
                         serial,
+                        space: self
+                            .space
+                            .clone()
+                            .ok_or_else(|| fault("NVN texture without an address space"))?,
                         pool,
                         desc,
                         layout: geom,

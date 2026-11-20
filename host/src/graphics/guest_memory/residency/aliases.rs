@@ -120,6 +120,7 @@ impl Resources {
         device: &mut nvn::Device,
         work: nvn::Program,
     ) -> Result<(), BootFault> {
+        self.import_guarded_images(device, work.texture_accesses().iter().map(|a| &a.surface))?;
         let (points, _) = self.images.alias_points(&self.pools, &work)?;
         let programs = [work];
         let batch = self.aliases.prepare(device, &programs, [&*points], &[])?;
@@ -135,6 +136,7 @@ impl Resources {
         raw: &[nvn::PhysicalSlice],
         image: Option<(&nvn::Surface, &[nvn::TextureRegion])>,
     ) -> Result<(), BootFault> {
+        self.import_guarded_images(device, image.iter().map(|(s, _)| *s))?;
         let raw = raw
             .iter()
             .map(|s| nvn::PhysicalAccess {
@@ -230,6 +232,10 @@ impl Aliases {
         self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
         self.current.remove(range);
+    }
+
+    pub(in crate::graphics::guest_memory) fn unowned(&self, range: Range<u64>) -> Vec<Range<u64>> {
+        self.current.gaps(range)
     }
 
     pub fn cpu_seed_covers(&self, range: Range<u64>) -> bool {

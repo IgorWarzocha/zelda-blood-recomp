@@ -1,6 +1,7 @@
 //! Guest RAM remains canonical for CPU writes. Submitted GPU writes keep
 //! ownership of exact buffer bytes, protecting their enclosing native pages.
 mod capture;
+mod image_seed;
 mod plan;
 mod publication;
 use super::super::native_backend::{SharedDevice, lock_device};

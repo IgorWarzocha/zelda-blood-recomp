@@ -105,6 +105,12 @@ impl Resources {
             "nvn_issue",
             format_args!("programs={}", programs.len()),
         );
+        self.import_guarded_images(
+            device,
+            programs
+                .iter()
+                .flat_map(|p| p.texture_accesses().iter().map(|a| &a.surface)),
+        )?;
         let select = platform::frame_trace::Span::begin(
             "nvn_issue_plans",
             format_args!("programs={}", programs.len()),

@@ -304,16 +304,29 @@ impl TextureBinding {
                 flags,
             })
             .map_err(fault)?;
+        let mut guarded = false;
         let initial = if complete_overwrite {
             None
         } else if let Some(bytes) = &state.initial {
             Some(std::borrow::Cow::Borrowed(bytes.as_slice()))
         } else if let Some(source) = self.owner.pool.source {
             let base = source + (self.storage - self.owner.pool.address);
-            Some(std::borrow::Cow::Owned(super::super::super::read(
-                base,
-                length(self.layout.size)?,
-            )?))
+            let size = self.layout.size;
+            let memory = self
+                .owner
+                .space
+                .lock()
+                .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+            guarded = memory.cpu_guard().is_some_and(|g| g.overlaps(base, size));
+            if guarded {
+                None
+            } else {
+                let mut bytes = vec![0; length(size)?];
+                memory
+                    .read(memory::GuestAddr::new(base), &mut bytes)
+                    .map_err(|detail| BootFault::Memory { detail })?;
+                Some(std::borrow::Cow::Owned(bytes))
+            }
         } else {
             None
         };
@@ -326,6 +339,7 @@ impl TextureBinding {
             self.layout,
             self.storage,
             self.owner.pool.clone(),
+            guarded,
         )?;
         state.initial = None;
         state.surface = Some(surface.clone());
