@@ -170,7 +170,8 @@ pub(super) fn output(
     let mask = state.channel_mask.unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(formats.len());
     for (i, &format) in formats.iter().enumerate() {
-        let packed = state.blend[i].unwrap_or(BLEND);
+        let enabled = color & (1 << i) != 0;
+        let packed = blend_equation(enabled, state.blend[i].unwrap_or(BLEND));
         let write = if format == vk::Format::UNDEFINED {
             0
         } else {
@@ -179,7 +180,7 @@ pub(super) fn output(
         out.push(nvn::graphics::ColorState {
             format,
             blend: vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(color & (1 << i) != 0)
+                .blend_enable(enabled)
                 .src_color_blend_factor(factor((packed >> 3) & 127)?)
                 .dst_color_blend_factor(factor((packed >> 10) & 127)?)
                 .src_alpha_blend_factor(factor((packed >> 17) & 127)?)
@@ -194,6 +195,12 @@ pub(super) fn output(
         out,
         (logic != 3).then(|| vk::LogicOp::from_raw(logic as i32)),
     ))
+}
+
+/// Vulkan ignores the factors and equations when attachment blending is off.
+/// Use the same valid representative in the baked state and its cache key.
+pub(super) fn blend_equation(enabled: bool, packed: u64) -> u64 {
+    if enabled { packed & !7 } else { BLEND }
 }
 
 fn compare(value: u64) -> Result<vk::CompareOp, BootFault> {

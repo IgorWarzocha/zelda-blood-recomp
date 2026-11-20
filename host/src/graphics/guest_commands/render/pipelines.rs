@@ -175,10 +175,14 @@ impl Key {
         colors: Arc<[vk::Format]>,
         mut fixed: Fixed,
     ) -> Self {
-        for (slot, blend) in fixed.blend.iter_mut().enumerate().skip(colors.len()) {
-            *blend = 0;
-            fixed.color &= !(1 << slot);
-            fixed.channel_mask &= !(15 << (4 * slot));
+        for (slot, blend) in fixed.blend.iter_mut().enumerate() {
+            if slot >= colors.len() {
+                *blend = 0;
+                fixed.color &= !(1 << slot);
+                fixed.channel_mask &= !(15 << (4 * slot));
+            } else {
+                *blend = raster::blend_equation(fixed.color & (1 << slot) != 0, *blend);
+            }
         }
         Self {
             stages: artifacts.map(|stage| stage.map(|a| a.fingerprint)),
