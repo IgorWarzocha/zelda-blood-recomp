@@ -1,0 +1,15 @@
+{
+  "capture": "20261120T124517.890015Z-performance",
+  "comparison": ["20261120T123702.523357Z-performance", "20261120T124159.980837Z-performance"],
+  "source_changes": ["017204a6", "eec61ba3", "0b6ccc6a"],
+  "host_sha256": "152277d58805d101bc0b8257b16f67cae604a2a40e661780d3877cf43c2e8c14",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "route": "Private hardware display, FSR Quality, three A pulses, same first forest command batch; diagnostic alias preflight terminates before this batch is issued.",
+  "original_native_ops": [4512, 4512, 4512],
+  "distinct_primary_command_buffers": [3716, 3615, 440],
+  "owners": ["independent called lists", "state-only calls keep caller open", "called launch leaves join the caller's recording"],
+  "material_region_rows_not_reinserted_into_publication_summary": 1107,
+  "material_writer_rows": 0,
+  "boundary": "All per-operation material accesses still reach alias planning. Bridge counts at the diagnostic cutoff are not comparable: the cutoff is checked after each differently sized program. No verified world display, FPS, or physical throughput result."
+}
