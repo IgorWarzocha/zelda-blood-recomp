@@ -12,6 +12,9 @@ pub(super) struct Audit {
     owned: u64,
     spans: usize,
     max_spans: usize,
+    mask_entries: usize,
+    chunks: usize,
+    old_operand_ranges: usize,
     directions: [usize; 2],
     partial: usize,
     surfaces: HashSet<u64>,
@@ -31,9 +34,20 @@ impl Audit {
         transfers: &[Bridge],
     ) -> Result<(), BootFault> {
         let mut encoded_partial_or_reverse = false;
+        let previous_spans = self.spans;
         for b in transfers {
             let shape = b.image.geometry.region.as_ref().map_err(fault)?;
-            let (bytes, format, partial) = shape.dispatch_shape(&b.mask);
+            let (bytes, chunks, format, partial) = shape.dispatch_shape(&b.mask);
+            self.chunks += chunks;
+            if partial {
+                self.mask_entries += b.mask.len();
+            }
+            let base = b.image.geometry.backing.address();
+            self.old_operand_ranges += usize::from(!b.mask.is_empty())
+                + b.mask
+                    .windows(2)
+                    .filter(|w| (base + w[0].end).next_multiple_of(4) < ((base + w[1].start) & !3))
+                    .count();
             self.transfers += 1;
             self.dispatch += bytes;
             self.owned += b.mask.iter().map(|r| r.end - r.start).sum::<u64>();
@@ -51,10 +65,18 @@ impl Audit {
         }
         let stop = self.dispatch.saturating_sub(self.owned) > 128 << 20
             || self.dispatch > 512 << 20
-            || self.spans > 32768
+            || self.mask_entries > 32768
+            || self.chunks.saturating_mul(2) > 32768
             || self.partial > 256
             || encoded_partial_or_reverse;
-        if stop {
+        if stop || self.spans > 32768 && previous_spans <= 32768 {
+            eprintln!(
+                "nvn.alias_lowering old_raw_barriers={} ungrouped_raw_barrier_bound={} mask_entries={} conversion_chunks={}",
+                2 * self.old_operand_ranges,
+                2 * self.transfers,
+                self.mask_entries,
+                self.chunks
+            );
             let programs = batch.len();
             let mut mix = BTreeMap::<String, usize>::new();
             let mut ids = HashSet::new();

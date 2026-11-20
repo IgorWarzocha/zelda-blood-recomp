@@ -382,6 +382,7 @@ impl Cut<'_> {
 impl Copies {
     pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
         for (direction, groups) in [(true, self.to_raw), (false, self.to_image)] {
+            let start = out.len();
             for (_, (image, mut ranges)) in groups {
                 if let Err(reason) = &image.geometry.region {
                     return Err(unsupported("NVN GPU image alias", reason));
@@ -402,6 +403,16 @@ impl Copies {
                     image,
                     mask,
                     to_raw: direction,
+                });
+            }
+            // These acquisitions all read the raw plane at the same cut.
+            // Keep the original order within each destination subresource.
+            if !direction {
+                out[start..].sort_by_key(|b| {
+                    (
+                        b.image.surface.identity(),
+                        b.image.geometry.region.as_ref().unwrap().subresource(),
+                    )
                 });
             }
         }

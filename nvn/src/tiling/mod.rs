@@ -1,4 +1,5 @@
 //! GPU-only transfers between a proven image region and its raw NVN alias.
+mod packed;
 mod record;
 mod region;
 mod workspace;
@@ -21,13 +22,15 @@ pub(crate) struct Transfer {
     workspace: Arc<Workspace>,
     image: Surface,
     raw: Arc<Buffer>,
-    accesses: Vec<Range<u64>>,
+    hazard: Range<u64>,
+    packed_end: u64,
     _mask: Option<Span>,
     chunks: Vec<Dispatch>,
     reverse: bool,
 }
 
 struct Dispatch {
+    raw_address: u64,
     region: TextureRegion,
     target: Target,
     push: [u32; 16],
@@ -249,6 +252,7 @@ impl Recorder<'_> {
             let base = (base as u32).wrapping_sub(aligned as u32);
             let aligned = (base | x | c.row | region.stride).is_multiple_of(4);
             chunks.push(Dispatch {
+                raw_address: buffer.address + (first & !3),
                 region: c.image,
                 target: match image.0.astc {
                     Some(format) => {
@@ -297,16 +301,6 @@ impl Recorder<'_> {
             workspace.scratch.address,
             masks.as_ref().map_or(0, |m| m.buffer.address + m.offset),
         ];
-        let aligned_access = merge(
-            exact
-                .iter()
-                .map(|r| {
-                    let start = (raw.span.offset + r.start) & !3;
-                    let end = (raw.span.offset + r.end).next_multiple_of(4);
-                    start..end
-                })
-                .collect(),
-        );
         if footprint == FootprintOwner::Recording {
             for r in exact {
                 self.attach(
@@ -317,16 +311,32 @@ impl Recorder<'_> {
                 )?;
             }
         }
-        self.ops.push(Op::TileTransfer(Arc::new(Transfer {
+        let mut transfer = Transfer {
             addresses,
             workspace,
             image: image.clone(),
             raw: buffer.clone(),
-            accesses: aligned_access,
+            hazard: aligned..end,
+            packed_end: 0,
             _mask: masks,
             chunks,
             reverse,
-        })));
+        };
+        if footprint == FootprintOwner::OrderedAliasPlan
+            && !reverse
+            && !masked
+            && image.0.astc.is_none()
+            && transfer.chunks.len() == 1
+        {
+            transfer.packed_end = u64::from(transfer.chunks[0].size);
+            if let Some(Op::TileTransfer(last)) = self.ops.last_mut()
+                && let Some(last) = Arc::get_mut(last)
+                && last.append_full(&mut transfer, u64::from(b.bytes))
+            {
+                return Ok(());
+            }
+        }
+        self.ops.push(Op::TileTransfer(Arc::new(transfer)));
         Ok(())
     }
 }

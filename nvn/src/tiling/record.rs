@@ -21,6 +21,9 @@ fn buffer(handle: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryBarrier
 
 impl Transfer {
     pub fn record(&self, cmd: vk::CommandBuffer) {
+        if self.packed_end != 0 && self.chunks.len() > 1 {
+            return self.record_full(cmd);
+        }
         let img = &self.image.0;
         let d = &img.ctx.vk;
         let scratch = self.workspace.scratch.handle;
@@ -53,23 +56,21 @@ impl Transfer {
             .src_access_mask(general)
             .dst_stage_mask(COPY)
             .dst_access_mask(image_access)];
-        let mut raw: Vec<_> = self
-            .accesses
-            .iter()
-            .map(|r| {
-                buffer(self.raw.handle, r.start, r.end - r.start)
-                    .src_stage_mask(ALL)
-                    .src_access_mask(general)
-                    .dst_stage_mask(COMPUTE)
-                    .dst_access_mask(raw_access)
-            })
-            .collect();
+        // This range orders device accesses. It grants no raw ownership and
+        // does not change the exact transfer mask or publication footprint.
+        let range = &self.hazard;
+        let raw = buffer(self.raw.handle, range.start, range.end - range.start);
+        let before_raw = [raw
+            .src_stage_mask(ALL)
+            .src_access_mask(general)
+            .dst_stage_mask(COMPUTE)
+            .dst_access_mask(raw_access)];
         unsafe {
             d.cmd_pipeline_barrier2(
                 cmd,
                 &vk::DependencyInfo::default()
                     .image_memory_barriers(&before_image)
-                    .buffer_memory_barriers(&raw),
+                    .buffer_memory_barriers(&before_raw),
             );
         }
         if img.astc.is_none() {
@@ -174,12 +175,11 @@ impl Transfer {
                 }
             }
         }
-        for range in &mut raw {
-            range.src_stage_mask = COMPUTE;
-            range.src_access_mask = raw_access;
-            range.dst_stage_mask = ALL;
-            range.dst_access_mask = general;
-        }
+        let after_raw = [raw
+            .src_stage_mask(COMPUTE)
+            .src_access_mask(raw_access)
+            .dst_stage_mask(ALL)
+            .dst_access_mask(general)];
         let after_image = [image
             .src_stage_mask(COPY)
             .src_access_mask(image_access)
@@ -190,7 +190,7 @@ impl Transfer {
                 cmd,
                 &vk::DependencyInfo::default()
                     .image_memory_barriers(&after_image)
-                    .buffer_memory_barriers(&raw),
+                    .buffer_memory_barriers(&after_raw),
             );
         }
     }

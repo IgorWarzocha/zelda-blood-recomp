@@ -18,6 +18,25 @@ impl Workspace {
         })
     }
     pub(super) fn bind(&self, cmd: vk::CommandBuffer, addresses: &[u64; 3], strides: [u32; 2]) {
+        self.bind_pipeline(cmd);
+        self.addresses(cmd, addresses, strides);
+    }
+
+    pub(super) fn bind_pipeline(&self, cmd: vk::CommandBuffer) {
+        let p = &self.pipeline;
+        unsafe {
+            p.ctx
+                .vk
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p.handle);
+        }
+    }
+
+    pub(super) fn addresses(
+        &self,
+        cmd: vk::CommandBuffer,
+        addresses: &[u64; 3],
+        strides: [u32; 2],
+    ) {
         let p = &self.pipeline;
         let bytes: [u8; 32] = std::array::from_fn(|i| {
             if i < 24 {
@@ -27,9 +46,6 @@ impl Workspace {
             }
         });
         unsafe {
-            p.ctx
-                .vk
-                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p.handle);
             p.ctx
                 .vk
                 .cmd_push_constants(cmd, p.layout, vk::ShaderStageFlags::COMPUTE, 64, &bytes);

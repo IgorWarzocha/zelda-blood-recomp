@@ -102,6 +102,13 @@ impl Device {
             debug_assert!(recording.used.is_empty() && recording.physical.is_empty());
             parts.push((group[0].before, recording.ops));
         }
+        if transfers.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some() {
+            let recorded: usize = parts.iter().map(|(_, ops)| ops.len()).sum();
+            eprintln!(
+                "nvn.alias_recording regions={} transfer_groups={recorded}",
+                transfers.len()
+            );
+        }
         super::Compiled::build(
             self.context(),
             program.source.clone(),

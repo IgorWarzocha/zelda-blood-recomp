@@ -148,16 +148,19 @@ impl Region {
         &self.ranges
     }
 
+    pub fn subresource(&self) -> (u32, u32) {
+        (self.image.level, self.image.layer)
+    }
+
     /// Work the alias kernel would dispatch, not the number of authoritative bytes.
-    pub fn dispatch_shape(&self, mask: &[Range<u64>]) -> (u64, vk::Format, bool) {
+    pub fn dispatch_shape(&self, mask: &[Range<u64>]) -> (u64, usize, vk::Format, bool) {
         let partial = mask != self.ranges();
-        let bytes = self
+        let (bytes, chunks) = self
             .chunks
             .iter()
             .filter(|c| !partial || super::intersects(&c.ranges, mask))
-            .map(|c| u64::from(c.size))
-            .sum();
-        (bytes, self.format.format, partial)
+            .fold((0, 0), |(bytes, n), c| (bytes + u64::from(c.size), n + 1));
+        (bytes, chunks, self.format.format, partial)
     }
 }
 
