@@ -40,6 +40,10 @@ pub(crate) enum Launch {
     /// Only one native draw's BaseInstance may patch this C0 value. A
     /// multi-draw indirect caller needs independent roots or builtin lowering.
     GraphicsIndirect([u32; 6]),
+    MeshIndirect {
+        first_in_driver: bool,
+        first_in_root: bool,
+    },
 }
 
 impl Launch {
@@ -47,6 +51,9 @@ impl Launch {
         match self {
             Self::ComputeIndirect => Some((4, 12)),
             Self::GraphicsIndirect(_) => Some((0x644, 4)),
+            Self::MeshIndirect {
+                first_in_driver, ..
+            } => Some((0x8e0, if first_in_driver { 20 } else { 12 })),
             _ => None,
         }
     }
@@ -177,6 +184,7 @@ impl Bindings {
         }
         let words = match launch {
             Launch::Graphics(words) => words,
+            Launch::MeshIndirect { .. } => [0; 6],
             Launch::GraphicsIndirect(mut words) => {
                 words[0] = 0;
                 words

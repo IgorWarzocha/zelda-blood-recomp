@@ -10,6 +10,10 @@ use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk, graphics
 use shader::native as n;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+/// Retained executable slots: vertex, fragment, task, mesh. Unlike guest
+/// registers these contain only stages actually consumed by the launch.
+pub(super) type StageSet<T> = [Option<T>; 4];
+
 #[derive(Default)]
 pub(super) struct Cache {
     installed: HashMap<Key, Installed>,
@@ -19,7 +23,7 @@ pub(super) struct Cache {
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
-    stages: [Option<[u8; 32]>; 2],
+    stages: StageSet<[u8; 32]>,
     descriptors: Arc<[BindingLayout]>,
     fetch: Arc<Fetch>,
     colors: Arc<[vk::Format]>,
@@ -137,7 +141,7 @@ pub(super) struct DrawPipeline {
 }
 
 struct Executable<'a> {
-    artifacts: [Option<&'a n::Artifact>; 2],
+    artifacts: StageSet<&'a n::Artifact>,
     bindings: &'a [vk::VertexInputBindingDescription],
     attributes: &'a [vk::VertexInputAttributeDescription],
     graphics: &'a Graphics,
@@ -145,7 +149,7 @@ struct Executable<'a> {
 
 impl Key {
     fn new(
-        artifacts: [Option<&n::Artifact>; 2],
+        artifacts: StageSet<&n::Artifact>,
         descriptors: Arc<[BindingLayout]>,
         fetch: Arc<Fetch>,
         colors: Arc<[vk::Format]>,
@@ -177,6 +181,12 @@ impl Key {
         let outputs: [u32; 8] = std::array::from_fn(|i| words >> (4 * i) & 15);
         let (colors, logic_op) =
             raster::output(g, &self.colors, &outputs).map_err(InstallError::State)?;
+        // Vulkan ignores input assembly for mesh shaders, but NVN selects
+        // depth bias by the *output* primitive even on that route.
+        let raster_topology = match e.artifacts[3] {
+            Some(mesh) => mesh_topology(&mesh.spirv).map_err(InstallError::State)?,
+            None => p.topology,
+        };
         let recipe = GraphicsRecipe {
             vertex_bindings: e.bindings,
             vertex_attributes: e.attributes,
@@ -184,8 +194,9 @@ impl Key {
             primitive_restart: p.restart,
             raster: raster::raster(
                 g,
-                p.topology,
-                e.artifacts[1].is_some_and(|s| s.interface.inputs.iter().any(|i| i.flat)),
+                raster_topology,
+                e.artifacts[3].is_none()
+                    && e.artifacts[1].is_some_and(|s| s.interface.inputs.iter().any(|i| i.flat)),
             )
             .map_err(InstallError::State)?,
             depth: raster::depth(g, p.depth, p.stencil).map_err(InstallError::State)?,
@@ -225,6 +236,26 @@ enum InstallError {
     State(BootFault),
     Device(nvn::Error),
     Startup(BootFault),
+}
+
+fn mesh_topology(spirv: &[u32]) -> Result<vk::PrimitiveTopology, BootFault> {
+    let mut words = spirv.get(5..).unwrap_or_default();
+    while let Some(&header) = words.first() {
+        let len = (header >> 16) as usize;
+        if len == 0 || len > words.len() {
+            break;
+        }
+        if header as u16 == 16 && len >= 3 {
+            match words[2] {
+                27 => return Ok(vk::PrimitiveTopology::POINT_LIST),
+                5269 => return Ok(vk::PrimitiveTopology::LINE_LIST),
+                5298 => return Ok(vk::PrimitiveTopology::TRIANGLE_LIST),
+                _ => (),
+            }
+        }
+        words = &words[len..];
+    }
+    Err(fault("mesh shader has no output primitive execution mode"))
 }
 
 impl InstallError {

@@ -112,6 +112,7 @@ pub(crate) struct StagePacket {
     pub layout: Arc<[BindingLayout]>,
     pub descriptors: Arc<[Descriptor]>,
     pub indirect_driver: Option<PhysicalSlice>,
+    pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
     has_guest_mappings: bool,
     witnesses: Arc<[DescriptorWitness]>,
@@ -337,8 +338,17 @@ impl Recipe<CheckedView> {
                 ),
             );
         }
-        let root = device
-            .constant(&roots::words(state.words()))
+        let root_bytes = roots::words(state.words());
+        let root = if self.patch_first_group {
+            device.private_data(&root_bytes)
+        } else {
+            device.constant(&root_bytes)
+        }
+        .map_err(fault)?;
+        let indirect_first_group = self
+            .patch_first_group
+            .then(|| root.slice(83 * 4, 4))
+            .transpose()
             .map_err(fault)?;
         let address = root.address();
         uses.push(PhysicalUse {
@@ -356,6 +366,7 @@ impl Recipe<CheckedView> {
             layout: layout.into(),
             descriptors: descriptors.into(),
             indirect_driver,
+            indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),
             has_guest_mappings,
             witnesses: Arc::clone(&self.witnesses),

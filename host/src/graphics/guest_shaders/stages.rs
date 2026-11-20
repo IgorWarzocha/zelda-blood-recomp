@@ -28,6 +28,7 @@ pub(super) struct Recipe<V> {
     pub descriptors: Descriptors<V>,
     pub words: RootWords,
     pub driver_patch: Option<(u64, u64)>,
+    pub patch_first_group: bool,
     pub resident: Option<(u64, Arc<StagePacket>)>,
     pub witnesses: Arc<[DescriptorWitness]>,
     descriptor_usage: [bool; 2],
@@ -137,6 +138,13 @@ impl Cache<CheckedView> {
             descriptors,
             words: input.words,
             driver_patch: input.launch.driver_patch(),
+            patch_first_group: matches!(
+                input.launch,
+                Launch::MeshIndirect {
+                    first_in_root: true,
+                    ..
+                }
+            ),
             resident: None,
             witnesses: witnesses.into_iter().flatten().collect(),
             descriptor_usage,

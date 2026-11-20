@@ -161,7 +161,7 @@ impl<'a> Dispatcher<'a> {
     }
 
     fn ready(&mut self, input: Input) -> Result<(), BootFault> {
-        let mut artifacts = [None, None];
+        let mut artifacts: Artifacts = Default::default();
         let mut bad = None;
         let mut missing = false;
         let mut incompatible = false;
@@ -175,6 +175,8 @@ impl<'a> Dispatcher<'a> {
                     let slot = match artifact.stage {
                         n::Stage::Vertex => Some(0),
                         n::Stage::Fragment => Some(1),
+                        n::Stage::Task if input.record().mesh => Some(2),
+                        n::Stage::Mesh if input.record().mesh => Some(3),
                         _ => None,
                     };
                     if let Some(slot) = slot.filter(|&i| {
@@ -201,7 +203,13 @@ impl<'a> Dispatcher<'a> {
             self.count_error(InstallError::State(fault(bad)))?;
         } else if missing {
             self.totals.missing += 1;
-        } else if incompatible || artifacts[0].is_none() {
+        } else if incompatible
+            || if input.record().mesh {
+                artifacts[3].is_none() || artifacts[0].is_some()
+            } else {
+                artifacts[0].is_none()
+            }
+        {
             self.totals.incompatible += 1;
         } else {
             let refs = artifacts.each_ref().map(Option::as_deref);
@@ -354,7 +362,7 @@ impl Job {
     pub fn install(
         &mut self,
         device: &PipelineCompiler,
-        artifacts: [Option<&n::Artifact>; 2],
+        artifacts: super::super::StageSet<&n::Artifact>,
         workers: usize,
         cancel: &AtomicBool,
         measurements: &Measurements,

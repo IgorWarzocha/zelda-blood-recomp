@@ -156,7 +156,7 @@ impl State {
 }
 
 type Request = [u8; 32];
-type Artifacts = [Option<Arc<n::Artifact>>; 2];
+type Artifacts = super::StageSet<Arc<n::Artifact>>;
 type StageReply = Result<Option<guest_shaders::GraphicsStartupProduct>, BootFault>;
 
 enum Work {

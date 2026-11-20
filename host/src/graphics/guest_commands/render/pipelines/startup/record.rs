@@ -10,6 +10,7 @@ const BOUNDED: &[u8; 8] = b"NVNGPS04";
 const MAX_BYTES: u64 = 16_384;
 
 pub(super) struct Record {
+    pub mesh: bool,
     pub requests: Vec<[u8; 32]>,
     pub graphics: Graphics,
     pub fixed: Fixed,
@@ -46,7 +47,10 @@ impl Record {
         let mesh = r.boolean()?;
         let samples = r.word()?;
         let negative = r.boolean()?;
-        if !(1..=2).contains(&count) || mesh || negative && !caps.depth_clip_control {
+        if !(1..=if mesh { 3 } else { 2 }).contains(&count)
+            || mesh && (!caps.mesh_shader || pending || &header[..8] == COMPLETE)
+            || negative && !caps.depth_clip_control
+        {
             return Ok(None);
         }
         let Ok(topology) = raster::topology(u64::from(topology)) else {
@@ -172,6 +176,7 @@ impl Record {
             negative,
         );
         let result = Self {
+            mesh,
             requests,
             graphics,
             fixed,
@@ -270,7 +275,7 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     };
     for v in [
         primitive,
-        0,
+        key.stages[3].is_some() as u32,
         f.samples.as_raw(),
         f.negative as u32,
         f.mask,

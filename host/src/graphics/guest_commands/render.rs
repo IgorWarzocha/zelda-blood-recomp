@@ -1,4 +1,5 @@
 //! Assemble one native graphics launch from retained stage and target products.
+mod arguments;
 mod pipelines;
 use super::{
     BootFault,
@@ -43,7 +44,7 @@ struct InputLayout {
 }
 
 struct Assembly {
-    stages: [Option<Arc<StagePacket>>; 2],
+    stages: pipelines::StageSet<Arc<StagePacket>>,
     packet: ShaderPacket,
     layouts: Arc<[BindingLayout]>,
 }
@@ -57,7 +58,7 @@ pub(super) enum SceneDraw {
 }
 
 impl Assembly {
-    fn new(stages: [Option<Arc<StagePacket>>; 2]) -> Self {
+    fn new(stages: pipelines::StageSet<Arc<StagePacket>>) -> Self {
         let mut layouts = Vec::new();
         let mut uses = Vec::new();
         let mut descriptors = Vec::new();
@@ -79,7 +80,7 @@ impl Assembly {
         }
     }
 
-    fn matches(&self, stages: &[Option<Arc<StagePacket>>; 2]) -> bool {
+    fn matches(&self, stages: &pipelines::StageSet<Arc<StagePacket>>) -> bool {
         self.stages.iter().zip(stages).all(|(a, b)| match (a, b) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -107,12 +108,14 @@ impl Cache {
             return Ok(None);
         }
         graphics.check_rate_image()?;
+        let mesh = next.topology.is_none();
         let topology = next
             .topology
-            .ok_or_else(|| fault("native NVN mesh dispatch is not qualified"))?;
-        if register.stages[2..5]
-            .iter()
-            .any(|stage| stage.source.is_some())
+            .unwrap_or(vk::PrimitiveTopology::TRIANGLE_LIST);
+        if !mesh
+            && register.stages[2..5]
+                .iter()
+                .any(|stage| stage.source.is_some())
         {
             return Err(fault(
                 "geometry/tessellation stage interface is not qualified for native NVN",
@@ -124,11 +127,19 @@ impl Cache {
             .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
         let attachments = Attachments::get(device, targets)?;
         let input_key = InterfaceKey {
-            attributes: graphics.attributes.unwrap_or_default(),
-            streams: graphics
-                .streams
-                .unwrap_or_default()
-                .map(|stream| [stream.stride, stream.divisor]),
+            attributes: if mesh {
+                [0; 16]
+            } else {
+                graphics.attributes.unwrap_or_default()
+            },
+            streams: if mesh {
+                [[0; 2]; 16]
+            } else {
+                graphics
+                    .streams
+                    .unwrap_or_default()
+                    .map(|stream| [stream.stride, stream.divisor])
+            },
             formats: attachments.formats.clone(),
         };
         let inputs = if let Some(inputs) = self.interfaces.get(&input_key) {
@@ -136,7 +147,11 @@ impl Cache {
         } else {
             let mut interface = GraphicsInterface::default();
             interface.color_formats(attachments.formats.iter().copied());
-            let vertices = Vertices::new(graphics, &mut interface)?;
+            let vertices = if mesh {
+                Vertices::default()
+            } else {
+                Vertices::new(graphics, &mut interface)?
+            };
             let fetch = Arc::new(pipelines::Fetch::new(
                 &vertices.bindings,
                 &vertices.attributes,
@@ -157,22 +172,45 @@ impl Cache {
             }
             _ => 0,
         };
-        let (args, index) = physical_args(device, next.command)?;
-        let launch = if matches!(args, DrawArgs::Indirect { .. }) {
-            Launch::GraphicsIndirect(driver)
+        let mut mesh_words = None;
+        let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;
+        let task = (mesh && graphics.geometry_mode == Some(1))
+            .then(|| register.stages[6].source.as_ref())
+            .flatten();
+        let first = if let Command::Mesh { first, groups } = next.command {
+            driver[2..5].copy_from_slice(&groups);
+            first
         } else {
-            Launch::Graphics(driver)
+            0
         };
-        let mut stages = [None, None];
-        for (i, output) in stages.iter_mut().enumerate() {
-            let stage = &register.stages[i];
+        let initial = if task.is_some() { 6 } else { 7 };
+        let mut stages: pipelines::StageSet<Arc<StagePacket>> = Default::default();
+        for (output, slot) in [(0, 0), (1, 1), (2, 6), (3, 7)] {
+            if (slot == 0 && mesh) || (slot == 6 && task.is_none()) || (slot == 7 && !mesh) {
+                continue;
+            }
+            let stage = &register.stages[slot];
             let Some(source) = &stage.source else {
-                if i == 0 {
-                    return Err(fault(
-                        "NVN draw has no vertex shader in its resolved queue state",
-                    ));
+                if slot == 0 || slot == 7 {
+                    return Err(fault(("NVN draw missing required shader slot", slot)));
                 }
                 continue;
+            };
+            let paired;
+            let source = if slot == 7 {
+                paired = shaders.pair_mesh(source, task);
+                &paired
+            } else {
+                source
+            };
+            driver[5] = if slot == initial { first } else { 0 };
+            let launch = match &args {
+                DrawArgs::Indirect { .. } => Launch::GraphicsIndirect(driver),
+                DrawArgs::MeshIndirect { .. } => Launch::MeshIndirect {
+                    first_in_driver: mesh_words.is_some() && slot == initial,
+                    first_in_root: mesh_words.is_some() && slot >= 6,
+                },
+                _ => Launch::Graphics(driver),
             };
             let packet = shaders.prepare_packet(
                 device,
@@ -187,12 +225,12 @@ impl Cache {
                     words: RootWords {
                         flags: (graphics.color.unwrap_or(COLOR) >> 12) & 15,
                         alpha_reference: graphics.alpha_ref.unwrap_or_default().to_bits(),
-                        first_mesh_group: 0,
+                        first_mesh_group: if slot >= 6 { first } else { 0 },
                     },
                 },
             )?;
             requirements.bind(packet.descriptor_witnesses())?;
-            *output = Some(packet);
+            stages[output] = Some(packet);
         }
         if self
             .assembly
@@ -268,19 +306,12 @@ impl Cache {
         let recording = split.as_mut().map_or(recording, |(_, draw)| draw);
         device
             .record(recording, |record| {
-                if let DrawArgs::Indirect {
-                    ref source,
-                    indexed,
-                    ..
-                } = draw.args
-                {
-                    let base = source.slice(if indexed { 16 } else { 12 }, 4)?;
-                    for stage in assembly.stages.iter().flatten() {
-                        if let Some(input) = &stage.indirect_driver {
-                            record.copy_physical(&base, input, 4)?;
-                        }
-                    }
-                }
+                arguments::patch_indirect(
+                    record,
+                    &draw.args,
+                    &assembly.stages,
+                    mesh_words.as_ref(),
+                )?;
                 record.guest_draw(&pipeline.original, &assembly.packet, &draw, samples)
             })
             .map_err(fault)?;
@@ -296,73 +327,4 @@ impl Cache {
             }))
         }))
     }
-}
-
-fn physical_args(
-    device: &Device,
-    command: Command,
-) -> Result<(DrawArgs, Option<(nvn::PhysicalSlice, vk::IndexType)>), BootFault> {
-    Ok(match command {
-        Command::Direct {
-            count,
-            instances,
-            first,
-            first_instance,
-        } => (
-            DrawArgs::Direct {
-                count,
-                instances,
-                first,
-                first_instance,
-            },
-            None,
-        ),
-        Command::Indexed {
-            index,
-            count,
-            instances,
-            first_instance,
-            vertex_offset,
-        } => {
-            let indices = device
-                .binding(index.address, index.bytes * u64::from(count))
-                .map_err(fault)?;
-            (
-                DrawArgs::Indexed {
-                    count,
-                    instances,
-                    first: 0,
-                    vertex_offset,
-                    first_instance,
-                },
-                Some((indices, index.format)),
-            )
-        }
-        Command::Indirect { arguments, index } => {
-            let size = if index.is_some() { 20 } else { 16 };
-            let source = device.binding(arguments, size).map_err(fault)?;
-            let index = index
-                .map(|index| {
-                    device
-                        .binding_tail(index.address)
-                        .map(|span| (span, index.format))
-                })
-                .transpose()
-                .map_err(fault)?;
-            (
-                DrawArgs::Indirect {
-                    source,
-                    indexed: index.is_some(),
-                    count: 1,
-                    stride: size as u32,
-                },
-                index,
-            )
-        }
-        _ => {
-            return Err(fault(
-                "native NVN mesh argument conversion is not qualified",
-            ));
-        }
-    })
 }

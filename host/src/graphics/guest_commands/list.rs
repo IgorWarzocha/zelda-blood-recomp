@@ -142,6 +142,7 @@ impl Draft {
                 Part::Launch { operation, prefix } => {
                     let (draw, clear, stages) = match operation {
                         Launch::Samples(_) => (false, false, 0),
+                        Launch::Draw(d) if d.topology.is_none() => (true, false, 0xc2),
                         Launch::Draw(_) => (true, false, 0x1f),
                         Launch::Clear(_) => (false, true, 0),
                         Launch::Dispatch(_) => (false, false, 0x20),

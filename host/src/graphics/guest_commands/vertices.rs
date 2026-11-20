@@ -5,6 +5,7 @@ use crate::graphics::guest_shaders::GraphicsInterface;
 use nvn::{Device, PhysicalSlice, abi as vk};
 use std::sync::Arc;
 
+#[derive(Default)]
 pub(super) struct Vertices {
     pub bindings: Vec<vk::VertexInputBindingDescription>,
     pub attributes: Vec<vk::VertexInputAttributeDescription>,
