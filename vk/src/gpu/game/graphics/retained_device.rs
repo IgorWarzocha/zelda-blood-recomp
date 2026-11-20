@@ -115,6 +115,13 @@ impl GameRenderer {
     }
 }
 impl RetainedDevice {
+    pub fn device_memory_budget(&self) -> Option<[u64; 2]> {
+        self.owner
+            .logical
+            .memory_budget
+            .then(|| super::super::memory_budget::local(self.instance(), self.physical))
+            .filter(|sample| sample[1] != 0)
+    }
     pub(super) fn pipeline_cache(&self) -> &crate::gpu::pipeline_cache::PipelineCache {
         &self.owner.logical.pipeline_cache
     }

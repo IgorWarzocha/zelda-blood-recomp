@@ -47,6 +47,13 @@ fn allocate_type(
     bda: bool,
     site: &'static std::panic::Location<'static>,
 ) -> Result<Memory, Error> {
+    let heap = ctx.heaps.memory_types[index as usize].heap_index;
+    if ctx.heaps.memory_heaps[heap as usize]
+        .flags
+        .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+    {
+        ctx.preflight_memory(size)?;
+    }
     let mut flags =
         vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
     let mut alloc = vk::MemoryAllocateInfo::default()
@@ -58,11 +65,7 @@ fn allocate_type(
     let raw = unsafe { ctx.vk.allocate_memory(&alloc, None) }?;
     Ok(Memory {
         raw,
-        _charge: audit::Charge::new(
-            ctx.heaps.memory_types[index as usize].heap_index,
-            site,
-            size,
-        ),
+        _charge: audit::Charge::new(heap, site, size),
     })
 }
 

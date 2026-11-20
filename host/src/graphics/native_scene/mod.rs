@@ -252,6 +252,11 @@ impl State {
         branch.phase = Phase::Accepted {
             _canvas: canvas.clone(),
         };
+        if self.accepted == 8 && std::env::var_os("ZELDA_NVN_PREFLIGHT_EIGHT_SCENES").is_some() {
+            return Err(fault(
+                "diagnostic stop after eighth accepted FSR canvas; display unverified",
+            ));
+        }
         Ok(())
     }
 

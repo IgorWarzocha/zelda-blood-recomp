@@ -162,6 +162,7 @@ impl Device {
         let mut shaders = false;
         let mut timestamps = false;
         let mut scene = false;
+        self.ctx.preflight_memory(0)?;
         for p in lists {
             if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
                 return Err(Error::WrongDevice);

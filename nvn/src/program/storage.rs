@@ -13,6 +13,7 @@ pub(crate) struct Storage {
 
 impl Context {
     pub(crate) fn program_storage(&self) -> Result<Slot, Error> {
+        self.preflight_memory(0)?;
         let slot = {
             let mut cache = self.programs.lock().unwrap();
             let slot = cache.idle.pop();

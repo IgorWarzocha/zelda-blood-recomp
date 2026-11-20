@@ -33,25 +33,27 @@ impl GameRenderer {
                 return (sample[1] != 0).then_some(sample);
             }
         }
-        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
-        let mut memory = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
-        unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_memory_properties2(self.adapter.physical, &mut memory)
-        };
-        let mut sample = [0u64; 3];
-        for index in 0..self.adapter.memory.memory_heap_count as usize {
-            if self.adapter.memory.memory_heaps[index]
-                .flags
-                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-            {
-                sample[0] = sample[0].saturating_add(budget.heap_usage[index]);
-                sample[1] = sample[1].saturating_add(budget.heap_budget[index]);
-            }
-        }
-        sample[2] = self.allocated_texture_bytes();
+        let [used, budget] = local(self.loaded.instance(), self.adapter.physical);
+        let sample = [used, budget, self.allocated_texture_bytes()];
         *cached = Some((Instant::now(), sample));
         (sample[1] != 0).then_some(sample)
     }
+}
+
+pub(super) fn local(instance: &ash::Instance, physical: vk::PhysicalDevice) -> [u64; 2] {
+    let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+    let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+    unsafe { instance.get_physical_device_memory_properties2(physical, &mut properties) };
+    let memory = properties.memory_properties;
+    let mut sample = [0u64; 2];
+    for (index, heap) in memory.memory_heaps[..memory.memory_heap_count as usize]
+        .iter()
+        .enumerate()
+    {
+        if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+            sample[0] = sample[0].saturating_add(budget.heap_usage[index]);
+            sample[1] = sample[1].saturating_add(budget.heap_budget[index]);
+        }
+    }
+    sample
 }

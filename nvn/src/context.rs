@@ -1,7 +1,9 @@
 use crate::GpuCaps;
 use ash::vk;
 use std::sync::Arc;
+mod preflight;
 pub(crate) struct Context {
+    headroom: Option<preflight::Guard>,
     pub programs: std::sync::Mutex<crate::program::storage::Storage>,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
@@ -23,6 +25,7 @@ impl Context {
         let instance = lease.instance().clone();
         let vk = lease.device().clone();
         Arc::new(Self {
+            headroom: preflight::Guard::enabled(),
             programs: Default::default(),
             artifacts: Default::default(),
             timestamps: crate::timestamp::Support::load(

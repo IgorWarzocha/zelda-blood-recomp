@@ -49,9 +49,10 @@ impl Audit {
                 && (F::ASTC_4X4_UNORM_BLOCK.as_raw()..=F::ASTC_12X12_SRGB_BLOCK.as_raw())
                     .contains(&format.as_raw());
         }
-        let stop = self.dispatch > 128 << 20
+        let stop = self.dispatch.saturating_sub(self.owned) > 128 << 20
+            || self.dispatch > 512 << 20
             || self.spans > 32768
-            || self.transfers > 256
+            || self.partial > 256
             || encoded_partial_or_reverse;
         if stop {
             let programs = batch.len();
