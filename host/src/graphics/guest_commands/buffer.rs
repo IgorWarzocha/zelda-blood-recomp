@@ -357,7 +357,15 @@ pub(super) fn invoke(
                 buffer.launch(device, Launch::Texture(Box::new(copy)))?;
             } else if let Some(counter) = Counter::decode(call, name)? {
                 charge!(counter.command_bytes());
-                counter.record(device, &mut buffer.recording)?;
+                if let Counter::Samples(address) = counter {
+                    let dst = address
+                        .map(|at| device.binding(at, 16))
+                        .transpose()
+                        .map_err(fault)?;
+                    buffer.launch(device, Launch::Samples(dst))?;
+                } else {
+                    counter.record(device, &mut buffer.recording)?;
+                }
             } else if let Some(transfer) = Transfer::decode(call, name)? {
                 charge!(32);
                 let recording = buffer

@@ -278,8 +278,28 @@ impl Compiled {
             if let Some(batch) = &timestamps {
                 batch.begin(cmd);
             }
+            let mut active: Option<&crate::Samples> = None;
             for op in ordered::interleaved(&source.ops, &bridges) {
+                let next = match op {
+                    Op::Launch(l) => l.samples.as_ref(),
+                    _ => None,
+                };
+                if let Some(prior) = active
+                    && !next.is_some_and(|s| s.same(prior))
+                {
+                    prior.end(cmd);
+                    active = None;
+                }
+                if let Some(samples) = next
+                    && active.is_none()
+                {
+                    samples.begin(cmd);
+                    active = Some(samples);
+                }
                 record_op(ctx, cmd, op, &mut seen, &mut images, timestamps.as_ref())?;
+            }
+            if let Some(prior) = active {
+                prior.end(cmd);
             }
             unsafe { ctx.vk.end_command_buffer(cmd) }?;
             Ok((cmd, writes.into_values().collect(), launches, scene_ops))

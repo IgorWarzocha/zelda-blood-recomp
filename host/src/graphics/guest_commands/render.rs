@@ -101,6 +101,7 @@ impl Cache {
         recording: &mut Recording,
         requirements: &mut Requirements,
         scene_enabled: bool,
+        samples: Option<&nvn::Samples>,
     ) -> Result<Option<SceneDraw>, BootFault> {
         if next.empty() || graphics.render_enable == Some(false) {
             return Ok(None);
@@ -279,7 +280,7 @@ impl Cache {
                         }
                     }
                 }
-                record.draw(&pipeline.original, &assembly.packet, &draw)
+                record.guest_draw(&pipeline.original, &assembly.packet, &draw, samples)
             })
             .map_err(fault)?;
         if let Some((marker, draw)) = split {

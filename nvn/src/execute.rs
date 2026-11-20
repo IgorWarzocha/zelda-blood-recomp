@@ -10,6 +10,7 @@ enum Action {
     Draw(Draw),
 }
 pub(crate) struct Launch {
+    pub samples: Option<crate::Samples>,
     pipeline: Pipeline,
     set: Option<Arc<Bound>>,
     packet: ShaderPacket,
@@ -95,8 +96,14 @@ impl Launch {
     }
 }
 impl Recorder<'_> {
-    fn launch(&mut self, p: &Pipeline, packet: &ShaderPacket, action: Action) -> Result<(), Error> {
-        if !Arc::ptr_eq(self.ctx, &p.0.ctx) {
+    fn launch(
+        &mut self,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        action: Action,
+        samples: Option<&crate::Samples>,
+    ) -> Result<(), Error> {
+        if !Arc::ptr_eq(self.ctx, &p.0.ctx) || samples.is_some_and(|s| !s.valid_on(self.ctx)) {
             return Err(Error::WrongDevice);
         }
         let graphics = matches!(&action, Action::Draw(_));
@@ -129,6 +136,7 @@ impl Recorder<'_> {
             _ => {}
         }
         self.ops.push(Op::Launch(Arc::new(Launch {
+            samples: samples.cloned(),
             pipeline: p.clone(),
             set,
             packet: packet.clone(),
@@ -137,7 +145,16 @@ impl Recorder<'_> {
         Ok(())
     }
     pub fn draw(&mut self, p: &Pipeline, packet: &ShaderPacket, d: &Draw) -> Result<(), Error> {
-        self.launch(p, packet, Action::Draw(d.clone()))
+        self.launch(p, packet, Action::Draw(d.clone()), None)
+    }
+    pub fn guest_draw(
+        &mut self,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        d: &Draw,
+        samples: Option<&crate::Samples>,
+    ) -> Result<(), Error> {
+        self.launch(p, packet, Action::Draw(d.clone()), samples)
     }
     pub fn dispatch(
         &mut self,
@@ -152,7 +169,7 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("dispatch exceeds device limits"));
         }
-        self.launch(p, packet, Action::Dispatch(groups))
+        self.launch(p, packet, Action::Dispatch(groups), None)
     }
     pub fn dispatch_indirect(
         &mut self,
@@ -163,6 +180,6 @@ impl Recorder<'_> {
         if args.span.offset % 4 != 0 {
             return Err(Error::Invalid("unaligned indirect dispatch"));
         }
-        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?))
+        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?), None)
     }
 }

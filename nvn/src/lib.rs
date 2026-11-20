@@ -38,6 +38,8 @@ mod program;
 mod progress;
 pub use progress::ProgressWait;
 mod readback;
+mod samples;
+pub use samples::Samples;
 mod renderer;
 mod resource_read;
 pub mod scene;

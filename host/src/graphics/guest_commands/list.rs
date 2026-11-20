@@ -81,6 +81,7 @@ pub(super) enum Part {
 }
 
 pub(super) enum Launch {
+    Samples(Option<nvn::PhysicalSlice>),
     Clear(Clear),
     Draw(Draw),
     Dispatch(Dispatch),
@@ -101,6 +102,7 @@ pub(super) struct List {
 }
 
 struct Variant {
+    queue: u32,
     values: Box<[u64]>,
     incoming: Context,
     outgoing: Context,
@@ -119,6 +121,8 @@ pub(super) struct Native {
 }
 
 pub(super) struct Realize<'a> {
+    pub queue: u32,
+    pub samples: Option<&'a nvn::Samples>,
     pub values: &'a BTreeMap<u64, u64>,
     pub device: &'a mut nvn::Device,
     pub resources: &'a mut Resources,
@@ -137,6 +141,7 @@ impl Draft {
             match part {
                 Part::Launch { operation, prefix } => {
                     let (draw, clear, stages) = match operation {
+                        Launch::Samples(_) => (false, false, 0),
                         Launch::Draw(_) => (true, false, 0x1f),
                         Launch::Clear(_) => (false, true, 0),
                         Launch::Dispatch(_) => (false, false, 0x20),
@@ -186,6 +191,18 @@ impl Native {
         let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
         self.requirements.contextual();
         match operation {
+            Launch::Samples(dst) => {
+                let samples = owner
+                    .samples
+                    .ok_or_else(|| fault("NVN samples passed needs precise occlusion queries"))?;
+                owner
+                    .device
+                    .record(recording, |r| match dst {
+                        Some(dst) => samples.report(r, dst),
+                        None => samples.reset(r),
+                    })
+                    .map_err(fault)?;
+            }
             Launch::Clear(clear) => {
                 self.requirements.modes(owner.modes)?;
                 clear.record(&context.graphics, owner.modes, owner.device, recording)?;
@@ -203,6 +220,7 @@ impl Native {
                     recording,
                     &mut self.requirements,
                     owner.scene_enabled,
+                    owner.samples,
                 )?;
                 match scene {
                     Some(render::SceneDraw::Before { marker, draw }) => {
@@ -281,7 +299,8 @@ impl List {
                 .lock()
                 .map_err(|_| fault("poisoned native list variants"))?;
             if let Some(hit) = variants.iter().find(|entry| {
-                entry.modes.is_none_or(|mode| mode == owner.modes)
+                (entry.queue == owner.queue || entry.native.requirements.is_static())
+                    && entry.modes.is_none_or(|mode| mode == owner.modes)
                     && self
                         .sources
                         .iter()
@@ -393,6 +412,7 @@ impl List {
             .lock()
             .map_err(|_| fault("poisoned native list variants"))?;
         variants.push_front(Variant {
+            queue: owner.queue,
             values: self.sources.iter().map(|a| owner.values[a]).collect(),
             incoming: incoming.clone(),
             outgoing: outgoing.clone(),

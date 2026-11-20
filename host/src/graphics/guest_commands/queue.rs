@@ -8,6 +8,7 @@ use crate::active;
 use std::{collections::VecDeque, sync::Arc};
 
 pub(super) struct Queue {
+    samples: Option<nvn::Samples>,
     pub(super) tail: Option<nvn::Submission>,
     identity: u32,
     device: DeviceRef,
@@ -118,6 +119,7 @@ pub(super) fn invoke(
                 .checked_add(1)
                 .ok_or_else(|| fault("NVN queue identities exhausted"))?;
             let mut object = [0; 40];
+            let samples = device.sample_counter().map_err(fault)?;
             object[..4].copy_from_slice(b"QUEU");
             object[8..16].copy_from_slice(&device_object.to_le_bytes());
             object[32..40].copy_from_slice(&u64::from(identity).to_le_bytes());
@@ -127,6 +129,7 @@ pub(super) fn invoke(
             state.queues.insert(
                 x[0],
                 Queue {
+                    samples,
                     device: owner,
                     identity,
                     tail: None,
@@ -368,9 +371,13 @@ impl Prepared {
             .get_mut(&address)
             .ok_or_else(|| fault(("invalid NVN queue", address)))?;
         let modes = queue.device.modes()?;
+        let samples = queue.samples.clone();
+        let identity = queue.identity;
         submit(
             queue,
             &mut Realize {
+                queue: identity,
+                samples: samples.as_ref(),
                 values: &self.values,
                 device: &mut guest.device,
                 resources: &mut guest.resources,
