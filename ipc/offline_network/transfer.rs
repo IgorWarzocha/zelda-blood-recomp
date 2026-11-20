@@ -22,7 +22,7 @@ impl Network {
     /// `None` means pending. The caller may release its virtual core and retry.
     pub fn try_transfer(&self, operation: &Transfer) -> Result<Option<u64>, IoResult> {
         let result = operation.step(&mut self.lock());
-        if matches!(result, Ok(Some(_))) {
+        if matches!(result, Ok(Some(moved)) if moved != 0) {
             self.notify_changed();
         }
         result

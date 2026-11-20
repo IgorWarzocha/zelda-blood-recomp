@@ -33,6 +33,7 @@ pub fn handle_window(event: &super::types::WindowEvent) {
         }
         WindowEvent::Quit | WindowEvent::CloseRequested => {
             super::close::request();
+            hooks::closed();
         }
     }
 }
@@ -67,6 +68,7 @@ pub fn handle(event: &SDL_Event) {
         hooks::focus(if inn { Focus::In } else { Focus::Out });
     } else if kind == SDL_EVENT_QUIT || kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
         super::close::request();
+        hooks::closed();
     }
 }
 

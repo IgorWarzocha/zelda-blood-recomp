@@ -118,7 +118,8 @@ impl GameWindow {
     }
 
     pub fn request_close(&self) {
-        slot::call((), close::request);
+        close::request();
+        slot::call((), hooks::closed);
     }
 
     pub fn close_requested(&self) -> bool {

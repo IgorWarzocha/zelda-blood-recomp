@@ -8,7 +8,6 @@ static CHANGED: Notifications = Notifications::new();
 pub(super) fn request() {
     CLOSED.store(true, Ordering::Release);
     CHANGED.notify();
-    super::hooks::closed();
 }
 
 pub(super) fn requested() -> bool {

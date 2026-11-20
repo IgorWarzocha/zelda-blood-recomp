@@ -18,6 +18,8 @@ impl Network {
         fd.open = true;
         fd.semaphore = flags & 1 != 0;
         fd.flags = if flags & 4 != 0 { NONBLOCK } else { 0 };
+        // Opening a new generation cannot satisfy a wait on an old one.
+        // Invalid descriptors already return immediately.
         IoResult::value(i64::from(slot as i32 + FD_BASE))
     }
 
@@ -42,9 +44,11 @@ impl Network {
             return IoResult::value(i64::from(state.fds[slot].flags));
         }
         if command == F_SETFL && flags & !NONBLOCK == 0 {
-            state.fds[slot].flags = flags;
-            drop(state);
-            self.notify_changed();
+            if state.fds[slot].flags != flags {
+                state.fds[slot].flags = flags;
+                drop(state);
+                self.notify_changed();
+            }
             return IoResult::value(0);
         }
         store_errno(&mut state, Errno::Inval)
