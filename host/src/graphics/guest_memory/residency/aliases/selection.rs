@@ -1,5 +1,5 @@
 //! Resolve a stage's reachable image reads at this operation's byte cut.
-//! The Vulkan descriptor set and the executed guest loads are unchanged.
+//! Keep guest loads and ordinals unchanged while linking the reachable views.
 use super::*;
 use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
 
@@ -36,7 +36,8 @@ impl Rows {
 }
 
 pub(super) struct Bound {
-    pub rows: Arc<Rows>,
+    pub material: nvn::DescriptorMaterial,
+    pub rows: Option<Arc<Rows>>,
     pub qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
 }
 
@@ -45,6 +46,52 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) raw: Vec<nvn::PhysicalAccess>,
     pub(super) images: Vec<Access>,
     pub(super) materials: Vec<Bound>,
+}
+
+pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
+    registry: &'a Registry,
+    pools: &'a Pools,
+    rows: HashMap<usize, Option<Arc<Rows>>>,
+}
+
+impl<'a> LinkImages<'a> {
+    pub(in crate::graphics::guest_memory) fn new(registry: &'a Registry, pools: &'a Pools) -> Self {
+        Self {
+            registry,
+            pools,
+            rows: HashMap::new(),
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        material: &nvn::DescriptorMaterial,
+    ) -> Result<Option<Arc<Rows>>, BootFault> {
+        use std::collections::hash_map::Entry;
+        match self.rows.entry(material.identity()) {
+            Entry::Occupied(rows) => Ok(rows.get().clone()),
+            Entry::Vacant(slot) => {
+                let (rows, _) = self
+                    .registry
+                    .0
+                    .lock()
+                    .map_err(fault)?
+                    .material(self.pools, material)?;
+                Ok(slot.insert(rows).clone())
+            }
+        }
+    }
+}
+
+pub(super) struct Prepared {
+    groups: Vec<Operands>,
+    pub bindings: Vec<nvn::MaterialBinding>,
+}
+
+struct Operands {
+    replacement: Option<Arc<Rows>>,
+    late: bool,
+    surfaces: Option<Vec<u64>>,
 }
 
 impl AliasPoint {
@@ -63,7 +110,8 @@ impl AliasPoint {
                 .chain(
                     self.materials
                         .iter()
-                        .flat_map(|m| m.rows.writers.iter().map(|&i| &m.rows.all[i])),
+                        .filter_map(|m| m.rows.as_ref())
+                        .flat_map(|rows| rows.writers.iter().map(|&i| &rows.all[i])),
                 )
                 .any(|a| replicas::intersects(&a.image, &span))
     }
@@ -72,44 +120,113 @@ impl AliasPoint {
         &self,
         mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
         stats: &mut Stats,
-    ) -> Option<Vec<&[Access]>> {
-        if self.materials.iter().all(|m| m.qualifier.is_none()) {
+    ) -> Option<Vec<Option<Vec<usize>>>> {
+        if self
+            .materials
+            .iter()
+            .all(|m| m.qualifier.is_none() && m.material.deferred_count() == 0)
+        {
             return None;
         }
-        let mut slices = Vec::new();
-        for group in &self.materials {
-            let mut allowed = None;
-            if let Some(qualifier) = &group.qualifier {
-                // A second invocation of this command could write the selector
-                // before the first invocation reads it. A pre-op value is not a
-                // proof in that case, even if the raw producer is known.
-                allowed = qualifier.select(&mut |input| {
-                    if self.writable_word(input.physical) {
-                        stats.writer_conflicts += 1;
-                        None
-                    } else {
-                        let word = read(input, qualifier.source(), stats);
-                        stats.unavailable += usize::from(word.is_none());
-                        word
-                    }
-                });
-                stats.fallbacks += usize::from(allowed.is_none());
-            }
-            if let Some(ids) = allowed {
-                stats.groups += 1;
-                stats.candidates += group.rows.len();
-                for id in ids {
-                    let rows = group.rows.surface(id);
-                    if !rows.is_empty() {
-                        stats.selected += rows.len();
-                        slices.push(rows);
-                    }
-                }
+        Some(
+            self.materials
+                .iter()
+                .map(|group| {
+                    group.qualifier.as_ref().and_then(|qualifier| {
+                        // A second invocation of this command could write the selector
+                        // before the first invocation reads it. A pre-op value is not a
+                        // proof in that case, even if the raw producer is known.
+                        let allowed = qualifier.select(&mut |input| {
+                            if self.writable_word(input.physical) {
+                                stats.writer_conflicts += 1;
+                                None
+                            } else {
+                                let word = read(input, qualifier.source(), stats);
+                                stats.unavailable += usize::from(word.is_none());
+                                word
+                            }
+                        });
+                        stats.fallbacks += usize::from(allowed.is_none());
+                        if allowed.is_some() {
+                            stats.groups += 1;
+                            stats.candidates += group.material.descriptors().len();
+                        }
+                        allowed
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn link(
+        &self,
+        selected: Vec<Option<Vec<usize>>>,
+        device: &mut nvn::Device,
+        images: &mut LinkImages<'_>,
+        stats: &mut Stats,
+    ) -> Result<Prepared, BootFault> {
+        let mut bindings = Vec::new();
+        let mut groups = Vec::with_capacity(selected.len());
+        for (group, selected) in self.materials.iter().zip(selected) {
+            let deferred = group.material.deferred_count();
+            let late = deferred != 0;
+            let mut replacement = None;
+            let material = if late {
+                let binding = group
+                    .material
+                    .resolve(device, selected.as_deref())
+                    .map_err(fault)?;
+                replacement = images.resolve(binding.material())?;
+                stats.deferred += deferred;
+                stats.omitted +=
+                    group.material.descriptors().len() - binding.material().descriptors().len();
+                stats.full_materials += usize::from(selected.is_none());
+                bindings.push(binding);
+                bindings.last().unwrap().material()
             } else {
-                slices.push(&group.rows.all);
+                &group.material
+            };
+            let surfaces = selected.map(|slots| {
+                let mut ids: Vec<_> = slots
+                    .into_iter()
+                    .filter_map(|slot| material.texture_identity(slot))
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                stats.selected += ids.len();
+                ids
+            });
+            groups.push(Operands {
+                replacement,
+                late,
+                surfaces,
+            });
+        }
+        Ok(Prepared { groups, bindings })
+    }
+
+    pub(super) fn slices<'a>(&'a self, prepared: &'a Prepared) -> Vec<&'a [Access]> {
+        let mut slices = Vec::new();
+        for (group, choice) in self.materials.iter().zip(&prepared.groups) {
+            let rows = if choice.late {
+                &choice.replacement
+            } else {
+                &group.rows
+            };
+            let Some(rows) = rows else {
+                continue;
+            };
+            if let Some(ids) = &choice.surfaces {
+                slices.extend(
+                    ids.iter()
+                        .map(|&id| rows.surface(id))
+                        .filter(|r| !r.is_empty()),
+                );
+            } else {
+                slices.push(rows.all.as_ref());
             }
         }
-        Some(slices)
+        slices
     }
 
     pub(super) fn operands<'p>(
@@ -122,7 +239,8 @@ impl AliasPoint {
             &[]
         };
         full.iter()
-            .flat_map(|m| m.rows.all.iter())
+            .filter_map(|m| m.rows.as_ref())
+            .flat_map(|rows| rows.all.iter())
             .chain(selected.unwrap_or_default().iter().flat_map(|r| r.iter()))
             .chain(&self.images)
     }
@@ -140,6 +258,9 @@ pub(super) struct Stats {
     small_seed_words: usize,
     projected_words: usize,
     first_miss: Option<FirstMiss>,
+    pub deferred: usize,
+    pub omitted: usize,
+    pub full_materials: usize,
 }
 
 struct FirstMiss {
@@ -205,13 +326,13 @@ impl Cut<'_> {
         loan.finish_projection(audit);
     }
 
-    pub(super) fn select<'p>(
+    pub(super) fn select(
         &self,
-        point: &'p AliasPoint,
+        point: &AliasPoint,
         loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,
-    ) -> Option<Vec<&'p [Access]>> {
+    ) -> Option<Vec<Option<Vec<usize>>>> {
         point.selected(
             |input, source, stats| {
                 let at = input.physical;

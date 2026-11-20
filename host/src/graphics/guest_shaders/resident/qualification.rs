@@ -21,6 +21,15 @@ struct Pick {
 }
 
 impl Plan {
+    pub(super) fn may_skip(&self, group: usize, key: u32) -> bool {
+        !self.whole.contains(&group)
+            && !self
+                .fixed
+                .get(&group)
+                .is_some_and(|keys| keys.contains(&key))
+            && self.picks.iter().any(|pick| pick.groups.contains(&group))
+    }
+
     pub(super) fn compile(
         descriptors: &super::super::descriptors::Descriptors<CheckedView>,
         analysis: &n::Analysis,
@@ -85,40 +94,31 @@ impl Plan {
         material: &DescriptorMaterial,
     ) -> Option<Arc<Selector>> {
         let mut groups = Vec::with_capacity(descriptors.images.len());
-        let mut all = BTreeSet::new();
         let mut fixed = BTreeSet::new();
-        let mut slots = material.descriptors().iter();
+        let mut slots = material.descriptors().iter().enumerate();
         for (index, group) in descriptors.images.iter().enumerate() {
             let mut keys = Vec::with_capacity(group.elements.len());
             for (element, &key) in group.elements.keys().enumerate() {
-                let descriptor = slots.next()?;
+                let (slot, descriptor) = slots.next()?;
                 if descriptor.binding != group.declaration.binding
                     || descriptor.element as usize != element
                 {
                     return None;
                 }
-                let surface = match &descriptor.value {
-                    DescriptorValue::Texture(view) => Some(view.surface().identity()),
-                    DescriptorValue::NullSampledImage => None,
-                    _ => return None,
-                };
-                if let Some(surface) = surface {
-                    all.insert(surface);
-                    if descriptor.write
-                        || self.whole.contains(&index)
-                        || self
-                            .fixed
-                            .get(&index)
-                            .is_some_and(|keys| keys.contains(&key))
-                    {
-                        fixed.insert(surface);
-                    }
+                if descriptor.write
+                    || self.whole.contains(&index)
+                    || self
+                        .fixed
+                        .get(&index)
+                        .is_some_and(|keys| keys.contains(&key))
+                {
+                    fixed.insert(slot);
                 }
-                keys.push((key, surface));
+                keys.push((key, slot));
             }
             groups.push(keys.into_boxed_slice());
         }
-        if all == fixed {
+        if groups.iter().map(|g| g.len()).sum::<usize>() == fixed.len() {
             return None;
         }
         Some(Arc::new(Selector {
@@ -179,8 +179,8 @@ fn uniform_origin(
 pub(super) struct Selector {
     plan: Arc<Plan>,
     material: usize,
-    groups: Vec<Box<[(u32, Option<u64>)]>>,
-    fixed: Vec<u64>,
+    groups: Vec<Box<[(u32, usize)]>>,
+    fixed: Vec<usize>,
 }
 
 enum Input {
@@ -259,7 +259,7 @@ impl nvn::TextureQualifier for BoundSelector {
         }
     }
 
-    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<u64>> {
+    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>> {
         let mut selected = self.selector.fixed.clone();
         for pick in &self.selector.plan.picks {
             let key = self.word(pick, read)? & TIC_MASK;
@@ -268,7 +268,7 @@ impl nvn::TextureQualifier for BoundSelector {
                 let group = &self.selector.groups[index];
                 if let Ok(index) = group.binary_search_by_key(&key, |&(id, _)| id) {
                     matched = true;
-                    selected.extend(group[index].1);
+                    selected.push(group[index].1);
                 }
             }
             if !matched {

@@ -1,9 +1,10 @@
 use crate::{
-    DescriptorMaterial, Draw, Error, PhysicalSlice, Pipeline, Recorder, ShaderPacket, Surface,
-    allocation::Span, commands::Op, descriptor::Bound,
+    DescriptorMaterial, Draw, Error, MaterialBinding, PhysicalSlice, Pipeline, Recorder,
+    ShaderPacket, Surface, allocation::Span, commands::Op, descriptor::Bound,
 };
 use ash::vk;
 use std::sync::Arc;
+#[derive(Clone)]
 enum Action {
     Dispatch([u32; 3]),
     Indirect(PhysicalSlice),
@@ -29,6 +30,44 @@ impl Launch {
     }
     pub(crate) fn qualifiers(&self) -> &Arc<[Arc<dyn crate::TextureQualifier>]> {
         &self.packet.qualifiers
+    }
+    pub(crate) fn has_deferred(&self) -> bool {
+        self.packet
+            .materials
+            .iter()
+            .any(|m| m.deferred_count() != 0)
+    }
+
+    pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
+        let mut choices = resolved.iter();
+        let mut packet = self.packet.clone();
+        packet.materials = self
+            .packet
+            .materials
+            .iter()
+            .map(|material| {
+                if material.deferred_count() == 0 {
+                    return Ok::<_, Error>(material.clone());
+                }
+                let binding = choices
+                    .next()
+                    .filter(|b| b.source.identity() == material.identity())
+                    .ok_or(Error::Invalid("missing ordered launch material"))?;
+                Ok(binding.resolved.clone())
+            })
+            .collect::<Result<_, _>>()?;
+        if choices.next().is_some() {
+            return Err(Error::Invalid("surplus ordered launch material"));
+        }
+        packet.qualifiers = Arc::default();
+        let set = self.pipeline.bind(&packet.materials)?;
+        Ok(Arc::new(Self {
+            samples: self.samples.clone(),
+            pipeline: self.pipeline.clone(),
+            set,
+            packet,
+            action: self.action.clone(),
+        }))
     }
     pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         if let Action::Draw(d) = &self.action
@@ -158,7 +197,11 @@ impl Recorder<'_> {
         if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
-        let set = p.bind(&packet.materials)?;
+        let set = if packet.materials.iter().any(|m| m.deferred_count() != 0) {
+            None
+        } else {
+            p.bind(&packet.materials)?
+        };
         for check in packet.null_checks.iter() {
             check.record(self)?;
         }

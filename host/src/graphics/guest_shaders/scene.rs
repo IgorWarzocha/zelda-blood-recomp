@@ -18,24 +18,21 @@ pub(super) struct Original {
 
 impl Original {
     pub fn retain(
-        source: &n::Source,
+        stage: Stage,
         banks: &Banks,
         root: n::RootState,
         memory: Vec<n::MemorySpan>,
-    ) -> Result<Option<Box<Self>>, BootFault> {
-        let Some(stage) = source.scene_postprocess_stage().map_err(fault)? else {
-            return Ok(None);
-        };
+    ) -> Box<Self> {
         let driver = match &banks.banks[0] {
             Bank::Bytes(bytes) => Some(Arc::clone(bytes)),
             _ => None,
         };
-        Ok(Some(Box::new(Self {
+        Box::new(Self {
             stage,
             root,
             driver,
             memory,
-        })))
+        })
     }
 }
 

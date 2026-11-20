@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 pub(in crate::graphics::guest_shaders) struct Material {
     pub(in crate::graphics::guest_shaders) descriptors: Descriptors<CheckedView>,
     qualify: Option<Arc<qualification::Plan>>,
-    native: OnceLock<Native>,
+    native: [OnceLock<Native>; 2],
     directory: [OnceLock<Lookup>; 2],
 }
 
@@ -105,21 +105,36 @@ impl Material {
         &self,
         cache: &mut StableCache,
         device: &mut Device,
+        defer: bool,
     ) -> Result<&Native, BootFault> {
-        if let Some(entries) = self.native.get() {
+        let native = &self.native[usize::from(defer)];
+        if let Some(entries) = native.get() {
             return Ok(entries);
         }
         let mut descriptors = Vec::new();
-        for group in &self.descriptors.images {
+        for (index, group) in self.descriptors.images.iter().enumerate() {
             let spec = &group.declaration;
-            for (element, (view, access)) in group.elements.values().enumerate() {
+            let defer = defer && spec.runtime_array(true);
+            for (element, (&key, (view, access))) in group.elements.iter().enumerate() {
+                let write = access & n::ACCESS_WRITE != 0;
                 descriptors.push(Descriptor {
-                    write: access & n::ACCESS_WRITE != 0,
+                    write,
                     binding: spec.binding,
                     element: element as u32,
                     value: match view {
                         CheckedView::Image(image) => {
-                            DescriptorValue::Texture(image.realize(device)?)
+                            if defer
+                                && !write
+                                && self
+                                    .qualify
+                                    .as_ref()
+                                    .is_some_and(|q| q.may_skip(index, key))
+                                && image.can_defer_sampled()?
+                            {
+                                DescriptorValue::DeferredSampled(image.clone())
+                            } else {
+                                DescriptorValue::Texture(image.realize(device)?)
+                            }
                         }
                         CheckedView::NullSlot(_) => DescriptorValue::NullSampledImage,
                     },
@@ -140,7 +155,7 @@ impl Material {
                 });
             }
         }
-        Ok(self.native.get_or_init(|| {
+        Ok(native.get_or_init(|| {
             if descriptors.is_empty() {
                 Native {
                     materials: Arc::default(),

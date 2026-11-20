@@ -28,7 +28,7 @@ pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
 }
 
 impl Entries {
-    fn material(
+    pub(super) fn material(
         &mut self,
         pools: &Pools,
         source: &nvn::DescriptorMaterial,
@@ -105,11 +105,11 @@ impl Registry {
             for dir in point
                 .materials
                 .iter()
-                .filter(|dir| !dir.texture_accesses().is_empty())
+                .filter(|dir| !dir.texture_accesses().is_empty() || dir.deferred_count() != 0)
             {
                 let (rows, mapped) = entries.material(pools, dir)?;
                 virtual_owner |= mapped;
-                if let Some(rows) = rows {
+                if rows.is_some() || dir.deferred_count() != 0 {
                     let qualifier = point
                         .qualifiers
                         .iter()
@@ -123,7 +123,11 @@ impl Registry {
                                 == 1
                         })
                         .cloned();
-                    materials.push(Bound { rows, qualifier });
+                    materials.push(Bound {
+                        material: dir.clone(),
+                        rows,
+                        qualifier,
+                    });
                 }
             }
             if !raw.is_empty() || !images.is_empty() || !materials.is_empty() {

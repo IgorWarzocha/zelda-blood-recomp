@@ -1,6 +1,8 @@
 use super::*;
 use nvn::abi as vk;
 use std::collections::HashMap;
+mod prepared;
+pub(in crate::graphics) use prepared::PreparedTextureView;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::graphics) enum TextureUsage {
@@ -8,26 +10,6 @@ pub(in crate::graphics) enum TextureUsage {
     Rate,
     Storage,
     Attachment,
-}
-
-pub(in crate::graphics) struct PreparedTextureView {
-    binding: TextureBinding,
-    usage: TextureUsage,
-    info: nvn::TextureViewInfo,
-    pub(in crate::graphics) extent: [u32; 2],
-}
-
-impl PreparedTextureView {
-    pub(in crate::graphics) fn info(&self) -> &nvn::TextureViewInfo {
-        &self.info
-    }
-
-    pub(in crate::graphics) fn realize(
-        &self,
-        device: &mut nvn::Device,
-    ) -> Result<nvn::TextureView, BootFault> {
-        self.binding.realize_view(device, self.usage, &self.info)
-    }
 }
 
 pub(super) struct State {

@@ -126,6 +126,7 @@ impl Resources {
                 device,
                 programs,
                 plans.iter().map(|p| p.aliases.as_slice()),
+                residency::LinkImages::new(&self.images, &self.pools),
                 &[],
                 WordLoan::new(Some(space), None),
             )?;
@@ -233,6 +234,7 @@ impl Resources {
                 device,
                 programs,
                 plans.iter().map(|p| p.aliases.as_slice()),
+                residency::LinkImages::new(&self.images, &self.pools),
                 seed.as_ref().map_or(&[][..], |s| s.physical.as_slice()),
                 WordLoan::new(Some(space), Some(memory)),
             )?;

@@ -8,7 +8,7 @@ mod preflight;
 pub(super) use points::MaterialPlans;
 mod replicas;
 mod selection;
-pub(in crate::graphics::guest_memory) use selection::AliasPoint;
+pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages};
 
 #[derive(Clone)]
 pub(super) struct Image {
@@ -74,6 +74,7 @@ impl Resources {
             device,
             &programs,
             std::iter::once(&*points),
+            LinkImages::new(&self.images, &self.pools),
             &[],
             WordLoan::new(self.space.as_ref(), None),
         )?;
@@ -223,9 +224,10 @@ impl Aliases {
 
     pub fn prepare<'a, 'p>(
         &mut self,
-        device: &nvn::Device,
+        device: &mut nvn::Device,
         programs: &'a [nvn::Program],
         points: impl Iterator<Item = &'p [AliasPoint]> + Clone,
+        mut images: LinkImages<'_>,
         seeds: &[SeedRange],
         mut loan: WordLoan<'_>,
     ) -> Result<AliasBatch<'a>, BootFault> {
@@ -243,15 +245,28 @@ impl Aliases {
         for (index, points) in points.enumerate() {
             let mut selection = selection::Stats::default();
             let mut bridges = Vec::new();
+            let mut launches = Vec::new();
             for point in points {
                 let reachable = cut.select(point, &mut loan, &mut selection, audit.is_some());
                 loan.finish_operation();
-                let images = point.operands(reachable.as_deref());
+                let prepared = reachable
+                    .map(|slots| point.link(slots, device, &mut images, &mut selection))
+                    .transpose()?;
+                let slices = prepared.as_ref().map(|p| point.slices(p));
+                let operands = point.operands(slices.as_deref());
                 let copies = if let Some(audit) = &mut audit {
-                    cut.operation::<true>(&point.raw, images, &mut audit.source_visits)?
+                    cut.operation::<true>(&point.raw, operands, &mut audit.source_visits)?
                 } else {
-                    cut.operation::<false>(&point.raw, images, &mut [0; 4])?
+                    cut.operation::<false>(&point.raw, operands, &mut [0; 4])?
                 };
+                if let Some(prepared) = prepared
+                    && !prepared.bindings.is_empty()
+                {
+                    launches.push(nvn::LaunchMaterials {
+                        at: point.index,
+                        bindings: prepared.bindings,
+                    });
+                }
                 if let Some(producer) = programs[index].raw_producer(point.index) {
                     for r in point.raw.iter().filter(|r| r.write) {
                         cut.pending.words.record(
@@ -266,7 +281,16 @@ impl Aliases {
             if audit.is_some() {
                 selection.report(index);
             }
-            if bridges.is_empty() {
+            if selection.deferred != 0 {
+                platform::frame_trace::event(
+                    "nvn_ordered_material",
+                    format_args!(
+                        "deferred_slots={} omitted_slots={} full_materials={}",
+                        selection.deferred, selection.omitted, selection.full_materials
+                    ),
+                );
+            }
+            if bridges.is_empty() && !programs[index].needs_materials() {
                 continue;
             }
             if let Some(audit) = &mut audit {
@@ -289,7 +313,7 @@ impl Aliases {
                 .collect::<Vec<_>>();
             bridge_count += transfers.len();
             selected.to_mut()[index] = device
-                .interleave_aliases(&programs[index], &transfers)
+                .encode_ordered(&programs[index], &transfers, &launches)
                 .map_err(fault)?;
         }
         platform::frame_trace::event(

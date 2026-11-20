@@ -6,6 +6,7 @@ use std::{
 };
 mod material;
 pub use material::DescriptorMaterial;
+pub use material::{MaterialBinding, SampledImage};
 
 #[derive(Clone)]
 pub struct Sampler(Arc<SampleState>);
@@ -34,6 +35,7 @@ impl Device {
 #[derive(Clone)]
 pub enum DescriptorValue {
     NullSampledImage,
+    DeferredSampled(Arc<dyn SampledImage>),
     Texture(TextureView),
     Sampler(Sampler),
     Combined(TextureView, Sampler),
@@ -76,17 +78,17 @@ pub enum TextureInputOrigin {
     },
 }
 
-/// Optional proof over the original queued shader inputs. This does not
-/// change the descriptor set or replace an executed guest read.
+/// Optional proof over the original queued shader inputs. It never replaces
+/// an executed guest read or changes shader-visible descriptor ordinals.
 pub trait TextureQualifier: Send + Sync {
     fn material(&self) -> usize;
     fn source(&self) -> &[u8; 32];
     /// Visit candidate input words without resolving any descriptor rows.
     fn project(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>);
     /// The callback supplies an authoritative, operation-local physical word.
-    /// Returns the conservative union of surface identities, or `None` to
-    /// consume this material's complete footprint.
-    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<u64>>;
+    /// Returns sorted unique ordinals in the logical descriptor material, or
+    /// `None` to consume its complete footprint.
+    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>>;
 }
 
 pub(crate) struct Bound {
@@ -232,7 +234,19 @@ impl Pipeline {
             buffers.push(buf);
         }
         for b in p.bindings.values() {
+            let sparse = materials.iter().any(|m| m.sparse(b.binding));
             let (n, end) = occupied.get(&b.binding).copied().unwrap_or_default();
+            if sparse {
+                if b.runtime
+                    && b.kind == vk::DescriptorType::SAMPLED_IMAGE
+                    && ctx.caps.partial_descriptors
+                {
+                    continue;
+                }
+                return Err(Error::Invalid(
+                    "sparse material requires a partially bound sampled array",
+                ));
+            }
             if n == 0 || end != n || (n != b.count && !(b.runtime && ctx.caps.partial_descriptors))
             {
                 return Err(Error::Invalid("descriptor packet missing bound prefix"));

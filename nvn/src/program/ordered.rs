@@ -1,8 +1,12 @@
 use crate::{
-    DescriptorMaterial, Device, Error, PhysicalSlice, Program, Surface, TextureAccess,
-    allocation::Span, commands::Op, image_footprint::ImageFootprint, tiling,
+    DescriptorMaterial, Device, Error, MaterialBinding, PhysicalSlice, Program, Surface,
+    TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint, tiling,
 };
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::{Arc, Mutex, Weak},
+};
 
 /// Exact mapped bytes consumed by a native operation. Their actual device
 /// allocation remains retained by the original program.
@@ -70,14 +74,58 @@ pub struct AliasTransfer<'a> {
     pub to_raw: bool,
 }
 
+pub struct LaunchMaterials {
+    pub at: usize,
+    pub bindings: Vec<MaterialBinding>,
+}
+
+/// Reuse only the identical already-encoded launch sequence. The GPU
+/// submission, not the retained logical list, holds the physical materials.
+#[derive(Default)]
+pub(super) struct Encodings(Mutex<HashMap<Vec<usize>, Weak<super::Compiled>>>);
+
+impl Encodings {
+    fn lend(
+        &self,
+        launches: &[LaunchMaterials],
+        build: impl FnOnce() -> Result<Program, Error>,
+    ) -> Result<Program, Error> {
+        let key = launches
+            .iter()
+            .flat_map(|launch| {
+                launch
+                    .bindings
+                    .iter()
+                    .map(|b| b.resolved.identity())
+                    .chain(std::iter::once(0))
+            })
+            .collect();
+        let mut variants = self
+            .0
+            .lock()
+            .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
+        if let Some(bound) = variants.get(&key).and_then(Weak::upgrade) {
+            return Ok(Program(bound));
+        }
+        let program = build()?;
+        if variants.len() >= 16 {
+            variants.retain(|_, compiled| compiled.strong_count() != 0);
+        }
+        variants.insert(key, Arc::downgrade(&program.0));
+        Ok(program)
+    }
+}
+
 impl Device {
-    pub fn interleave_aliases(
+    /// Link operation-local material receipts and alias bridges into a single
+    /// encoding. The retained logical program is not modified on replay.
+    pub fn encode_ordered(
         &self,
         original: &Program,
         transfers: &[AliasTransfer<'_>],
+        launches: &[LaunchMaterials],
     ) -> Result<Program, Error> {
-        use std::sync::Arc;
-        if transfers.is_empty() {
+        if transfers.is_empty() && launches.is_empty() && !original.needs_materials() {
             return Ok(original.clone());
         }
         let program = &original.0;
@@ -85,12 +133,46 @@ impl Device {
             return Err(Error::WrongDevice);
         }
         if !program._bridges.is_empty()
-            || transfers.last().unwrap().before >= program.source.ops.len()
+            || !program._launches.is_empty()
+            || transfers
+                .last()
+                .is_some_and(|t| t.before >= program.source.ops.len())
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
+            || !program
+                .source
+                .late_launches
+                .iter()
+                .copied()
+                .eq(launches.iter().map(|l| l.at))
         {
             return Err(Error::Invalid("invalid native alias positions"));
         }
         program.validate(&self.maps)?;
+        if transfers.is_empty()
+            && let Some(cache) = &program.late
+        {
+            return cache.lend(launches, || {
+                self.encode_variant(program, transfers, launches)
+            });
+        }
+        self.encode_variant(program, transfers, launches)
+    }
+
+    fn encode_variant(
+        &self,
+        program: &super::Compiled,
+        transfers: &[AliasTransfer<'_>],
+        launches: &[LaunchMaterials],
+    ) -> Result<Program, Error> {
+        let replacements = launches
+            .iter()
+            .map(|choice| {
+                let Op::Launch(launch) = &program.source.ops[choice.at] else {
+                    return Err(Error::Invalid("ordered material is not a launch"));
+                };
+                launch.bind_materials(&choice.bindings).map(Op::Launch)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut parts = Vec::new();
         for group in transfers.chunk_by(|a, b| a.before == b.before) {
             let mut recording = self.begin_recording();
@@ -114,6 +196,7 @@ impl Device {
             self.context(),
             program.source.clone(),
             parts,
+            replacements,
             self.maps.revision,
             self.timestamps.as_ref(),
         )
@@ -121,18 +204,30 @@ impl Device {
 }
 
 pub(super) fn interleaved<'a>(
-    original: &'a [Op],
+    source: &'a super::Source,
     parts: &'a [(usize, Vec<Op>)],
+    replacements: &'a [Op],
 ) -> impl Iterator<Item = &'a Op> {
-    parts
+    let mut parts = parts.iter().peekable();
+    let mut replacements = source
+        .late_launches
         .iter()
-        .scan(0, |start, (at, prefix)| {
-            let preceding = &original[*start..*at];
-            *start = *at;
-            Some(preceding.iter().chain(prefix))
+        .copied()
+        .zip(replacements)
+        .peekable();
+    source
+        .ops
+        .iter()
+        .enumerate()
+        .flat_map(move |(index, original)| {
+            let prefix = parts
+                .next_if(|(at, _)| *at == index)
+                .map_or(&[][..], |(_, ops)| ops.as_slice());
+            let op = replacements
+                .next_if(|(at, _)| *at == index)
+                .map_or(original, |(_, op)| op);
+            prefix.iter().chain(std::iter::once(op))
         })
-        .flatten()
-        .chain(&original[parts.last().map_or(0, |(index, _)| *index)..])
 }
 
 #[derive(Default)]
@@ -142,26 +237,34 @@ pub(super) struct Publication {
     pub writes: Vec<TextureAccess>,
 }
 
-pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Publication) {
+pub(super) fn collect(
+    ops: &[Op],
+    raw: Vec<Positioned>,
+) -> (Vec<AccessPoint>, Publication, Vec<usize>) {
     let mut publication = Publication::default();
     let mut writes = ImageFootprint::default();
     let mut local = HashSet::new();
     let mut step = ImageFootprint::default();
     let mut seen_materials = HashSet::new();
     let mut points = Vec::new();
+    let mut late_launches = Vec::new();
     let mut raw = raw.into_iter().peekable();
     let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
         step.op(op);
         let images = step.take();
         let materials = match op {
-            Op::Launch(launch)
-                if launch
-                    .materials()
-                    .iter()
-                    .any(|m| !m.texture_accesses().is_empty()) =>
-            {
-                Some(launch.materials())
+            Op::Launch(launch) => {
+                let late = launch.has_deferred();
+                if late {
+                    late_launches.push(index);
+                }
+                (late
+                    || launch
+                        .materials()
+                        .iter()
+                        .any(|m| !m.texture_accesses().is_empty()))
+                .then(|| launch.materials())
             }
             _ => None,
         };
@@ -211,5 +314,5 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Pu
     }
     debug_assert!(raw.next().is_none(), "footprint has no consuming operation");
     publication.writes = writes.finish();
-    (points, publication)
+    (points, publication, late_launches)
 }

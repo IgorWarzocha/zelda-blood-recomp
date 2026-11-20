@@ -303,26 +303,6 @@ impl Recipe {
         }
 
         let stage = graphics::stage_flags(self.artifact.stage);
-        let native = self.material.native(cache, device)?;
-        let materials = native.materials.clone();
-        let qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]> = native
-            .selector
-            .as_ref()
-            .and_then(|selector| selector.bind(self, &constants, &spans))
-            .map_or_else(Arc::default, |qualifier| Arc::<[_]>::from([qualifier]));
-        if let Some(material) = materials.first()
-            && material.texture_accesses().len() >= 64
-            && std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
-        {
-            eprintln!(
-                "nvn.stage_material material={:x} source={} rows={} selector={} bound={}",
-                material.identity(),
-                super::startup::hex(self.source.identity()),
-                material.texture_accesses().len(),
-                native.selector.is_some(),
-                !qualifiers.is_empty()
-            );
-        }
         let (fault_address, tagged) = device.fault_lane(&self.source.identity()).map_err(fault)?;
         if tagged {
             let ranges: Vec<_> = spans.iter().map(|s| (s.guest, s.bytes, s.access)).collect();
@@ -365,9 +345,36 @@ impl Recipe {
             range: root,
             write: false,
         });
-        let scene = scene::Original::retain(&self.source, &self.banks, state, spans)?;
         let scene_origin_reader = self.artifact.stage == n::Stage::Fragment
             && self.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
+        let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
+        let defer = self.runtime_directory
+            && device.caps().partial_descriptors
+            && !scene_origin_reader
+            && scene_stage.is_none();
+        let native = self.material.native(cache, device, defer)?;
+        let materials = native.materials.clone();
+        let qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]> = native
+            .selector
+            .as_ref()
+            .and_then(|selector| selector.bind(self, &constants, &spans))
+            .map_or_else(Arc::default, |qualifier| Arc::<[_]>::from([qualifier]));
+        if let Some(material) = materials.first()
+            && material.texture_accesses().len() + material.deferred_count() >= 64
+            && std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
+        {
+            eprintln!(
+                "nvn.stage_material material={:x} source={} rows={} deferred={} selector={} bound={}",
+                material.identity(),
+                super::startup::hex(self.source.identity()),
+                material.texture_accesses().len(),
+                material.deferred_count(),
+                native.selector.is_some(),
+                !qualifiers.is_empty()
+            );
+        }
+        let scene =
+            scene_stage.map(|stage| scene::Original::retain(stage, &self.banks, state, spans));
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
         Ok(StagePacket {

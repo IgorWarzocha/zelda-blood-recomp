@@ -170,7 +170,7 @@ impl Program {
 
 fn label(p: &Compiled) -> String {
     let mut ops = std::collections::BTreeMap::new();
-    for op in ordered::interleaved(&p.source.ops, &p._bridges) {
+    for op in ordered::interleaved(&p.source, &p._bridges, &p._launches) {
         let k = match op {
             Op::Timestamp(_) => "timestamp",
             Op::Scene(_) => "scene",

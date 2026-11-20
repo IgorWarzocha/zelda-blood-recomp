@@ -173,9 +173,10 @@ impl Device {
                 return Err(Error::WrongDevice);
             }
             p.0.validate(&self.maps)?;
-            shaders |= p.0.has_shaders;
-            timestamps |= p.0.has_timestamps();
-            scene |= p.0.has_scene();
+            let encoding = p.0.encoding()?;
+            shaders |= encoding.has_shaders;
+            timestamps |= encoding.has_timestamps();
+            scene |= encoding.has_scene();
         }
         let init = if self.new_images.is_empty() {
             None
@@ -196,11 +197,9 @@ impl Device {
                 + usize::from(shaders)
                 + usize::from(timestamps),
         );
-        buffers.extend(
-            init.iter()
-                .chain(lists)
-                .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd)),
-        );
+        buffers.extend(init.iter().chain(lists).map(|p| {
+            vk::CommandBufferSubmitInfo::default().command_buffer(p.0.encoding().unwrap().cmd)
+        }));
         let probe = if self.probe.active.is_some() {
             let mut sampled = Vec::new();
             let lists = if let Some(init) = &init {
@@ -219,7 +218,7 @@ impl Device {
         }
         if scene {
             for program in lists {
-                program.0.claim_scene()?;
+                program.0.encoding()?.claim_scene()?;
             }
         }
         let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
@@ -243,7 +242,7 @@ impl Device {
             self.pending.push_back((receipt.value, init));
         }
         self.pending.extend(lists.iter().map(|p| {
-            p.0.accepted(receipt.value);
+            p.0.encoding().unwrap().accepted(receipt.value);
             (receipt.value, p.clone())
         }));
         Ok(receipt)

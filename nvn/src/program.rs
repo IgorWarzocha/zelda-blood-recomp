@@ -14,7 +14,7 @@ use crate::{
 };
 use ash::vk;
 use encode::record_op;
-pub use ordered::{AccessPoint, AliasTransfer, PhysicalAccess};
+pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
 pub use raw::RawProducer;
 use std::{
@@ -54,6 +54,10 @@ impl Program {
     pub fn native_commands(&self) -> usize {
         self.0.source.ops.len()
     }
+
+    pub fn needs_materials(&self) -> bool {
+        self.0.encoding.is_none()
+    }
 }
 
 struct Source {
@@ -63,23 +67,33 @@ struct Source {
     accesses: Vec<crate::BufferAccess>,
     mappings: Vec<Arc<Mapping>>,
     timestamp_count: u32,
+    late_launches: Vec<usize>,
 }
 
 pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
+    _launches: Vec<Op>,
+    late: Option<Box<ordered::Encodings>>,
+    encoding: Option<Encoding>,
+    pub ctx: Arc<Context>,
+    checked: AtomicU64,
+}
+
+pub(crate) struct Encoding {
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: Option<crate::timestamp::Batch>,
-    pub ctx: Arc<Context>,
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
     writes: Vec<Surface>,
-    checked: AtomicU64,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
-        self.ctx.retire_program_storage((self.pool, self.cmd))
+        if let Some(encoding) = &self.encoding {
+            self.ctx
+                .retire_program_storage((encoding.pool, encoding.cmd))
+        }
     }
 }
 const TRANSFER: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::ALL_TRANSFER;
@@ -87,7 +101,7 @@ fn rw() -> vk::AccessFlags2 {
     vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE
 }
 
-impl Compiled {
+impl Encoding {
     pub fn has_timestamps(&self) -> bool {
         self.timestamps.is_some()
     }
@@ -111,6 +125,15 @@ impl Compiled {
             target.0.writer.store(value, Ordering::Release)
         }
     }
+}
+
+impl Compiled {
+    pub fn encoding(&self) -> Result<&Encoding, Error> {
+        self.encoding
+            .as_ref()
+            .ok_or(Error::Invalid("native program has unresolved materials"))
+    }
+
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
         if self.checked.load(Ordering::Relaxed) != maps.revision {
             if self.source.mappings.iter().any(|m| !maps.current(m)) {
@@ -121,7 +144,7 @@ impl Compiled {
         Ok(())
     }
     pub fn finish(r: Recording, clock: Option<&crate::timestamp::Clock>) -> Result<Program, Error> {
-        let (points, publication) = ordered::collect(&r.ops, r.physical);
+        let (points, publication, late_launches) = ordered::collect(&r.ops, r.physical);
         let source = Arc::new(Source {
             ops: r.ops,
             publication,
@@ -129,14 +152,27 @@ impl Compiled {
             accesses: r.footprint.seal(),
             mappings: r.used.into_values().collect(),
             timestamp_count: r.timestamp_count,
+            late_launches,
         });
-        Self::build(&r.ctx, source, Vec::new(), r.revision, clock)
+        if !source.late_launches.is_empty() {
+            return Ok(Program(Arc::new(Self {
+                source,
+                _bridges: Vec::new(),
+                _launches: Vec::new(),
+                late: Some(Box::default()),
+                encoding: None,
+                ctx: r.ctx,
+                checked: AtomicU64::new(r.revision),
+            })));
+        }
+        Self::build(&r.ctx, source, Vec::new(), Vec::new(), r.revision, clock)
     }
 
     fn build(
         ctx: &Arc<Context>,
         source: Arc<Source>,
         bridges: Vec<(usize, Vec<Op>)>,
+        replacements: Vec<Op>,
         revision: u64,
         clock: Option<&crate::timestamp::Clock>,
     ) -> Result<Program, Error> {
@@ -155,7 +191,7 @@ impl Compiled {
             let mut writes = HashMap::new();
             let mut launches = false;
             let mut scene_ops = Vec::new();
-            for op in ordered::interleaved(&source.ops, &bridges) {
+            for op in ordered::interleaved(&source, &bridges, &replacements) {
                 let mut add = |s: &Span| {
                     buffers
                         .entry(s.buffer.handle)
@@ -287,7 +323,7 @@ impl Compiled {
                 batch.begin(cmd);
             }
             let mut active: Option<&crate::Samples> = None;
-            for op in ordered::interleaved(&source.ops, &bridges) {
+            for op in ordered::interleaved(&source, &bridges, &replacements) {
                 let next = match op {
                     Op::Launch(l) => l.samples.as_ref(),
                     _ => None,
@@ -322,13 +358,17 @@ impl Compiled {
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,
-            has_shaders: launches || !scene.is_empty(),
-            scene,
-            timestamps,
+            _launches: replacements,
+            late: None,
+            encoding: Some(Encoding {
+                has_shaders: launches || !scene.is_empty(),
+                scene,
+                timestamps,
+                pool,
+                cmd,
+                writes,
+            }),
             ctx: ctx.clone(),
-            pool,
-            cmd,
-            writes,
             checked: AtomicU64::new(revision),
         })))
     }

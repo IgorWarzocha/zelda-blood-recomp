@@ -30,8 +30,8 @@ pub use null_slot::NullCheck;
 mod physical;
 mod texture_copy;
 pub use descriptor::{
-    Descriptor, DescriptorMaterial, DescriptorValue, Sampler, ShaderPacket, TextureInput,
-    TextureInputOrigin, TextureQualifier,
+    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledImage, Sampler,
+    ShaderPacket, TextureInput, TextureInputOrigin, TextureQualifier,
 };
 mod pipeline;
 mod upload_arena;
@@ -67,7 +67,9 @@ pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};
 pub use allocation::Pool;
 pub use commands::{Recorder, Recording};
 pub use device::Device;
-pub use program::{AccessPoint, AliasTransfer, PhysicalAccess, Program, RawProducer};
+pub use program::{
+    AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess, Program, RawProducer,
+};
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};
 
@@ -78,6 +80,7 @@ pub enum Error {
     AttributedShaderFault { source: [u8; 32], words: [u32; 8] },
     Loader(String),
     DriverAdmission(String),
+    Resource(String),
     NoDevice(&'static str),
     Vulkan(vk::Result),
     Address(u64),
