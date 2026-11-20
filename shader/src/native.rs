@@ -21,7 +21,7 @@ mod preparation;
 mod prepared;
 mod scene;
 
-pub use cache::{ArtifactUse, Compiler};
+pub use cache::Compiler;
 pub use eligibility::{ArchiveEligibility, ArchiveProgress};
 pub use preparation::*;
 pub use scene::ScenePostprocessStage;
