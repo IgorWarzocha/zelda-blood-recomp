@@ -4,20 +4,27 @@ use super::{Compiled, ordered};
 use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
+mod detail;
+use detail::Detail;
+pub(super) use detail::Marks;
 
 const MAX_MARKS: usize = 4096;
+const MAX_DETAILED: usize = 4;
 
 #[derive(Default)]
 pub(crate) struct Probe {
     pub generation: Option<fn() -> u64>,
     sampled_generation: u64,
     remaining: usize,
+    phased: bool,
+    detailed_remaining: usize,
     pending: VecDeque<(u64, Sample)>,
 }
 
 impl Probe {
     pub(crate) fn arm(&mut self, generation: fn() -> u64) {
         self.generation = Some(generation);
+        self.phased = std::env::var_os("ZELDA_NVN_PROBE_PHASE_FILE").is_some();
     }
 
     pub(crate) fn begin(
@@ -32,6 +39,12 @@ impl Probe {
         if generation > self.sampled_generation {
             self.sampled_generation = generation;
             self.remaining = MAX_MARKS;
+            // The route controller uses generation 1 for verified Options.
+            self.detailed_remaining = if self.phased && generation == 1 {
+                MAX_DETAILED
+            } else {
+                0
+            };
         }
         let count = lists.len() + 1;
         if count > self.remaining {
@@ -41,7 +54,11 @@ impl Probe {
             ctx.renderer.trace_clock();
         }
         self.remaining -= count;
-        Sample::new(ctx, lists, generation).map(Some)
+        let detail_slot = (self.detailed_remaining != 0)
+            .then(|| lists.iter().position(|p| detail::eligible(&p.0)))
+            .flatten();
+        self.detailed_remaining -= usize::from(detail_slot.is_some());
+        Sample::new(ctx, lists, generation, detail_slot).map(Some)
     }
 
     pub(crate) fn retain(&mut self, value: u64, sample: Sample) {
@@ -72,12 +89,18 @@ pub(crate) struct Sample {
     queries: vk::QueryPool,
     marks: Vec<vk::CommandBuffer>,
     labels: Vec<String>,
+    detail: Option<Detail>,
     start: Instant,
     generation: u64,
 }
 
 impl Sample {
-    fn new(ctx: &Arc<Context>, lists: &[Program], generation: u64) -> Result<Self, Error> {
+    fn new(
+        ctx: &Arc<Context>,
+        lists: &[Program],
+        generation: u64,
+        detail_slot: Option<usize>,
+    ) -> Result<Self, Error> {
         let bits = ctx.caps.timestamp_bits;
         if !(1..=64).contains(&bits) {
             return Err(Error::Invalid("no queue timestamp support"));
@@ -96,6 +119,7 @@ impl Sample {
             queries: vk::QueryPool::null(),
             marks: vec![],
             labels: vec![],
+            detail: None,
             start: Instant::now(),
             generation,
         };
@@ -131,13 +155,26 @@ impl Sample {
             }
         }
         s.labels = lists.iter().map(Program::diagnostic_label).collect();
+        if let Some(slot) = detail_slot {
+            match Detail::record(&lists[slot].0, pool, slot) {
+                Ok(detailed) => s.detail = Some(detailed),
+                Err(error) => eprintln!(
+                    "nvn.gpu_op phase={generation} slot={slot} not_recorded={error:?}; using sealed program"
+                ),
+            }
+        }
         Ok(s)
     }
 
     pub(crate) fn interleave(&self, buffers: &mut Vec<vk::CommandBufferSubmitInfo<'static>>) {
         let originals = std::mem::take(buffers);
         buffers.reserve(originals.len() * 2 + 1);
-        for (info, &mark) in originals.into_iter().zip(&self.marks) {
+        for (slot, (mut info, &mark)) in originals.into_iter().zip(&self.marks).enumerate() {
+            if let Some(detail) = &self.detail
+                && detail.slot == slot
+            {
+                info.command_buffer = detail.cmd;
+            }
             buffers.push(vk::CommandBufferSubmitInfo::default().command_buffer(mark));
             buffers.push(info);
         }
@@ -176,6 +213,9 @@ impl Sample {
                 w[0], w[1]
             );
         }
+        if let Some(detail) = &self.detail {
+            detail.report(value, generation, owner, bits, period);
+        }
     }
 }
 
@@ -197,29 +237,32 @@ impl Program {
 fn label(p: &Compiled) -> String {
     let mut ops = std::collections::BTreeMap::new();
     for op in ordered::interleaved(&p.source, &p._bridges, &p._launches) {
-        let k = match op {
-            Op::Timestamp(_) => "timestamp",
-            Op::Scene(_) => "scene",
-            Op::TileTransfer(t) if t.to_image() => "detile",
-            Op::TileTransfer(_) => "retile",
-            Op::Astc(_) => "astc",
-            Op::ReadBlocks(_) => "read_astc_blocks",
-            Op::CopyImage(_) => "copy_image",
-            Op::Regions(_) => "region",
-            Op::Clear(_) | Op::ClearTexture(_) => "clear",
-            Op::Launch(l) => l.kind(),
-            Op::Copy { .. } => "copy",
-            Op::Fill { .. } => "fill",
-            Op::Image(_) => "image",
-            Op::InitializeImage(_) => "init",
-            Op::UploadImage(_) => "upload_image",
-            Op::Barrier => "barrier",
-            Op::HostRead(_) => "host_read",
-        };
-        *ops.entry(k).or_insert(0) += 1;
+        *ops.entry(kind(op)).or_insert(0) += 1;
     }
     ops.into_iter()
         .map(|(k, n)| format!("{k}:{n}"))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+fn kind(op: &Op) -> &'static str {
+    match op {
+        Op::Timestamp(_) => "timestamp",
+        Op::Scene(_) => "scene",
+        Op::TileTransfer(t) if t.to_image() => "detile",
+        Op::TileTransfer(_) => "retile",
+        Op::Astc(_) => "astc",
+        Op::ReadBlocks(_) => "read_astc_blocks",
+        Op::CopyImage(_) => "copy_image",
+        Op::Regions(_) => "region",
+        Op::Clear(_) | Op::ClearTexture(_) => "clear",
+        Op::Launch(l) => l.kind(),
+        Op::Copy { .. } => "copy",
+        Op::Fill { .. } => "fill",
+        Op::Image(_) => "image",
+        Op::InitializeImage(_) => "init",
+        Op::UploadImage(_) => "upload_image",
+        Op::Barrier => "barrier",
+        Op::HostRead(_) => "host_read",
+    }
 }

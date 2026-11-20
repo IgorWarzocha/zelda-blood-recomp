@@ -33,8 +33,10 @@ pub(super) fn record_op(
     seen: &mut Hazards,
     images: &mut HashMap<vk::Image, Transfer>,
     timestamps: Option<&Batch>,
+    before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
     if let Op::Timestamp(report) = op {
+        before_execute();
         // Sample TOP before synchronization for the destination write.
         timestamps
             .expect("retained timestamp batch")
@@ -67,8 +69,30 @@ pub(super) fn record_op(
         dependency(ctx, cmd, all, all, memory, memory);
         seen.clear()
     }
+    if let Op::Launch(l) = op {
+        l.spans(|s, w| seen.record(s, w));
+        l.images(|s, w| {
+            let current = if w { Transfer::Write } else { Transfer::Read };
+            if images.insert(s.0.handle, current) != Some(Transfer::Read) || w {
+                s.0.barrier(
+                    cmd,
+                    false,
+                    vk::PipelineStageFlags2::ALL_COMMANDS,
+                    if w {
+                        vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
+                    } else {
+                        vk::AccessFlags2::MEMORY_READ
+                    },
+                );
+            }
+        });
+        before_execute();
+        return l.encode(cmd);
+    }
+    before_execute();
     match op {
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
+        Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {
             scene.record(cmd)?;
             scene.spans(|span| seen.record(span, false));
@@ -135,25 +159,6 @@ pub(super) fn record_op(
         Op::ClearTexture(c) => {
             c.encode(cmd);
             images.insert(c.surface.0.handle, Transfer::Write);
-        }
-        Op::Launch(l) => {
-            l.spans(|s, w| seen.record(s, w));
-            l.images(|s, w| {
-                let current = if w { Transfer::Write } else { Transfer::Read };
-                if images.insert(s.0.handle, current) != Some(Transfer::Read) || w {
-                    s.0.barrier(
-                        cmd,
-                        false,
-                        vk::PipelineStageFlags2::ALL_COMMANDS,
-                        if w {
-                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
-                        } else {
-                            vk::AccessFlags2::MEMORY_READ
-                        },
-                    );
-                }
-            });
-            l.encode(cmd)?;
         }
         Op::InitializeImage(surface) => surface.0.barrier(
             cmd,

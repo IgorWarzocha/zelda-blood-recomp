@@ -69,6 +69,25 @@ impl Transfer {
     pub fn to_image(&self) -> bool {
         !self.reverse
     }
+
+    pub(crate) fn diagnostic(&self) -> String {
+        let image = &self.image.0;
+        let first = self.chunks[0].region;
+        let [w, h, d] = image.info.extent;
+        let [x, y, z] = first.extent;
+        let bytes: u64 = self.chunks.iter().map(|c| u64::from(c.size)).sum();
+        let masked = self.chunks.iter().filter(|c| c.masked).count();
+        let chunks = self.chunks.len();
+        format!(
+            "image={:x}:{w}x{h}x{d}:{:?}:samples{} first_region={x}x{y}x{z}:mip{}:layer{} chunks={chunks} masked_chunks={masked} dense_bytes={bytes} packed={}",
+            self.image.identity(),
+            image.format,
+            image.info.samples,
+            first.level,
+            first.layer,
+            self.packed_end != 0 && chunks > 1,
+        )
+    }
 }
 
 impl Recorder<'_> {

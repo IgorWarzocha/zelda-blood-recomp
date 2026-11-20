@@ -26,6 +26,44 @@ impl Launch {
             Action::Draw(_) => "draw",
         }
     }
+    pub(crate) fn diagnostic(&self) -> String {
+        use std::fmt::Write as _;
+        let mut label = format!("pipeline={:x}", self.pipeline.identity());
+        if let Some(fingerprint) = self.pipeline.0.compute_fingerprint {
+            label.push_str(" artifact=");
+            for byte in fingerprint {
+                let _ = write!(label, "{byte:02x}");
+            }
+        }
+        match &self.action {
+            Action::Dispatch([x, y, z]) => {
+                let _ = write!(label, " groups={x}x{y}x{z}");
+            }
+            Action::Indirect(_) => label.push_str(" groups=indirect"),
+            Action::Draw(draw) => {
+                let _ = write!(label, " draw_area={:?}", draw.area);
+            }
+        }
+        let mut count = [0, 0];
+        self.images(|surface, write| {
+            let i = usize::from(write);
+            count[i] += 1;
+            if count[i] <= 6 {
+                let image = &surface.0;
+                let [w, h, d] = image.info.extent;
+                let access = if write { "image_write" } else { "image_read" };
+                let _ = write!(
+                    label,
+                    " {access}={:x}:{w}x{h}x{d}:{:?}:samples{}",
+                    surface.identity(),
+                    image.format,
+                    image.info.samples
+                );
+            }
+        });
+        let _ = write!(label, " image_reads={} image_writes={}", count[0], count[1]);
+        label
+    }
     pub(crate) fn materials(&self) -> &Arc<[DescriptorMaterial]> {
         &self.packet.materials
     }

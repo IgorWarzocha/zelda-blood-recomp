@@ -41,6 +41,7 @@ pub(crate) struct Installed {
     pub point: vk::PipelineBindPoint,
     pub stages: vk::ShaderStageFlags,
     pub dynamic_vertex_input: bool,
+    pub(crate) compute_fingerprint: Option<[u8; 32]>,
 }
 impl Drop for Installed {
     fn drop(&mut self) {
@@ -206,6 +207,7 @@ impl PipelineCompiler {
             point,
             stages,
             dynamic_vertex_input,
+            compute_fingerprint: None,
             output,
             cache: Default::default(),
         })))
@@ -247,7 +249,7 @@ impl PipelineCompiler {
         if shader.stage != vk::ShaderStageFlags::COMPUTE {
             return Err(Error::Invalid("non-compute stage in compute pipeline"));
         }
-        self.install(
+        let mut pipeline = self.install(
             bindings,
             vk::PipelineBindPoint::COMPUTE,
             shader.stage,
@@ -262,7 +264,11 @@ impl PipelineCompiler {
                     cache_only,
                 )
             },
-        )
+        )?;
+        Arc::get_mut(&mut pipeline.0)
+            .expect("unpublished compute pipeline")
+            .compute_fingerprint = Some(*fingerprint);
+        Ok(pipeline)
     }
     pub fn graphics(
         &self,
