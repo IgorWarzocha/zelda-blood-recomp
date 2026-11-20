@@ -100,7 +100,8 @@ def host_window(events, bounds):
             stage.append((ns, {k: value for k in (
                 "previous_requests", "recipe_hits", "material_hits", "material_builds",
                 "material_rows_built", "catalogue_classified_rows", "catalogue_lent_rows",
-                "directory_reused", "directory_upload_bytes"
+                "directory_reused", "directory_upload_bytes", "native_catalogue_classified_rows",
+                "native_catalogue_lent_rows", "native_material_expanded_rows"
             ) if (value := number(detail, k)) is not None}))
     return dict(**({"predicate_drive_totals_at_return": predicates} if predicates else {}),
                 window_seconds=(end - start) / 1e9, guest_display=cadence(displayed),
