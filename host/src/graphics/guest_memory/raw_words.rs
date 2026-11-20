@@ -2,15 +2,20 @@
 //! Unknown writes shadow the accepted plane until their submission commits.
 use super::residency::Intervals;
 use crate::map::SharedSpace;
-use memory::{CpuSourceStamp, GuestAddr};
-use nvn::{RawProducer, UploadWitness};
+use memory::{CpuSourceStamp, CpuSourceStatus, GuestAddr};
+use nvn::{RawProducer, UploadMiss, UploadWitness};
 use std::{
+    cell::RefCell,
+    fmt,
     ops::Range,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, TryLockError, Weak},
 };
 
+mod memo;
+use memo::Memo;
+
 #[derive(Default)]
-pub(in crate::graphics::guest_memory) struct Words(Intervals<Option<View>>);
+pub(in crate::graphics::guest_memory) struct Words(Intervals<Option<View>>, RefCell<Memo>);
 
 #[derive(Clone)]
 struct View {
@@ -30,6 +35,7 @@ enum Source {
     Bytes {
         upload: Option<UploadWitness>,
         original: Option<CpuSeed>,
+        small: Option<Weak<Vec<u8>>>,
     },
 }
 
@@ -40,27 +46,113 @@ struct CpuSeed {
 }
 
 impl CpuSeed {
-    fn read(&self, offset: u64, out: &mut [u8]) -> Option<()> {
-        let owner = self.space.upgrade()?;
-        let mut space = owner.try_lock().ok()?;
-        let address = GuestAddr::new(self.start.checked_add(offset)?);
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), CpuMiss> {
+        let owner = self.space.upgrade().ok_or(CpuMiss::Released)?;
+        let mut space = owner.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => CpuMiss::Locked,
+            TryLockError::Poisoned(_) => CpuMiss::Poisoned,
+        })?;
+        let address = GuestAddr::new(self.start.checked_add(offset).ok_or(CpuMiss::Overflow)?);
         let size = out.len() as u64;
         // Guest stores bypass the AddressSpace lock. Harvest independently
         // on both sides, against the *original* captured upload's witness.
         let mut before = space.cpu_write_observation();
-        if !space
-            .cpu_source_unchanged_range_observed(&self.stamp, address, size, &mut before)
-            .ok()?
-        {
-            return None;
+        let status = space
+            .cpu_source_status_observed(&self.stamp, address, size, &mut before)
+            .map_err(|_| CpuMiss::Watch)?;
+        if status != CpuSourceStatus::Unchanged {
+            return Err(CpuMiss::Before(status));
         }
-        space.canonical_read(address, out).ok()?;
-        let mut after = space.cpu_write_observation();
         space
-            .cpu_source_unchanged_range_observed(&self.stamp, address, size, &mut after)
-            .ok()?
-            .then_some(())
+            .canonical_read(address, out)
+            .map_err(|_| CpuMiss::Unreadable)?;
+        let mut after = space.cpu_write_observation();
+        let status = space
+            .cpu_source_status_observed(&self.stamp, address, size, &mut after)
+            .map_err(|_| CpuMiss::Watch)?;
+        if status != CpuSourceStatus::Unchanged {
+            return Err(CpuMiss::After(status));
+        }
+        Ok(())
     }
+}
+
+enum CpuMiss {
+    Released,
+    Locked,
+    Poisoned,
+    Overflow,
+    Watch,
+    Unreadable,
+    Before(CpuSourceStatus),
+    After(CpuSourceStatus),
+}
+
+impl fmt::Display for CpuMiss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Released => f.write_str("released"),
+            Self::Locked => f.write_str("locked"),
+            Self::Poisoned => f.write_str("poisoned"),
+            Self::Overflow => f.write_str("overflow"),
+            Self::Watch => f.write_str("watch_error"),
+            Self::Unreadable => f.write_str("canonical_unreadable"),
+            Self::Before(status) => write!(f, "before:{status:?}"),
+            Self::After(status) => write!(f, "after:{status:?}"),
+        }
+    }
+}
+
+struct SourceMiss {
+    offset: u64,
+    upload: Option<(u64, UploadMiss)>,
+    cpu: Option<(u64, Range<u64>, CpuMiss)>,
+    small: bool,
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct WordMiss {
+    fragment: Range<u64>,
+    pending: bool,
+    unknown_write: bool,
+    source: Option<SourceMiss>,
+}
+
+impl fmt::Display for WordMiss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "fragment={:#x?} pending={} unknown_write={}",
+            self.fragment, self.pending, self.unknown_write
+        )?;
+        if let Some(source) = &self.source {
+            write!(
+                f,
+                " original_offset={:#x} small_snapshot_evicted={}",
+                source.offset, source.small
+            )?;
+            if let Some((at, failure)) = &source.upload {
+                write!(f, " upload_bda={at:#x} upload_status={failure:?}")?;
+            } else {
+                f.write_str(" upload=absent")?;
+            }
+            if let Some((at, coverage, fault)) = &source.cpu {
+                write!(
+                    f,
+                    " cpu={at:#x} cpu_stamp={coverage:#x?} cpu_status={fault}"
+                )?;
+            } else {
+                f.write_str(" cpu_stamp=absent")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct RetainedProof {
+    pub memo: bool,
+    pub small_seed: bool,
 }
 
 impl View {
@@ -71,19 +163,77 @@ impl View {
         }
     }
 
-    fn read(&self, address: u64, out: &mut [u8]) -> Option<()> {
+    fn read(
+        &self,
+        memo: &RefCell<Memo>,
+        address: u64,
+        out: &mut [u8],
+        proof: &mut RetainedProof,
+    ) -> Result<(), SourceMiss> {
         let offset = address.wrapping_add(self.delta);
         match &*self.source {
             Source::Repeat(bytes) => {
                 for (i, byte) in out.iter_mut().enumerate() {
                     *byte = bytes[((offset as usize & 3) + i) % 4];
                 }
-                Some(())
+                Ok(())
             }
-            Source::Bytes { upload, original } => upload
-                .as_ref()
-                .and_then(|u| u.read(offset, out))
-                .or_else(|| original.as_ref()?.read(offset, out)),
+            Source::Bytes {
+                upload,
+                original,
+                small,
+            } => {
+                if memo.borrow().read(&self.source, offset, out) {
+                    proof.memo = true;
+                    return Ok(());
+                }
+                if let Some(bytes) = small.as_ref().and_then(Weak::upgrade)
+                    && let Ok(start) = usize::try_from(offset)
+                    && let Some(bytes) = start
+                        .checked_add(out.len())
+                        .and_then(|end| bytes.get(start..end))
+                {
+                    out.copy_from_slice(bytes);
+                    memo.borrow_mut().remember(&self.source, offset, out);
+                    proof.small_seed = true;
+                    return Ok(());
+                }
+                let upload = if let Some(upload) = upload {
+                    match upload.read(offset, out) {
+                        Ok(()) => {
+                            memo.borrow_mut().remember(&self.source, offset, out);
+                            return Ok(());
+                        }
+                        Err(fault) => Some((upload.source_address(), fault)),
+                    }
+                } else {
+                    None
+                };
+                let mut miss = SourceMiss {
+                    offset,
+                    upload,
+                    cpu: None,
+                    small: small.is_some(),
+                };
+                if let Some(seed) = original {
+                    match seed.read(offset, out) {
+                        Ok(()) => {
+                            memo.borrow_mut().remember(&self.source, offset, out);
+                            return Ok(());
+                        }
+                        Err(fault) => {
+                            let (start, size) = seed.stamp.range();
+                            let start = start.get();
+                            miss.cpu = Some((
+                                seed.start.saturating_add(offset),
+                                start..start + size,
+                                fault,
+                            ));
+                        }
+                    }
+                }
+                Err(miss)
+            }
         }
     }
 }
@@ -94,6 +244,7 @@ pub(in crate::graphics::guest_memory) struct SeedRange {
     space: Weak<Mutex<memory::AddressSpace>>,
     upload: Option<UploadWitness>,
     proofs: Vec<(Range<u64>, Arc<CpuSourceStamp>)>,
+    small: Option<Weak<Vec<u8>>>,
 }
 
 impl SeedRange {
@@ -103,6 +254,7 @@ impl SeedRange {
         space: &SharedSpace,
         upload: Option<UploadWitness>,
         proofs: Vec<(Range<u64>, Arc<CpuSourceStamp>)>,
+        small: Option<Weak<Vec<u8>>>,
     ) -> Self {
         Self {
             range,
@@ -110,43 +262,70 @@ impl SeedRange {
             space: Arc::downgrade(space),
             upload,
             proofs,
+            small,
         }
     }
 }
 
 impl Words {
-    pub fn read(&self, pending: &Self, bda: u64) -> Option<u32> {
-        let end = bda.checked_add(4)?;
+    pub fn read_checked(&self, pending: &Self, bda: u64) -> Result<(u32, RetainedProof), WordMiss> {
+        let end = bda.checked_add(4).ok_or_else(|| WordMiss {
+            fragment: bda..u64::MAX,
+            ..Default::default()
+        })?;
         let mut at = bda;
         let mut bytes = [0; 4];
-        let mut whole = true;
+        let mut proof = RetainedProof::default();
+        let mut miss = None;
         self.0.visible(&pending.0, bda..end, |span, view| {
-            if !whole || span.start != at {
-                whole = false;
+            if miss.is_some() {
+                return;
+            }
+            if span.start != at {
+                miss = Some(WordMiss {
+                    fragment: at..span.start,
+                    ..Default::default()
+                });
                 return;
             }
             at = span.end;
-            whole = view
-                .as_ref()
-                .and_then(|view| {
-                    view.read(
-                        span.start,
-                        &mut bytes[(span.start - bda) as usize..(span.end - bda) as usize],
-                    )
-                })
-                .is_some();
+            let data = &mut bytes[(span.start - bda) as usize..(span.end - bda) as usize];
+            let failure = match view {
+                Some(view) => view
+                    .read(&self.1, span.start, data, &mut proof)
+                    .map_err(Some),
+                None => Err(None),
+            };
+            if let Err(source) = failure {
+                miss = Some(WordMiss {
+                    pending: pending.0.at(span.start).is_some(),
+                    unknown_write: view.is_none(),
+                    fragment: span,
+                    source,
+                });
+            }
         });
-        (whole && at == end).then(|| u32::from_le_bytes(bytes))
+        if let Some(miss) = miss {
+            return Err(miss);
+        }
+        if at != end {
+            return Err(WordMiss {
+                fragment: at..end,
+                ..Default::default()
+            });
+        }
+        Ok((u32::from_le_bytes(bytes), proof))
     }
 
     pub fn seed(&mut self, seed: &SeedRange) {
         self.0.set(
             seed.range.clone(),
-            seed.upload.clone().map(|upload| {
+            (seed.upload.is_some() || seed.small.is_some()).then(|| {
                 View::new(
                     Source::Bytes {
-                        upload: Some(upload),
+                        upload: seed.upload.clone(),
                         original: None,
+                        small: seed.small.clone(),
                     },
                     seed.range.start,
                 )
@@ -160,6 +339,7 @@ impl Words {
                 Some(View::new(
                     Source::Bytes {
                         upload: seed.upload.clone(),
+                        small: seed.small.clone(),
                         original: Some(CpuSeed {
                             space: seed.space.clone(),
                             start: seed.start,
@@ -216,6 +396,7 @@ impl Words {
                         Source::Bytes {
                             upload: Some(upload.clone()),
                             original: None,
+                            small: None,
                         },
                         original.start,
                     )),

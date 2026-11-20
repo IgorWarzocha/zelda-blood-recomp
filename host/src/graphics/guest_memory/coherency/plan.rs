@@ -222,7 +222,7 @@ impl Resources {
                 ),
             );
         }
-        let seed = prepare.and_then(|()| Coherence::seed(device, space, staged));
+        let seed = prepare.and_then(|()| self.coherence.seed(device, space, staged));
         let submit = seed.and_then(|seed| {
             let aliases = self.aliases.prepare(
                 device,

@@ -33,6 +33,15 @@ pub struct UploadWitness {
     epoch: u64,
     offset: u64,
     size: u64,
+    address: u64,
+}
+
+#[derive(Debug)]
+pub enum UploadMiss {
+    Released,
+    Locked,
+    Reused { captured: u64, current: u64 },
+    Outside { offset: u64, size: u64 },
 }
 
 impl UploadWitness {
@@ -46,17 +55,30 @@ impl UploadWitness {
             epoch: *mapped.epoch.try_lock().ok()?,
             offset: span.offset,
             size: span.len,
+            address: span.buffer.address + span.offset,
         })
     }
 
-    pub fn read(&self, offset: u64, out: &mut [u8]) -> Option<()> {
-        let owner = self.owner.upgrade()?;
-        let mapped = owner.arena.get()?;
-        let generation = mapped.epoch.try_lock().ok()?;
+    pub fn source_address(&self) -> u64 {
+        self.address
+    }
+
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), UploadMiss> {
+        let owner = self.owner.upgrade().ok_or(UploadMiss::Released)?;
+        let mapped = owner.arena.get().ok_or(UploadMiss::Released)?;
+        let generation = mapped.epoch.try_lock().map_err(|_| UploadMiss::Locked)?;
         if *generation != self.epoch {
-            return None;
+            return Err(UploadMiss::Reused {
+                captured: self.epoch,
+                current: *generation,
+            });
         }
-        mapped.read(self.offset, self.size, offset, out)
+        mapped
+            .read(self.offset, self.size, offset, out)
+            .ok_or(UploadMiss::Outside {
+                offset,
+                size: self.size,
+            })
     }
 }
 

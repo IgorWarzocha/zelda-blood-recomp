@@ -11,7 +11,11 @@ use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
 use publication::{PagePublication, ReadyPage};
 use staging::{Payload, Staging};
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 #[derive(Default)]
 pub(super) struct Coherence {
@@ -21,6 +25,7 @@ pub(super) struct Coherence {
     raw: residency::Intervals<Backing>,
     images: BTreeMap<u64, Vec<ImagePage>>,
     plans: plan::Plans,
+    small_seeds: SmallSeeds,
 }
 
 #[derive(Clone)]
@@ -87,6 +92,7 @@ impl Coherence {
     }
 
     fn seed(
+        &mut self,
         device: &nvn::Device,
         space: &SharedSpace,
         staged: Staging,
@@ -125,7 +131,11 @@ impl Coherence {
                         Some(nvn::RawProducer::Copy { dst, upload, .. }) if dst == range => upload,
                         _ => None,
                     };
-                    SeedRange::new(range, run.start, space, upload, run.proofs)
+                    let small = match run.payload {
+                        Payload::Small(bytes) => self.small_seeds.retain(bytes),
+                        Payload::Upload(_) => None,
+                    };
+                    SeedRange::new(range, run.start, space, upload, run.proofs, small)
                 })
                 .collect(),
             work,
@@ -201,7 +211,7 @@ impl Coherence {
                 ),
             );
         }
-        if let Some(seed) = Self::seed(device, &space, staged)? {
+        if let Some(seed) = self.seed(device, &space, staged)? {
             device.submit(&[seed.work]).map_err(fault)?;
             aliases.apply_cpu_seeds(&seed.physical);
             self.commit_seed(seed.stamps);
@@ -211,6 +221,26 @@ impl Coherence {
 }
 
 type SourceRange = (u64, u64, u64);
+
+#[derive(Default)]
+struct SmallSeeds(VecDeque<Arc<Vec<u8>>>);
+
+impl SmallSeeds {
+    fn retain(&mut self, bytes: Vec<u8>) -> Option<Weak<Vec<u8>>> {
+        // Move only already-materialized scalar-sized CPU captures. The FIFO
+        // owns at most 4 MiB of payload; provenance itself cannot pin it.
+        if bytes.capacity() > 4 * 1024 {
+            return None;
+        }
+        if self.0.len() == 1024 {
+            self.0.pop_front();
+        }
+        let bytes = Arc::new(bytes);
+        let weak = Arc::downgrade(&bytes);
+        self.0.push_back(bytes);
+        Some(weak)
+    }
+}
 
 struct Seed {
     physical: Vec<SeedRange>,

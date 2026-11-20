@@ -1,6 +1,7 @@
 //! Resolve a stage's reachable image reads at this operation's byte cut.
 //! The Vulkan descriptor set and the executed guest loads are unchanged.
 use super::*;
+use crate::graphics::guest_memory::raw_words::WordMiss;
 
 pub(super) struct Rows {
     all: Box<[Access]>,
@@ -69,7 +70,7 @@ impl AliasPoint {
 
     pub(super) fn selected(
         &self,
-        mut read: impl FnMut(u64, &mut Stats) -> Option<u32>,
+        mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
         stats: &mut Stats,
     ) -> Option<Vec<&[Access]>> {
         if self.materials.iter().all(|m| m.qualifier.is_none()) {
@@ -82,12 +83,12 @@ impl AliasPoint {
                 // A second invocation of this command could write the selector
                 // before the first invocation reads it. A pre-op value is not a
                 // proof in that case, even if the raw producer is known.
-                allowed = qualifier.select(&mut |at| {
-                    if self.writable_word(at) {
+                allowed = qualifier.select(&mut |input| {
+                    if self.writable_word(input.physical) {
                         stats.writer_conflicts += 1;
                         None
                     } else {
-                        let word = read(at, stats);
+                        let word = read(input, qualifier.source(), stats);
                         stats.unavailable += usize::from(word.is_none());
                         word
                     }
@@ -135,8 +136,37 @@ pub(super) struct Stats {
     pub fallbacks: usize,
     pub writer_conflicts: usize,
     pub unavailable: usize,
-    /// First missing physical input per program in guarded traces only.
-    pub first_miss: Option<(usize, u64, &'static str, bool)>,
+    memo_words: usize,
+    small_seed_words: usize,
+    first_miss: Option<FirstMiss>,
+}
+
+struct FirstMiss {
+    op: usize,
+    input: nvn::TextureInput,
+    source: [u8; 32],
+    plane: &'static str,
+    pending: bool,
+    proof: WordMiss,
+}
+
+impl std::fmt::Display for FirstMiss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "op={} physical={:#x} guest={:#x} origin={:?} plane={} plane_pending={} source=",
+            self.op,
+            self.input.physical,
+            self.input.guest,
+            self.input.origin,
+            self.plane,
+            self.pending
+        )?;
+        for byte in self.source {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(f, " {}", self.proof)
+    }
 }
 
 impl Cut<'_> {
@@ -147,9 +177,17 @@ impl Cut<'_> {
         audit: bool,
     ) -> Option<Vec<&'p [Access]>> {
         point.selected(
-            |at, stats| {
-                let value = self.accepted.words.read(&self.pending.words, at);
-                if audit && value.is_none() && stats.first_miss.is_none() {
+            |input, source, stats| {
+                let at = input.physical;
+                let proof = match self.accepted.words.read_checked(&self.pending.words, at) {
+                    Ok((word, proof)) => {
+                        stats.memo_words += usize::from(proof.memo);
+                        stats.small_seed_words += usize::from(proof.small_seed);
+                        return Some(word);
+                    }
+                    Err(proof) => proof,
+                };
+                if audit && stats.first_miss.is_none() {
                     let pending = self.pending.current.at(at);
                     let owner = match pending.or_else(|| self.accepted.current.at(at)) {
                         None => "unowned",
@@ -158,9 +196,16 @@ impl Cut<'_> {
                         Some(OwnerPlane::Image(_)) => "image",
                         Some(OwnerPlane::Mirrored(_)) => "mirror",
                     };
-                    stats.first_miss = Some((point.index, at, owner, pending.is_some()));
+                    stats.first_miss = Some(FirstMiss {
+                        op: point.index,
+                        input,
+                        source: *source,
+                        plane: owner,
+                        pending: pending.is_some(),
+                        proof,
+                    });
                 }
-                value
+                None
             },
             stats,
         )
@@ -171,15 +216,19 @@ impl Stats {
     pub fn report(&self, program: usize) {
         if self.groups + self.fallbacks != 0 {
             eprintln!(
-                "nvn.alias_selection program={program} qualified={} candidates={} selected={} fallbacks={} writable_dependencies={} unavailable_words={} first_miss_op_word_plane_pending={:?}",
+                "nvn.alias_selection program={program} qualified={} candidates={} selected={} fallbacks={} writable_dependencies={} unavailable_words={} memo_words={} small_seed_words={}",
                 self.groups,
                 self.candidates,
                 self.selected,
                 self.fallbacks,
                 self.writer_conflicts,
                 self.unavailable,
-                self.first_miss
+                self.memo_words,
+                self.small_seed_words
             );
+            if let Some(miss) = &self.first_miss {
+                eprintln!("nvn.raw_word_miss program={program} {miss}");
+            }
         }
     }
 }
