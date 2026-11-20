@@ -99,6 +99,11 @@ class Capture:
                            start_ns=int(source["started"]["monotonic_ns_bounds"][0]),
                            end_ns=int(source["finished"]["monotonic_ns_bounds"][1]))
 
+    def retain(self, row, name):
+        path = self.visual / f"{name}.png"
+        shutil.copyfile(self.run / row["image"], path)
+        return dict(row, private_image=str(path.relative_to(self.run)))
+
     def snapshot(self, name):
         after = time.monotonic_ns()
         (self.run / "window-capture-now").touch(exist_ok=False)
@@ -106,12 +111,10 @@ class Capture:
         while time.monotonic() < deadline:
             for row in self.observations():
                 if row["requested"] and row["start_ns"] >= after:
-                    path = self.visual / f"{name}.png"
-                    shutil.copyfile(self.run / row["image"], path)
-                    row["private_image"] = str(path.relative_to(self.run))
+                    row = self.retain(row, name)
                     self.state["checkpoints"][name] = row
                     self.save()
-                    print(f"Phase checkpoint {name}: {path}", flush=True)
+                    print(f"Phase checkpoint {name}: {self.run / row['private_image']}", flush=True)
                     return row
             self.wait(.1)
         raise RuntimeError(f"no owned window receipt for {name}")
@@ -129,12 +132,15 @@ class Capture:
         self.state["trigger_request_ns"] = time.monotonic_ns()
         self.trigger.touch(exist_ok=False)
         self.wait(4)
-        self.snapshot("options-end")
+        stop = self.snapshot("options-end")
         opt.update(checkpoints=["options-start", "options-end"])
+        if stop["classification"] != "nonblank":
+            raise RuntimeError("Options end checkpoint is not nonblank")
 
         self.press(("B",), hold=.75)
         self.wait(4)
-        self.snapshot("title-after-b")
+        if self.snapshot("title-after-b")["classification"] != "nonblank":
+            raise RuntimeError("B did not return to a nonblank title candidate")
         # 161625 verified Options remains highlighted after B. Up twice
         # selects Continue; the measured three-pulse route proceeds to Load.
         self.press(("Up", "Up"), hold=.4, rest=.8)
@@ -156,13 +162,18 @@ class Capture:
                 if row["start_ns"] < load_ns or row["image"] in seen:
                     continue
                 seen.add(row["image"])
-                if row["classification"] == "black":
+                if row["classification"] == "black" and (black is None or "transition" not in black):
                     if black is None:
                         black = self.phase("black-load", 2)
+                        self.state["checkpoints"]["black-first"] = self.retain(row, "black-first")
                         black["screenshots"] = []
+                    self.state["checkpoints"]["black-latest"] = self.retain(row, "black-latest")
                     black["screenshots"].append(row)
                     self.save()
-                elif row["classification"] == "nonblank" and black:
+                elif row["classification"] != "black" and black:
+                    black.setdefault("transition", row)
+                    if row["classification"] != "nonblank":
+                        continue
                     after = self.snapshot("forest-start")
                     if after["classification"] != "nonblank":
                         continue

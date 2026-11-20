@@ -97,7 +97,7 @@ def native_overlap(run, events, windows, phases):
     summaries = {}
     for name, phase in phases.items():
         generation = phase["generation"]
-        row = Counter(admitted_batches=0, physically_reported_batches=0, unavailable_batches=0,
+        row = Counter(admitted_batches=0, admitted_marks=0, physically_reported_batches=0, unavailable_batches=0,
                       incomplete_batches=0, joined_in_window_batches=0, calibrated_in_window_programs=0)
         window = windows.get(name)
         for key, count in accepted.items():
@@ -105,6 +105,7 @@ def native_overlap(run, events, windows, phases):
             if gen != generation:
                 continue
             row["admitted_batches"] += 1
+            row["admitted_marks"] += count + 1
             if key in failures:
                 row["unavailable_batches"] += 1
                 continue
@@ -192,6 +193,8 @@ def summarize(run, route):
             issues.append(f"{name}: no CPU samples in joined interval")
         if not native.get(name, {}).get("calibrated_in_window_programs"):
             issues.append(f"{name}: no calibrated native endpoints joined in interval")
+        if name in phases and native[name]["host_phase_ack_ns"] is None:
+            issues.append(f"{name}: no host acknowledgment of the native probe generation")
         if any(native.get(name, {}).get(key) for key in ("incomplete_batches", "unavailable_batches")):
             issues.append(f"{name}: native GPU result tail incomplete or unavailable")
     return receipt
