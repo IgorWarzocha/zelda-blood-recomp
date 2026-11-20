@@ -24,7 +24,10 @@ impl PartialEq for Image {
 enum OwnerPlane {
     Raw,
     CpuSeed,
-    Image { image: Image, mirrored: bool },
+    Image(Image),
+    /// The raw pool already has these bytes. The image identity only avoids
+    /// a redundant upload; it is no longer the producer keeping them alive.
+    Mirrored(nvn::WeakSurface),
 }
 
 #[derive(Default)]
@@ -287,11 +290,7 @@ impl Cut<'_> {
             let span = bytes.address..bytes.address + bytes.size;
             if bytes.read || (bytes.write && !bytes.overwrite) {
                 self.visit(span, |part, source| {
-                    if let OwnerPlane::Image {
-                        image,
-                        mirrored: false,
-                    } = source
-                    {
+                    if let OwnerPlane::Image(image) = source {
                         group(&mut work.to_raw, image, part);
                     }
                 });
@@ -307,17 +306,17 @@ impl Cut<'_> {
                 &self.pending.current,
                 &image.geometry.ranges,
                 |part, source| {
-                    if let OwnerPlane::Image {
-                        image: prior,
-                        mirrored,
-                    } = source
-                    {
-                        if prior.surface.identity() == image.surface.identity() {
+                    match source {
+                        OwnerPlane::Image(prior)
+                            if prior.surface.identity() == image.surface.identity() =>
+                        {
                             return;
                         }
-                        if !mirrored {
+                        OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => return,
+                        OwnerPlane::Image(prior) => {
                             group(&mut work.to_raw, prior, part.clone());
                         }
+                        _ => {}
                     }
                     group(&mut work.to_image, image, part);
                 },
@@ -325,26 +324,10 @@ impl Cut<'_> {
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
-        for (image, spans) in work.to_raw.values() {
+        for (image, spans) in work.to_raw.values().chain(work.to_image.values()) {
+            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
             for span in spans {
-                self.pending.current.set(
-                    span.clone(),
-                    OwnerPlane::Image {
-                        image: image.clone(),
-                        mirrored: true,
-                    },
-                );
-            }
-        }
-        for (image, spans) in work.to_image.values() {
-            for span in spans {
-                self.pending.current.set(
-                    span.clone(),
-                    OwnerPlane::Image {
-                        image: image.clone(),
-                        mirrored: true,
-                    },
-                );
+                self.pending.current.set(span.clone(), mirror.clone());
             }
         }
         for access in images.clone().filter(|a| a.read || a.write) {
@@ -360,13 +343,9 @@ impl Cut<'_> {
                 Some(access.image.surface.identity()),
             );
             for span in &access.image.geometry.ranges {
-                self.pending.current.set(
-                    span.clone(),
-                    OwnerPlane::Image {
-                        image: access.image.clone(),
-                        mirrored: false,
-                    },
-                );
+                self.pending
+                    .current
+                    .set(span.clone(), OwnerPlane::Image(access.image.clone()));
             }
         }
         Ok(work)

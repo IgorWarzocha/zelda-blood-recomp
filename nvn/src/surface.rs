@@ -24,7 +24,15 @@ impl ColourFormat {
 pub struct Surface(pub(crate) Arc<Image>);
 #[derive(Clone)]
 pub struct WeakSurface(std::sync::Weak<Image>);
+impl PartialEq for WeakSurface {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
 impl WeakSurface {
+    pub fn matches(&self, surface: &Surface) -> bool {
+        self.0.as_ptr() == Arc::as_ptr(&surface.0)
+    }
     pub fn upgrade(&self) -> Option<Surface> {
         self.0.upgrade().map(Surface)
     }

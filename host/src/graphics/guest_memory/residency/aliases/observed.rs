@@ -86,13 +86,7 @@ impl Aliases {
             let mut raw = true;
             self.current
                 .visible(&batch.pending.current, range, |_, plane| {
-                    raw &= !matches!(
-                        plane,
-                        OwnerPlane::Image {
-                            mirrored: false,
-                            ..
-                        }
-                    );
+                    raw &= !matches!(plane, OwnerPlane::Image(_));
                 });
             if raw {
                 sources.push(slot.source.clone());
