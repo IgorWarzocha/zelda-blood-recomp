@@ -76,7 +76,7 @@ impl GuestDevice {
                 detail: format!("nvn device creation: {error}"),
             })?;
         if std::env::var("ZELDA_GPU_OPERATION_PROFILE_CAUSAL").as_deref() == Ok("1") {
-            device.profile_programs(platform::frame_trace::active);
+            device.profile_programs(platform::frame_trace::native_probe_generation);
         }
         device
             .set_timestamp_clock(crate::ticks::now, crate::ticks::HZ)

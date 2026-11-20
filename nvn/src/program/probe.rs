@@ -9,15 +9,15 @@ const MAX_MARKS: usize = 4096;
 
 #[derive(Default)]
 pub(crate) struct Probe {
-    pub active: Option<fn() -> bool>,
+    pub generation: Option<fn() -> u64>,
+    sampled_generation: u64,
     remaining: usize,
     pending: VecDeque<(u64, Sample)>,
 }
 
 impl Probe {
-    pub(crate) fn arm(&mut self, active: fn() -> bool) {
-        self.active = Some(active);
-        self.remaining = MAX_MARKS;
+    pub(crate) fn arm(&mut self, generation: fn() -> u64) {
+        self.generation = Some(generation);
     }
 
     pub(crate) fn begin(
@@ -25,18 +25,32 @@ impl Probe {
         ctx: &Arc<Context>,
         lists: &[Program],
     ) -> Result<Option<Sample>, Error> {
+        let generation = self.generation.map_or(0, |generation| generation());
+        if generation == 0 {
+            return Ok(None);
+        }
+        if generation > self.sampled_generation {
+            self.sampled_generation = generation;
+            self.remaining = MAX_MARKS;
+        }
         let count = lists.len() + 1;
-        if count > self.remaining || !self.active.is_some_and(|active| active()) {
+        if count > self.remaining {
             return Ok(None);
         }
         if self.remaining == MAX_MARKS {
             ctx.renderer.trace_clock();
         }
         self.remaining -= count;
-        Sample::new(ctx, lists).map(Some)
+        Sample::new(ctx, lists, generation).map(Some)
     }
 
     pub(crate) fn retain(&mut self, value: u64, sample: Sample) {
+        eprintln!(
+            "nvn.probe_admit phase={} owner={} batch={value} programs={}",
+            sample.generation,
+            sample.ctx.renderer.trace_owner(),
+            sample.labels.len()
+        );
         self.pending.push_back((value, sample));
     }
 
@@ -59,10 +73,11 @@ pub(crate) struct Sample {
     marks: Vec<vk::CommandBuffer>,
     labels: Vec<String>,
     start: Instant,
+    generation: u64,
 }
 
 impl Sample {
-    fn new(ctx: &Arc<Context>, lists: &[Program]) -> Result<Self, Error> {
+    fn new(ctx: &Arc<Context>, lists: &[Program], generation: u64) -> Result<Self, Error> {
         let bits = ctx.caps.timestamp_bits;
         if !(1..=64).contains(&bits) {
             return Err(Error::Invalid("no queue timestamp support"));
@@ -82,6 +97,7 @@ impl Sample {
             marks: vec![],
             labels: vec![],
             start: Instant::now(),
+            generation,
         };
         unsafe {
             s.queries = d.create_query_pool(
@@ -131,6 +147,8 @@ impl Sample {
     }
 
     fn report(&self, value: u64) {
+        let generation = self.generation;
+        let owner = self.ctx.renderer.trace_owner();
         let mut times = vec![0u64; self.marks.len()];
         let bits = self.ctx.caps.timestamp_bits;
         let period = f64::from(self.ctx.caps.limits.timestamp_period);
@@ -146,16 +164,15 @@ impl Sample {
             || self.start.elapsed().as_secs_f64() * 1e9 >= period * 2f64.powi(bits as i32)
         {
             eprintln!(
-                "nvn.gpu_program batch={value} unavailable={result:?} (result or ambiguous wrap)"
+                "nvn.gpu_program batch={value} owner={owner} phase={generation} unavailable={result:?} (result or ambiguous wrap)"
             );
             return;
         }
         let mask = u64::MAX >> (64 - bits);
-        let owner = self.ctx.renderer.trace_owner();
         for (slot, (w, label)) in times.windows(2).zip(&self.labels).enumerate() {
             let ns = ((w[1].wrapping_sub(w[0]) & mask) as f64 * period).round() as u64;
             eprintln!(
-                "nvn.gpu_program batch={value} slot={slot} ns={ns} ops={label} owner={owner} ticks_begin={} ticks_end={} period_ns={period} valid_bits={bits}",
+                "nvn.gpu_program batch={value} slot={slot} ns={ns} ops={label} owner={owner} ticks_begin={} ticks_end={} period_ns={period} valid_bits={bits} phase={generation}",
                 w[0], w[1]
             );
         }

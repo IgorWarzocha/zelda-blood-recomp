@@ -20,6 +20,7 @@ const CLOSED: u8 = 3;
 const FRAMES: u64 = 8;
 const CAP: Duration = Duration::from_secs(2);
 const RECORDS: usize = 262144;
+mod phase;
 mod whole;
 
 struct Control {
@@ -35,6 +36,7 @@ struct Trace {
     trigger: Option<PathBuf>,
     whole: Option<Duration>,
     whole_on_trigger: bool,
+    probe_phase: phase::Phase,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -60,6 +62,7 @@ fn trace() -> Option<&'static Trace> {
         eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits");
         Some(Trace {
             path: path.into(), trigger, whole, whole_on_trigger, state: AtomicU8::new(ARMED),
+            probe_phase: phase::Phase::new(),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -85,6 +88,12 @@ pub fn now_ns() -> u64 {
 
 pub fn active() -> bool {
     trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
+}
+
+pub fn native_probe_generation() -> u64 {
+    trace()
+        .filter(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
+        .map_or(0, |trace| trace.probe_phase.generation())
 }
 
 /// Check the event filter before gathering costly diagnostic details. Sending
@@ -357,6 +366,7 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
     };
     let mut file = BufWriter::new(file);
     let mut drain = None;
+    let mut phase_poll = started;
     let result = (|| -> std::io::Result<()> {
         let cap = trace.whole.unwrap_or(CAP);
         let frame_limit = if trace.whole.is_some() { 0 } else { FRAMES };
@@ -374,6 +384,7 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
             cap.as_nanos()
         )?;
         loop {
+            trace.probe_phase.poll(&mut phase_poll);
             let control = trace.control.lock().unwrap_or_else(|p| p.into_inner());
             if trace.state.load(Ordering::Acquire) == ACTIVE && started.elapsed() >= cap {
                 trace.state.store(DRAINING, Ordering::Release);

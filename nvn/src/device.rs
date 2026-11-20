@@ -72,8 +72,8 @@ impl Device {
         })
     }
     /// Capture GPU program endpoints only during the host's diagnostic window.
-    pub fn profile_programs(&mut self, active: fn() -> bool) {
-        self.probe.arm(active);
+    pub fn profile_programs(&mut self, generation: fn() -> u64) {
+        self.probe.arm(generation);
     }
     pub fn name(&self) -> &str {
         &self.ctx.name
@@ -216,7 +216,7 @@ impl Device {
         buffers.extend(init.iter().chain(ordered.iter()).map(|p| {
             vk::CommandBufferSubmitInfo::default().command_buffer(p.0.encoding().unwrap().cmd)
         }));
-        let probe = if self.probe.active.is_some() {
+        let probe = if self.probe.generation.is_some() {
             let mut sampled = Vec::new();
             let lists = if let Some(init) = &init {
                 sampled.push(init.clone());
