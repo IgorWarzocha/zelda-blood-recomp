@@ -25,6 +25,10 @@ use stream::Stream;
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
+    pub fn writes_raw(&self, start: u64, end: u64) -> bool {
+        self.0.source.publication.raw_writers.overlaps(start, end)
+    }
+
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
         self.0
             .source

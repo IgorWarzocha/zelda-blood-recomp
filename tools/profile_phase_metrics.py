@@ -42,7 +42,7 @@ def host_window(events, bounds):
     displayed, skipped, queue, lock_ns, driver_ns = [], Counter(), Counter(), [], []
     movies, spans, durations = defaultdict(list), {}, defaultdict(list)
     cuts, programs, publication, bytes_by_kind = Counter(), Counter(), Counter(), Counter()
-    pso, stage = Counter(), []
+    pso, predicates, stage = Counter(), Counter(), []
     for ns, tid, kind, detail in events:
         if kind == "guest_present_complete":
             boundary = guest_boundary(kind, detail, ns)
@@ -67,6 +67,12 @@ def host_window(events, bounds):
             reason = word(detail, "cause")
             cuts[reason] += 1
             programs[reason] += number(detail, "programs")
+        elif kind == "nvn_predicate_prefix":
+            for key in ("attempted", "cpu_backed", "independent", "joined"):
+                predicates[key] += number(detail, key)
+        elif kind == "nvn_cpu_direct_raw":
+            publication["direct_raw_published"] += 1
+            bytes_by_kind["direct_raw_published"] += number(detail, "bytes")
         elif kind == "nvn_queue_submit":
             result = word(detail, "result")
             queue["accepted" if result == "Ok(())" else "other"] += 1
@@ -96,7 +102,8 @@ def host_window(events, bounds):
                 "material_rows_built", "catalogue_classified_rows", "catalogue_lent_rows",
                 "directory_reused", "directory_upload_bytes"
             ) if (value := number(detail, k)) is not None}))
-    return dict(window_seconds=(end - start) / 1e9, guest_display=cadence(displayed),
+    return dict(**({"predicate_drive_totals_at_return": predicates} if predicates else {}),
+                window_seconds=(end - start) / 1e9, guest_display=cadence(displayed),
                 other_guest_completions=skipped,
                 movie_delivery_per_decoder=[cadence(ts) for ts in movies.values()],
                 media_completed_spans_ms={k: distribution(v) for k, v in durations.items()},

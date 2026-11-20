@@ -11,6 +11,23 @@ pub(super) struct Condition {
 }
 
 impl Condition {
+    pub(super) fn independent(
+        &self,
+        prefix: &mut crate::graphics::guest_memory::PredicatePrefix,
+        gpu: &Gpu<'_>,
+        tail: Option<u64>,
+        pending: &[nvn::Program],
+    ) -> Option<bool> {
+        let [first, second] =
+            prefix.independent_words(gpu.resources, gpu.space, self.address, tail, pending)?;
+        Some(self.compare(first, second))
+    }
+
+    fn compare(&self, first: u64, second: u64) -> bool {
+        let enabled = (first != second) == self.not_equal;
+        platform::frame_trace::event("nvn_render_gate", format_args!("enabled={enabled}"));
+        enabled
+    }
     pub(super) fn refers_to(&self, pool: &crate::graphics::guest_memory::PoolUse<'_>) -> bool {
         pool.logical(self.address, 8) || pool.logical(self.address.saturating_add(16), 8)
     }
@@ -66,9 +83,7 @@ impl Cursor {
                 }
             };
             if let Some(first) = self.first.take() {
-                let enabled = (first != value) == test.not_equal;
-                platform::frame_trace::event("nvn_render_gate", format_args!("enabled={enabled}"));
-                return Ok(Ok(enabled));
+                return Ok(Ok(test.compare(first, value)));
             }
             self.first = Some(value);
         }

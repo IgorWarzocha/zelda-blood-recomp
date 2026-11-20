@@ -234,6 +234,7 @@ pub(super) fn interleaved<'a>(
 
 #[derive(Default)]
 pub(super) struct Publication {
+    pub raw_writers: crate::hazards::Ranges,
     pub local: Vec<Surface>,
     pub materials: Vec<Arc<[Surface]>>,
     pub import_materials: Vec<Arc<[Surface]>>,
@@ -273,7 +274,13 @@ pub(super) fn collect(
         };
         let mut physical = Vec::new();
         while raw.peek().is_some_and(|p| p.index == index) {
-            physical.push(raw.next().unwrap().access);
+            let access = raw.next().unwrap().access;
+            if access.write {
+                publication
+                    .raw_writers
+                    .insert(access.address, access.address + access.size);
+            }
+            physical.push(access);
         }
         if physical.is_empty() && images.is_empty() && materials.is_none() {
             continue;

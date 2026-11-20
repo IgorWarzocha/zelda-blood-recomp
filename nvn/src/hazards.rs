@@ -22,7 +22,7 @@ impl Ranges {
             missing(a, b)
         }
     }
-    fn overlaps(&self, a: u64, b: u64) -> bool {
+    pub(crate) fn overlaps(&self, a: u64, b: u64) -> bool {
         self.0
             .range(..b)
             .next_back()

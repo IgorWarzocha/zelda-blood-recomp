@@ -8,7 +8,7 @@ mod pool;
 mod predicate;
 mod raw_words;
 pub(super) use pointers::{PointerHistory, PointerWitness};
-pub(super) use predicate::Operand;
+pub(super) use predicate::{Operand, PredicatePrefix};
 mod residency;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolUse;

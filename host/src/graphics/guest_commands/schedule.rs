@@ -75,6 +75,7 @@ impl Batch {
 
     fn drive(&mut self, queue: &mut Queue, gpu: &mut Gpu<'_>) -> Result<Option<Block>, BootFault> {
         let mut native = Cow::Borrowed(&[][..]);
+        let mut prefix = crate::graphics::guest_memory::PredicatePrefix::default();
         while let Some(list) = self.lists.get(self.list) {
             while let Some((end, point)) = list.points.get(self.point) {
                 append(&mut native, &list.programs[self.program..*end]);
@@ -88,8 +89,23 @@ impl Batch {
                         points,
                         scene_window_reference,
                     } => {
-                        flush(queue, gpu, &mut native, "render-predicate")?;
-                        match self.predicate.observe(*test, gpu)? {
+                        let independent = (!native.is_empty())
+                            .then(|| {
+                                test.independent(
+                                    &mut prefix,
+                                    gpu,
+                                    queue.tail.as_ref().map(nvn::Submission::value),
+                                    &native,
+                                )
+                            })
+                            .flatten();
+                        let decision = if let Some(enabled) = independent {
+                            Ok(enabled)
+                        } else {
+                            flush(queue, gpu, &mut native, "render-predicate")?;
+                            self.predicate.observe(*test, gpu)?
+                        };
+                        match decision {
                             Ok(run) => {
                                 gpu.device.scene_window_gate(run, format_args!(
                                     "list={} point={} reference={} program_count={programs} {test:?}",
