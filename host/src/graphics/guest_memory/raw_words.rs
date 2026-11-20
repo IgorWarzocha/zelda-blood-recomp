@@ -285,33 +285,6 @@ impl SeedRange {
 }
 
 impl Words {
-    /// Lend known fragments from the accepted producer ledger. Unknown holes
-    /// are never filled from current CPU RAM without its original witness.
-    pub fn publication_bytes(
-        &self,
-        loan: &mut WordLoan<'_>,
-        range: Range<u64>,
-    ) -> Vec<(Range<u64>, Vec<u8>)> {
-        let mut known = Vec::new();
-        for (span, view) in self.0.overlaps(range) {
-            let Some(view) = view else { continue };
-            let mut data = vec![0; (span.end - span.start) as usize];
-            if view
-                .read(
-                    &self.1,
-                    loan,
-                    span.start,
-                    &mut data,
-                    &mut RetainedProof::default(),
-                )
-                .is_ok()
-            {
-                known.push((span, data));
-            }
-        }
-        known
-    }
-
     pub fn read_checked(
         &self,
         pending: &Self,

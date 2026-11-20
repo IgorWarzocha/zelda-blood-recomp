@@ -37,6 +37,7 @@ enum OwnerPlane {
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
     current: Intervals<OwnerPlane>,
+    host_visible: Intervals<HostVisible>,
     observed: observed::Observed,
     replicas: replicas::Replicas,
     words: Words,
@@ -91,6 +92,15 @@ pub(super) struct Copies {
     to_image: Groups,
 }
 
+#[derive(Clone)]
+struct HostVisible(nvn::Submission);
+
+impl PartialEq for HostVisible {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.value() == other.0.value()
+    }
+}
+
 type Groups = BTreeMap<usize, (Image, Vec<Range<u64>>)>;
 
 impl Aliases {
@@ -121,12 +131,18 @@ impl Aliases {
 
     fn accept(&mut self, pending: Self) {
         self.observed.invalidate(&pending.current);
+        if self.host_visible.any() {
+            for (range, _) in pending.current.ranges() {
+                self.host_visible.remove(range);
+            }
+        }
         self.current.commit(pending.current);
         self.words.commit(pending.words);
         self.replicas = pending.replicas;
     }
 
     pub fn retire(&mut self, range: Range<u64>) {
+        self.host_visible.remove(range.clone());
         self.words.retire(range.clone());
         self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
@@ -152,6 +168,7 @@ impl Aliases {
     }
 
     fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
+        self.host_visible.remove(range.clone());
         self.words.invalidate(range.clone());
         self.observed.forget(&range);
         self.replicas.invalidate(&range, None);

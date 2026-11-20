@@ -46,6 +46,12 @@ pub(super) struct StorageSpan {
 }
 
 impl Pool {
+    pub(super) fn has_mapped_raw(&self) -> bool {
+        self.native
+            .as_ref()
+            .is_some_and(nvn::Pool::has_raw_host_mapping)
+    }
+
     pub fn is_virtual(&self) -> bool {
         self.flags & VIRTUAL != 0
     }

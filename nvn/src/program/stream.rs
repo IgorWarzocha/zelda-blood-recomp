@@ -116,6 +116,7 @@ impl Stream<'_> {
                     add(dst)
                 }
                 Op::Fill { dst, .. } | Op::HostRead(dst) => add(dst),
+                Op::HostRaw(_) => {}
                 Op::InitializeImage(_) => {}
                 Op::UploadImage(up) => {
                     add(&up.source);

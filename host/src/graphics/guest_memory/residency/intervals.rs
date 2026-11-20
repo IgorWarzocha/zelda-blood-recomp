@@ -10,6 +10,16 @@ impl<T> Default for Intervals<T> {
 }
 
 impl<T: Clone + PartialEq> Intervals<T> {
+    pub fn any(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    pub fn ranges(&self) -> impl Iterator<Item = (Range<u64>, &T)> {
+        self.0
+            .iter()
+            .map(|(&start, (end, value))| (start..*end, value))
+    }
+
     pub fn at(&self, addr: u64) -> Option<&T> {
         self.0
             .range(..=addr)

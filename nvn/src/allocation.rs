@@ -10,6 +10,11 @@ pub(crate) struct Memory {
 #[derive(Clone)]
 pub struct Pool(pub(crate) Arc<Buffer>);
 impl Pool {
+    pub fn has_raw_host_mapping(&self) -> bool {
+        self.0.raw_host.is_some()
+    }
+}
+impl Pool {
     pub fn size(&self) -> u64 {
         self.0.size
     }
@@ -92,6 +97,7 @@ pub(crate) struct Buffer {
     pub size: u64,
     pub address: u64,
     host: bool,
+    pub(crate) raw_host: Option<usize>,
     pub(crate) arena: std::sync::OnceLock<crate::upload_arena::Mapped>,
 }
 
@@ -241,10 +247,28 @@ impl Buffer {
                 unsafe { ctx.vk.free_memory(mem.raw, None) };
                 return Err(e.into());
             }
-            Ok((mem, host))
+            let raw_host = if placement == Placement::RawArena
+                && system_buffer_type(ctx, r).is_some()
+            {
+                match unsafe {
+                    ctx.vk
+                        .map_memory(mem.raw, 0, size, vk::MemoryMapFlags::empty())
+                } {
+                    Ok(ptr) => Some(ptr as usize),
+                    Err(error) => {
+                        eprintln!(
+                            "nvn: coherent raw pool mapping unavailable; readback remains required: {error:?}"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            Ok((mem, host, raw_host))
         };
         match allocate() {
-            Ok((memory, host)) => Ok(Arc::new(Self {
+            Ok((memory, host, raw_host)) => Ok(Arc::new(Self {
                 ctx: ctx.clone(),
                 handle,
                 memory,
@@ -255,6 +279,7 @@ impl Buffer {
                     )
                 },
                 host,
+                raw_host,
                 arena: Default::default(),
             })),
             Err(e) => {
@@ -332,7 +357,7 @@ impl Buffer {
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
-            if self.arena.get().is_some() {
+            if self.arena.get().is_some() || self.raw_host.is_some() {
                 self.ctx.vk.unmap_memory(self.memory.raw);
             }
             self.ctx.vk.destroy_buffer(self.handle, None);

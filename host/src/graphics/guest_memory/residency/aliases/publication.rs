@@ -83,11 +83,20 @@ impl Resources {
 }
 
 impl Aliases {
-    pub(in crate::graphics::guest_memory) fn publication_bytes(
+    pub(in crate::graphics::guest_memory) fn discard_host_release(
+        &mut self,
+        span: &nvn::PhysicalSlice,
+    ) {
+        self.host_visible
+            .remove(span.address()..span.address() + span.size());
+    }
+
+    pub(in crate::graphics::guest_memory) fn host_release(
         &self,
         range: Range<u64>,
-        loan: &mut WordLoan<'_>,
-    ) -> Vec<(Range<u64>, Vec<u8>)> {
-        self.words.publication_bytes(loan, range)
+    ) -> Option<nvn::Submission> {
+        let mut parts = self.host_visible.overlaps(range.clone());
+        let (part, receipt) = parts.next()?;
+        (part == range).then(|| receipt.0.clone())
     }
 }

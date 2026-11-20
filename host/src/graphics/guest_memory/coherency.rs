@@ -211,7 +211,8 @@ impl Resources {
         space: &SharedSpace,
         ready: ReadyPage,
     ) -> Result<bool, BootFault> {
-        self.coherence.commit_publication(space, ready)
+        self.coherence
+            .commit_publication(&mut self.aliases, space, ready)
     }
 
     pub(in crate::graphics) fn finish_cpu_publication(

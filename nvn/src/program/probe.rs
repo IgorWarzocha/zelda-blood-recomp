@@ -265,5 +265,6 @@ fn kind(op: &Op) -> &'static str {
         Op::UploadImage(_) => "upload_image",
         Op::Barrier => "barrier",
         Op::HostRead(_) => "host_read",
+        Op::HostRaw(_) => "host_raw",
     }
 }

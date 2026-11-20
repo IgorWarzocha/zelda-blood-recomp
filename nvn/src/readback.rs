@@ -33,6 +33,59 @@ pub(crate) fn host_visibility(ctx: &Context, cmd: vk::CommandBuffer, span: &Span
     }
 }
 
+pub(crate) fn raw_visibility(ctx: &Context, cmd: vk::CommandBuffer, spans: &[Span]) {
+    let release: Vec<_> = spans
+        .iter()
+        .map(|s| {
+            vk::BufferMemoryBarrier2::default()
+                .buffer(s.buffer.handle)
+                .offset(s.offset)
+                .size(s.len)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                .dst_access_mask(vk::AccessFlags2::HOST_READ)
+        })
+        .collect();
+    unsafe {
+        ctx.vk.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().buffer_memory_barriers(&release),
+        )
+    }
+}
+
+impl PhysicalSlice {
+    pub fn has_raw_host_mapping(&self) -> bool {
+        self.span.buffer.raw_host.is_some()
+    }
+
+    /// # Safety
+    /// This exact range must have an accepted host visibility release and
+    /// completed producer. Hold the GPU admission owner across copy and the
+    /// final alias/version check so no later writer can race the mapping.
+    pub unsafe fn copy_host_raw(&self, out: &mut [u8]) -> Result<(), Error> {
+        let ptr = self
+            .span
+            .buffer
+            .raw_host
+            .ok_or(Error::Invalid("raw pool not mapped"))?;
+        if out.len() as u64 != self.size() {
+            return Err(Error::Invalid("direct raw copy size mismatch"));
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (ptr as *const u8).add(self.span.offset as usize),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        Ok(())
+    }
+}
+
 /// Private staging and its producing submission travel together; no global device borrow to publish.
 pub struct Readback {
     pub(crate) stage: Arc<Buffer>,
@@ -85,12 +138,23 @@ impl Device {
         &mut self,
         programs: &[Program],
         sources: &[&[PhysicalSlice]],
+        host_raw: &[PhysicalSlice],
     ) -> Result<(Submission, Vec<Readback>), Error> {
-        if sources.is_empty() {
+        if sources.is_empty() && host_raw.is_empty() {
             return Ok((self.submit(programs)?, Vec::new()));
         }
         let mut stages = Vec::with_capacity(sources.len());
         let suffix = self.compile(|r| {
+            if !host_raw.is_empty() {
+                if host_raw.iter().any(|s| {
+                    !s.has_raw_host_mapping() || !Arc::ptr_eq(&s.span.buffer.ctx, self.context())
+                }) {
+                    return Err(Error::Invalid("invalid raw host release"));
+                }
+                r.ops.push(Op::HostRaw(
+                    host_raw.iter().map(|s| s.span.clone()).collect(),
+                ));
+            }
             for group in sources {
                 let size = group.iter().try_fold(0u64, |size, source| {
                     if !(source.address() | source.size()).is_multiple_of(4) {

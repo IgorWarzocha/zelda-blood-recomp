@@ -3,6 +3,8 @@ use super::{
     *,
 };
 use std::collections::HashMap;
+mod direct;
+use direct::{DirectPatch, publish_direct};
 
 struct PendingPage {
     address: u64,
@@ -10,7 +12,7 @@ struct PendingPage {
     submission: WriteReceipt,
     // (page offset, tightly packed GPU staging range)
     patches: Vec<(usize, Range<usize>)>,
-    known: Vec<(usize, Vec<u8>)>,
+    direct: Vec<DirectPatch>,
 }
 
 pub(in crate::graphics) struct PagePublication {
@@ -54,13 +56,21 @@ impl PagePublication {
             .map(nvn::Readback::publish)
             .transpose()
             .map_err(fault)?;
-        let mut last = None;
+        let mut waited = None;
         for page in &self.pages {
-            if !page.known.is_empty() && last != Some(page.submission.0.value()) {
-                if !page.submission.0.wait_timeout(u64::MAX).map_err(fault)? {
-                    return Err(fault("NVN publication producer did not complete"));
+            for release in page
+                .direct
+                .iter()
+                .map(|patch| &patch.release)
+                .chain((!page.direct.is_empty()).then_some(&page.submission.0))
+            {
+                if waited == Some(release.value()) {
+                    continue;
                 }
-                last = Some(page.submission.0.value());
+                if !release.wait_timeout(u64::MAX).map_err(fault)? {
+                    return Err(fault("NVN raw publication producer did not complete"));
+                }
+                waited = Some(release.value());
             }
         }
         let mut decoded = Vec::new();
@@ -81,7 +91,7 @@ impl PagePublication {
         let mut direct = 0usize;
         for work in self.pages {
             if let [(offset, patch)] = work.patches.as_slice()
-                && work.known.is_empty()
+                && work.direct.is_empty()
             {
                 if *offset > PAGE_SIZE as usize || patch.len() > PAGE_SIZE as usize - *offset {
                     return Err(fault("NVN publication patch exceeds page"));
@@ -90,20 +100,15 @@ impl PagePublication {
                 pages.push(PageBytes { work, masked: None });
                 continue;
             }
-            if work.patches.is_empty() && work.known.len() == 1 {
+            if !work.direct.is_empty() {
                 pages.push(PageBytes { work, masked: None });
                 continue;
             }
             let mut bytes = vec![0; PAGE_SIZE as usize];
-            let mut ranges = Vec::with_capacity(work.patches.len() + work.known.len());
+            let mut ranges = Vec::with_capacity(work.patches.len());
             for (offset, patch) in &work.patches {
                 let range = *offset..*offset + patch.len();
                 bytes[range.clone()].copy_from_slice(source.slice(patch.clone()));
-                ranges.push(range);
-            }
-            for (offset, data) in &work.known {
-                let range = *offset..*offset + data.len();
-                bytes[range.clone()].copy_from_slice(data);
                 ranges.push(range);
             }
             merge(&mut ranges);
@@ -152,8 +157,7 @@ impl Resources {
         let mut pages = Vec::new();
         let mut buffers: Vec<CpuSpan> = Vec::new();
         let mut offset = 0usize;
-        let mut known_bytes = 0;
-        let mut loan = WordLoan::new(self.space.as_ref(), None);
+        let mut direct = true;
         for (address, generation) in scopes
             .iter()
             .flat_map(|s| self.coherence.guards.overlaps(s.clone()))
@@ -169,48 +173,61 @@ impl Resources {
                 .ok_or_else(|| fault("missing NVN page receipt"))?
                 .clone();
             let mut patches = Vec::new();
-            let mut known = Vec::new();
+            let mut mapped = Vec::new();
+            direct &= self
+                .coherence
+                .images
+                .get(&address)
+                .is_none_or(Vec::is_empty);
             for (range, owner) in self.coherence.raw.overlaps(address..address + PAGE_SIZE) {
-                let size = range.end - range.start;
-                let physical = owner.0.cpu_slice(range.start, size)?.address();
-                let mut cursor = range.start;
-                for (part, data) in self
-                    .aliases
-                    .publication_bytes(physical..physical + size, &mut loan)
-                {
-                    let start = range.start + part.start - physical;
-                    append_read(
-                        &owner.0,
-                        cursor..start,
-                        address,
-                        &mut patches,
-                        &mut offset,
-                        &mut buffers,
-                    )?;
-                    cursor = start + data.len() as u64;
-                    known_bytes += data.len();
-                    known.push(((start - address) as usize, data));
+                if direct && owner.0.has_mapped_raw() {
+                    let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
+                    if let Some(release) = self
+                        .aliases
+                        .host_release(span.address()..span.address() + span.size())
+                    {
+                        mapped.push(DirectPatch {
+                            at: (range.start - address) as usize,
+                            span,
+                            release,
+                        });
+                    } else {
+                        direct = false;
+                    }
+                } else {
+                    direct = false;
                 }
                 append_read(
                     &owner.0,
-                    cursor..range.end,
+                    range,
                     address,
                     &mut patches,
                     &mut offset,
                     &mut buffers,
                 )?;
             }
+            direct &= !mapped.is_empty();
             pages.push(PendingPage {
                 address,
                 generation,
                 submission,
                 patches,
-                known,
+                direct: mapped,
             });
         }
-        drop(loan);
         if pages.is_empty() {
             return Ok(None);
+        }
+        if direct {
+            return Ok(Some(PagePublication {
+                pages,
+                readback: None,
+                scope: scopes,
+                codecs: Vec::new(),
+            }));
+        }
+        for page in &mut pages {
+            page.direct.clear();
         }
         let spans = buffers
             .into_iter()
@@ -260,7 +277,7 @@ impl Resources {
             }
         }
         let snapshot = match &pages[..] {
-            [page] if known_bytes == 0 => self
+            [page] => self
                 .aliases
                 .observe_raw(&sources, page.submission.0.value()),
             _ => None,
@@ -281,13 +298,9 @@ impl Resources {
             platform::frame_trace::event(
                 "nvn_cpu_readback",
                 format_args!(
-                    "first_page={} first_patch={:?} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={} readback_batch={} producer_copy={producer_copy} proved_bytes={known_bytes}",
+                    "first_page={} first_patch={:?} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={} readback_batch={} producer_copy={producer_copy}",
                     pages[0].address,
-                    pages[0]
-                        .patches
-                        .first()
-                        .map(|(at, r)| (*at, r.len()))
-                        .or_else(|| pages[0].known.first().map(|(at, data)| (*at, data.len()))),
+                    pages[0].patches.first().map(|(at, r)| (*at, r.len())),
                     pages.len(),
                     sources.len(),
                     native_offset - raw_bytes,
@@ -308,6 +321,7 @@ impl Resources {
 impl Coherence {
     pub(super) fn commit_publication(
         &mut self,
+        aliases: &mut residency::Aliases,
         space: &SharedSpace,
         ready: ReadyPage,
     ) -> Result<bool, BootFault> {
@@ -323,6 +337,11 @@ impl Coherence {
             };
             if generation != page.work.generation
                 || self.versions.at(address) != Some(&page.work.submission)
+                || page.work.direct.iter().any(|patch| {
+                    aliases
+                        .host_release(patch.range())
+                        .is_none_or(|current| current.value() != patch.release.value())
+                })
             {
                 complete = false;
                 continue;
@@ -331,10 +350,8 @@ impl Coherence {
                 memory
                     .canonical_write_ranges(GuestAddr::new(address), bytes, ranges)
                     .map_err(mem)?;
-            } else if let [(offset, bytes)] = page.work.known.as_slice() {
-                memory
-                    .canonical_write(GuestAddr::new(address + *offset as u64), bytes)
-                    .map_err(mem)?;
+            } else if !page.work.direct.is_empty() {
+                publish_direct(&mut memory, address, &page.work.direct)?;
             } else {
                 let (offset, patch) = &page.work.patches[0];
                 memory
@@ -353,8 +370,32 @@ impl Coherence {
             let span = address..address + PAGE_SIZE;
             self.guards.remove(span.clone());
             self.versions.remove(span.clone());
+            for (range, owner) in self.raw.overlaps(span.clone()) {
+                if owner.0.has_mapped_raw() {
+                    aliases.discard_host_release(
+                        &owner.0.cpu_slice(range.start, range.end - range.start)?,
+                    );
+                }
+            }
             self.raw.remove(span);
             self.images.remove(&address);
+            if !page.work.direct.is_empty()
+                && platform::frame_trace::event_enabled("nvn_cpu_direct_raw")
+            {
+                platform::frame_trace::event(
+                    "nvn_cpu_direct_raw",
+                    format_args!(
+                        "page={address} fragments={} bytes={} newest_producer={}",
+                        page.work.direct.len(),
+                        page.work
+                            .direct
+                            .iter()
+                            .map(|patch| patch.span.size())
+                            .sum::<u64>(),
+                        page.work.submission.0.value(),
+                    ),
+                );
+            }
         }
         Ok(complete
             && ready

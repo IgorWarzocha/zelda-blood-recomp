@@ -92,10 +92,21 @@ impl Aliases {
         device: &mut nvn::Device,
         mut batch: AliasBatch<'_>,
         seed: Option<nvn::Program>,
+        host_writes: &[nvn::PhysicalSlice],
     ) -> Result<nvn::Submission, BootFault> {
         let mut sources = Vec::new();
         let mut indices = Vec::new();
         for (i, slot) in self.observed.0.iter().enumerate() {
+            if !host_writes.is_empty()
+                && slot.ranges().all(|range| {
+                    host_writes.iter().any(|write| {
+                        write.address() <= range.start
+                            && write.address() + write.size() >= range.end
+                    })
+                })
+            {
+                continue;
+            }
             if !slot
                 .ranges()
                 .any(|r| batch.pending.current.overlaps(r).next().is_some())
@@ -117,9 +128,21 @@ impl Aliases {
             batch.programs.to_mut().insert(0, seed);
         }
         let (receipt, copies) = device
-            .submit_observed(&batch.programs, &sources)
+            .submit_observed(&batch.programs, &sources, host_writes)
             .map_err(fault)?;
         self.commit(batch);
+        for span in host_writes {
+            let range = span.address()..span.address() + span.size();
+            let mut raw = Vec::new();
+            for (part, owner) in self.current.overlaps(range) {
+                if matches!(owner, OwnerPlane::Raw) {
+                    raw.push(part);
+                }
+            }
+            for part in raw {
+                self.host_visible.set(part, HostVisible(receipt.clone()));
+            }
+        }
         for (index, copy) in indices.into_iter().zip(copies) {
             self.observed.0[index].value = Some(copy);
         }

@@ -29,6 +29,7 @@ pub(crate) enum Op {
     UploadImage(crate::texture::Upload),
     Barrier,
     HostRead(Span),
+    HostRaw(Vec<Span>),
 }
 
 /// Owned across guest SDK calls. Only the short append borrows the live address map.

@@ -202,6 +202,7 @@ pub(super) fn record_op(
             seen.clear()
         }
         Op::HostRead(s) => crate::readback::host_visibility(ctx, cmd, s),
+        Op::HostRaw(spans) => crate::readback::raw_visibility(ctx, cmd, spans),
     }
     Ok(())
 }

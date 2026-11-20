@@ -136,6 +136,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_queue_submit"
             | "nvn_issue_cut"
             | "nvn_cpu_readback"
+            | "nvn_cpu_direct_raw"
             | "nvn_graphics_pso"
             | "native_dependencies"
             | "native_enqueue_result"

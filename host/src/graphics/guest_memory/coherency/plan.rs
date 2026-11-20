@@ -245,7 +245,15 @@ impl Resources {
                 format_args!("programs={}", programs.len()),
             );
             let work = seed.as_ref().map(|s| s.record(device)).transpose()?;
-            let receipt = self.aliases.submit_observed(device, aliases, work)?;
+            let mut host_writes = Vec::new();
+            for write in &writes {
+                if write.pool.has_mapped_raw() {
+                    host_writes.push(write.pool.cpu_slice(write.range.start, write.size())?);
+                }
+            }
+            let receipt = self
+                .aliases
+                .submit_observed(device, aliases, work, &host_writes)?;
             if let Some(seed) = seed {
                 seed.trace_video(&receipt);
                 self.coherence.commit_seed(seed.stamps);
