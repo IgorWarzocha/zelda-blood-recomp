@@ -7,6 +7,7 @@ use std::{
     collections::VecDeque,
     sync::{Arc, OnceLock},
 };
+pub(crate) mod cuts;
 
 const PROGRAM_LIMIT: usize = 24;
 const EPOCH_LIMIT: usize = 48;
@@ -136,9 +137,10 @@ struct Active {
     canvas: WeakSurface,
     initial_writer: u64,
     latest_canvas: Option<(u64, usize, usize)>,
-    rows: VecDeque<(WeakSurface, u64, bool, String)>,
+    rows: VecDeque<(WeakSurface, (u64, usize, usize), bool, String)>,
     gates: VecDeque<String>,
     omitted: usize,
+    cuts: cuts::Accepted,
 }
 
 impl Trace {
@@ -164,7 +166,7 @@ impl Trace {
                 a.rows.pop_front();
                 a.omitted += 1;
             }
-            a.rows.push_back((row.surface.clone(), value, row.may_write, format!(
+            a.rows.push_back((row.surface.clone(), (value, program, row.seq), row.may_write, format!(
                 "submit={value} program={program} op={} target={:#x} kind={} may_write={}{detail}",
                 row.seq, row.id, row.kind, row.may_write,
             )));
@@ -204,6 +206,7 @@ impl Device {
             rows: VecDeque::new(),
             gates: VecDeque::new(),
             omitted: 0,
+            cuts: Default::default(),
         });
     }
 
@@ -217,16 +220,22 @@ impl Device {
         }
     }
 
-    pub fn finish_scene_window_trace(&mut self, window: &Surface) {
+    pub fn finish_scene_window_trace(
+        &mut self,
+        window: &Surface,
+        samples: &mut crate::renderer::ScenePixelSamples,
+    ) {
         let Some(a) = self.window_trace.active.take() else {
             return;
         };
         let writer = window.last_write_value();
-        let mut joined = false;
+        let mut last_window_write = None;
         let mut window_ops = 0;
-        for (s, submit, may_write, row) in a.rows {
+        for (s, position, may_write, row) in a.rows {
             let target = if s.matches(window) {
-                joined |= writer == Some(submit) && may_write;
+                if may_write {
+                    last_window_write = Some(position);
+                }
                 window_ops += 1;
                 "window"
             } else if s == a.canvas {
@@ -238,6 +247,10 @@ impl Device {
         }
         for gate in a.gates {
             eprintln!("nvn.scene_window epoch={} gate {gate}", a.epoch);
+        }
+        let joined = last_window_write.is_some_and(|(value, _, _)| writer == Some(value));
+        if joined && a.omitted == 0 {
+            samples.fade = a.cuts.complete(window, last_window_write);
         }
         eprintln!(
             "nvn.scene_window epoch={} window={:#x} writer={writer:?} canvas_initial_writer={} window_ops={window_ops} writer_joined={joined} omitted={}; submit and binding evidence only, not pixel coverage",

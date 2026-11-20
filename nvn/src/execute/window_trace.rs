@@ -3,6 +3,29 @@ use crate::{DescriptorValue, Draw, DrawArgs, WeakSurface};
 use std::fmt::{self, Write};
 
 impl Launch {
+    pub(crate) fn bound_sampled_surface(&self, surface: &WeakSurface) -> bool {
+        self.packet.materials.iter().any(|m| {
+            m.surfaces().iter().any(|s| surface.matches(s))
+                && m.descriptors().iter().any(|d| {
+                    if d.write {
+                        return false;
+                    }
+                    let view = match &d.value {
+                        DescriptorValue::OrderedSampled(v)
+                        | DescriptorValue::Texture(v)
+                        | DescriptorValue::Combined(v, _) => v,
+                        _ => return false,
+                    };
+                    let info = view.info();
+                    info.usage.contains(vk::ImageUsageFlags::SAMPLED)
+                        && info.aspects == vk::ImageAspectFlags::COLOR
+                        && info.levels == (0..1)
+                        && info.layers == (0..1)
+                        && surface.matches(view.surface())
+                })
+        })
+    }
+
     pub(crate) fn window_draw(&self) -> Option<&Draw> {
         match &self.action {
             Action::Draw(draw) => Some(draw),
@@ -30,8 +53,8 @@ impl Launch {
         let draw = self.window_draw().unwrap();
         let target = draw.colors[slot].as_ref().unwrap().info();
         let mut detail = String::new();
-        if let Some(sources) = &draw.diagnostic_sources {
-            let [first, fragment] = &**sources;
+        if let Some(diagnostics) = &draw.diagnostics {
+            let [first, fragment] = &diagnostics.sources;
             write!(
                 detail,
                 " vertex_or_mesh={} fs={}",

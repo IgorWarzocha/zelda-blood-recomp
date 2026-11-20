@@ -1,4 +1,7 @@
+mod fade;
 mod pixels;
+pub(crate) use fade::FadeRead;
+pub use fade::{FadeValues, OperandWords, VertexInputs};
 pub(crate) use pixels::PixelRead;
 pub use pixels::{ImageSamples, PixelSummary};
 

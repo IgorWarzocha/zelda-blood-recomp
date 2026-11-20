@@ -1,5 +1,6 @@
 //! Assemble one native graphics launch from retained stage and target products.
 mod arguments;
+mod fade;
 mod pipelines;
 mod rate;
 use super::{
@@ -301,19 +302,38 @@ impl Cache {
         )?;
         let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
-        let diagnostic_sources = (device.scene_window_trace_enabled()
+        let diagnostics = (device.scene_window_trace_enabled()
             && attachments
                 .colors
                 .iter()
                 .flatten()
                 .any(|view| device.scene_window_trace_candidate(view.surface())))
         .then(|| {
-            Arc::new([if mesh { 7 } else { 0 }, 1].map(|slot| {
+            let sources = [if mesh { 7 } else { 0 }, 1].map(|slot| {
                 register.stages[slot]
                     .source
                     .as_ref()
                     .map_or([0; 32], |s| s.identity())
-            }))
+            });
+            Arc::new(nvn::scene::DrawDiagnostics {
+                sources,
+                fragment_c7: assembly.stages[1]
+                    .as_ref()
+                    .and_then(|s| s.fade_operand.as_deref().cloned()),
+                vertex_palette: assembly.stages[0]
+                    .as_ref()
+                    .and_then(|s| s.fade_operand.as_deref().cloned()),
+                vertex_fetch: (sources == [nvn::scene::FADE_VERTEX, nvn::scene::FADE_FRAGMENT])
+                    .then(|| {
+                        fade::fetch(
+                            &inputs.vertices,
+                            graphics,
+                            &vertices,
+                            next.command,
+                            index.as_ref(),
+                        )
+                    }),
+            })
         });
         let draw = nvn::Draw {
             rate,
@@ -326,7 +346,7 @@ impl Cache {
             index,
             vertices,
             args,
-            diagnostic_sources,
+            diagnostics,
         };
         let origin = if scene_enabled
             && assembly.stages[1]

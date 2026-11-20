@@ -193,23 +193,25 @@ impl Device {
                 Ok(())
             })?)
         };
+        let mut cuts = self.window_trace.prepare_cuts(self, lists);
+        let ordered = cuts.interleave(lists);
         let mut buffers = Vec::with_capacity(
-            lists.len()
+            ordered.len()
                 + usize::from(init.is_some())
                 + usize::from(shaders)
                 + usize::from(timestamps),
         );
-        buffers.extend(init.iter().chain(lists).map(|p| {
+        buffers.extend(init.iter().chain(ordered.iter()).map(|p| {
             vk::CommandBufferSubmitInfo::default().command_buffer(p.0.encoding().unwrap().cmd)
         }));
         let probe = if self.probe.active.is_some() {
             let mut sampled = Vec::new();
             let lists = if let Some(init) = &init {
                 sampled.push(init.clone());
-                sampled.extend_from_slice(lists);
+                sampled.extend_from_slice(&ordered);
                 sampled.as_slice()
             } else {
-                lists
+                ordered.as_ref()
             };
             self.probe.begin(&self.ctx, lists)?
         } else {
@@ -227,8 +229,11 @@ impl Device {
             Ok(receipt) => receipt,
             Err(error) => {
                 if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                    self.pending
-                        .extend(init.iter().chain(lists).map(|p| (u64::MAX, p.clone())));
+                    self.pending.extend(
+                        init.iter()
+                            .chain(ordered.iter())
+                            .map(|p| (u64::MAX, p.clone())),
+                    );
                     if let Some(sample) = probe {
                         self.probe.retain(u64::MAX, sample);
                     }
@@ -243,6 +248,8 @@ impl Device {
         if let Some(init) = init {
             self.pending.push_back((receipt.value, init));
         }
+        self.pending
+            .extend(cuts.programs().map(|p| (receipt.value, p.clone())));
         let window_trace = &mut self.window_trace;
         let trace_active = window_trace.active();
         self.pending
@@ -250,6 +257,7 @@ impl Device {
                 let encoding = p.0.encoding().unwrap();
                 encoding.accepted(receipt.value);
                 if trace_active {
+                    cuts.accepted(window_trace, receipt.value, index);
                     window_trace.accepted(receipt.value, index, &encoding.window_writes);
                 }
                 (receipt.value, p.clone())

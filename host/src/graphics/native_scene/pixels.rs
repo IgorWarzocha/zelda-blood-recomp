@@ -80,6 +80,11 @@ impl Join {
         frame: Option<u64>,
         report: Option<PresentPixelReport>,
     ) {
+        let fade = report.as_ref().and_then(|r| r.fade.as_ref());
+        eprintln!(
+            "nvn.scene_fade epoch={} scene={} guest_frame={frame:?} wsi={wsi} cut={fade:?}",
+            self.epoch, self.scene,
+        );
         let fmt = |sample| match sample {
             Some(Ok(summary)) => format!("{summary:?}"),
             Some(Err(error)) => format!("unknown({error})"),

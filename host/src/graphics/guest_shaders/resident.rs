@@ -13,6 +13,7 @@ use nvn::{
     PhysicalUse, Pipeline, Sampler,
 };
 use std::collections::VecDeque;
+mod fade;
 mod mappings;
 mod material;
 mod qualification;
@@ -127,6 +128,7 @@ pub(crate) struct StagePacket {
     pub pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     pub(super) scene: Option<Box<scene::Original>>,
     pub(super) scene_origin_reader: bool,
+    pub(crate) fade_operand: Option<Box<nvn::scene::FadeOperand>>,
 }
 
 impl StagePacket {
@@ -198,6 +200,10 @@ impl Recipe {
         let mut seed = Seed::new();
         let mut offsets = [None; n::CBUF_COUNT];
         let mut has_guest_mappings = !self.windows.is_empty();
+        let diagnostic_source = device
+            .scene_window_trace_enabled()
+            .then(|| self.source.identity());
+        let mut fade_operand = None;
         for (slot, bank) in self.banks.banks.iter().enumerate() {
             let slice = match bank {
                 Bank::Empty => continue,
@@ -222,6 +228,13 @@ impl Recipe {
                     }
                     let slice = &uses[position].range;
                     constants[slot] = constant(slice.address(), slice.size())?;
+                    if slot == 7 && diagnostic_source == Some(nvn::scene::FADE_FRAGMENT) {
+                        fade_operand =
+                            slice.slice(0, 44).ok().map(|data| nvn::scene::FadeOperand {
+                                guest: range.address,
+                                data,
+                            });
+                    }
                     continue;
                 }
                 Bank::Bytes(bytes) if slot == 0 && self.driver_patch.is_some() => {
@@ -271,6 +284,9 @@ impl Recipe {
             }
         }
         let spans = roots::disjoint(&windows);
+        if diagnostic_source == Some(nvn::scene::FADE_VERTEX) {
+            fade_operand = fade::vertex(self, &spans, &uses);
+        }
         let memory_offset = seed.add(&roots::span_bytes(&spans));
         let hints = roots::hint_spans(&self.hint_pointers, &spans);
         let hint_offset = seed.add(&roots::span_bytes(&hints));
@@ -396,6 +412,7 @@ impl Recipe {
             pointers: self.pointer_witness.clone(),
             scene,
             scene_origin_reader,
+            fade_operand: fade_operand.map(Box::new),
         })
     }
 }

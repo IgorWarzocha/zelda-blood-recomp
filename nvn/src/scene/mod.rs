@@ -1,5 +1,6 @@
 //! Temporal reconstruction in the graphics queue, upstream of the actual
 //! original composite. A frame lease is never a reusable guest program.
+mod fade;
 mod input;
 mod record;
 
@@ -13,9 +14,11 @@ use native_vk::scene::{SLOTS, SceneDevice, SceneGpu};
 use std::sync::{Arc, Mutex};
 
 pub use crate::{
-    readback::{ImageSamples, PixelSummary},
+    program::window_trace::cuts::FadeReport,
+    readback::{FadeValues, ImageSamples, OperandWords, PixelSummary, VertexInputs},
     renderer::{PresentPixelReport, ScenePixelSamples},
 };
+pub use fade::{DrawDiagnostics, FADE_FRAGMENT, FADE_VERTEX, FINAL_BLIT, FadeFetch, FadeOperand};
 pub use input::{SceneHdr, SceneOrigin, whole_2d_extent};
 pub use native_vk::SceneSettings;
 pub use native_vk::scene::CAMERA_BYTES;

@@ -1,5 +1,6 @@
 use crate::{
     Device, Error, Surface,
+    program::window_trace::cuts::{FadeReport, Reads},
     readback::{ImageSamples, PixelRead, PixelSummary},
 };
 use ash::vk;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 pub struct ScenePixelSamples {
     hdr: Option<PixelRead>,
     canvas: Option<PixelRead>,
+    pub(crate) fade: Option<Reads>,
 }
 
 impl ScenePixelSamples {
@@ -25,6 +27,7 @@ pub struct PresentPixelReport {
     pub hdr: Option<Result<PixelSummary, Error>>,
     pub canvas: Option<Result<PixelSummary, Error>>,
     pub window_source: Result<PixelSummary, Error>,
+    pub fade: Option<FadeReport>,
 }
 
 impl Device {
@@ -125,6 +128,7 @@ impl Device {
                                 hdr: scene.hdr.map(PixelRead::summarize_completed),
                                 canvas: scene.canvas.map(PixelRead::summarize_completed),
                                 window_source: window.and_then(PixelRead::summarize_completed),
+                                fade: scene.fade.map(Reads::summarize_completed),
                             })
                     } else {
                         None
