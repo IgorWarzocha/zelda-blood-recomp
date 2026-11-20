@@ -42,7 +42,7 @@ impl SmallSeeds {
         if bytes > CLASS_MAX {
             return SmallSeed::NotSmall;
         }
-        let room = self.0.live.fetch_update(Relaxed, Relaxed, |live| {
+        let room = self.0.live.try_update(Relaxed, Relaxed, |live| {
             (live + bytes <= LIVE_LIMIT).then_some(live + bytes)
         });
         let Ok(previous) = room else {
