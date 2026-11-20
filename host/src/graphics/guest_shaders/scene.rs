@@ -155,17 +155,6 @@ impl StagePacket {
             indirect_driver,
         })
     }
-
-    pub fn scene_readonly_vertex(&self) -> Result<ShaderPacket, BootFault> {
-        if self.artifact.stage != n::Stage::Vertex
-            || self.artifact.interface.global_access & n::ACCESS_WRITE != 0
-            || self.uses.iter().any(|use_| use_.write)
-            || self.descriptors.iter().any(|descriptor| descriptor.write)
-        {
-            return Err(fault("native scene companion vertex is not readonly"));
-        }
-        Ok(self.single_stage())
-    }
 }
 
 fn overlay(original: &Original, request: &ScenePatch<'_>) -> Result<Option<Vec<u8>>, BootFault> {

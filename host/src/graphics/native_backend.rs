@@ -155,18 +155,6 @@ impl Call<'_> {
         write(address, bytes)
     }
 
-    pub(crate) fn atomic_load_u32(&self, address: u64) -> Result<u32, BootFault> {
-        with_memory(|space| space.atomic_load_u32(memory::GuestAddr::new(address)))
-    }
-
-    pub(crate) fn atomic_store_u32(&self, address: u64, value: u32) -> Result<(), BootFault> {
-        with_memory(|space| space.atomic_store_u32(memory::GuestAddr::new(address), value))
-    }
-
-    pub(crate) fn atomic_add_u32(&self, address: u64, value: u32) -> Result<u32, BootFault> {
-        with_memory(|space| space.atomic_add_u32(memory::GuestAddr::new(address), value))
-    }
-
     pub(crate) fn defer_callback(&mut self, address: u64, args: Vec<u64>) -> Result<(), BootFault> {
         self.defer(Deferred::Callback {
             address,

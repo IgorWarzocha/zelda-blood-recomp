@@ -4,7 +4,7 @@ use std::ops::Range;
 impl Pool {
     pub(super) fn change_buffers(&self) -> Result<(), BootFault> {
         self.buffer_version
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
             .map(|_| ())
             .map_err(|_| fault("NVN buffer incarnation exhausted"))
     }
