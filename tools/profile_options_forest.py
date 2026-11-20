@@ -11,7 +11,7 @@ import time
 from profile_causal import launch
 from profile_options import InputRoute, live_input
 from profile_recording import Recording, export_recordings
-from diagnostics.phased_capture import summarize
+from profile_phase_receipt import summarize
 
 
 class Capture:

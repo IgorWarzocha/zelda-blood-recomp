@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import signal
 
-from .frame_causal import guest_boundary, number, read_capture, word
+from diagnostics.frame_causal import guest_boundary, number, read_capture, word
 
 
 NAMES = ("options", "black-load", "visible-forest")
