@@ -147,6 +147,7 @@ impl StagePacket {
         });
         Ok(SceneStage {
             shader: ShaderPacket {
+                null_checks: self.null_checks.clone(),
                 roots,
                 uses: uses.into(),
                 descriptors,

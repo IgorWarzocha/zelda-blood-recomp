@@ -12,6 +12,7 @@ use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub struct Device {
     barrier: Option<Program>,
+    pub(crate) null_pipeline: Option<crate::Pipeline>,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
     tiling: std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
     astc: crate::astc::Decoder,
@@ -40,6 +41,7 @@ impl Device {
         let fault = fault::bank(&ctx)?;
         Ok(Self {
             barrier: None,
+            null_pipeline: None,
             timestamps: None,
             astc: Default::default(),
             tiling: Default::default(),

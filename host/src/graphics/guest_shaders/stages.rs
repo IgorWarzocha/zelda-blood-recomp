@@ -110,8 +110,14 @@ impl Cache<CheckedView> {
             None => input.source.analysis().map_err(fault)?,
         };
         let banks = Banks::new(info, input.bindings, input.launch, &analysis.constants)?;
-        let descriptors =
-            Descriptors::select(input.source, &analysis, &banks, input.launch, directory)?;
+        let descriptors = Descriptors::select(
+            input.source,
+            &analysis,
+            &banks,
+            input.launch,
+            directory,
+            caps.null_descriptor,
+        )?;
         let mut specialization =
             super::startup::capability_spec(input.source, Default::default(), caps)?;
         if let Some(graphics) = input.graphics {

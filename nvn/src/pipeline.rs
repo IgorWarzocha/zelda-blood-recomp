@@ -91,7 +91,7 @@ impl PipelineCompiler {
         &self.0.caps
     }
 
-    fn install(
+    pub(crate) fn install(
         &self,
         bindings: &[BindingLayout],
         point: vk::PipelineBindPoint,

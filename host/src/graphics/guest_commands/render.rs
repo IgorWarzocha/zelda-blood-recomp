@@ -62,16 +62,19 @@ impl Assembly {
         let mut layouts = Vec::new();
         let mut uses = Vec::new();
         let mut descriptors = Vec::new();
+        let mut null_checks = Vec::new();
         let mut roots = [0; 8];
         for stage in stages.iter().flatten() {
             roots[stage.artifact.stage.native_index()] = stage.root;
             layouts.extend_from_slice(&stage.layout);
             uses.extend_from_slice(&stage.uses);
             descriptors.extend_from_slice(&stage.descriptors);
+            null_checks.extend_from_slice(&stage.null_checks);
         }
         Self {
             stages,
             packet: ShaderPacket {
+                null_checks: null_checks.into(),
                 roots,
                 uses: uses.into(),
                 descriptors: descriptors.into(),

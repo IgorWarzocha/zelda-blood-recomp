@@ -111,6 +111,9 @@ impl Recorder<'_> {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
         let set = p.bind(&packet.descriptors)?;
+        for check in packet.null_checks.iter() {
+            check.record(self)?;
+        }
         for u in packet.uses.iter() {
             self.attach(&u.range, true, u.write, false)?
         }

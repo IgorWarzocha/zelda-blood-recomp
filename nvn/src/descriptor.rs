@@ -31,6 +31,7 @@ impl Device {
 }
 #[derive(Clone)]
 pub enum DescriptorValue {
+    NullSampledImage,
     Texture(TextureView),
     Sampler(Sampler),
     Combined(TextureView, Sampler),
@@ -45,6 +46,7 @@ pub struct Descriptor {
 }
 #[derive(Clone)]
 pub struct ShaderPacket {
+    pub null_checks: Arc<[crate::NullCheck]>,
     pub roots: [u64; 8],
     pub uses: Arc<[PhysicalUse]>,
     pub descriptors: Arc<[Descriptor]>,
@@ -171,6 +173,7 @@ impl Pipeline {
                         .and_modify(|(_, write): &mut (_, bool)| *write |= d.write)
                         .or_insert_with(|| (v.surface().clone(), d.write));
                 }
+                (V::NullSampledImage, T::SAMPLED_IMAGE) if ctx.caps.null_descriptor => {}
                 (V::Sampler(_), T::SAMPLER) => {}
                 (V::Buffer(s), T::UNIFORM_BUFFER | T::STORAGE_BUFFER) => {
                     if !Arc::ptr_eq(ctx, &s.span.buffer.ctx) {

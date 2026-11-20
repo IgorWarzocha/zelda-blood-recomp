@@ -37,6 +37,7 @@ pub struct GpuCaps {
     pub mesh_group_total: u32,
     pub task_groups: [u32; 3],
     pub task_group_total: u32,
+    pub null_descriptor: bool,
     pub index8: bool,
     /// Nonzero only when DEVICE calibration is enabled on the graphics device.
     pub timestamp_bits: u32,
@@ -98,6 +99,7 @@ impl GameRenderer {
                 mesh_group_total: mesh.map_or(0, |m| m.mesh_total),
                 task_groups: mesh.map_or([0; 3], |m| m.task_count),
                 task_group_total: mesh.map_or(0, |m| m.task_total),
+                null_descriptor: l.null_descriptor,
                 index8: l.index_type_uint8,
                 timestamp_bits,
                 fsr: l.fsr.clone(),

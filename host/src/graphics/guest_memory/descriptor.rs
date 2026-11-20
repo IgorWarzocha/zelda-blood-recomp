@@ -181,6 +181,18 @@ impl Resources {
         })
     }
 
+    pub(in crate::graphics) fn unregistered_tic_zero(
+        &self,
+        pool: &DescriptorPool,
+    ) -> Result<Option<u64>, BootFault> {
+        if pool.0.sampler || pool.count() == 0 {
+            return Ok(None);
+        }
+        let key = self.descriptor_slot(pool, 0)?;
+        Ok((!self.descriptors.slots.contains_key(&key))
+            .then_some(pool.0.pool.address + pool.0.offset))
+    }
+
     pub(in crate::graphics) fn sampler_descriptor(
         &self,
         pool: &DescriptorPool,

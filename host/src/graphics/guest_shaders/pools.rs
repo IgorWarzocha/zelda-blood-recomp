@@ -9,7 +9,11 @@ use crate::graphics::guest_memory::{
 use nvn::abi as vk;
 use std::{cell::OnceCell, collections::BTreeMap};
 
-pub(super) type CheckedView = Arc<PreparedTextureView>;
+#[derive(Clone)]
+pub(super) enum CheckedView {
+    Image(Arc<PreparedTextureView>),
+    NullSlot(u64),
+}
 
 pub(super) struct Pools<'a> {
     resources: &'a Resources,
@@ -103,7 +107,42 @@ impl Directory for Pools<'_> {
             format: info.format.as_raw() as u32,
             texel_swizzle: [2, 3, 4, 5],
         };
-        Ok(Some((class, Arc::new(view))))
+        Ok(Some((class, CheckedView::Image(Arc::new(view)))))
+    }
+
+    fn null_sample(
+        &self,
+        usage: n::ImageUse,
+    ) -> Result<Option<(ImageClass, CheckedView)>, BootFault> {
+        let Some(pool) = self.textures else {
+            return Ok(None);
+        };
+        let Some(at) = self.resources.unregistered_tic_zero(pool)? else {
+            return Ok(None);
+        };
+        use n::ImageShape::*;
+        let (shape, arrayed) = match usage.dimension {
+            0 => (D1, false),
+            1 => (D2, false),
+            2 => (D3, false),
+            3 => (Cube, false),
+            4 => (D1, true),
+            5 => (D2, true),
+            7 => (Cube, true),
+            _ => return Ok(None),
+        };
+        Ok(Some((
+            ImageClass {
+                shape,
+                arrayed,
+                component: n::Scalar::Float,
+                format: 0,
+                depth: false,
+                multisampled: false,
+                texel_swizzle: [2, 3, 4, 5],
+            },
+            CheckedView::NullSlot(at),
+        )))
     }
 
     fn image_ids(&self, _kind: n::ImageKind) -> Result<Vec<u32>, BootFault> {

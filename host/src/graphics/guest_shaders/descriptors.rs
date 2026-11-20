@@ -60,6 +60,10 @@ pub(super) trait Directory {
         id: u32,
         kind: n::ImageKind,
     ) -> Result<Option<(ImageClass, Self::View)>, BootFault>;
+    fn null_sample(
+        &self,
+        usage: n::ImageUse,
+    ) -> Result<Option<(ImageClass, Self::View)>, BootFault>;
     fn image_ids(&self, kind: n::ImageKind) -> Result<Vec<u32>, BootFault>;
     fn sampler(&self, id: u32) -> Result<Option<[u8; 44]>, BootFault>;
     fn sampler_ids(&self) -> Result<Vec<u32>, BootFault>;
@@ -69,6 +73,7 @@ pub(super) struct Group<V> {
     pub declaration: n::ImageBinding,
     pub elements: BTreeMap<u32, (V, u32)>,
     class: ImageClass,
+    pub null: bool,
 }
 
 pub(super) struct Descriptors<V> {
@@ -83,6 +88,7 @@ impl<V: Clone> Descriptors<V> {
         banks: &Banks,
         launch: Launch,
         directory: &D,
+        null_supported: bool,
     ) -> Result<Self, BootFault> {
         let stage = analysis.program.stage;
         let mut result = Self {
@@ -91,6 +97,8 @@ impl<V: Clone> Descriptors<V> {
         };
         let mut sampler_ids = BTreeSet::new();
         let mut opaque_samplers = false;
+        let mut null_sampler = false;
+        let mut ordinary_sampler_zero = false;
         let mut ids = [None, None];
         let mut views = [HashMap::new(), HashMap::new()];
         let mut read_word = |bank, byte| banks.word(source, launch, bank, byte);
@@ -134,14 +142,25 @@ impl<V: Clone> Descriptors<V> {
                     }
                 };
                 let Some((class, view)) = candidate else {
+                    if null_supported
+                        && word == Some(0)
+                        && usage.kind == n::ImageKind::Sampled
+                        && let Some((class, view)) = directory.null_sample(usage)?
+                        && result.add(stage, usage, id, class, &view, true)?
+                        && consumes_sampler(usage)
+                    {
+                        sampler_ids.insert(0);
+                        null_sampler = true;
+                    }
                     continue;
                 };
-                if !result.add(stage, usage, id, *class, view)? {
+                if !result.add(stage, usage, id, *class, view, false)? {
                     continue;
                 }
                 if class.shape != n::ImageShape::Buffer && consumes_sampler(usage) {
                     if let Some(word) = word {
                         sampler_ids.insert(word >> 20);
+                        ordinary_sampler_zero |= word >> 20 == 0;
                     } else {
                         opaque_samplers = true;
                     }
@@ -154,8 +173,16 @@ impl<V: Clone> Descriptors<V> {
         let mut elements = BTreeMap::new();
         let mut address_modes = Vec::new();
         for id in sampler_ids {
-            let Some(params) = directory.sampler(id)? else {
-                continue;
+            let params = match directory.sampler(id)? {
+                Some(p) => p,
+                None if id == 0 && null_sampler && !opaque_samplers && !ordinary_sampler_zero => {
+                    // A real VkSampler is required, but a null image cannot observe its state.
+                    let mut p = [0u8; 44];
+                    p[2..5].fill(7);
+                    p[6] = 1;
+                    p
+                }
+                None => continue,
             };
             let modes = [params[2], params[3], params[4]];
             if modes.iter().any(|&mode| mode > 7) {
@@ -186,6 +213,7 @@ impl<V: Clone> Descriptors<V> {
         id: u32,
         mut class: ImageClass,
         view: &V,
+        null: bool,
     ) -> Result<bool, BootFault> {
         if !class.matches(usage) {
             return Ok(false);
@@ -215,7 +243,7 @@ impl<V: Clone> Descriptors<V> {
         let group = if let Some(i) = self
             .images
             .iter()
-            .position(|g| g.class == class && g.declaration.kind == spec.kind)
+            .position(|g| g.null == null && g.class == class && g.declaration.kind == spec.kind)
         {
             &mut self.images[i]
         } else {
@@ -228,6 +256,7 @@ impl<V: Clone> Descriptors<V> {
                 stage.native_index() as u32 * n::IMAGE_BINDING_STRIDE + self.images.len() as u32;
             self.images.push(Group {
                 declaration: spec,
+                null,
                 elements: BTreeMap::new(),
                 class,
             });

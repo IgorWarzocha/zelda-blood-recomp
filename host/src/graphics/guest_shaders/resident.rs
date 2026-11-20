@@ -13,6 +13,8 @@ use nvn::{
     Sampler, abi as vk,
 };
 use std::collections::VecDeque;
+mod mappings;
+use mappings::resident_uses;
 
 #[derive(Default)]
 pub(super) struct StableCache {
@@ -105,6 +107,7 @@ fn cached<K: Eq, V: Clone>(
 }
 
 pub(crate) struct StagePacket {
+    pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<[u8; 32]>,
     pub root: u64,
@@ -134,6 +137,7 @@ impl StagePacket {
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = self.root;
         nvn::ShaderPacket {
+            null_checks: self.null_checks.clone(),
             roots,
             uses: Arc::clone(&self.uses),
             descriptors: Arc::clone(&self.descriptors),
@@ -263,8 +267,16 @@ impl Recipe<CheckedView> {
         ));
         let (mut memory, mut image) = ((0, 0), (0, 0));
         let mut hint_address = 0;
+        let guarded = self.descriptors.images.iter().any(|g| g.null);
+        let mut null_checks = Vec::new();
+        has_guest_mappings |= guarded;
         if !seed.bytes.is_empty() {
-            let slice = device.constant(&seed.bytes).map_err(fault)?;
+            let slice = if guarded {
+                device.private_data(&seed.bytes)
+            } else {
+                device.constant(&seed.bytes)
+            }
+            .map_err(fault)?;
             for (slot, offset) in offsets
                 .into_iter()
                 .enumerate()
@@ -279,6 +291,18 @@ impl Recipe<CheckedView> {
                 hint_address = slice.address() + hint_offset.0;
             }
             if image_offset.1 != 0 {
+                let mut index = 0u64;
+                for g in self.descriptors.images.iter().filter(|_| guarded) {
+                    for (view, _) in g.elements.values() {
+                        if let CheckedView::NullSlot(at) = view {
+                            let element = slice
+                                .slice(image_offset.0 + index * 16 + 8, 4)
+                                .map_err(fault)?;
+                            null_checks.push(device.null_check(*at, element).map_err(fault)?);
+                        }
+                        index += 1;
+                    }
+                }
                 image = (
                     slice.address() + image_offset.0,
                     (image_offset.1 / 16) as u32,
@@ -310,7 +334,12 @@ impl Recipe<CheckedView> {
                     write: access & n::ACCESS_WRITE != 0,
                     binding: spec.binding,
                     element: element as u32,
-                    value: DescriptorValue::Texture(view.realize(device)?),
+                    value: match view {
+                        CheckedView::Image(image) => {
+                            DescriptorValue::Texture(image.realize(device)?)
+                        }
+                        CheckedView::NullSlot(_) => DescriptorValue::NullSampledImage,
+                    },
                 });
             }
         }
@@ -372,6 +401,7 @@ impl Recipe<CheckedView> {
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
         Ok(StagePacket {
+            null_checks: null_checks.into(),
             holes,
             artifact: Arc::clone(&self.artifact),
             graphics_request: self.graphics_request,
@@ -387,68 +417,6 @@ impl Recipe<CheckedView> {
             scene,
             scene_origin_reader,
         })
-    }
-}
-
-fn resident_uses(
-    device: &mut Device,
-    by_range: &mut HashMap<Range, usize>,
-    uses: &mut Vec<PhysicalUse>,
-    range: Range,
-    write: bool,
-    holes: &mut Vec<nvn::MapVacancy>,
-) -> Result<impl Iterator<Item = (Range, usize)> + use<>, BootFault> {
-    let mut sparse = Vec::new();
-    let dense = match guest_use(device, by_range, uses, range, write) {
-        Ok(index) => Some((range, index)),
-        Err(nvn::Error::Address(_) | nvn::Error::DiscontiguousBinding) => {
-            for (address, slice) in device
-                .binding_parts(range.address, range.size, holes)
-                .map_err(fault)?
-            {
-                let part = Range {
-                    address,
-                    size: slice.size(),
-                };
-                let index = *by_range.entry(part).or_insert_with(|| {
-                    let index = uses.len();
-                    uses.push(PhysicalUse {
-                        range: slice,
-                        write,
-                    });
-                    index
-                });
-                uses[index].write |= write;
-                sparse.push((part, index));
-            }
-            None
-        }
-        Err(e) => return Err(fault(e)),
-    };
-    Ok(dense.into_iter().chain(sparse))
-}
-
-fn guest_use(
-    device: &Device,
-    by_range: &mut HashMap<Range, usize>,
-    uses: &mut Vec<PhysicalUse>,
-    range: Range,
-    write: bool,
-) -> Result<usize, nvn::Error> {
-    use std::collections::hash_map::Entry;
-    match by_range.entry(range) {
-        Entry::Occupied(entry) => {
-            let index = *entry.get();
-            uses[index].write |= write;
-            Ok(index)
-        }
-        Entry::Vacant(entry) => {
-            let index = uses.len();
-            let range = device.binding(range.address, range.size)?;
-            uses.push(PhysicalUse { range, write });
-            entry.insert(index);
-            Ok(index)
-        }
     }
 }
 
