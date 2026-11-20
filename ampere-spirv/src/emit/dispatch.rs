@@ -73,7 +73,7 @@ impl Gen {
             if region.entry_end > region.index + 1 {
                 self.dispatch_suffix(guest, instructions, region.index, region.body_end, pc)?;
             } else {
-                self.dispatch_body(guest, instructions, region.index, region.body_end)?;
+                self.guest_span(guest, instructions, region.index, region.body_end)?;
             }
             if self.shared_branch_barrier.contains(&region.body_end) {
                 self.subgroup_shared_barrier();
@@ -137,19 +137,6 @@ impl Gen {
         regions
     }
 
-    fn dispatch_body(
-        &mut self,
-        guest: &Guest,
-        instructions: &[Inst],
-        mut index: usize,
-        end: usize,
-    ) -> Result<(), Error> {
-        while index < end {
-            index += self.guest_sequence(guest, instructions, index, end - index)?;
-        }
-        Ok(())
-    }
-
     fn dispatch_suffix(
         &mut self,
         guest: &Guest,
@@ -168,7 +155,7 @@ impl Gen {
         self.module.selection_merge(done);
         self.module.branch_cond(complete, full, partial);
         self.module.label_id(full);
-        self.dispatch_body(guest, instructions, start, end - 1)?;
+        self.guest_span(guest, instructions, start, end - 1)?;
         self.module.branch(done);
         self.module.label_id(partial);
         // Keep all interior targets. Skip each prefix instruction completely,

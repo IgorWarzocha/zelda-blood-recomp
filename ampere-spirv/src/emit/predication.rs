@@ -79,6 +79,19 @@ pub(super) fn straight(instruction: &Inst) -> bool {
 }
 
 impl Gen {
+    pub(super) fn guest_span(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        mut index: usize,
+        end: usize,
+    ) -> Result<(), Error> {
+        while index < end {
+            index += self.guest_sequence(guest, instructions, index, end - index)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn guest_sequence(
         &mut self,
         guest: &Guest,

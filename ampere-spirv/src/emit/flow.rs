@@ -4,6 +4,12 @@ mod loops;
 mod planner;
 pub(super) use planner::plan;
 
+#[derive(Clone, Copy)]
+pub(super) struct ExitTails {
+    alternate: usize,
+    join: usize,
+}
+
 pub(super) enum Node {
     Instruction(usize),
     Skip {
@@ -34,10 +40,12 @@ pub(super) enum Node {
         latch: usize,
         body: Vec<Node>,
         falls: bool,
+        tails: Option<ExitTails>,
     },
     Break {
         index: usize,
         guard: Guard,
+        alternate: bool,
     },
     Call {
         index: usize,
@@ -69,7 +77,7 @@ impl Gen {
         instructions: &[Inst],
         nodes: &[Node],
         entries: &BTreeSet<usize>,
-        loop_merge: Option<u32>,
+        mut exits: Option<&mut loops::LoopExits>,
     ) -> Result<(), Error> {
         let mut instruction_ends = vec![0; nodes.len()];
         for ordinal in (0..nodes.len()).rev() {
@@ -108,14 +116,30 @@ impl Gen {
                     self.module.selection_merge(merge);
                     self.module.branch_cond(condition, merge, run);
                     self.module.label_id(run);
-                    self.forward_nodes(guest, instructions, body, entries, loop_merge)?;
+                    self.forward_nodes(guest, instructions, body, entries, exits.as_deref_mut())?;
                     if *falls {
                         self.module.branch(merge);
                     }
                     self.module.label_id(merge);
                 }
-                Node::Loop { latch, body, falls } => {
-                    self.natural_loop(guest, instructions, entries, *latch, body, *falls)?;
+                Node::Loop {
+                    latch,
+                    body,
+                    falls,
+                    tails,
+                } => {
+                    let selection = self.natural_loop(
+                        guest,
+                        instructions,
+                        entries,
+                        *latch,
+                        body,
+                        *falls,
+                        tails.is_some(),
+                    )?;
+                    if let Some(tails) = tails {
+                        self.loop_exit_tails(guest, instructions, *latch + 1, selection, *tails)?;
+                    }
                 }
                 Node::Diamond {
                     index,
@@ -136,7 +160,7 @@ impl Gen {
                     self.module.selection_merge(merge);
                     self.module.branch_cond(condition, right_label, left_label);
                     self.module.label_id(left_label);
-                    self.forward_nodes(guest, instructions, left, entries, loop_merge)?;
+                    self.forward_nodes(guest, instructions, left, entries, exits.as_deref_mut())?;
                     if *left_falls {
                         if self.shared_branch_barrier.contains(jump) {
                             self.subgroup_shared_barrier();
@@ -144,7 +168,7 @@ impl Gen {
                         self.module.branch(merge);
                     }
                     self.module.label_id(right_label);
-                    self.forward_nodes(guest, instructions, right, entries, loop_merge)?;
+                    self.forward_nodes(guest, instructions, right, entries, exits.as_deref_mut())?;
                     if *right_falls {
                         self.module.branch(merge);
                     }
@@ -153,9 +177,13 @@ impl Gen {
                         self.module.code(255, &[]);
                     }
                 }
-                Node::Break { index, guard } => {
-                    let target = loop_merge.ok_or(Error::Code)?;
-                    self.natural_loop_break(*index, *guard, target);
+                Node::Break {
+                    index,
+                    guard,
+                    alternate,
+                } => {
+                    let target = exits.as_deref_mut().ok_or(Error::Code)?;
+                    self.natural_loop_break(*index, *guard, *alternate, target);
                 }
                 Node::Call {
                     index,

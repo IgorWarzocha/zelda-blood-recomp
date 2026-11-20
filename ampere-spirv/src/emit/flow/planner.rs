@@ -1,14 +1,16 @@
 //! Single-entry natural intervals, screened against the reachable guest edges.
-use super::{Inst, Node};
+use super::{ExitTails, Inst, Node};
 use crate::blocks::{Call, edges::Edges};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+mod tails;
 type Bodies = BTreeMap<(usize, usize), Arc<Vec<Node>>>;
 
 #[derive(Clone, Copy)]
 struct Loop {
     header: usize,
     latch: usize,
+    tails: Option<ExitTails>,
 }
 
 impl Loop {
@@ -97,20 +99,28 @@ fn plan_range(
     for (&latch, next) in &edges {
         for &header in next.iter().filter(|&&target| target <= latch) {
             if !matches!(instructions[latch], Inst::Branch { .. })
-                || loops.insert(header, Loop { header, latch }).is_some()
+                || loops
+                    .insert(
+                        header,
+                        Loop {
+                            header,
+                            latch,
+                            tails: None,
+                        },
+                    )
+                    .is_some()
             {
                 return None;
             }
         }
     }
-    let intervals: Vec<_> = loops.values().copied().collect();
     let index = Edges::new(
         edges
             .iter()
             .flat_map(|(&source, next)| next.iter().map(move |&target| (source, target))),
     );
     let mut enclosing = Vec::<Loop>::new();
-    for &interval in &intervals {
+    for interval in loops.values_mut() {
         while enclosing
             .last()
             .is_some_and(|outer| outer.latch < interval.header)
@@ -123,7 +133,7 @@ fn plan_range(
         {
             return None;
         }
-        enclosing.push(interval);
+        enclosing.push(*interval);
         if index
             .incoming
             .query(interval.header + 1..interval.end())
@@ -132,12 +142,23 @@ fn plan_range(
             return None;
         }
         let outgoing = index.outgoing.query(interval.header..interval.end());
-        if outgoing.outside(interval.header..interval.end() + 1) {
-            return None;
-        }
-        // Closed infinite loops and nonlocal exits retain the explicit dispatcher.
-        if outgoing.maximum() != Some(interval.end()) {
-            return None;
+        match outgoing.maximum() {
+            Some(exit)
+                if exit == interval.end()
+                    && !outgoing.outside(interval.header..interval.end() + 1) => {}
+            Some(exit) if exit > interval.end() => {
+                interval.tails = Some(ExitTails::prove(
+                    instructions,
+                    &edges,
+                    &index,
+                    calls,
+                    *interval,
+                    exit,
+                    end,
+                )?);
+            }
+            // Closed infinite loops and unproved nonlocal exits retain dispatch.
+            _ => return None,
         }
     }
     region(
@@ -172,7 +193,8 @@ fn region(
         }
         if let Some(&interval) = loops.get(&at) {
             if active.is_none_or(|outer| outer.header != at) {
-                if interval.latch >= end {
+                let next = interval.tails.map_or(interval.end(), |tails| tails.join);
+                if next > end {
                     return None;
                 }
                 let (body, falls) = region(
@@ -190,8 +212,9 @@ fn region(
                     latch: interval.latch,
                     body,
                     falls,
+                    tails: interval.tails,
                 });
-                at = interval.end();
+                at = next;
                 continue;
             }
         }
@@ -219,8 +242,17 @@ fn region(
         }
         match instructions[at] {
             Inst::Branch { target, guard } => {
-                if active.is_some_and(|interval| target == interval.end()) {
-                    nodes.push(Node::Break { index: at, guard });
+                if let Some(interval) = active
+                    && (target == interval.end()
+                        || interval
+                            .tails
+                            .is_some_and(|tails| target == tails.alternate))
+                {
+                    nodes.push(Node::Break {
+                        index: at,
+                        guard,
+                        alternate: target != interval.end(),
+                    });
                     if guard.is_always() {
                         return Some((nodes, false));
                     }

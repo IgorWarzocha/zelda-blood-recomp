@@ -1,6 +1,20 @@
 //! Loop labels own real backedges, while guarded exits remain normal guest returns.
 use super::*;
 
+pub(super) struct LoopExits {
+    merge: u32,
+    // OpPhi pairs: which tail to run, and the actual predecessor label.
+    selection: Option<Vec<u32>>,
+}
+
+impl LoopExits {
+    fn record(&mut self, value: u32, predecessor: u32) {
+        if let Some(selection) = &mut self.selection {
+            selection.extend([value, predecessor]);
+        }
+    }
+}
+
 impl Gen {
     pub(super) fn natural_loop(
         &mut self,
@@ -10,7 +24,8 @@ impl Gen {
         latch: usize,
         body: &[Node],
         falls: bool,
-    ) -> Result<(), Error> {
+        select_tail: bool,
+    ) -> Result<Option<u32>, Error> {
         let header = self.module.id();
         let run = self.module.id();
         let continue_target = self.module.id();
@@ -20,7 +35,11 @@ impl Gen {
         self.module.loop_merge(merge, continue_target);
         self.module.branch(run);
         self.module.label_id(run);
-        self.forward_nodes(guest, instructions, body, entries, Some(merge))?;
+        let mut exits = LoopExits {
+            merge,
+            selection: select_tail.then(Vec::new),
+        };
+        self.forward_nodes(guest, instructions, body, entries, Some(&mut exits))?;
         if falls {
             self.module.branch(continue_target);
         }
@@ -34,29 +53,78 @@ impl Gen {
         match instructions[latch] {
             Inst::Branch { guard, .. } if !guard.is_always() => {
                 let condition = self.guard(guard);
+                exits.record(self.false_id, continue_target);
                 self.module.branch_cond(condition, header, merge);
             }
             Inst::Branch { .. } => self.module.branch(header),
             _ => return Err(Error::Code),
         }
         self.module.label_id(merge);
+        Ok(exits
+            .selection
+            .map(|pairs| self.module.with_id(245, self.bool_ty, &pairs)))
+    }
+
+    pub(super) fn loop_exit_tails(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        primary_start: usize,
+        selection: Option<u32>,
+        tails: ExitTails,
+    ) -> Result<(), Error> {
+        let selection = selection.ok_or(Error::Code)?;
+        let primary = self.module.id();
+        let alternate = self.module.id();
+        let join = self.module.id();
+        self.module.selection_merge(join);
+        self.module.branch_cond(selection, alternate, primary);
+        self.module.label_id(primary);
+        self.guest_span(guest, instructions, primary_start, tails.alternate - 1)?;
+        self.module.branch(join);
+        self.module.label_id(alternate);
+        self.guest_span(guest, instructions, tails.alternate, tails.join)?;
+        self.module.branch(join);
+        self.module.label_id(join);
         Ok(())
     }
 
-    pub(super) fn natural_loop_break(&mut self, index: usize, guard: Guard, target: u32) {
+    pub(super) fn natural_loop_break(
+        &mut self,
+        index: usize,
+        guard: Guard,
+        alternate: bool,
+        exits: &mut LoopExits,
+    ) {
         if self.shared_branch_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        if guard.is_always() {
-            self.module.branch(target);
+        if guard.is_always() && exits.selection.is_none() {
+            self.module.branch(exits.merge);
+            return;
+        }
+        let run = self.module.id();
+        let keep = if guard.is_always() {
+            self.module.branch(run);
+            None
         } else {
             let condition = self.guard(guard);
-            let run = self.module.id();
             let keep = self.module.id();
             self.module.selection_merge(keep);
             self.module.branch_cond(condition, run, keep);
-            self.module.label_id(run);
-            self.module.branch(target);
+            Some(keep)
+        };
+        self.module.label_id(run);
+        exits.record(
+            if alternate {
+                self.true_id
+            } else {
+                self.false_id
+            },
+            run,
+        );
+        self.module.branch(exits.merge);
+        if let Some(keep) = keep {
             self.module.label_id(keep);
         }
     }
