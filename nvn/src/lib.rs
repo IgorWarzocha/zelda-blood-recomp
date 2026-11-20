@@ -58,7 +58,7 @@ mod texture;
 mod timeline;
 mod timestamp;
 pub use ash::vk as abi;
-pub use surface::{ColourFormat, Surface};
+pub use surface::{ColourFormat, Surface, WeakSurface};
 pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};
 
 pub use allocation::Pool;

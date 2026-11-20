@@ -306,18 +306,22 @@ impl TextureBinding {
                 usage |= vk::ImageUsageFlags::STORAGE;
             }
         }
-        let surface = device
-            .create_texture(nvn::TextureInfo {
-                format: info.format,
-                kind,
-                extent: extent(desc, 0),
-                levels: desc.level_count(),
-                layers: self.layout.layers,
-                samples: desc.samples.max(1),
-                usage,
-                flags,
-            })
-            .map_err(fault)?;
+        let native = nvn::TextureInfo {
+            format: info.format,
+            kind,
+            extent: extent(desc, 0),
+            levels: desc.level_count(),
+            layers: self.layout.layers,
+            samples: desc.samples.max(1),
+            usage,
+            flags,
+        };
+        let key = if !complete_overwrite && state.initial.is_none() {
+            self.share_key(device)?
+        } else {
+            None
+        };
+        let mut seed = None;
         let mut guarded = false;
         let initial = if complete_overwrite {
             None
@@ -326,7 +330,7 @@ impl TextureBinding {
         } else if let Some(source) = self.owner.pool.source {
             let base = source + (self.storage - self.owner.pool.address);
             let size = self.layout.size;
-            let memory = self
+            let mut memory = self
                 .owner
                 .space
                 .lock()
@@ -335,6 +339,22 @@ impl TextureBinding {
             if guarded {
                 None
             } else {
+                if let Some(key) = key {
+                    let hit = self
+                        .owner
+                        .shared
+                        .lock()
+                        .map_err(fault)?
+                        .reuse(key, Some(&mut memory))?;
+                    if let Some(hit) = hit {
+                        state.surface = Some(hit.clone());
+                        return Ok(hit);
+                    }
+                    seed = memory
+                        .cpu_source_stamp(memory::GuestAddr::new(base), size)
+                        .map_err(|detail| BootFault::Memory { detail })?
+                        .map(sharing::Seed::Cpu);
+                }
                 let mut bytes = vec![0; length(size)?];
                 memory
                     .read(memory::GuestAddr::new(base), &mut bytes)
@@ -342,8 +362,17 @@ impl TextureBinding {
                 Some(std::borrow::Cow::Owned(bytes))
             }
         } else {
+            if let Some(key) = key {
+                let hit = self.owner.shared.lock().map_err(fault)?.reuse(key, None)?;
+                if let Some(hit) = hit {
+                    state.surface = Some(hit.clone());
+                    return Ok(hit);
+                }
+                seed = Some(sharing::Seed::Device);
+            }
             None
         };
+        let surface = device.create_texture(native).map_err(fault)?;
         if let Some(bytes) = initial {
             self.upload(device, &surface, &bytes, info)?;
         }
@@ -355,6 +384,13 @@ impl TextureBinding {
             self.owner.pool.clone(),
             guarded,
         )?;
+        if let (Some(key), Some(seed)) = (key, seed) {
+            self.owner
+                .shared
+                .lock()
+                .map_err(fault)?
+                .install(key, &surface, seed);
+        }
         state.initial = None;
         state.surface = Some(surface.clone());
         Ok(surface)

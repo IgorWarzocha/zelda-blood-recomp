@@ -22,7 +22,20 @@ impl ColourFormat {
 
 #[derive(Clone)]
 pub struct Surface(pub(crate) Arc<Image>);
+#[derive(Clone)]
+pub struct WeakSurface(std::sync::Weak<Image>);
+impl WeakSurface {
+    pub fn upgrade(&self) -> Option<Surface> {
+        self.0.upgrade().map(Surface)
+    }
+    pub fn is_live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
 impl Surface {
+    pub fn downgrade(&self) -> WeakSurface {
+        WeakSurface(Arc::downgrade(&self.0))
+    }
     /// Bytes bound to the optimal image, excluding auxiliary buffers and driver overhead.
     pub fn allocation_bytes(&self) -> u64 {
         self.0.allocation_bytes

@@ -1,6 +1,7 @@
 pub(super) mod builder;
 mod image;
 mod region;
+mod sharing;
 pub(super) mod view;
 
 use super::{pool::Pool, residency, *};
@@ -14,11 +15,13 @@ use view::View;
 
 #[derive(Default)]
 pub(super) struct Textures {
+    shared: Arc<std::sync::Mutex<sharing::Cache>>,
     objects: BTreeMap<u64, Arc<Texture>>,
     serial: u64,
 }
 
 struct Texture {
+    shared: Arc<std::sync::Mutex<sharing::Cache>>,
     serial: u64,
     space: crate::map::SharedSpace,
     pool: Arc<Pool>,
@@ -118,6 +121,11 @@ impl Resources {
                         call.write(add(source, offset)?, &bytes)?;
                         None
                     } else {
+                        self.textures
+                            .shared
+                            .lock()
+                            .map_err(fault)?
+                            .external_seed()?;
                         device.write(storage, &bytes).map_err(fault)?;
                         Some(bytes)
                     }
@@ -142,6 +150,7 @@ impl Resources {
                 self.textures.objects.insert(
                     obj,
                     Arc::new(Texture {
+                        shared: self.textures.shared.clone(),
                         serial,
                         space: self
                             .space
