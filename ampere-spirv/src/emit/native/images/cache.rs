@@ -5,8 +5,16 @@ const MAX_GROUPS: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum Entry {
-    Singleton { key: u32, element: u32 },
-    Recent { valid: u32, key: u32, element: u32 },
+    Singleton {
+        key: u32,
+        element: u32,
+        policy: Option<u32>,
+    },
+    Recent {
+        valid: u32,
+        key: u32,
+        element: u32,
+    },
 }
 
 #[derive(Default)]
@@ -73,7 +81,17 @@ impl Gen {
         let planned = self.native.as_ref().unwrap().image_cache.planned.clone();
         for range in planned {
             if range.singleton() {
-                self.native_image_singleton_open(range);
+                let runtime_policy = self
+                    .native
+                    .as_ref()
+                    .unwrap()
+                    .samplers
+                    .iter()
+                    .any(|sampler| {
+                        sampler.lookup.binding == range.binding
+                            && sampler.binding.uses_runtime_map_policy()
+                    });
+                self.native_image_singleton_open(range, runtime_policy);
             } else {
                 let entry = self.native.as_ref().unwrap().image_cache.entries[&range.binding];
                 let Entry::Recent {
@@ -91,7 +109,7 @@ impl Gen {
         }
     }
 
-    fn native_image_singleton_open(&mut self, range: lookup::Range) {
+    fn native_image_singleton_open(&mut self, range: lookup::Range, runtime_policy: bool) {
         let (directory, valid) = self.native_image_directory(range);
         let body = self.module.id();
         let absent = self.module.id();
@@ -103,6 +121,9 @@ impl Gen {
         let address = self.native_add(directory, offset);
         let key = self.native_metadata32(address);
         let element = self.native_selected_image_element(address, range.binding);
+        let policy = runtime_policy.then(|| {
+            self.native_selected_image_word(address, range.binding, SAMPLER_POLICY_MAP_WORD)
+        });
         self.module.branch(done);
         self.module.label_id(absent);
         self.module.branch(done);
@@ -114,12 +135,50 @@ impl Gen {
         let element = self
             .module
             .with_id(245, self.uint_ty, &[element, body, missing, absent]);
-        self.native
-            .as_mut()
+        let policy = policy.map(|policy| {
+            self.module
+                .with_id(245, self.uint_ty, &[policy, body, missing, absent])
+        });
+        self.native.as_mut().unwrap().image_cache.entries.insert(
+            range.binding,
+            Entry::Singleton {
+                key,
+                element,
+                policy,
+            },
+        );
+    }
+
+    pub(in crate::emit::native) fn native_sampler_row(
+        &mut self,
+        range: lookup::Range,
+        handle: u32,
+    ) -> (u32, Option<u32>) {
+        let entry = self
+            .native
+            .as_ref()
             .unwrap()
             .image_cache
             .entries
-            .insert(range.binding, Entry::Singleton { key, element });
+            .get(&range.binding);
+        if let Some(&Entry::Singleton {
+            key,
+            element,
+            policy: Some(policy),
+        }) = entry
+        {
+            let matched = self.module.with_id(170, self.bool_ty, &[handle, key]);
+            let missing = self.uconst(u32::MAX);
+            let element = self
+                .module
+                .with_id(169, self.uint_ty, &[matched, element, missing]);
+            let policy = self
+                .module
+                .with_id(169, self.uint_ty, &[matched, policy, missing]);
+            (element, Some(policy))
+        } else {
+            (self.native_image_element(range, handle), None)
+        }
     }
 
     pub(in crate::emit::native) fn native_image_element(
@@ -136,7 +195,7 @@ impl Gen {
             .get(&range.binding)
             .copied();
         match entry {
-            Some(Entry::Singleton { key, element }) => {
+            Some(Entry::Singleton { key, element, .. }) => {
                 let equal = self.module.with_id(170, self.bool_ty, &[handle, key]);
                 let missing = self.uconst(u32::MAX);
                 self.module

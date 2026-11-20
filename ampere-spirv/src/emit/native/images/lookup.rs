@@ -171,7 +171,12 @@ impl Gen {
         self.native_selected_image_word(address, binding, 2)
     }
 
-    fn native_selected_image_word(&mut self, address: u32, binding: u32, word: u32) -> u32 {
+    pub(super) fn native_selected_image_word(
+        &mut self,
+        address: u32,
+        binding: u32,
+        word: u32,
+    ) -> u32 {
         let four = self.native_u64(4);
         let at = self.native_add(address, four);
         let group = self.native_metadata32(at);

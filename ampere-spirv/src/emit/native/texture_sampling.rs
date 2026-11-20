@@ -85,7 +85,8 @@ impl Gen {
         let samplers: Vec<_> = samplers
             .into_iter()
             .map(|sampler| {
-                let element = self.native_image_element(sampler.lookup, sampler_handle);
+                let (element, retained_policy) =
+                    self.native_sampler_row(sampler.lookup, sampler_handle);
                 let count = self.uconst(sampler.descriptor_count);
                 let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
                 let policy = self.native_sampler_policy(
@@ -93,6 +94,7 @@ impl Gen {
                     element,
                     sampler.lookup,
                     sampler_handle,
+                    retained_policy,
                 );
                 (sampler, element, valid, policy)
             })
