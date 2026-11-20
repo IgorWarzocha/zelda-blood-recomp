@@ -1,0 +1,1845 @@
+{
+  "schema_version": 1,
+  "run": "20261120T185153.494935Z-performance",
+  "identity": {
+    "launch_source": {
+      "revision": "46fc28aec5f8bbabd93428a423767870d53b880b",
+      "tracked_dirty": true,
+      "tracked_diff_sha256": "d99fb530f60e25c4a012a9c160a5166672cf79d59987b069a93ab8278f3a80bf",
+      "untracked_content_unattested": true
+    },
+    "build": {
+      "source": {
+        "revision": "46fc28aec5f8bbabd93428a423767870d53b880b",
+        "tracked_dirty": true,
+        "tracked_diff_sha256": "d99fb530f60e25c4a012a9c160a5166672cf79d59987b069a93ab8278f3a80bf",
+        "untracked_content_unattested": true
+      },
+      "tracked_source_unchanged": true,
+      "provenance": "same-run Cargo build"
+    },
+    "host_sha256": "7090236ec6fa4d9419ece986859322a3f031b6bc3dfd3d0758bc8dec80be4212",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "active_compiler_id": "f98eee7c52ca4513d0c0280cf9159ac043f5116e9d9aa60cb26811e4a40d59c2",
+    "expected_compiler_id": "f98eee7c52ca4513d0c0280cf9159ac043f5116e9d9aa60cb26811e4a40d59c2",
+    "active_compiler_matches_expected": true,
+    "expected_compiler_id_verified": true,
+    "controller_sha256": "b0f163ea547f760c3d604696551e2c3d9e9f0cf01e7753f3b4c2b488dfae404a",
+    "input_events_sha256": "a2b2447c248cc13c7f46c73ee8cfb526bcaaebcad1be6a0ded37789cf48ef4ea"
+  },
+  "clock": "CLOCK_MONOTONIC",
+  "process": {
+    "status": "ended",
+    "outcome": "ended",
+    "runner_exit": 0,
+    "controller_runner_status": 0,
+    "runner_escalated_stop": false
+  },
+  "capture": {
+    "route_failed": false,
+    "missed_window": false,
+    "diagnostic_issue_count": 0,
+    "load_input_request_ns": 173167357309883,
+    "trace_activation_ns": 173152327270016,
+    "trace_observed_end_ns": 173272327270016
+  },
+  "phases": {
+    "options": {
+      "checkpoint_bracket_ns": [
+        173152249651530,
+        173156325498573
+      ],
+      "joined_interval_ns": [
+        173152327270016,
+        173156325498573
+      ],
+      "cpu": {
+        "count": 552,
+        "first_ns": 173152332874513,
+        "last_ns": 173156310642446
+      },
+      "guest_presents": {
+        "true": 111
+      },
+      "native_probe": {
+        "admitted_batches": 803,
+        "admitted_marks": 4096,
+        "physically_reported_batches": 803,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 803,
+        "calibrated_in_window_programs": 3293,
+        "generation": 1,
+        "host_phase_ack_ns": 173152379056964
+      }
+    },
+    "black-load": {
+      "checkpoint_bracket_ns": [
+        173177431208210,
+        173210006407146
+      ],
+      "joined_interval_ns": [
+        173177609657919,
+        173210006407146
+      ],
+      "cpu": {
+        "count": 17410,
+        "first_ns": 173177613752798,
+        "last_ns": 173210005738338
+      },
+      "guest_presents": {
+        "true": 770
+      },
+      "native_probe": {
+        "admitted_batches": 1426,
+        "admitted_marks": 4096,
+        "physically_reported_batches": 1426,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 1426,
+        "calibrated_in_window_programs": 2670,
+        "generation": 2,
+        "host_phase_ack_ns": 173177659549555
+      },
+      "black_checkpoints": {
+        "count": 5,
+        "loading_indicator_count": 3
+      },
+      "first_nonblack_checkpoint": {
+        "classification": "nonblank",
+        "start_ns": 173218208453152,
+        "end_ns": 173218603163433
+      }
+    },
+    "visible-forest": {
+      "checkpoint_bracket_ns": [
+        173219458716763,
+        173224742128917
+      ],
+      "joined_interval_ns": [
+        173219554248073,
+        173224742128917
+      ],
+      "cpu": {
+        "count": 1260,
+        "first_ns": 173219561886675,
+        "last_ns": 173224741702922
+      },
+      "guest_presents": {
+        "true": 5
+      },
+      "native_probe": {
+        "admitted_batches": 726,
+        "admitted_marks": 4096,
+        "physically_reported_batches": 726,
+        "unavailable_batches": 0,
+        "incomplete_batches": 0,
+        "joined_in_window_batches": 726,
+        "calibrated_in_window_programs": 3370,
+        "generation": 3,
+        "host_phase_ack_ns": 173219570009672
+      }
+    }
+  },
+  "phase_metrics": {
+    "scope": "Observed events only. An absent counter or empty population is not a capability or completion claim. FPS uses first-to-last actual displayed guest completions, not host redraws. Submit gaps are host API return to next entry among observed successful calls on one owner, not device idle; allocation totals include only fully observed calls and can overlap across threads.",
+    "windows": {
+      "options": {
+        "predicate_drive_totals_at_return": {
+          "attempted": 594,
+          "cpu_backed": 594,
+          "independent": 416,
+          "joined": 280
+        },
+        "command_storage_allocations": {},
+        "command_storage_lane_interiors": {
+          "5": null,
+          "1": null,
+          "4": null,
+          "2": null,
+          "3": null
+        },
+        "window_seconds": 3.998228557,
+        "guest_display": {
+          "events": 111,
+          "first_to_last_hz": 27.926483772145342,
+          "observed_interval_ms": {
+            "n": 110,
+            "p50": 33.836424,
+            "p95": 48.849073,
+            "maximum": 65.061747
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [
+          {
+            "events": 112,
+            "first_to_last_hz": 27.928494899948486,
+            "observed_interval_ms": {
+              "n": 111,
+              "p50": 32.083423,
+              "p95": 52.119042,
+              "maximum": 65.713294
+            }
+          }
+        ],
+        "media_completed_spans_ms": {
+          "video_decoder_acquire": {
+            "n": 112,
+            "p50": 0.0040355,
+            "p95": 0.00693,
+            "maximum": 0.01625
+          },
+          "video_plane_copy": {
+            "n": 112,
+            "p50": 0.4712905,
+            "p95": 0.664998,
+            "maximum": 0.82996
+          }
+        },
+        "native_queue_calls": {
+          "accepted": 1743
+        },
+        "fully_timed_calls": 1743,
+        "queue_lock_ms_sum": 0.238962,
+        "queue_api_ms_sum": 59.354837,
+        "memory_driver_calls_by_site": [
+          {
+            "site": "nvn/src/upload_arena.rs:172:17",
+            "heap": 0,
+            "memory_types": [
+              2
+            ],
+            "tids": [
+              2525344
+            ],
+            "calls": 224,
+            "allocated_bytes": 465805312,
+            "failures": 0,
+            "driver_wall_ms_sum": 16.89003,
+            "driver_wall_ms": {
+              "n": 224,
+              "p50": 0.06954099999999999,
+              "p95": 0.122792,
+              "maximum": 0.202782
+            },
+            "driver_cpu_calls": 224,
+            "driver_cpu_ms_sum": 16.94845
+          },
+          {
+            "site": "nvn/src/upload_arena.rs:170:17",
+            "heap": 1,
+            "memory_types": [
+              3
+            ],
+            "tids": [
+              2525351
+            ],
+            "calls": 171,
+            "allocated_bytes": 179306496,
+            "failures": 0,
+            "driver_wall_ms_sum": 15.504649,
+            "driver_wall_ms": {
+              "n": 171,
+              "p50": 0.071771,
+              "p95": 0.187443,
+              "maximum": 0.245923
+            },
+            "driver_cpu_calls": 171,
+            "driver_cpu_ms_sum": 15.54044
+          },
+          {
+            "site": "nvn/src/readback.rs:195:44",
+            "heap": 0,
+            "memory_types": [
+              5
+            ],
+            "tids": [
+              2525344
+            ],
+            "calls": 2,
+            "allocated_bytes": 32768,
+            "failures": 0,
+            "driver_wall_ms_sum": 0.13817200000000002,
+            "driver_wall_ms": {
+              "n": 2,
+              "p50": 0.06908600000000001,
+              "p95": 0.079131,
+              "maximum": 0.079131
+            },
+            "driver_cpu_calls": 2,
+            "driver_cpu_ms_sum": 0.14012
+          }
+        ],
+        "largest_observed_submit_gaps": [
+          {
+            "owner": 1,
+            "before_batch": 31241,
+            "after_batch": 31242,
+            "gap_ms": 22.781422,
+            "before_tid": 2525351,
+            "after_tid": 2525344,
+            "prior_issue_cut": "wait-event",
+            "overlapping_retirements": null,
+            "monotonic_ns": [
+              173154971294442,
+              173154994075864
+            ],
+            "driver_memory": [
+              {
+                "site": "nvn/src/upload_arena.rs:170:17",
+                "heap": 1,
+                "memory_types": [
+                  3
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 2,
+                "allocated_bytes": 2097152,
+                "failures": 0,
+                "driver_wall_ms_sum": 0.16866199999999998,
+                "driver_wall_ms": {
+                  "n": 2,
+                  "p50": 0.08433099999999999,
+                  "p95": 0.089581,
+                  "maximum": 0.089581
+                },
+                "driver_cpu_calls": 2,
+                "driver_cpu_ms_sum": 0.17068
+              }
+            ]
+          },
+          {
+            "owner": 1,
+            "before_batch": 31376,
+            "after_batch": 31377,
+            "gap_ms": 21.137632,
+            "before_tid": 2525342,
+            "after_tid": 2524344,
+            "prior_issue_cut": null,
+            "overlapping_retirements": null,
+            "monotonic_ns": [
+              173155290916946,
+              173155312054578
+            ],
+            "driver_memory": []
+          },
+          {
+            "owner": 1,
+            "before_batch": 31747,
+            "after_batch": 31748,
+            "gap_ms": 20.551865,
+            "before_tid": 2525351,
+            "after_tid": 2524344,
+            "prior_issue_cut": null,
+            "overlapping_retirements": [
+              {
+                "kind": "issued",
+                "route": "worker",
+                "cohorts": 1,
+                "programs": 47,
+                "tids": [
+                  2524590
+                ],
+                "overlapping_wall_ms_sum": 0.04598
+              }
+            ],
+            "monotonic_ns": [
+              173156092904248,
+              173156113456113
+            ],
+            "driver_memory": []
+          }
+        ],
+        "retirement_completions_in_window": [
+          {
+            "kind": "issued",
+            "route": "worker",
+            "cohorts": 669,
+            "programs": 4783,
+            "tids": [
+              2524590
+            ],
+            "overlapping_wall_ms_sum": 6.080004
+          },
+          {
+            "kind": "physical",
+            "route": "worker",
+            "cohorts": 410,
+            "programs": 6313,
+            "tids": [
+              2524590
+            ],
+            "overlapping_wall_ms_sum": 84.617093
+          }
+        ],
+        "readback_arena_interior": {
+          "snapshots": 9,
+          "elapsed_ms": 3904.835622,
+          "delta": {
+            "dedicated_bytes": 0,
+            "dedicated_leases": 0,
+            "leases": 2048,
+            "pooled_pages": 2,
+            "requested_bytes": 62640
+          }
+        },
+        "issue_cuts": {
+          "signal-event": 112,
+          "batch-end": 333,
+          "wait-event": 333,
+          "render-predicate": 314,
+          "recording-pending": 33
+        },
+        "prefix_programs_by_cut": {
+          "signal-event": 112,
+          "batch-end": 2062,
+          "wait-event": 666,
+          "render-predicate": 1434,
+          "recording-pending": 862
+        },
+        "publication_routes": {
+          "producer_copy": 557,
+          "detached": 284
+        },
+        "publication_bytes": {
+          "raw_bytes": 24224,
+          "image_bytes": 0
+        },
+        "graphics_pipeline_events": {},
+        "shader_stage_interior": {
+          "snapshots": 42,
+          "elapsed_ms": 3834.21614,
+          "delta": {
+            "catalogue_classified_rows": 0,
+            "catalogue_lent_rows": 0,
+            "directory_reused": 9392,
+            "directory_upload_bytes": 45856,
+            "material_builds": 10717,
+            "material_hits": 31267,
+            "material_rows_built": 22720,
+            "native_catalogue_classified_rows": 0,
+            "native_catalogue_lent_rows": 0,
+            "native_material_expanded_rows": 22720,
+            "previous_requests": 41984,
+            "recipe_hits": 0
+          }
+        }
+      },
+      "black-load": {
+        "predicate_drive_totals_at_return": {
+          "attempted": 5652,
+          "cpu_backed": 5652,
+          "independent": 5573,
+          "joined": 5201
+        },
+        "command_storage_allocations": {
+          "allocated_pools": 237,
+          "allocated_buffers": 7584
+        },
+        "command_storage_lane_interiors": {
+          "0": {
+            "snapshots": 10,
+            "elapsed_ms": 28645.966034,
+            "delta": {
+              "previous_requests": 9216,
+              "reset_buffers": 9157
+            }
+          },
+          "5": {
+            "snapshots": 9,
+            "elapsed_ms": 28859.702724,
+            "delta": {
+              "previous_requests": 8192,
+              "reset_buffers": 8193
+            }
+          },
+          "6": {
+            "snapshots": 4,
+            "elapsed_ms": 29379.091343,
+            "delta": {
+              "previous_requests": 3072,
+              "reset_buffers": 3026
+            }
+          },
+          "1": {
+            "snapshots": 6,
+            "elapsed_ms": 28501.291187,
+            "delta": {
+              "previous_requests": 5120,
+              "reset_buffers": 4927
+            }
+          },
+          "2": {
+            "snapshots": 8,
+            "elapsed_ms": 28811.805273,
+            "delta": {
+              "previous_requests": 7168,
+              "reset_buffers": 7150
+            }
+          },
+          "3": {
+            "snapshots": 4,
+            "elapsed_ms": 25645.474054,
+            "delta": {
+              "previous_requests": 3072,
+              "reset_buffers": 3017
+            }
+          },
+          "4": {
+            "snapshots": 4,
+            "elapsed_ms": 27035.954018,
+            "delta": {
+              "previous_requests": 3072,
+              "reset_buffers": 2968
+            }
+          },
+          "7": {
+            "snapshots": 3,
+            "elapsed_ms": 20200.38695,
+            "delta": {
+              "previous_requests": 2048,
+              "reset_buffers": 1995
+            }
+          }
+        },
+        "window_seconds": 32.396749227,
+        "guest_display": {
+          "events": 770,
+          "first_to_last_hz": 24.572555030595513,
+          "observed_interval_ms": {
+            "n": 769,
+            "p50": 14.030298,
+            "p95": 21.313924,
+            "maximum": 7444.437575
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [],
+        "media_completed_spans_ms": {},
+        "native_queue_calls": {
+          "accepted": 30354
+        },
+        "fully_timed_calls": 30354,
+        "queue_lock_ms_sum": 1.607854,
+        "queue_api_ms_sum": 687.940051,
+        "memory_driver_calls_by_site": [
+          {
+            "site": "nvn/src/texture.rs:70:23",
+            "heap": 1,
+            "memory_types": [
+              0
+            ],
+            "tids": [
+              2525344,
+              2525351
+            ],
+            "calls": 1271,
+            "allocated_bytes": 5486565376,
+            "failures": 0,
+            "driver_wall_ms_sum": 162.859135,
+            "driver_wall_ms": {
+              "n": 1271,
+              "p50": 0.116732,
+              "p95": 0.197512,
+              "maximum": 0.545686
+            },
+            "driver_cpu_calls": 1271,
+            "driver_cpu_ms_sum": 162.05465
+          },
+          {
+            "site": "nvn/src/allocation.rs:321:26",
+            "heap": 0,
+            "memory_types": [
+              2
+            ],
+            "tids": [
+              2525344,
+              2525351
+            ],
+            "calls": 583,
+            "allocated_bytes": 859947392,
+            "failures": 0,
+            "driver_wall_ms_sum": 141.415108,
+            "driver_wall_ms": {
+              "n": 583,
+              "p50": 0.114752,
+              "p95": 0.293414,
+              "maximum": 41.216412
+            },
+            "driver_cpu_calls": 583,
+            "driver_cpu_ms_sum": 140.877629
+          },
+          {
+            "site": "nvn/src/astc/encoded.rs:50:21",
+            "heap": 0,
+            "memory_types": [
+              2
+            ],
+            "tids": [
+              2525351
+            ],
+            "calls": 483,
+            "allocated_bytes": 424577856,
+            "failures": 0,
+            "driver_wall_ms_sum": 110.105541,
+            "driver_wall_ms": {
+              "n": 483,
+              "p50": 0.158742,
+              "p95": 0.435015,
+              "maximum": 7.708342
+            },
+            "driver_cpu_calls": 483,
+            "driver_cpu_ms_sum": 109.43333
+          },
+          {
+            "site": "nvn/src/upload_arena.rs:172:17",
+            "heap": 0,
+            "memory_types": [
+              2
+            ],
+            "tids": [
+              2524344,
+              2525344,
+              2526192,
+              2526193,
+              2526194,
+              2526195,
+              2526196,
+              2526208,
+              2526209,
+              2526210,
+              2526211,
+              2526212,
+              2526213,
+              2526283
+            ],
+            "calls": 478,
+            "allocated_bytes": 1034410160,
+            "failures": 0,
+            "driver_wall_ms_sum": 107.171864,
+            "driver_wall_ms": {
+              "n": 478,
+              "p50": 0.13073600000000002,
+              "p95": 0.459926,
+              "maximum": 16.358066
+            },
+            "driver_cpu_calls": 478,
+            "driver_cpu_ms_sum": 104.66261
+          },
+          {
+            "site": "nvn/src/device.rs:86:9",
+            "heap": 1,
+            "memory_types": [
+              0
+            ],
+            "tids": [
+              2525799,
+              2526193,
+              2526208,
+              2526209,
+              2526210,
+              2526211,
+              2526212,
+              2526213,
+              2526283
+            ],
+            "calls": 1000,
+            "allocated_bytes": 46051328,
+            "failures": 0,
+            "driver_wall_ms_sum": 92.078884,
+            "driver_wall_ms": {
+              "n": 1000,
+              "p50": 0.0713355,
+              "p95": 0.225103,
+              "maximum": 0.443086
+            },
+            "driver_cpu_calls": 1000,
+            "driver_cpu_ms_sum": 92.06674
+          },
+          {
+            "site": "nvn/src/upload_arena.rs:170:17",
+            "heap": 1,
+            "memory_types": [
+              3
+            ],
+            "tids": [
+              2525351
+            ],
+            "calls": 179,
+            "allocated_bytes": 187695104,
+            "failures": 0,
+            "driver_wall_ms_sum": 25.548446,
+            "driver_wall_ms": {
+              "n": 179,
+              "p50": 0.128381,
+              "p95": 0.270184,
+              "maximum": 0.415325
+            },
+            "driver_cpu_calls": 179,
+            "driver_cpu_ms_sum": 24.55713
+          },
+          {
+            "site": "nvn/src/resource_read.rs:108:36",
+            "heap": 0,
+            "memory_types": [
+              5
+            ],
+            "tids": [
+              2524344,
+              2525344,
+              2526192,
+              2526193,
+              2526194,
+              2526195,
+              2526196
+            ],
+            "calls": 78,
+            "allocated_bytes": 200427776,
+            "failures": 0,
+            "driver_wall_ms_sum": 16.834495,
+            "driver_wall_ms": {
+              "n": 78,
+              "p50": 0.177177,
+              "p95": 0.368584,
+              "maximum": 0.653798
+            },
+            "driver_cpu_calls": 78,
+            "driver_cpu_ms_sum": 16.77624
+          },
+          {
+            "site": "nvn/src/timestamp/storage.rs:14:19",
+            "heap": 1,
+            "memory_types": [
+              0
+            ],
+            "tids": [
+              2524344,
+              2525464,
+              2525465,
+              2525466,
+              2525467,
+              2526196
+            ],
+            "calls": 81,
+            "allocated_bytes": 102400,
+            "failures": 0,
+            "driver_wall_ms_sum": 11.633822,
+            "driver_wall_ms": {
+              "n": 81,
+              "p50": 0.141342,
+              "p95": 0.177282,
+              "maximum": 0.351295
+            },
+            "driver_cpu_calls": 81,
+            "driver_cpu_ms_sum": 11.36657
+          },
+          {
+            "site": "nvn/src/scene/mod.rs:35:25",
+            "heap": 1,
+            "memory_types": [
+              0
+            ],
+            "tids": [
+              2525344
+            ],
+            "calls": 24,
+            "allocated_bytes": 66355456,
+            "failures": 0,
+            "driver_wall_ms_sum": 2.730952,
+            "driver_wall_ms": {
+              "n": 24,
+              "p50": 0.09659100000000001,
+              "p95": 0.121102,
+              "maximum": 0.515896
+            },
+            "driver_cpu_calls": 24,
+            "driver_cpu_ms_sum": 2.72467
+          },
+          {
+            "site": "nvn/src/fault.rs:35:23",
+            "heap": 0,
+            "memory_types": [
+              5
+            ],
+            "tids": [
+              2525344
+            ],
+            "calls": 1,
+            "allocated_bytes": 32,
+            "failures": 0,
+            "driver_wall_ms_sum": 0.093741,
+            "driver_wall_ms": {
+              "n": 1,
+              "p50": 0.093741,
+              "p95": 0.093741,
+              "maximum": 0.093741
+            },
+            "driver_cpu_calls": 1,
+            "driver_cpu_ms_sum": 0.09511
+          }
+        ],
+        "largest_observed_submit_gaps": [
+          {
+            "owner": 1,
+            "before_batch": 72613,
+            "after_batch": 72614,
+            "gap_ms": 1207.923566,
+            "before_tid": 2526193,
+            "after_tid": 2525351,
+            "prior_issue_cut": null,
+            "overlapping_retirements": null,
+            "monotonic_ns": [
+              173193705981290,
+              173194913904856
+            ],
+            "driver_memory": []
+          },
+          {
+            "owner": 1,
+            "before_batch": 72023,
+            "after_batch": 72024,
+            "gap_ms": 882.622273,
+            "before_tid": 2525351,
+            "after_tid": 2525351,
+            "prior_issue_cut": null,
+            "overlapping_retirements": null,
+            "monotonic_ns": [
+              173189390527278,
+              173190273149551
+            ],
+            "driver_memory": [
+              {
+                "site": "nvn/src/texture.rs:70:23",
+                "heap": 1,
+                "memory_types": [
+                  0
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 1,
+                "allocated_bytes": 25165824,
+                "failures": 0,
+                "driver_wall_ms_sum": 0.414555,
+                "driver_wall_ms": {
+                  "n": 1,
+                  "p50": 0.414555,
+                  "p95": 0.414555,
+                  "maximum": 0.414555
+                },
+                "driver_cpu_calls": 1,
+                "driver_cpu_ms_sum": 0.41553
+              },
+              {
+                "site": "nvn/src/allocation.rs:321:26",
+                "heap": 0,
+                "memory_types": [
+                  2
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 1,
+                "allocated_bytes": 21760000,
+                "failures": 0,
+                "driver_wall_ms_sum": 0.375365,
+                "driver_wall_ms": {
+                  "n": 1,
+                  "p50": 0.375365,
+                  "p95": 0.375365,
+                  "maximum": 0.375365
+                },
+                "driver_cpu_calls": 1,
+                "driver_cpu_ms_sum": 0.37207
+              }
+            ]
+          },
+          {
+            "owner": 1,
+            "before_batch": 72027,
+            "after_batch": 72028,
+            "gap_ms": 551.630674,
+            "before_tid": 2525351,
+            "after_tid": 2525351,
+            "prior_issue_cut": null,
+            "overlapping_retirements": null,
+            "monotonic_ns": [
+              173190278012259,
+              173190829642933
+            ],
+            "driver_memory": [
+              {
+                "site": "nvn/src/texture.rs:70:23",
+                "heap": 1,
+                "memory_types": [
+                  0
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 1,
+                "allocated_bytes": 786432,
+                "failures": 0,
+                "driver_wall_ms_sum": 0.335244,
+                "driver_wall_ms": {
+                  "n": 1,
+                  "p50": 0.335244,
+                  "p95": 0.335244,
+                  "maximum": 0.335244
+                },
+                "driver_cpu_calls": 1,
+                "driver_cpu_ms_sum": 0.3322
+              },
+              {
+                "site": "nvn/src/allocation.rs:321:26",
+                "heap": 0,
+                "memory_types": [
+                  2
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 1,
+                "allocated_bytes": 524352,
+                "failures": 0,
+                "driver_wall_ms_sum": 0.074311,
+                "driver_wall_ms": {
+                  "n": 1,
+                  "p50": 0.074311,
+                  "p95": 0.074311,
+                  "maximum": 0.074311
+                },
+                "driver_cpu_calls": 1,
+                "driver_cpu_ms_sum": 0.07517
+              }
+            ]
+          }
+        ],
+        "retirement_completions_in_window": [
+          {
+            "kind": "issued",
+            "route": "worker",
+            "cohorts": 4660,
+            "programs": 23605,
+            "tids": [
+              2524590
+            ],
+            "overlapping_wall_ms_sum": 553.978691
+          },
+          {
+            "kind": "physical",
+            "route": "worker",
+            "cohorts": 5268,
+            "programs": 54612,
+            "tids": [
+              2524590
+            ],
+            "overlapping_wall_ms_sum": 214.728039
+          }
+        ],
+        "readback_arena_interior": {
+          "snapshots": 16,
+          "elapsed_ms": 30083.989605,
+          "delta": {
+            "dedicated_bytes": 153061248,
+            "dedicated_leases": 34,
+            "leases": 3840,
+            "pooled_pages": 41,
+            "requested_bytes": 198418240
+          }
+        },
+        "issue_cuts": {
+          "batch-end": 2348,
+          "wait-event": 2628,
+          "signal-event": 1066,
+          "render-predicate": 451,
+          "scene-marker": 109
+        },
+        "prefix_programs_by_cut": {
+          "batch-end": 9298,
+          "wait-event": 5439,
+          "signal-event": 3274,
+          "render-predicate": 8164,
+          "scene-marker": 1539
+        },
+        "publication_routes": {
+          "producer_copy": 1563,
+          "detached": 1639,
+          "direct_raw_published": 832
+        },
+        "publication_bytes": {
+          "raw_bytes": 209915552,
+          "image_bytes": 0,
+          "direct_raw_published": 1494656
+        },
+        "graphics_pipeline_events": {
+          "resident_selected": 570
+        },
+        "shader_stage_interior": {
+          "snapshots": 59,
+          "elapsed_ms": 31103.234209,
+          "delta": {
+            "catalogue_classified_rows": 120977,
+            "catalogue_lent_rows": 17057195,
+            "directory_reused": 3787,
+            "directory_upload_bytes": 9335296,
+            "material_builds": 7482,
+            "material_hits": 45502,
+            "material_rows_built": 17362809,
+            "native_catalogue_classified_rows": 49252,
+            "native_catalogue_lent_rows": 17040073,
+            "native_material_expanded_rows": 322736,
+            "previous_requests": 59392,
+            "recipe_hits": 6408
+          }
+        }
+      },
+      "visible-forest": {
+        "predicate_drive_totals_at_return": {
+          "attempted": 4933,
+          "cpu_backed": 4933,
+          "independent": 4893,
+          "joined": 4597
+        },
+        "command_storage_allocations": {
+          "allocated_pools": 179,
+          "allocated_buffers": 5728
+        },
+        "command_storage_lane_interiors": {
+          "2": {
+            "snapshots": 4,
+            "elapsed_ms": 4197.553385,
+            "delta": {
+              "previous_requests": 3072,
+              "reset_buffers": 3080
+            }
+          },
+          "7": {
+            "snapshots": 2,
+            "elapsed_ms": 2212.783908,
+            "delta": {
+              "previous_requests": 1024,
+              "reset_buffers": 745
+            }
+          },
+          "1": {
+            "snapshots": 3,
+            "elapsed_ms": 3263.545048,
+            "delta": {
+              "previous_requests": 2048,
+              "reset_buffers": 1967
+            }
+          },
+          "4": {
+            "snapshots": 2,
+            "elapsed_ms": 3215.541665,
+            "delta": {
+              "previous_requests": 1024,
+              "reset_buffers": 1205
+            }
+          }
+        },
+        "window_seconds": 5.187880844,
+        "guest_display": {
+          "events": 5,
+          "first_to_last_hz": 0.9521312541459692,
+          "observed_interval_ms": {
+            "n": 4,
+            "p50": 1027.5688785,
+            "p95": 1243.521431,
+            "maximum": 1243.521431
+          }
+        },
+        "other_guest_completions": {},
+        "movie_delivery_per_decoder": [],
+        "media_completed_spans_ms": {},
+        "native_queue_calls": {
+          "accepted": 2168
+        },
+        "fully_timed_calls": 2168,
+        "queue_lock_ms_sum": 0.08074,
+        "queue_api_ms_sum": 105.799524,
+        "memory_driver_calls_by_site": [
+          {
+            "site": "nvn/src/upload_arena.rs:172:17",
+            "heap": 0,
+            "memory_types": [
+              2
+            ],
+            "tids": [
+              2524344,
+              2525344,
+              2526192,
+              2526194,
+              2526195,
+              2526196,
+              2526283
+            ],
+            "calls": 97,
+            "allocated_bytes": 167722112,
+            "failures": 0,
+            "driver_wall_ms_sum": 18.066137,
+            "driver_wall_ms": {
+              "n": 97,
+              "p50": 0.168092,
+              "p95": 0.297704,
+              "maximum": 0.386605
+            },
+            "driver_cpu_calls": 97,
+            "driver_cpu_ms_sum": 17.4376
+          },
+          {
+            "site": "nvn/src/upload_arena.rs:170:17",
+            "heap": 1,
+            "memory_types": [
+              3
+            ],
+            "tids": [
+              2525344,
+              2525351
+            ],
+            "calls": 87,
+            "allocated_bytes": 91226112,
+            "failures": 0,
+            "driver_wall_ms_sum": 14.931317,
+            "driver_wall_ms": {
+              "n": 87,
+              "p50": 0.152802,
+              "p95": 0.271273,
+              "maximum": 0.501366
+            },
+            "driver_cpu_calls": 87,
+            "driver_cpu_ms_sum": 14.07093
+          },
+          {
+            "site": "nvn/src/timestamp/storage.rs:14:19",
+            "heap": 1,
+            "memory_types": [
+              0
+            ],
+            "tids": [
+              2525464,
+              2525465,
+              2525466,
+              2525467
+            ],
+            "calls": 64,
+            "allocated_bytes": 32768,
+            "failures": 0,
+            "driver_wall_ms_sum": 10.675895,
+            "driver_wall_ms": {
+              "n": 64,
+              "p50": 0.1606415,
+              "p95": 0.190202,
+              "maximum": 0.286134
+            },
+            "driver_cpu_calls": 64,
+            "driver_cpu_ms_sum": 10.52981
+          },
+          {
+            "site": "nvn/src/texture.rs:70:23",
+            "heap": 1,
+            "memory_types": [
+              0
+            ],
+            "tids": [
+              2525351
+            ],
+            "calls": 54,
+            "allocated_bytes": 42514176,
+            "failures": 0,
+            "driver_wall_ms_sum": 9.076458,
+            "driver_wall_ms": {
+              "n": 54,
+              "p50": 0.158402,
+              "p95": 0.239673,
+              "maximum": 0.292143
+            },
+            "driver_cpu_calls": 54,
+            "driver_cpu_ms_sum": 8.56435
+          },
+          {
+            "site": "nvn/src/resource_read.rs:108:36",
+            "heap": 0,
+            "memory_types": [
+              5
+            ],
+            "tids": [
+              2524344,
+              2526192,
+              2526195,
+              2526196
+            ],
+            "calls": 16,
+            "allocated_bytes": 51299200,
+            "failures": 0,
+            "driver_wall_ms_sum": 4.707174,
+            "driver_wall_ms": {
+              "n": 16,
+              "p50": 0.33836900000000003,
+              "p95": 0.393384,
+              "maximum": 0.393384
+            },
+            "driver_cpu_calls": 16,
+            "driver_cpu_ms_sum": 4.66457
+          },
+          {
+            "site": "nvn/src/device.rs:86:9",
+            "heap": 1,
+            "memory_types": [
+              0
+            ],
+            "tids": [
+              2526283
+            ],
+            "calls": 8,
+            "allocated_bytes": 27136000,
+            "failures": 0,
+            "driver_wall_ms_sum": 1.82623,
+            "driver_wall_ms": {
+              "n": 8,
+              "p50": 0.2188175,
+              "p95": 0.323463,
+              "maximum": 0.323463
+            },
+            "driver_cpu_calls": 8,
+            "driver_cpu_ms_sum": 1.55651
+          }
+        ],
+        "largest_observed_submit_gaps": [
+          {
+            "owner": 1,
+            "before_batch": 84258,
+            "after_batch": 84259,
+            "gap_ms": 208.712911,
+            "before_tid": 2526283,
+            "after_tid": 2526283,
+            "prior_issue_cut": null,
+            "overlapping_retirements": null,
+            "monotonic_ns": [
+              173223359675519,
+              173223568388430
+            ],
+            "driver_memory": [
+              {
+                "site": "nvn/src/upload_arena.rs:172:17",
+                "heap": 0,
+                "memory_types": [
+                  2
+                ],
+                "tids": [
+                  2526283
+                ],
+                "calls": 1,
+                "allocated_bytes": 1169408,
+                "failures": 0,
+                "driver_wall_ms_sum": 0.239033,
+                "driver_wall_ms": {
+                  "n": 1,
+                  "p50": 0.239033,
+                  "p95": 0.239033,
+                  "maximum": 0.239033
+                },
+                "driver_cpu_calls": 1,
+                "driver_cpu_ms_sum": 0.20172
+              }
+            ]
+          },
+          {
+            "owner": 1,
+            "before_batch": 82957,
+            "after_batch": 82958,
+            "gap_ms": 172.900624,
+            "before_tid": 2526194,
+            "after_tid": 2524344,
+            "prior_issue_cut": null,
+            "overlapping_retirements": [
+              {
+                "kind": "issued",
+                "route": "worker",
+                "cohorts": 3,
+                "programs": 2100,
+                "tids": [
+                  2524590
+                ],
+                "overlapping_wall_ms_sum": 27.742901
+              },
+              {
+                "kind": "physical",
+                "route": "worker",
+                "cohorts": 8,
+                "programs": 79,
+                "tids": [
+                  2524590
+                ],
+                "overlapping_wall_ms_sum": 5.280053
+              }
+            ],
+            "monotonic_ns": [
+              173220431023877,
+              173220603924501
+            ],
+            "driver_memory": [
+              {
+                "site": "nvn/src/upload_arena.rs:170:17",
+                "heap": 1,
+                "memory_types": [
+                  3
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 20,
+                "allocated_bytes": 20971520,
+                "failures": 0,
+                "driver_wall_ms_sum": 3.21067,
+                "driver_wall_ms": {
+                  "n": 20,
+                  "p50": 0.148667,
+                  "p95": 0.213933,
+                  "maximum": 0.289313
+                },
+                "driver_cpu_calls": 20,
+                "driver_cpu_ms_sum": 3.03837
+              },
+              {
+                "site": "nvn/src/timestamp/storage.rs:14:19",
+                "heap": 1,
+                "memory_types": [
+                  0
+                ],
+                "tids": [
+                  2525464,
+                  2525465,
+                  2525466,
+                  2525467
+                ],
+                "calls": 13,
+                "allocated_bytes": 6656,
+                "failures": 0,
+                "driver_wall_ms_sum": 2.170295,
+                "driver_wall_ms": {
+                  "n": 13,
+                  "p50": 0.161622,
+                  "p95": 0.222053,
+                  "maximum": 0.222053
+                },
+                "driver_cpu_calls": 13,
+                "driver_cpu_ms_sum": 2.09549
+              },
+              {
+                "site": "nvn/src/texture.rs:70:23",
+                "heap": 1,
+                "memory_types": [
+                  0
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 5,
+                "allocated_bytes": 332800,
+                "failures": 0,
+                "driver_wall_ms_sum": 0.782829,
+                "driver_wall_ms": {
+                  "n": 5,
+                  "p50": 0.156742,
+                  "p95": 0.159252,
+                  "maximum": 0.159252
+                },
+                "driver_cpu_calls": 5,
+                "driver_cpu_ms_sum": 0.7836700000000001
+              }
+            ]
+          },
+          {
+            "owner": 1,
+            "before_batch": 83411,
+            "after_batch": 83412,
+            "gap_ms": 151.320476,
+            "before_tid": 2526194,
+            "after_tid": 2524344,
+            "prior_issue_cut": null,
+            "overlapping_retirements": [
+              {
+                "kind": "issued",
+                "route": "worker",
+                "cohorts": 3,
+                "programs": 2102,
+                "tids": [
+                  2524590
+                ],
+                "overlapping_wall_ms_sum": 4.588165
+              },
+              {
+                "kind": "physical",
+                "route": "worker",
+                "cohorts": 9,
+                "programs": 153,
+                "tids": [
+                  2524590
+                ],
+                "overlapping_wall_ms_sum": 22.170744
+              }
+            ],
+            "monotonic_ns": [
+              173221683793878,
+              173221835114354
+            ],
+            "driver_memory": [
+              {
+                "site": "nvn/src/upload_arena.rs:170:17",
+                "heap": 1,
+                "memory_types": [
+                  3
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 16,
+                "allocated_bytes": 16777216,
+                "failures": 0,
+                "driver_wall_ms_sum": 2.595301,
+                "driver_wall_ms": {
+                  "n": 16,
+                  "p50": 0.153002,
+                  "p95": 0.308913,
+                  "maximum": 0.308913
+                },
+                "driver_cpu_calls": 16,
+                "driver_cpu_ms_sum": 2.44095
+              },
+              {
+                "site": "nvn/src/texture.rs:70:23",
+                "heap": 1,
+                "memory_types": [
+                  0
+                ],
+                "tids": [
+                  2525351
+                ],
+                "calls": 15,
+                "allocated_bytes": 15908608,
+                "failures": 0,
+                "driver_wall_ms_sum": 2.370658,
+                "driver_wall_ms": {
+                  "n": 15,
+                  "p50": 0.157741,
+                  "p95": 0.165732,
+                  "maximum": 0.165732
+                },
+                "driver_cpu_calls": 15,
+                "driver_cpu_ms_sum": 2.36458
+              },
+              {
+                "site": "nvn/src/timestamp/storage.rs:14:19",
+                "heap": 1,
+                "memory_types": [
+                  0
+                ],
+                "tids": [
+                  2525464,
+                  2525465,
+                  2525466,
+                  2525467
+                ],
+                "calls": 13,
+                "allocated_bytes": 6656,
+                "failures": 0,
+                "driver_wall_ms_sum": 2.193565,
+                "driver_wall_ms": {
+                  "n": 13,
+                  "p50": 0.169982,
+                  "p95": 0.188782,
+                  "maximum": 0.188782
+                },
+                "driver_cpu_calls": 13,
+                "driver_cpu_ms_sum": 2.15522
+              }
+            ]
+          }
+        ],
+        "retirement_completions_in_window": [
+          {
+            "kind": "issued",
+            "route": "worker",
+            "cohorts": 28,
+            "programs": 10565,
+            "tids": [
+              2524590
+            ],
+            "overlapping_wall_ms_sum": 767.575579
+          },
+          {
+            "kind": "physical",
+            "route": "worker",
+            "cohorts": 157,
+            "programs": 11358,
+            "tids": [
+              2524590
+            ],
+            "overlapping_wall_ms_sum": 149.440132
+          }
+        ],
+        "readback_arena_interior": {
+          "snapshots": 5,
+          "elapsed_ms": 4448.849024,
+          "delta": {
+            "dedicated_bytes": 45007744,
+            "dedicated_leases": 10,
+            "leases": 1024,
+            "pooled_pages": 6,
+            "requested_bytes": 58223312
+          }
+        },
+        "issue_cuts": {
+          "wait-event": 100,
+          "signal-event": 76,
+          "render-predicate": 336,
+          "scene-marker": 30,
+          "batch-end": 20
+        },
+        "prefix_programs_by_cut": {
+          "wait-event": 314,
+          "signal-event": 423,
+          "render-predicate": 6999,
+          "scene-marker": 1194,
+          "batch-end": 55
+        },
+        "publication_routes": {
+          "detached": 1053,
+          "direct_raw_published": 1172,
+          "producer_copy": 16
+        },
+        "publication_bytes": {
+          "raw_bytes": 58432544,
+          "image_bytes": 0,
+          "direct_raw_published": 2288896
+        },
+        "graphics_pipeline_events": {
+          "resident_selected": 1
+        },
+        "shader_stage_interior": {
+          "snapshots": 24,
+          "elapsed_ms": 4242.171718,
+          "delta": {
+            "catalogue_classified_rows": 61307,
+            "catalogue_lent_rows": 8433253,
+            "directory_reused": 1413,
+            "directory_upload_bytes": 10960464,
+            "material_builds": 3926,
+            "material_hits": 17006,
+            "material_rows_built": 8571769,
+            "native_catalogue_classified_rows": 59279,
+            "native_catalogue_lent_rows": 8402457,
+            "native_material_expanded_rows": 169312,
+            "previous_requests": 23552,
+            "recipe_hits": 2620
+          }
+        }
+      }
+    },
+    "graphics_pipelines": {
+      "scope": "GUI preparation log joined to live cache probes in the causal trace; resident selections have no key. No GUI record is not a failed compile. Heap counters are the highest emitted snapshot, not totals.",
+      "startup_unique_keys": 1006,
+      "startup_records": [
+        {
+          "heap": "true",
+          "outcome": "resident",
+          "records": 1006
+        }
+      ],
+      "traced_cache_probes": [],
+      "traced_resident_selections": 695,
+      "unmatched_probes": 0,
+      "unmatched_requests": 0,
+      "heap_snapshot": {
+        "snapshots": 65536,
+        "reused": 133528,
+        "written_rows": 1801494,
+        "capacity_rows": 89362396,
+        "addressed_rows": 83058586,
+        "snapshot_bytes": 3341756416
+      }
+    },
+    "after_last_display": {
+      "last_display_ns": 173271734900262,
+      "observed_tail_ms": 592.369754,
+      "completed_cut_waits": 0,
+      "covered_wall_ms": 0.0,
+      "wait_ms": null,
+      "unmatched_ready": 0,
+      "changed_blocker": 0,
+      "open_at_end": 0,
+      "scope": "Observed issue blockers only; excludes unmatched spans. Not CPU or GPU busy time."
+    },
+    "gpu": {
+      "phases": {
+        "options": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "barrier": 13,
+                "detile": 1,
+                "dispatch": 14,
+                "draw": 1,
+                "retile": 4
+              },
+              "programs": 58,
+              "median_ms": 15.94218,
+              "sum_ms": 937.84648
+            },
+            {
+              "ops": {
+                "barrier": 4,
+                "detile": 1,
+                "draw": 178,
+                "retile": 1
+              },
+              "programs": 33,
+              "median_ms": 5.21752,
+              "sum_ms": 178.8974
+            },
+            {
+              "ops": {
+                "barrier": 2,
+                "draw": 176
+              },
+              "programs": 25,
+              "median_ms": 4.67896,
+              "sum_ms": 125.6646
+            },
+            {
+              "ops": {
+                "barrier": 1,
+                "detile": 1,
+                "draw": 1,
+                "retile": 1
+              },
+              "programs": 66,
+              "median_ms": 0.65852,
+              "sum_ms": 40.602
+            },
+            {
+              "ops": {
+                "barrier": 1,
+                "draw": 1
+              },
+              "programs": 506,
+              "median_ms": 0.03756,
+              "sum_ms": 21.4644
+            }
+          ],
+          "complete_detailed_programs": [
+            {
+              "ops": {
+                "barrier": 13,
+                "detile": 1,
+                "dispatch": 14,
+                "draw": 1,
+                "retile": 4
+              },
+              "programs": 4,
+              "median_outer_ms": 17.30054,
+              "median_sum_op_ms": {
+                "barrier": 1.1628,
+                "detile": 0.74584,
+                "dispatch": 14.6342,
+                "draw": 0.03168,
+                "retile": 0.68882
+              }
+            }
+          ],
+          "incomplete_or_invalid_details": 0
+        },
+        "black-load": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "draw": 4
+              },
+              "programs": 81,
+              "median_ms": 0.19068,
+              "sum_ms": 15.56084
+            },
+            {
+              "ops": {
+                "copy": 1
+              },
+              "programs": 929,
+              "median_ms": 0.00716,
+              "sum_ms": 8.32316
+            },
+            {
+              "ops": {
+                "draw": 1
+              },
+              "programs": 83,
+              "median_ms": 0.06456,
+              "sum_ms": 5.23372
+            },
+            {
+              "ops": {
+                "barrier": 1
+              },
+              "programs": 911,
+              "median_ms": 0.0046,
+              "sum_ms": 4.81232
+            },
+            {
+              "ops": {
+                "timestamp": 1
+              },
+              "programs": 249,
+              "median_ms": 0.01444,
+              "sum_ms": 3.60732
+            }
+          ],
+          "complete_detailed_programs": [],
+          "incomplete_or_invalid_details": 0
+        },
+        "visible-forest": {
+          "top_by_total_sampled_envelope": [
+            {
+              "ops": {
+                "draw": 1
+              },
+              "programs": 932,
+              "median_ms": 0.24208,
+              "sum_ms": 315.34588
+            },
+            {
+              "ops": {
+                "barrier": 7,
+                "copy": 7,
+                "dispatch_indirect": 7
+              },
+              "programs": 1,
+              "median_ms": 35.721,
+              "sum_ms": 35.721
+            },
+            {
+              "ops": {
+                "copy": 1,
+                "fill": 1,
+                "timestamp": 1
+              },
+              "programs": 1191,
+              "median_ms": 0.01652,
+              "sum_ms": 20.0472
+            },
+            {
+              "ops": {
+                "barrier": 8,
+                "dispatch": 4
+              },
+              "programs": 2,
+              "median_ms": 8.43,
+              "sum_ms": 16.86
+            },
+            {
+              "ops": {
+                "barrier": 2,
+                "copy": 2,
+                "dispatch_indirect": 2
+              },
+              "programs": 1,
+              "median_ms": 11.28716,
+              "sum_ms": 11.28716
+            }
+          ],
+          "complete_detailed_programs": [],
+          "incomplete_or_invalid_details": 0
+        }
+      },
+      "last_reported_run_storage": {
+        "nvn.timestamp_storage": {
+          "sealed_leases": 65536,
+          "native_pages_created": 583
+        },
+        "nvn.probe_storage": {
+          "created": 88,
+          "reused": 2867,
+          "cache_full_drops": 63,
+          "pressure_skips": 2,
+          "peak_pending": 22,
+          "peak_pending_marks": 418,
+          "idle": 25,
+          "idle_marks": 380
+        }
+      },
+      "boundary": "Captured GPU envelopes include dependencies, not whole-phase utilization. Detailed operation medians are over complete matching marked programs only."
+    }
+  },
+  "perf": {
+    "enable_ack_ns": 173152315843980,
+    "disable_ack_ns": 173225271187401,
+    "last_observed_sample_ns": 173225263423199,
+    "returncode": -2,
+    "lost_records": 0,
+    "export_returncode": 0,
+    "forced_kill": false
+  },
+  "vulkan_query_tail": {
+    "footer_present": true,
+    "collection_cap_reached": true,
+    "dropped": 0,
+    "missing_reported": 0,
+    "by_record_phase": {
+      "options": {
+        "records": 222,
+        "resolved": 222,
+        "missing": 0,
+        "unavailable": 0
+      },
+      "black-load": {
+        "records": 1751,
+        "resolved": 1751,
+        "missing": 0,
+        "unavailable": 0
+      },
+      "visible-forest": {
+        "records": 59,
+        "resolved": 59,
+        "missing": 0,
+        "unavailable": 0
+      }
+    },
+    "recorded_outside_phases": {
+      "records": 2949,
+      "resolved": 2949,
+      "missing": 0,
+      "unavailable": 0
+    },
+    "malformed_or_duplicate_records": 0,
+    "unmatched_result_rows": 0
+  },
+  "scene_answers": {
+    "forest-end": {
+      "start_ns": 173224742128917,
+      "end_ns": 173225136845378,
+      "scene": "Same Kokiri Forest trail viewpoint, with characters and surroundings intact. Lighting brightens between anchors; no obvious new visual corruption.",
+      "provenance": "operator scene attestation"
+    },
+    "forest-start": {
+      "start_ns": 173219064017773,
+      "end_ns": 173219458716763,
+      "scene": "Kokiri Forest rendered from the prior trail viewpoint, with Link facing the child and Navi.",
+      "provenance": "operator scene attestation"
+    },
+    "options-end": {
+      "start_ns": 173156325498573,
+      "end_ns": 173156690450179,
+      "scene": "Same Options menu and amiibo selection; no obvious new visual corruption.",
+      "provenance": "operator scene attestation"
+    },
+    "options-start": {
+      "start_ns": 173151884923617,
+      "end_ns": 173152249651530,
+      "scene": "Options menu visible with amiibo selected; expected labels, controls and background.",
+      "provenance": "operator scene attestation"
+    }
+  },
+  "boundary": "Joined diagnostic samples and optional scene attestations, not gameplay, audio or timing acceptance."
+}
