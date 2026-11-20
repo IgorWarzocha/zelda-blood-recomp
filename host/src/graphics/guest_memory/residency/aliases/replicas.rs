@@ -95,7 +95,7 @@ pub(super) fn bounds(image: &Image) -> Range<u64> {
     r.first().map_or(0, |r| r.start)..r.last().map_or(0, |r| r.end)
 }
 
-fn intersects(image: &Image, span: &Range<u64>) -> bool {
+pub(super) fn intersects(image: &Image, span: &Range<u64>) -> bool {
     let ranges = &image.geometry.ranges;
     let i = ranges.partition_point(|r| r.end <= span.start);
     ranges.get(i).is_some_and(|r| r.start < span.end)

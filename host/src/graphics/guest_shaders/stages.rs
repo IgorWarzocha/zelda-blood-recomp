@@ -170,7 +170,7 @@ impl Cache {
             let descriptors =
                 Descriptors::select(&analysis, &words, directory, device.caps().null_descriptor)?;
             self.material_builds += u64::from(!words.is_empty());
-            let material = Arc::new(resident::Material::new(descriptors));
+            let material = Arc::new(resident::Material::new(descriptors, &analysis, &words));
             selections.push_front(Selection {
                 source: input.source.clone(),
                 directories: descriptor_witness,

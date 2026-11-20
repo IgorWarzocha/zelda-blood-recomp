@@ -1,16 +1,17 @@
 //! Resolve each bound material's immutable regions once per live mapping.
 //! Only geometry is reusable; ordered alias authority is decided at submission.
 use super::*;
+use selection::{Bound, Rows};
 
 struct Resolved {
     source: Weak<dyn Send + Sync>,
-    accesses: Option<Weak<[Access]>>,
+    accesses: Option<Weak<Rows>>,
     map: Option<u64>,
     missing_at: Option<u64>,
 }
 
 impl Resolved {
-    fn lend(&self) -> Option<Option<Arc<[Access]>>> {
+    fn lend(&self) -> Option<Option<Arc<Rows>>> {
         match &self.accesses {
             None => Some(None),
             Some(rows) => rows.upgrade().map(Some),
@@ -31,7 +32,7 @@ impl Entries {
         &mut self,
         pools: &Pools,
         source: &nvn::DescriptorMaterial,
-    ) -> Result<(Option<Arc<[Access]>>, bool), BootFault> {
+    ) -> Result<(Option<Arc<Rows>>, bool), BootFault> {
         let id = source.identity();
         if let Some(known) = self.materials.entries.get(&id)
             && known
@@ -59,7 +60,7 @@ impl Entries {
                 None => missing = true,
             }
         }
-        let rows = (!rows.is_empty()).then(|| Arc::from(rows));
+        let rows = (!rows.is_empty()).then(|| Arc::new(Rows::new(rows)));
         self.materials.installed += 1;
         if self.materials.installed % 128 == 0 {
             self.materials.entries.retain(|_, e| {
@@ -109,7 +110,20 @@ impl Registry {
                 let (rows, mapped) = entries.material(pools, dir)?;
                 virtual_owner |= mapped;
                 if let Some(rows) = rows {
-                    materials.push(rows);
+                    let qualifier = point
+                        .qualifiers
+                        .iter()
+                        .find(|q| q.material() == dir.identity())
+                        .filter(|_| {
+                            point
+                                .materials
+                                .iter()
+                                .filter(|m| m.identity() == dir.identity())
+                                .count()
+                                == 1
+                        })
+                        .cloned();
+                    materials.push(Bound { rows, qualifier });
                 }
             }
             if !raw.is_empty() || !images.is_empty() || !materials.is_empty() {

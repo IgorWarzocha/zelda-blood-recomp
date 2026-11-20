@@ -1,11 +1,14 @@
 //! Resolve only mismatched live backing bytes in the native command order.
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
+use crate::graphics::guest_memory::raw_words::{SeedRange, Words};
 use std::borrow::Cow;
 mod observed;
 mod points;
 mod preflight;
 pub(super) use points::MaterialPlans;
 mod replicas;
+mod selection;
+pub(in crate::graphics::guest_memory) use selection::AliasPoint;
 
 #[derive(Clone)]
 pub(super) struct Image {
@@ -35,6 +38,7 @@ pub(in crate::graphics::guest_memory) struct Aliases {
     current: Intervals<OwnerPlane>,
     observed: observed::Observed,
     replicas: replicas::Replicas,
+    words: Words,
     reported: u8,
 }
 
@@ -48,13 +52,6 @@ pub(super) struct Access {
     pub image: Image,
     pub read: bool,
     pub write: bool,
-}
-
-pub(in crate::graphics::guest_memory) struct AliasPoint {
-    index: usize,
-    raw: Vec<nvn::PhysicalAccess>,
-    images: Vec<Access>,
-    materials: Vec<Arc<[Access]>>,
 }
 
 pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
@@ -140,9 +137,7 @@ impl Resources {
             .map_err(fault)?;
         device.submit(&[work]).map_err(fault)?;
         let pending = cut.finish();
-        self.aliases.observed.invalidate(&pending.current);
-        self.aliases.current.commit(pending.current);
-        self.aliases.replicas = pending.replicas;
+        self.aliases.accept(pending);
         Ok(())
     }
 }
@@ -171,9 +166,7 @@ impl Aliases {
     }
 
     pub fn commit(&mut self, batch: AliasBatch<'_>) {
-        self.observed.invalidate(&batch.pending.current);
-        self.current.commit(batch.pending.current);
-        self.replicas = batch.pending.replicas;
+        self.accept(batch.pending);
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;
             eprintln!(
@@ -183,7 +176,15 @@ impl Aliases {
         }
     }
 
+    fn accept(&mut self, pending: Self) {
+        self.observed.invalidate(&pending.current);
+        self.current.commit(pending.current);
+        self.words.commit(pending.words);
+        self.replicas = pending.replicas;
+    }
+
     pub fn retire(&mut self, range: Range<u64>) {
+        self.words.retire(range.clone());
         self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
         self.current.remove(range);
@@ -200,11 +201,15 @@ impl Aliases {
             .is_some_and(|(part, owner)| part == range && matches!(owner, OwnerPlane::CpuSeed))
     }
 
-    pub fn cpu_seed(&mut self, range: Range<u64>) {
-        self.write_raw_plane(range, OwnerPlane::CpuSeed);
+    pub fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
+        for seed in seeds {
+            self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
+            self.words.seed(seed);
+        }
     }
 
     fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
+        self.words.invalidate(range.clone());
         self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
         self.current.set(range, plane);
@@ -215,34 +220,42 @@ impl Aliases {
         device: &nvn::Device,
         programs: &'a [nvn::Program],
         points: impl IntoIterator<Item = &'p [AliasPoint]>,
-        seeds: &[Range<u64>],
+        seeds: &[SeedRange],
     ) -> Result<AliasBatch<'a>, BootFault> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue_aliases",
             format_args!("programs={}", programs.len()),
         );
         let mut cut = self.cut();
-        for seed in seeds {
-            cut.pending.cpu_seed(seed.clone());
-        }
+        cut.pending.apply_cpu_seeds(seeds);
         let mut selected = Cow::Borrowed(programs);
         let mut bridge_count = 0;
         let mut bytes = 0;
         let mut audit = preflight::Audit::begin();
         for (index, points) in points.into_iter().enumerate() {
+            let mut selection = selection::Stats::default();
             let mut bridges = Vec::new();
             for point in points {
-                let images = point
-                    .materials
-                    .iter()
-                    .flat_map(|g| g.iter())
-                    .chain(&point.images);
+                let reachable = cut.select(point, &mut selection, audit.is_some());
+                let images = point.operands(reachable.as_deref());
                 let copies = if let Some(audit) = &mut audit {
                     cut.operation::<true>(&point.raw, images, &mut audit.source_visits)?
                 } else {
                     cut.operation::<false>(&point.raw, images, &mut [0; 4])?
                 };
+                if let Some(producer) = programs[index].raw_producer(point.index) {
+                    for r in point.raw.iter().filter(|r| r.write) {
+                        cut.pending.words.record(
+                            &cut.accepted.words,
+                            &producer,
+                            r.address..r.address + r.size,
+                        );
+                    }
+                }
                 copies.append(point.index, &mut bridges)?;
+            }
+            if audit.is_some() {
+                selection.report(index);
             }
             if bridges.is_empty() {
                 continue;
@@ -347,6 +360,11 @@ impl Cut<'_> {
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
+        for (_, spans) in work.to_raw.values() {
+            for span in spans {
+                self.pending.words.invalidate(span.clone());
+            }
+        }
         for (image, spans) in work.to_raw.values().chain(work.to_image.values()) {
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
             for span in spans {
@@ -361,10 +379,11 @@ impl Cut<'_> {
             self.pending.write_raw_plane(range, OwnerPlane::Raw);
         }
         for access in images.filter(|a| a.write) {
-            self.pending.replicas.invalidate(
-                &replicas::bounds(&access.image),
-                Some(access.image.surface.identity()),
-            );
+            let bounds = replicas::bounds(&access.image);
+            self.pending.words.invalidate(bounds.clone());
+            self.pending
+                .replicas
+                .invalidate(&bounds, Some(access.image.surface.identity()));
             for span in &access.image.geometry.ranges {
                 self.pending
                     .current
