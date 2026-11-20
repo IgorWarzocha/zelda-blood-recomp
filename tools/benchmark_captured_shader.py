@@ -9,8 +9,6 @@ load, GPU driver compilation or rendering correctness.
 """
 import argparse
 from collections import Counter
-import ctypes
-import ctypes.util
 import hashlib
 import json
 from pathlib import Path
@@ -30,37 +28,14 @@ import server_cold as cold
 import server_preparation as preparation
 import server_preparation_setup as setup
 import server_preparation_transport as transport
+from shader_scan_formats import FLOWS, artifact_payload
 
 
 def structure(path):
     """Read size/CFG metadata only after the complete Rust artifact validation."""
-    record = path.read_bytes()
-    if record[:8] != b"TKNSPV01" or hashlib.sha256(record[:-32]).digest() != record[-32:]:
-        raise ValueError("validated artifact changed before structure inspection")
-    size = int.from_bytes(record[40:48], "little")
-    if not 41 <= size <= 64 * 1024 * 1024:
-        raise ValueError("invalid artifact structure extent")
-    library = ctypes.CDLL(ctypes.util.find_library("zstd"))
-    library.ZSTD_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
-                                      ctypes.c_void_p, ctypes.c_size_t]
-    library.ZSTD_decompress.restype = ctypes.c_size_t
-    output = ctypes.create_string_buffer(size)
-    compressed = record[48:-32]
-    if library.ZSTD_decompress(output, size, compressed, len(compressed)) != size:
-        raise ValueError("artifact structure decompression failed")
-    payload = output.raw
-    count = int.from_bytes(payload[37:41], "little")
-    end = 41 + count * 4
-    # Artifact's Interface begins with the one-byte ControlFlow codec tag.
-    # The Rust loader has already validated the complete artifact. Decode this
-    # exact enum again before separating it from every remaining interface and
-    # ProgramInfo byte for the explicitly requested representation comparison.
-    control_flows = ("Structured", "BlockDispatch", "InstructionDispatch")
-    if end >= len(payload) or payload[end] >= len(control_flows):
-        raise ValueError("artifact structure control-flow tag")
-    words = struct.unpack("<" + str(count) + "I", payload[41:end])
-    if len(words) < 5 or words[0] != 0x07230203:
-        raise ValueError("artifact structure SPIR-V header")
+    payload, stage, spirv, end = artifact_payload(path)
+    count = len(spirv) // 4
+    words = struct.unpack(f"<{count}I", spirv)
     instructions, word_totals, phi_widths, functions = Counter(), Counter(), Counter(), []
     at = 5
     while at < len(words):
@@ -74,8 +49,8 @@ def structure(path):
         if opcode == 245:
             phi_widths[(length - 3) // 2] += 1
         at += length
-    return dict(abi=int.from_bytes(payload[32:36], "little"), stage=payload[36],
-                control_flow=control_flows[payload[end]],
+    return dict(abi=int.from_bytes(payload[32:36], "little"), stage=stage,
+                control_flow=FLOWS[payload[end]],
                 interface_and_program_sha256=hashlib.sha256(payload[end:]).hexdigest(),
                 interface_and_program_without_control_flow_sha256=
                 hashlib.sha256(payload[end + 1:]).hexdigest(),
