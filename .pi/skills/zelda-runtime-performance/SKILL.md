@@ -15,9 +15,16 @@ machine-routing skill before offloading builds or accessing another machine.
   The replay HUD sums elapsed command replay slices between presents. It
   includes stalls inside a slice and excludes time parked between slices.
   Neither the HUD nor nested replay spans measure CPU busy time.
-- Join frame, enqueue, native submit and physical completion timestamps. A GPU
-  gap before enqueue belongs to its producer chain. An already-queued gap needs
-  replay attribution. Completion waiting is not completion-thread CPU work.
+- When displays are late despite low utilisation, follow one late frame. The HUD
+  reports process CPU as a share of all logical CPUs. Estimate GPU engine activity
+  from the same DRM client's engine-time delta divided by elapsed time between
+  window samples. Neither number identifies what held up that frame.
+- Join enqueue, device start, completion and the next submission. In a gap,
+  follow the missing producer through guest wakes and per-thread CPU samples.
+  During device execution, use GPU timestamps to locate the costly batch, then
+  Radeon GPU Profiler event and instruction timing to identify the dispatch
+  and its work. Compare equivalent dispatches after a shader change. Fewer
+  host commands alone say nothing about device time.
 - Compare a faster implementation at the boundary it changed. Check whether
   our run spends time there, and whether its renderer executes comparable
   work. Extract the useful ownership or scheduling mechanism even when the
@@ -64,10 +71,15 @@ replay-thread CPU samples, and brackets the dark-to-light transition from
 recorded window samples. Use `--preview IMAGE` only when the scene needs inspection.
 
 Separate diagnostic captures from normal runs. Compare actual displays in
-matched scenes. If presentation is interrupted, use only the shared initial
-displayed intervals and label the result as a prefix comparison. Do not assign
-a combined gain to one patch. Intro throughput does not accept forest
-rendering, input, audio or pacing.
+matched scenes on the visible workspace. An inactive workspace can throttle
+presentation while movie delivery continues. If either run is interrupted,
+compare only the shared prefix.
+
+Measure intro throughput uncapped. Surplus above 60 buys headroom for a later
+60 FPS cap. Check slow intervals as well as the peak. Once the movie route
+works, prioritise loading and observing the world over tuning the intro in
+isolation. A loading indicator does not establish gameplay. Verify forest
+rendering, input, audio and pacing there.
 
 Keep receipts with the run, not in a growing root narrative. Worked examples are
 in `analysis/2026-11-15-gpu-feed/reports/`: `memcpy-representation-findings.json`,

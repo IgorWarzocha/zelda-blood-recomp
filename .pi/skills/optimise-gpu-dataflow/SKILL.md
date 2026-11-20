@@ -20,6 +20,10 @@ Carry exact ranges, access intent, subresources, generations and physical identi
 
 Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.
 
+For a small result the CPU must read, try recording its copy with the GPU producer. Count late readback submissions and time spent waiting for publication separately: removing a queue trip does not make the producer finish sooner.
+
+When a native guest store faults on a page with pending GPU results, compare its exact byte range with the pending ranges through the canonical backing. A disjoint store can proceed through a checked store path while the page stays guarded. Keep overlapping or unproven accesses on the coherency path. Compare publications and wait time per completed submission.
+
 Capture dependencies when work seals. Later unrelated submissions must not widen an earlier receipt. Batch host calls while preserving each producer's completion and failure boundary.
 
 Separate logical eviction from actual physical retirement. A gap between logical and physical accounting does not prove pending destruction will free memory: live presentation or other owners may hold it. Recheck real headroom and track retirement through the last consumer before waiting for reclaimed capacity.
