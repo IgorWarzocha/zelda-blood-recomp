@@ -73,6 +73,13 @@ impl Resources {
                 self.pools.drop_buffer(obj)?;
                 pool.change_buffers()?;
                 pool.largest_buffer.fetch_max(size, Ordering::Relaxed);
+                if *TRACE_OWNERS {
+                    eprintln!(
+                        "nvn.buffer_owner install object={obj:x} pool={} address={:x} bytes={size:x}",
+                        pool.serial,
+                        pool.address + offset
+                    );
+                }
                 self.pools
                     .buffer_starts
                     .entry(pool.address + offset)

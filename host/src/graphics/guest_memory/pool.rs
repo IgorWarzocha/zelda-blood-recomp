@@ -20,6 +20,11 @@ const GPU_NO_ACCESS: u32 = 8;
 const PHYSICAL: u32 = 0x100;
 const VIRTUAL: u32 = 0x200;
 
+// Private fault attribution: reconstruct SDK ownership at the failing VA
+// without depending on a still-live device or reading any guest bytes.
+static TRACE_OWNERS: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("ZELDA_NVN_TRACE_BUFFER_OWNERS").is_some());
+
 pub(super) struct Pool {
     pub serial: u64,
     pub address: u64,
@@ -227,6 +232,11 @@ impl Pools {
             self.next_va = end;
         }
         self.addresses.insert(address, pool.clone());
+        if *TRACE_OWNERS {
+            eprintln!(
+                "nvn.pool_owner install serial={serial} address={address:x} bytes={size:x} flags={flags:x}"
+            );
+        }
         if let Some(range) = pool.physical_range() {
             self.physical_ranges.insert(range.start, range.end);
         }
@@ -272,6 +282,9 @@ impl Pools {
             device.unmap(pool.address).map_err(fault)?;
         }
         self.addresses.remove(&pool.address);
+        if *TRACE_OWNERS {
+            eprintln!("nvn.pool_owner retire serial={}", pool.serial);
+        }
         if let Some(range) = pool.physical_range() {
             self.physical_ranges.remove(&range.start);
         }

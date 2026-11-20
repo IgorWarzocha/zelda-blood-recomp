@@ -18,6 +18,9 @@ impl Pool {
 impl Pools {
     pub(super) fn drop_buffer(&mut self, object: u64) -> Result<(), BootFault> {
         if let Some(b) = self.buffers.remove(&object) {
+            if *TRACE_OWNERS {
+                eprintln!("nvn.buffer_owner retire object={object:x}");
+            }
             let base = b.pool.address + b.offset;
             let row = self.buffer_starts.get_mut(&base).expect("buffer index");
             row.remove(&object);
