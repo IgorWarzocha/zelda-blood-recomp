@@ -22,7 +22,7 @@ pub use preparation::RecordingPool;
 pub use raw::RawProducer;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use stream::Stream;
 
@@ -131,6 +131,7 @@ pub(crate) struct Encoding {
     pub cmd: vk::CommandBuffer,
     writes: Vec<Surface>,
     pub(crate) window_writes: window_trace::Writes,
+    linked_used: AtomicBool,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
@@ -142,6 +143,10 @@ impl Drop for Compiled {
     }
 }
 impl Encoding {
+    fn first_linked_use(&self) -> bool {
+        !self.linked_used.swap(true, Ordering::Relaxed)
+    }
+
     pub fn has_timestamps(&self) -> bool {
         self.timestamps.is_some()
     }
@@ -312,6 +317,7 @@ impl Compiled {
                 slot: Some(slot),
                 writes: recorded.writes,
                 window_writes: recorded.window_writes,
+                linked_used: AtomicBool::new(false),
             }),
             ctx: ctx.clone(),
             checked: AtomicU64::new(revision),

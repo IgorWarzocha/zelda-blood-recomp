@@ -90,7 +90,7 @@ impl Aliases {
     pub(in crate::graphics::guest_memory) fn submit_observed(
         &mut self,
         device: &mut nvn::Device,
-        mut batch: AliasBatch<'_>,
+        batch: AliasBatch<'_>,
         seed: Option<nvn::Program>,
         host_writes: &[nvn::PhysicalSlice],
     ) -> Result<nvn::Submission, BootFault> {

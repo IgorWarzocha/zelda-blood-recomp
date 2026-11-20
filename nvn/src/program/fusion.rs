@@ -50,6 +50,8 @@ pub struct OrderedBatch<'a> {
     first: usize,
     first_key: Option<Vec<usize>>,
     pending_ops: usize,
+    cut: Option<(usize, u64)>,
+    failed: bool,
     stats: Stats,
 }
 
@@ -71,6 +73,8 @@ impl<'a> OrderedBatch<'a> {
             first: 0,
             first_key: None,
             pending_ops: 0,
+            cut: None,
+            failed: false,
             stats: Stats::default(),
         }
     }
@@ -82,11 +86,42 @@ impl<'a> OrderedBatch<'a> {
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
+        let result = self.link_next(device, index, transfers, launches);
+        self.failed |= result.is_err();
+        result
+    }
+
+    fn check_cut(&self, device: &Device) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Invalid("ordered batch linking failed"));
+        }
+        if let Some((index, revision)) = self.cut {
+            if !Arc::ptr_eq(&self.original[index].0.ctx, device.context()) {
+                return Err(Error::WrongDevice);
+            }
+            // The whole alias selection belongs to the same live map cut.
+            if revision != device.maps.revision {
+                return Err(Error::StaleMapping);
+            }
+        }
+        Ok(())
+    }
+
+    fn link_next(
+        &mut self,
+        device: &Device,
+        index: usize,
+        transfers: &[super::AliasTransfer<'_>],
+        launches: &[super::LaunchMaterials],
+    ) -> Result<bool, Error> {
+        self.check_cut(device)?;
         let original = self
             .original
             .get(index)
             .filter(|_| index >= self.next)
             .ok_or(Error::Invalid("ordered batch index"))?;
+        let linked = device.link_ordered(original, transfers, launches)?;
+        self.cut.get_or_insert((index, device.maps.revision));
         if self.next != index {
             self.flush(device)?;
             self.selected
@@ -94,7 +129,7 @@ impl<'a> OrderedBatch<'a> {
         }
         self.next = index + 1;
         self.stats.linked += 1;
-        match device.link_ordered(original, transfers, launches)? {
+        match linked {
             Linked::Cached(program) => {
                 self.flush(device)?;
                 self.selected.push(program);
@@ -158,6 +193,7 @@ impl<'a> OrderedBatch<'a> {
     }
 
     pub fn finish(mut self, device: &Device) -> Result<LinkedBatch<'a>, Error> {
+        self.check_cut(device)?;
         let programs = if self.next == 0 {
             Cow::Borrowed(self.original)
         } else {
@@ -181,18 +217,25 @@ pub struct LinkedBatch<'a> {
 }
 
 impl LinkedBatch<'_> {
-    fn accepted(&self, receipt: &Submission, physical: usize) {
-        if self.stats.linked != 0 {
+    fn accepted(&self, receipt: &Submission) {
+        if platform::frame_trace::configured() {
+            let physical = self.programs.len();
+            let first_use = self
+                .programs
+                .iter()
+                .filter(|p| p.0.encoding().unwrap().first_linked_use())
+                .count();
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
                     self.stats.reused,
                     self.stats.recorded,
                     self.stats.fused,
+                    physical - first_use,
                 ),
             );
         }
@@ -200,23 +243,26 @@ impl LinkedBatch<'_> {
 
     pub fn submit(&self, device: &mut Device) -> Result<Submission, Error> {
         let receipt = device.submit(&self.programs)?;
-        self.accepted(&receipt, self.programs.len());
+        self.accepted(&receipt);
         Ok(receipt)
     }
 
     pub fn submit_observed(
-        &mut self,
+        &self,
         device: &mut Device,
         seed: Option<Program>,
         sources: &[&[PhysicalSlice]],
         host_writes: &[PhysicalSlice],
     ) -> Result<(Submission, Vec<Readback>), Error> {
-        let physical = self.programs.len();
-        if let Some(seed) = seed {
-            self.programs.to_mut().insert(0, seed);
-        }
-        let result = device.submit_observed(&self.programs, sources, host_writes)?;
-        self.accepted(&result.0, physical);
+        let result = if let Some(seed) = seed {
+            let mut seeded = Vec::with_capacity(self.programs.len() + 1);
+            seeded.push(seed);
+            seeded.extend_from_slice(&self.programs);
+            device.submit_observed(&seeded, sources, host_writes)?
+        } else {
+            device.submit_observed(&self.programs, sources, host_writes)?
+        };
+        self.accepted(&result.0);
         Ok(result)
     }
 }

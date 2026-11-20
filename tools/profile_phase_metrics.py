@@ -131,6 +131,8 @@ def host_window(events, bounds):
             row = {key: number(detail, key) for key in (
                 "batch", "logical", "physical", "linked", "reused", "recorded", "fused_members")}
             if None not in row.values():
+                row.update((key, value) for key in ("first_use", "repeat_use")
+                           if (value := number(detail, key)) is not None)
                 linked_batches[tid, row.pop("batch")] = row
         elif kind == "nvn_predicate_prefix":
             for key in ("attempted", "cpu_backed", "independent", "joined"):

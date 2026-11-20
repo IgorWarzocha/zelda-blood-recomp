@@ -86,6 +86,11 @@ pub fn now_ns() -> u64 {
         .saturating_add(time.tv_nsec as u64)
 }
 
+/// An armed capture may need to track owner history before event collection.
+pub fn configured() -> bool {
+    trace().is_some()
+}
+
 pub fn active() -> bool {
     trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
 }
