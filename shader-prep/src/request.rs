@@ -158,7 +158,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     if !streaming {
         eprintln!(
             "offline coverage incomplete: unresolved_declarations={} retained_graphics_unavailable={} manifest={}; completed artifacts retained",
-            report.unresolved_declarations, report.graphics_unavailable, report.coverage_manifest
+            report.unresolved_declarations,
+            report.graphics_unavailable,
+            report.coverage_manifest.display(),
         );
     }
     Ok(streaming)
