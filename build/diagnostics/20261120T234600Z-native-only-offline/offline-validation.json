@@ -1,0 +1,31 @@
+{
+  "status": "bounded-cancel-after-checked-products",
+  "lease_released": true,
+  "scope": "Native execution-device archive, desktop and server. Verified available CPU products, not whole-title coverage or gameplay.",
+  "producer_revision": "91ccc6c6ae2b726a42c63012ccccf9a52f3193e4",
+  "compiler": "2b6022e9cd5e28349c80d1d371e2464784e3b13bf40034f6994b6587b48eb976",
+  "work": "9741119ef5af97e744d01a76d9eb5e5a66a7fe9cb143656ff77fb8662d2e691e",
+  "input_request_sha256": "e6c37b0d543d627bac2477f4943a79dec67378ab7d259f476f64359e7048846c",
+  "desktop_executable_sha256": "f009bda43b95e536b5913994af0016c0730c0ca7afa2c14983a66f60e21e4cbb",
+  "server_executable_sha256": "90c146b33f060bbb0af0744d4f586bf48aded14fdeca8dd403b6800c48fd342b",
+  "inventory": {
+    "sources": 56304,
+    "recipes": 141,
+    "graphics": 177468,
+    "candidates": 10916
+  },
+  "published_jobs": 190388,
+  "checked_outcomes": {
+    "desktop": {
+      "graphics": 147468,
+      "candidate": 4884
+    },
+    "server": {
+      "graphics": 30000,
+      "candidate": 5000,
+      "typed": 2889,
+      "compute": 147
+    }
+  },
+  "publication_ledger_sha256": "e479c1c88d8be9c827f9098baa2beaa9c684adc2d4dd19e19b13b0c7c40dac24"
+}
