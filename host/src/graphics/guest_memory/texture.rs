@@ -41,6 +41,10 @@ pub(in crate::graphics) struct TextureBinding {
 }
 
 impl TextureBinding {
+    pub(super) fn backing_serial(&self) -> u64 {
+        self.owner.pool.serial
+    }
+
     pub(super) fn same_descriptor(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.owner, &other.owner) && self.view == other.view
     }

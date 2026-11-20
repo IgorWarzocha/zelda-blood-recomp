@@ -59,9 +59,31 @@ pub(super) struct Descriptors {
 }
 
 impl Descriptors {
-    pub fn retire(&mut self, serial: u64) {
-        self.slots.retain(|(owner, _), _| *owner != serial);
+    pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
+        let next = add(self.revision, 1)?;
+        let before = self.slots.len();
+        let mut external = 0;
+        self.slots.retain(|&(directory, _), entry| {
+            if directory == serial {
+                return false;
+            }
+            if matches!(entry, Registered::Texture(t) if t.backing_serial() == serial) {
+                // The descriptor storage survived its target. Invalidate the
+                // owning directory, including sparse shader/list snapshots.
+                self.revisions.insert(directory, next);
+                external += 1;
+                return false;
+            }
+            true
+        });
+        if self.slots.len() != before {
+            self.revision = next;
+        }
+        if external != 0 {
+            eprintln!("nvn: memory pool retirement invalidated {external} external texture slots");
+        }
         self.revisions.remove(&serial);
+        Ok(())
     }
 
     fn register(&mut self, slot: Slot, value: Registered) -> Result<(), BootFault> {
