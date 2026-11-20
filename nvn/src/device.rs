@@ -15,6 +15,7 @@ use std::{
 };
 
 pub struct Device {
+    retirement: crate::retirement::Retirement,
     barrier: Option<Program>,
     pub(crate) rates: crate::rate::Rates,
     pub(crate) null_pipeline: Option<crate::Pipeline>,
@@ -52,6 +53,7 @@ impl Device {
         let timeline = Timeline::new(&ctx)?;
         let fault = Bank::new(&ctx)?;
         Ok(Self {
+            retirement: crate::retirement::Retirement::start()?,
             barrier: None,
             rates: Default::default(),
             null_pipeline: None,
@@ -402,10 +404,22 @@ impl Device {
         if let Some(clock) = &mut self.timestamps {
             clock.retire(value);
         }
-        while self.pending.front().is_some_and(|p| p.0 <= value) {
-            self.pending.pop_front();
+        let count = self.pending.partition_point(|p| p.0 <= value);
+        if count != 0 {
+            let completed = self.pending.drain(..count).collect::<Vec<_>>();
+            self.retirement.release("physical", count, completed, || {
+                self.ctx.renderer.device_memory_budget()
+            });
         }
         self.timeline.track(self.faults.retire(value))
+    }
+
+    /// Relinquish issued host list owners. Physical submissions have their
+    /// own references and remain pending until the device completes them.
+    pub fn release_issue_owners(&self, programs: usize, owners: impl Send + 'static) {
+        self.retirement.release("issued", programs, owners, || {
+            self.ctx.renderer.device_memory_budget()
+        });
     }
     pub fn wait(&mut self, s: &Submission) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {

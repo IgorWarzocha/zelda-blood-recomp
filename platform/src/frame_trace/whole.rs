@@ -139,6 +139,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_publication_bytes"
             | "nvn_queue_submit"
             | "nvn_issue_cut"
+            | "nvn_retirement"
             | "nvn_predicate_prefix"
             | "nvn_cpu_readback"
             | "nvn_cpu_direct_raw"

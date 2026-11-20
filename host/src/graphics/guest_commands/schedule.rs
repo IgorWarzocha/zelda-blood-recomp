@@ -302,6 +302,10 @@ impl Gpu<'_> {
                 queue.work.push_front(work);
                 return Ok(blocked);
             }
+            if let Work::Batch(batch) = work {
+                let programs = batch.lists.iter().map(|list| list.programs.len()).sum();
+                self.device.release_issue_owners(programs, batch.lists);
+            }
         }
         Ok(None)
     }
