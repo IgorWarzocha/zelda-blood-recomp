@@ -1,0 +1,13 @@
+{
+  "comparison": "20261120T130242.167537Z-performance/alias-lowering.json",
+  "revision": "c59d4d65c9a64a33f58b3a7c15d3bc87adb95070",
+  "host_sha256": "e2242e221fa9b625be59302e617e49998abeea330f3052f0c03eddd23af07f2d",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "route": "Native NVN, FSR Quality private hardware display, three A presses at 30s, driver headroom and alias preflight enabled. This is allocation diagnosis, not normal game timing.",
+  "matched_alias_prefix": {"program": "6/35", "regions": 1982, "exact_texel_bytes": 112731856, "spans": 74342},
+  "last_sampled_raw": {"nonlocal_arenas": 19, "nonlocal_bytes": 4593692672, "local_bytes": 637050976},
+  "last_sampled_images": {"native": 4464, "native_bytes": 10932848128, "original_astc_planes": 1335, "original_astc_bytes": 734089840},
+  "stop": {"driver_used": 13012631552, "driver_budget": 16266940416, "reserve": 3253388083, "requested_bytes": 1048576},
+  "interpretation": "Moving raw arenas recovered dedicated VRAM, not total bytes. The run progressed beyond the earlier stop at 1450 native images but hit the same guard during subsequent image growth. No verified world, frame rate or transfer-latency comparison."
+}
