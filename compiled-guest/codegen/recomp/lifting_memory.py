@@ -5,6 +5,10 @@ from lifting_bits import (
 )
 
 
+def guest_data_addr(ea):
+    return f'guest_data_addr(c, {ea})'
+
+
 class MemoryLifter:
     # ------------------------------------------------------------ loads / stores
 
@@ -18,13 +22,13 @@ class MemoryLifter:
             return self.ldst_excl(w, pc)
         if bits(w, 27, 3) == 0b011 and bits(w, 24, 2) == 0:  # literal
             opc, rt = bits(w, 30, 2), bits(w, 0, 5)
-            addr = pc + sext(bits(w, 5, 19), 19) * 4
+            addr = guest_data_addr(hx(pc + sext(bits(w, 5, 19), 19) * 4))
             if opc == 0:
-                return Insn('op', set_reg(0, rt, f'LD32({hx(addr)})'))
+                return Insn('op', set_reg(0, rt, f'LD32({addr})'))
             if opc == 1:
-                return Insn('op', set_reg(1, rt, f'LD64({hx(addr)})'))
+                return Insn('op', set_reg(1, rt, f'LD64({addr})'))
             if opc == 2:
-                return Insn('op', set_reg(1, rt, f'(int64_t)(int32_t)LD32({hx(addr)})'))
+                return Insn('op', set_reg(1, rt, f'(int64_t)(int32_t)LD32({addr})'))
             return Insn('op', '/* prfm */')
         if bits(w, 27, 3) == 0b101:
             return self.ldst_pair(w)
@@ -134,20 +138,22 @@ class MemoryLifter:
         wb = mode in (1, 3)
         ea = base if post else (f'{base} + {off}' if off >= 0 else f'{base} - {-off}')
         lines = [f'uint64_t ea = {ea};']
+        first = guest_data_addr('ea')
+        second = guest_data_addr(f'ea + {1 << scale}')
         if L:
             if opc == 2:
-                lines.append('uint64_t a = LD64(ea), b = LD64(ea + 8);')
+                lines.append(f'uint64_t a = LD64({first}), b = LD64({second});')
             elif opc == 1:  # LDPSW
-                lines.append('uint64_t a = (int64_t)(int32_t)LD32(ea), b = (int64_t)(int32_t)LD32(ea + 4);')
+                lines.append(f'uint64_t a = (int64_t)(int32_t)LD32({first}), b = (int64_t)(int32_t)LD32({second});')
             else:
-                lines.append('uint64_t a = LD32(ea), b = LD32(ea + 4);')
+                lines.append(f'uint64_t a = LD32({first}), b = LD32({second});')
         else:
             if opc == 2 and rn != 31 and rt == rt2 == 31:
                 lines.append('rt_zero_pair(c, ea);')
             elif opc == 2:
-                lines.append(f'ST64(ea, {X(rt)}); ST64(ea + 8, {X(rt2)});')
+                lines.append(f'ST64({first}, {X(rt)}); ST64({second}, {X(rt2)});')
             else:
-                lines.append(f'ST32(ea, {W(rt)}); ST32(ea + 4, {W(rt2)});')
+                lines.append(f'ST32({first}, {W(rt)}); ST32({second}, {W(rt2)});')
         if wb:
             dst = 'c->sp' if rn == 31 else f'c->x[{rn}]'
             if not post:
@@ -188,18 +194,19 @@ class MemoryLifter:
                     ea = f'{base} {sign_imm}'
                     wb = 'ea'
         nbits = 8 << size
+        addr = guest_data_addr('ea')
         if opc == 0:
-            parts = [f'ST{nbits}(ea, {X(rt) if size == 3 else W(rt)});']
+            parts = [f'ST{nbits}({addr}, {X(rt) if size == 3 else W(rt)});']
             load = None
         elif opc == 1:
-            parts = [f'uint64_t v = LD{nbits}(ea);']
+            parts = [f'uint64_t v = LD{nbits}({addr});']
             load = set_reg(1, rt, 'v')
         elif size == 3:
             return Insn('op', '/* prfm */')
         elif size == 2 and opc == 3:
             raise Unsupported('ldst size2 opc3')
         else:
-            parts = [f'uint64_t v = (uint64_t)(int64_t)(int{nbits}_t)LD{nbits}(ea);']
+            parts = [f'uint64_t v = (uint64_t)(int64_t)(int{nbits}_t)LD{nbits}({addr});']
             load = set_reg(1 if opc == 2 else 0, rt, 'v')
         parts.insert(0, f'uint64_t ea = {ea};')
         if wb:

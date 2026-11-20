@@ -79,6 +79,17 @@ static inline void rt_fpcr_sync(const Cpu *c) {
 #endif
 
 // ---- memory: guest addresses are host addresses
+static inline uintptr_t guest_data_addr(const Cpu *c, uintptr_t addr) {
+    // Guest mappings and the host-owned Cpu are disjoint allocations. Two
+    // guest addresses still may alias each other.
+#if __has_builtin(__builtin_assume_separate_storage)
+    __builtin_assume_separate_storage(c, (const void *)addr);
+#else
+    (void)c;
+#endif
+    return addr;
+}
+
 typedef uint16_t __attribute__((aligned(1), may_alias)) u16u;
 typedef uint32_t __attribute__((aligned(1), may_alias)) u32u;
 typedef uint64_t __attribute__((aligned(1), may_alias)) u64u;
