@@ -378,6 +378,22 @@
         }
       }
     },
+    "after_last_display": {
+      "last_display_ns": 169056068869803,
+      "observed_tail_ms": 13022.628159,
+      "completed_cut_waits": 17,
+      "covered_wall_ms": 11363.145923,
+      "wait_ms": {
+        "n": 17,
+        "p50": 793.704723,
+        "p95": 1483.742156,
+        "maximum": 1483.742156
+      },
+      "unmatched_ready": 0,
+      "changed_blocker": 0,
+      "open_at_end": 1,
+      "scope": "Observed issue blockers only; excludes unmatched spans. Not CPU or GPU busy time."
+    },
     "gpu": {
       "phases": {
         "options": {

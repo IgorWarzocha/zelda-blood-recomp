@@ -116,9 +116,49 @@ def host_window(events, bounds):
                 shader_stage_interior=counter_delta(stage))
 
 
-def collect(run, events, overlaps, phases, joined_programs, compiler):
+def post_display_pipeline_waits(events, end):
+    if end is None:
+        return None
+    last = max((edge[0] for ns, _, kind, detail in events
+                if (edge := guest_boundary(kind, detail, ns)) and edge[1] == "true" and edge[0] <= end),
+               default=None)
+    if last is None:
+        return None
+    # Count only paired observations within the tail. A changed blocker at
+    # the same cut isn't an issue_ready event for the earlier pipeline.
+    blocked, paired = {}, []
+    replaced = unmatched = 0
+    for ns, _, kind, row in events:
+        if kind != "nvn_graphics_pso" or not last <= ns <= end:
+            continue
+        phase = word(row, "phase")
+        cut, pso = number(row, "cut"), number(row, "pso")
+        if cut is None or pso is None:
+            continue
+        if phase == "issue_blocked":
+            replaced += int(cut in blocked)
+            blocked[cut] = (pso, ns)
+        elif phase == "issue_ready":
+            prior = blocked.pop(cut, None)
+            if prior and prior[0] == pso and ns >= prior[1]:
+                paired.append((prior[1], ns))
+            else:
+                unmatched += 1
+    union = prior_end = 0
+    for begin, stop in sorted(paired):
+        union += max(0, stop - max(begin, prior_end))
+        prior_end = max(prior_end, stop)
+    return dict(last_display_ns=last, observed_tail_ms=(end-last)/1e6,
+                completed_cut_waits=len(paired), covered_wall_ms=union/1e6,
+                wait_ms=distribution([(b-a)/1e6 for a, b in paired]),
+                unmatched_ready=unmatched, changed_blocker=replaced, open_at_end=len(blocked),
+                scope="Observed issue blockers only; excludes unmatched spans. Not CPU or GPU busy time.")
+
+
+def collect(run, events, overlaps, phases, joined_programs, compiler, end):
     return dict(
         scope="Observed events only. An absent counter or empty population is not a capability or completion claim. "
               "FPS uses first-to-last actual displayed guest completions, not host redraws; gaps outside those edges are unmeasured.",
         windows={name: host_window(events, interval) for name, interval in overlaps.items()},
+        after_last_display=post_display_pipeline_waits(events, end),
         gpu=profile_phase_gpu.collect(run, phases, joined_programs, compiler))
