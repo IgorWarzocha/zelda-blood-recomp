@@ -36,7 +36,7 @@ impl Cuts {
             .first_key_value()
             .is_some_and(|(&at, _)| at <= (list, point))
         {
-            flush(queue, gpu, native)?;
+            flush(queue, gpu, native, "pool-retirement")?;
             let (_, issue) = self.0.pop_first().unwrap();
             gpu.publish(&issue, queue.tail.clone())?;
         }

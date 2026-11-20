@@ -88,7 +88,7 @@ impl Batch {
                         points,
                         scene_window_reference,
                     } => {
-                        flush(queue, gpu, &mut native)?;
+                        flush(queue, gpu, &mut native, "render-predicate")?;
                         match self.predicate.observe(*test, gpu)? {
                             Ok(run) => {
                                 gpu.device.scene_window_gate(run, format_args!(
@@ -104,7 +104,10 @@ impl Batch {
                             Err(block) => Some(block),
                         }
                     }
-                    Point::Failure(error) => return Err((**error).clone()),
+                    Point::Failure(error) => {
+                        flush(queue, gpu, &mut native, "failure")?;
+                        return Err((**error).clone());
+                    }
                     Point::SceneWindowDisabled => {
                         gpu.device.scene_window_gate(
                             false,
@@ -121,16 +124,16 @@ impl Batch {
                             None
                         }
                         Ok(None) => {
-                            flush(queue, gpu, &mut native)?;
+                            flush(queue, gpu, &mut native, "pipeline-pending")?;
                             Some(Block::Issue)
                         }
                         Err(error) => {
-                            flush(queue, gpu, &mut native)?;
+                            flush(queue, gpu, &mut native, "pipeline-error")?;
                             return Err(error);
                         }
                     },
                     Point::Fence(_) => {
-                        flush(queue, gpu, &mut native)?;
+                        flush(queue, gpu, &mut native, "fence")?;
                         let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {
                             unreachable!("linked NVN fence");
                         };
@@ -142,7 +145,7 @@ impl Batch {
                             unreachable!("linked NVN wait");
                         };
                         let ready = if let Some(receipt) = receipt {
-                            flush(queue, gpu, &mut native)?;
+                            flush(queue, gpu, &mut native, "wait")?;
                             queue_wait(queue, gpu.device, receipt)?
                         } else {
                             true
@@ -162,7 +165,11 @@ impl Batch {
                         None
                     }
                     Point::Event(action) => {
-                        flush(queue, gpu, &mut native)?;
+                        let cause = match action {
+                            super::events::Action::Signal { .. } => "signal-event",
+                            super::events::Action::Wait { .. } => "wait-event",
+                        };
+                        flush(queue, gpu, &mut native, cause)?;
                         // A signal publishes prior work. A wait only gates the
                         // suffix: the prefix is already submitted in order, and
                         // EventWord returns Publish if the word itself is guarded.
@@ -185,7 +192,7 @@ impl Batch {
                         }
                     }
                     Point::Scene(marker) => {
-                        flush(queue, gpu, &mut native)?;
+                        flush(queue, gpu, &mut native, "scene-marker")?;
                         let Some(scene) = gpu.scene.as_mut() else {
                             return Err(fault("native FSR marker on a disabled scene"));
                         };
@@ -203,7 +210,6 @@ impl Batch {
                                 program,
                                 publishes_canvas: true,
                             } => {
-                                flush(queue, gpu, &mut native)?;
                                 let receipt =
                                     gpu.resources.submit_on(gpu.device, gpu.space, &[program])?;
                                 queue.tail = Some(receipt.clone());
@@ -226,7 +232,7 @@ impl Batch {
             self.point = 0;
             self.program = 0;
         }
-        flush(queue, gpu, &mut native)?;
+        flush(queue, gpu, &mut native, "batch-end")?;
         gpu.publish(&self.end, queue.tail.clone())?;
         Ok(None)
     }
@@ -331,9 +337,19 @@ fn flush(
     queue: &mut Queue,
     gpu: &mut Gpu<'_>,
     batch: &mut Cow<'_, [nvn::Program]>,
+    cause: &'static str,
 ) -> Result<(), BootFault> {
     if !batch.is_empty() {
-        queue.tail = Some(gpu.resources.submit_on(gpu.device, gpu.space, batch)?);
+        let receipt = gpu.resources.submit_on(gpu.device, gpu.space, batch)?;
+        platform::frame_trace::event(
+            "nvn_issue_cut",
+            format_args!(
+                "cause={cause} batch={} programs={}",
+                receipt.value(),
+                batch.len()
+            ),
+        );
+        queue.tail = Some(receipt);
         *batch = Cow::Borrowed(&[]);
     }
     Ok(())
