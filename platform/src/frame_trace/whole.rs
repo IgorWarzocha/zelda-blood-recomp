@@ -128,6 +128,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "native_accept"
             | "nvn_flush_capture"
             | "nvn_ordered_encoding"
+            | "nvn_ordered_batch"
             | "nvn_ordered_material"
             | "nvn_stage_preparation"
             | "nvn_program_page"

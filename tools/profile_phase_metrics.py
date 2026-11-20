@@ -96,6 +96,8 @@ def host_window(events, bounds):
     submits, allocations = defaultdict(list), []
     retired, issue_cuts = [], {}
     readback_arena = []
+    ordered = Counter()
+    linked_batches = {}
     for ns, tid, kind, detail in events:
         if kind == "guest_present_complete":
             boundary = guest_boundary(kind, detail, ns)
@@ -121,6 +123,15 @@ def host_window(events, bounds):
             issue_cuts[tid, number(detail, "batch")] = (ns, reason)
             cuts[reason] += 1
             programs[reason] += number(detail, "programs")
+        elif kind == "nvn_ordered_encoding":
+            reuse = word(detail, "reused")
+            if reuse in ("true", "false"):
+                ordered["material_reuses" if reuse == "true" else "material_misses"] += 1
+        elif kind == "nvn_ordered_batch":
+            row = {key: number(detail, key) for key in (
+                "batch", "logical", "physical", "linked", "reused", "recorded", "fused_members")}
+            if None not in row.values():
+                linked_batches[tid, row.pop("batch")] = row
         elif kind == "nvn_predicate_prefix":
             for key in ("attempted", "cpu_backed", "independent", "joined"):
                 predicates[key] += number(detail, key)
@@ -186,7 +197,16 @@ def host_window(events, bounds):
             readback_arena.append((ns, {k: value for k in (
                 "leases", "requested_bytes", "pooled_pages", "dedicated_leases", "dedicated_bytes"
             ) if (value := number(detail, k)) is not None}))
+    linked = defaultdict(Counter)
+    for key, row in linked_batches.items():
+        if key in issue_cuts:
+            stats = linked[issue_cuts[key][1]]
+            stats.update(row)
+            stats["cuts"] += 1
+            stats["recordings_avoided"] += row["linked"] - row["reused"] - row["recorded"]
     return dict(**({"predicate_drive_totals_at_return": predicates} if predicates else {}),
+                **({"ordered_material_links": ordered} if ordered else {}),
+                **({"linked_encodings_by_cut": linked} if linked else {}),
                 **({"command_storage_allocations": storage,
                     "command_storage_lane_interiors": {
                         lane: counter_delta(rows) for lane, rows in storage_lanes.items()

@@ -50,6 +50,11 @@ pub struct OrderedBatch<'a> {
     first: usize,
     first_key: Option<Vec<usize>>,
     pending_ops: usize,
+    stats: Stats,
+}
+
+#[derive(Default)]
+struct Stats {
     linked: usize,
     reused: usize,
     recorded: usize,
@@ -66,10 +71,7 @@ impl<'a> OrderedBatch<'a> {
             first: 0,
             first_key: None,
             pending_ops: 0,
-            linked: 0,
-            reused: 0,
-            recorded: 0,
-            fused: 0,
+            stats: Stats::default(),
         }
     }
 
@@ -91,12 +93,12 @@ impl<'a> OrderedBatch<'a> {
                 .extend_from_slice(&self.original[self.next..index]);
         }
         self.next = index + 1;
-        self.linked += 1;
+        self.stats.linked += 1;
         match device.link_ordered(original, transfers, launches)? {
             Linked::Cached(program) => {
                 self.flush(device)?;
                 self.selected.push(program);
-                self.reused += 1;
+                self.stats.reused += 1;
                 Ok(true)
             }
             Linked::New(fragment, key) => {
@@ -130,7 +132,7 @@ impl<'a> OrderedBatch<'a> {
         let tail = if self.pending.is_empty() {
             Box::default()
         } else {
-            self.fused += self.pending.len() + 1;
+            self.stats.fused += self.pending.len() + 1;
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
@@ -149,7 +151,7 @@ impl<'a> OrderedBatch<'a> {
         {
             cache.insert(key, &program)?;
         }
-        self.recorded += 1;
+        self.stats.recorded += 1;
         self.pending_ops = 0;
         self.selected.push(program);
         Ok(())
@@ -161,30 +163,45 @@ impl<'a> OrderedBatch<'a> {
         } else {
             self.flush(device)?;
             self.selected.extend_from_slice(&self.original[self.next..]);
-            platform::frame_trace::event(
-                "nvn_ordered_batch",
-                format_args!(
-                    "logical={} physical={} linked={} reused={} recorded={} fused_members={}",
-                    self.original.len(),
-                    self.selected.len(),
-                    self.linked,
-                    self.reused,
-                    self.recorded,
-                    self.fused,
-                ),
-            );
             Cow::Owned(self.selected)
         };
-        Ok(LinkedBatch(programs))
+        Ok(LinkedBatch {
+            programs,
+            logical: self.original.len(),
+            stats: self.stats,
+        })
     }
 }
 
 /// The linked product cannot escape as a guest-addressable logical program.
-pub struct LinkedBatch<'a>(Cow<'a, [Program]>);
+pub struct LinkedBatch<'a> {
+    programs: Cow<'a, [Program]>,
+    logical: usize,
+    stats: Stats,
+}
 
 impl LinkedBatch<'_> {
+    fn accepted(&self, receipt: &Submission, physical: usize) {
+        if self.stats.linked != 0 {
+            platform::frame_trace::event(
+                "nvn_ordered_batch",
+                format_args!(
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={}",
+                    receipt.value(),
+                    self.logical,
+                    self.stats.linked,
+                    self.stats.reused,
+                    self.stats.recorded,
+                    self.stats.fused,
+                ),
+            );
+        }
+    }
+
     pub fn submit(&self, device: &mut Device) -> Result<Submission, Error> {
-        device.submit(&self.0)
+        let receipt = device.submit(&self.programs)?;
+        self.accepted(&receipt, self.programs.len());
+        Ok(receipt)
     }
 
     pub fn submit_observed(
@@ -194,9 +211,12 @@ impl LinkedBatch<'_> {
         sources: &[&[PhysicalSlice]],
         host_writes: &[PhysicalSlice],
     ) -> Result<(Submission, Vec<Readback>), Error> {
+        let physical = self.programs.len();
         if let Some(seed) = seed {
-            self.0.to_mut().insert(0, seed);
+            self.programs.to_mut().insert(0, seed);
         }
-        device.submit_observed(&self.0, sources, host_writes)
+        let result = device.submit_observed(&self.programs, sources, host_writes)?;
+        self.accepted(&result.0, physical);
+        Ok(result)
     }
 }
