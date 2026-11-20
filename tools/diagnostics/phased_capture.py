@@ -1,6 +1,10 @@
 """Validate observed CPU and device-clock overlap without relabeling checkpoints."""
+import argparse
 from collections import Counter, defaultdict
+import json
+from pathlib import Path
 import re
+import signal
 
 from .frame_causal import guest_boundary, number, read_capture, word
 
@@ -147,10 +151,12 @@ def summarize(run, route):
     if route.get("missed_window"):
         issues.append(route["missed_window"])
     perf = route["perf"]
-    if perf.get("returncode") != 0 or perf.get("ips.txt_returncode") != 0:
-        issues.append("perf recording or export incomplete")
     ack_enable = perf.get("enable_ack_ns")
     ack_disable = perf.get("disable_ack_ns")
+    status = perf.get("returncode")
+    clean_close = status == 0 or (status == -signal.SIGINT and ack_disable is not None)
+    if not clean_close or perf.get("forced_kill") or perf.get("ips.txt_returncode") != 0:
+        issues.append("perf recording or export incomplete")
     windows, overlaps = {}, {}
     for name in NAMES:
         observed = bounds(name, phases.get(name, {}), checkpoints)
@@ -172,7 +178,8 @@ def summarize(run, route):
                    scene_evidence="Screen checkpoints bracket candidate windows; inspect actual images to confirm Options and Forest. No inference over transitions.",
                    timing_acceptance=False, checkpoints=checkpoints,
                    trace=dict(activation_ns=activation, conservative_end_ns=end, footer=footer),
-                   perf=dict(enable_ack_ns=ack_enable, disable_ack_ns=ack_disable, lost_records=lost),
+                   perf=dict(enable_ack_ns=ack_enable, disable_ack_ns=ack_disable,
+                             returncode=status, lost_records=lost),
                    phases={}, issues=issues)
     for name, window in overlaps.items():
         counts = Counter()
@@ -198,3 +205,20 @@ def summarize(run, route):
         if any(native.get(name, {}).get(key) for key in ("incomplete_batches", "unavailable_batches")):
             issues.append(f"{name}: native GPU result tail incomplete or unavailable")
     return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path)
+    args = parser.parse_args()
+    run = args.run
+    route = json.loads((run / "phased-route.json").read_text())
+    if "runner_returncode" not in route:
+        parser.error("run and perf export have not finished")
+    receipt = summarize(run, route)
+    print(json.dumps(receipt, indent=2))
+    return 2 if receipt["issues"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
