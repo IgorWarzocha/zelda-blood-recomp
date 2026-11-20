@@ -148,6 +148,9 @@ impl Device {
     pub fn fault_lane(&self, source: &[u8; 32]) -> Result<(u64, bool), Error> {
         self.fault.lane(source)
     }
+    pub fn trace_fault_source(&self, source: &[u8; 32]) -> bool {
+        self.fault.traced(source)
+    }
     pub fn begin_read_physical_ranges(
         &mut self,
         ranges: &[PhysicalSlice],

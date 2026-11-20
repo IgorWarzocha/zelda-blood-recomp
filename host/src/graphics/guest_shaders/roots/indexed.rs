@@ -14,6 +14,7 @@ pub(in crate::graphics::guest_shaders) fn append(
     resources: &Resources,
     history: &mut PointerHistory,
     windows: &mut Vec<Window>,
+    trace: bool,
 ) -> Result<Option<Arc<PointerWitness>>, BootFault> {
     let mut tables = BTreeMap::<(u8, u64, u32, u32), BTreeSet<(Vec<i32>, u32, Extent)>>::new();
     let origins = analysis
@@ -64,6 +65,7 @@ pub(in crate::graphics::guest_shaders) fn append(
     if tables.is_empty() {
         return Ok(None);
     }
+    let tag = trace.then(|| super::super::startup::hex(source.identity()));
     let mut witness = resources.pointer_witness();
     let mut reads = BTreeMap::<(u64, usize), Option<Vec<u8>>>::new();
     let mut word = |address: u64,
@@ -106,6 +108,11 @@ pub(in crate::graphics::guest_shaders) fn append(
                 let mut opaque = retained;
                 for &hop in hops {
                     let Some((base, size)) = resources.buffer_owner(ptr, &mut witness) else {
+                        if let Some(tag) = &tag {
+                            eprintln!(
+                                "nvn.pointer_hop source={tag} bank={bank} byte={index:x} parent={ptr:x} hop={hop} no_sdk_buffer"
+                            );
+                        }
                         continue 'consumer;
                     };
                     let Some(at) = ptr.checked_add_signed(i64::from(hop)) else {
@@ -115,13 +122,24 @@ pub(in crate::graphics::guest_shaders) fn append(
                         continue 'consumer;
                     }
                     extra.insert((at, 8, n::ACCESS_READ));
-                    let Some((next, prior)) = word(at, 8, 0, &mut witness)? else {
+                    let value = word(at, 8, 0, &mut witness)?;
+                    if let Some(tag) = &tag {
+                        eprintln!(
+                            "nvn.pointer_hop source={tag} bank={bank} byte={index:x} parent={ptr:x} at={at:x} nominee_and_retained={value:x?}"
+                        );
+                    }
+                    let Some((next, prior)) = value else {
                         continue 'consumer;
                     };
                     opaque |= prior;
                     ptr = next;
                 }
                 let Some((base, size)) = resources.buffer_owner(ptr, &mut witness) else {
+                    if !hops.is_empty()
+                        && let Some(tag) = &tag
+                    {
+                        eprintln!("nvn.pointer_leaf source={tag} nominee={ptr:x} no_sdk_buffer");
+                    }
                     continue;
                 };
                 let (start, end) = match extent {

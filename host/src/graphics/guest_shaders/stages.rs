@@ -205,6 +205,7 @@ impl Cache {
             directory.resources,
             &mut self.pointers,
             &mut windows,
+            device.trace_fault_source(&input.source.identity()),
         )?;
 
         let mut recipe = Box::new(Recipe {
