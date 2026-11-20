@@ -13,6 +13,46 @@ import uuid
 from profile_causal import launch
 
 
+class InputRoute:
+    def __init__(self, live, run, pid, controller):
+        self.live, self.run, self.pid, self.controller = live, run, pid, controller
+
+    def alive(self):
+        return self.controller.poll() is None and not (self.run / "result.json").exists()
+
+    def held(self, button, **receipt):
+        pending = self.live.with_suffix(".pending")
+        pending.write_text(button + "\n")
+        pending.replace(self.live)
+        with (self.run / "menu-input-events.jsonl").open("a") as stream:
+            stream.write(json.dumps(dict(monotonic_ns=time.monotonic_ns(), host_pid=self.pid,
+                                         buttons=button, **receipt)) + "\n")
+
+    def wait(self, seconds):
+        until = time.monotonic() + seconds
+        while (remaining := until - time.monotonic()) > 0:
+            if not self.alive():
+                return False
+            time.sleep(min(.05, remaining))
+        return self.alive()
+
+    def press(self, button, hold=.18, rest=.5, **receipt):
+        self.held(button, **receipt)
+        active = self.wait(hold)
+        self.held("", **receipt)
+        return active and self.wait(rest)
+
+    def first_present(self):
+        manifest = json.loads((self.run / "run.json").read_text())
+        deadline = time.monotonic() + manifest["preparation_seconds"]
+        checkpoints = self.run / "checkpoints.jsonl"
+        while time.monotonic() < deadline and self.alive():
+            if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
+                return time.monotonic_ns()
+            self.wait(.05)
+        raise RuntimeError("game ended or first display was not observed")
+
+
 @contextmanager
 def live_input():
     directory = Path(__file__).resolve().parents[1] / "build/input-routes" / uuid.uuid4().hex
@@ -56,33 +96,12 @@ def main():
     with live_input() as live:
         os.environ["DKB_LIVE_INPUT"] = str(live)
         run, pid, controller = launch(command)
-        events = run / "menu-input-events.jsonl"
+        driver = InputRoute(live, run, pid, controller)
+        held, wait, press = driver.held, driver.wait, driver.press
         (run / "menu-route.json").write_text(json.dumps(dict(
             live_input=str(live), host_pid=pid, controller_pid=controller.pid,
             continue_after_return=args.continue_after_return, hold_options=args.hold_options,
             boundary="Input delivery only; inspect actual scene before further input."), indent=2))
-
-        def held(button):
-            pending = live.with_suffix(".pending")
-            pending.write_text(button + "\n")
-            pending.replace(live)
-            with events.open("a") as stream:
-                stream.write(json.dumps(dict(monotonic_ns=time.monotonic_ns(),
-                                             buttons=button)) + "\n")
-
-        def wait(seconds):
-            until = time.monotonic() + seconds
-            while time.monotonic() < until:
-                if controller.poll() is not None or (run / "result.json").exists():
-                    return False
-                time.sleep(min(.05, max(0, until - time.monotonic())))
-            return True
-
-        def press(button, hold=.18):
-            held(button)
-            active = wait(hold)
-            held("")
-            return active and wait(.5)
 
         def settle_options():
             started_ns = time.monotonic_ns()
@@ -105,25 +124,7 @@ def main():
         try:
             # The route was observed on this game's title: Continue, New Game,
             # Options. Never send another accept after entering that selection.
-            started = time.monotonic()
-            deadline = started + 90
-            preparation_budget = None
-            present = None
-            while present is None and time.monotonic() < deadline and wait(.05):
-                manifest = run / "run.json"
-                if preparation_budget is None and manifest.exists():
-                    preparation_budget = json.loads(manifest.read_text())["preparation_seconds"]
-                    if type(preparation_budget) is not int or preparation_budget < 1:
-                        raise RuntimeError("runner has no valid preparation budget")
-                    deadline = started + preparation_budget
-                path = run / "checkpoints.jsonl"
-                for line in path.read_text().splitlines() if path.exists() else []:
-                    row = json.loads(line)
-                    if row["stage"] == "first-guest-present":
-                        present = time.monotonic()
-                        break
-            if present is None:
-                raise RuntimeError("game ended or first display was not observed")
+            driver.first_present()
             if wait(args.title_after_present):
                 for button in ("Down", "Down", "A"):
                     if not press(button):

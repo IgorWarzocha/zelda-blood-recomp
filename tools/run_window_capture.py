@@ -65,7 +65,7 @@ class WindowCapture:
             gate.fail(elapsed, "game-window capture timed out")
         memory = memory_snapshot(pid)
         (self.out / f"window-{mark}.json").write_text(json.dumps(
-            dict(elapsed=elapsed, window=window, memory=memory,
+            dict(elapsed=elapsed, requested=requested, window=window, memory=memory,
                  compositor=compositor, capture_source=capture_source, scope="exact game only"), indent=2))
         return memory
 

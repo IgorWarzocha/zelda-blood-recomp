@@ -248,6 +248,7 @@ def main():
     if live_input is not None:
         button(live_input, False)
         env["DKB_LIVE_INPUT"] = str(live_input)
+    observed_input = Path(env["DKB_LIVE_INPUT"]) if env.get("DKB_LIVE_INPUT") else None
     if args.build:
         build_env = env.copy()
         for name in ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
@@ -319,7 +320,7 @@ def main():
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
                     memory_gib=args.memory_gib, command=command,
                     native_code=dict(path=str(native_code), sha256=native_sha256),
-                    live_input=str(live_input) if live_input is not None else None,
+                    live_input=env.get("DKB_LIVE_INPUT"),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     scoped = ["systemd-run", "--user", "--scope", "--slice=" + run_resources.current_slice()]
@@ -419,7 +420,7 @@ def main():
                 elif live_input is not None and held:
                     held = False
                     button(live_input, False)
-                gate.observe_input(live_input, elapsed)
+                gate.observe_input(observed_input, elapsed)
                 if causal_trigger is not None and causal_input_at is not None and elapsed >= causal_input_at + args.frame_causal_on_input:
                     causal_trigger.touch(exist_ok=False)
                     gate.checkpoint("frame-causal-triggered", elapsed, trigger=str(causal_trigger))

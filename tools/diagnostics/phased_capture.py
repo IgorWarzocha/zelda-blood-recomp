@@ -1,0 +1,197 @@
+"""Validate observed CPU and device-clock overlap without relabeling checkpoints."""
+from collections import Counter, defaultdict
+import re
+
+from .frame_causal import guest_boundary, number, read_capture, word
+
+
+NAMES = ("options", "black-load", "visible-forest")
+PERF_HEADER = re.compile(r"^\s*\d+\s+(\d+)\.(\d{9}):")
+PERF_LOST = re.compile(r"\b(?:PERF_RECORD_LOST(?:_SAMPLES)?|LOST)\b")
+
+
+def bounds(name, phase, checkpoints):
+    if name == "black-load":
+        rows = phase.get("screenshots", [])
+        if len(rows) >= 2:
+            return rows[0]["end_ns"], rows[-1]["start_ns"]
+    else:
+        labels = phase.get("checkpoints", [])
+        rows = [checkpoints[key] for key in labels]
+        if len(rows) == 2 and all(row["classification"] == "nonblank" for row in rows):
+            return rows[0]["end_ns"], rows[-1]["start_ns"]
+    return None
+
+
+def inside(span, ns):
+    return span is not None and span[0] <= ns < span[1]
+
+
+def perf_overlap(private, windows):
+    samples = {name: dict(count=0) for name in windows}
+    path = private / "ips.txt"
+    lost = 0
+    if path.exists():
+        with path.open() as lines:
+            for line in lines:
+                lost += bool(PERF_LOST.search(line))
+                match = PERF_HEADER.match(line)
+                if not match:
+                    continue
+                ns = int(match[1]) * 10**9 + int(match[2])
+                for name, span in windows.items():
+                    if inside(span, ns):
+                        sample = samples[name]
+                        sample["count"] += 1
+                        sample["first_ns"] = min(sample.get("first_ns", ns), ns)
+                        sample["last_ns"] = max(sample.get("last_ns", ns), ns)
+    return samples, lost
+
+
+def native_endpoints(result, submit, clocks):
+    bits = number(result, "valid_bits")
+    period = float(word(result, "period_ns"))
+    half = 1 << (bits - 1)
+    begin = number(submit, "before_lock_ns")
+    if not clocks or begin is None:
+        return None
+    clock = min(clocks, key=lambda row: abs(begin - number(row, "host_ns")))
+    reference = number(clock, "device_tick")
+    host = number(clock, "host_ns")
+    tolerance = number(clock, "max_deviation_ns")
+    if abs(begin - host) + tolerance >= half * period:
+        return None
+
+    def convert(key):
+        delta = ((number(result, key) - reference + half) % (2 * half)) - half
+        return host + round(delta * period)
+
+    left, right = convert("ticks_begin"), convert("ticks_end")
+    return (left, right) if left >= begin - tolerance and right >= left else None
+
+
+def native_overlap(run, events, windows, phases):
+    submits, clocks = {}, defaultdict(list)
+    for _, _, kind, row in events:
+        owner = number(row, "owner")
+        if kind == "nvn_queue_submit" and word(row, "result") == "Ok(())":
+            submits[(owner, number(row, "batch"))] = row
+        if kind == "gpu_clock" and number(row, "device_tick") is not None:
+            clocks[owner].append(row)
+    acknowledgments, accepted = {}, {}
+    results, failures = defaultdict(dict), set()
+    with (run / "game.err").open(errors="replace") as lines:
+        for line in lines:
+            if line.startswith("nvn.probe_phase "):
+                acknowledgments[number(line, "phase")] = number(line, "monotonic_ns")
+                continue
+            if not line.startswith(("nvn.probe_admit ", "nvn.gpu_program ")):
+                continue
+            key = tuple(number(line, field) for field in ("phase", "owner", "batch"))
+            if line.startswith("nvn.probe_admit "):
+                accepted[key] = number(line, "programs")
+            elif " unavailable=" in line:
+                failures.add(key)
+            elif (slot := number(line, "slot")) is not None:
+                results[key][slot] = line
+    summaries = {}
+    for name, phase in phases.items():
+        generation = phase["generation"]
+        row = Counter(admitted_batches=0, physically_reported_batches=0, unavailable_batches=0,
+                      incomplete_batches=0, joined_in_window_batches=0, calibrated_in_window_programs=0)
+        window = windows.get(name)
+        for key, count in accepted.items():
+            gen, owner, batch = key
+            if gen != generation:
+                continue
+            row["admitted_batches"] += 1
+            if key in failures:
+                row["unavailable_batches"] += 1
+                continue
+            slots = results[key]
+            if len(slots) != count or not count:
+                row["incomplete_batches"] += 1
+                continue
+            row["physically_reported_batches"] += 1
+            if (submit := submits.get((owner, batch))) is None:
+                continue
+            if not inside(window, number(submit, "before_lock_ns")):
+                continue
+            if not inside(window, number(submit, "returned_ns")):
+                continue
+            row["joined_in_window_batches"] += 1
+            for result in slots.values():
+                endpoints = native_endpoints(result, submit, clocks[owner])
+                if endpoints and all(inside(window, endpoint) for endpoint in endpoints):
+                    row["calibrated_in_window_programs"] += 1
+        summaries[name] = dict(row, generation=generation,
+                               host_phase_ack_ns=acknowledgments.get(generation))
+    return summaries
+
+
+def summarize(run, route):
+    issues = []
+    path = run / "frame-causal.tsv"
+    header, footer, events = read_capture(path) if path.exists() else ("", None, [])
+    activation = min((ns for ns, _, kind, _ in events if kind == "capture_start"), default=None)
+    cap_ns = number(header, "collection_cap_ns")
+    end = min(activation + cap_ns, max(ns for ns, _, _, _ in events)) if activation and cap_ns else None
+    if not activation or not footer or word(footer, "collection_cap_reached") != "true":
+        issues.append("whole trace missing activation or timed completion")
+    if footer and (number(footer, "dropped") != 0 or number(footer, "missing_gpu_results") != 0):
+        issues.append("whole trace has drops or a missing Vulkan result tail")
+    phases, checkpoints = route["phases"], route["checkpoints"]
+    if route.get("error"):
+        issues.append(route["error"])
+    if route.get("missed_window"):
+        issues.append(route["missed_window"])
+    perf = route["perf"]
+    if perf.get("returncode") != 0 or perf.get("ips.txt_returncode") != 0:
+        issues.append("perf recording or export incomplete")
+    ack_enable = perf.get("enable_ack_ns")
+    ack_disable = perf.get("disable_ack_ns")
+    windows, overlaps = {}, {}
+    for name in NAMES:
+        observed = bounds(name, phases.get(name, {}), checkpoints)
+        requested = phases.get(name, {}).get("request_ns")
+        windows[name] = observed
+        if observed and requested and activation and end and ack_enable and ack_disable:
+            start = max(observed[0], requested, activation, ack_enable)
+            stop = min(observed[1], end, ack_disable)
+            overlaps[name] = (start, stop) if start < stop else None
+        else:
+            overlaps[name] = None
+    samples, lost = perf_overlap(run / "cpu-profile-private", overlaps)
+    if lost:
+        issues.append(f"perf reported loss ({lost} records in whole export; per-window loss unknown)")
+    native = native_overlap(run, events, overlaps, phases)
+    receipt = dict(identity=route["identity"], host_pid=route["host_pid"], clock=route["clock"],
+                   controller_sha256=route["controller_sha256"],
+                   trigger_request_ns=route.get("trigger_request_ns"), load_input_ns=route.get("load_input_ns"),
+                   scene_evidence="Screen checkpoints bracket candidate windows; inspect actual images to confirm Options and Forest. No inference over transitions.",
+                   timing_acceptance=False, checkpoints=checkpoints,
+                   trace=dict(activation_ns=activation, conservative_end_ns=end, footer=footer),
+                   perf=dict(enable_ack_ns=ack_enable, disable_ack_ns=ack_disable, lost_records=lost),
+                   phases={}, issues=issues)
+    for name, window in overlaps.items():
+        counts = Counter()
+        displayed = Counter()
+        for ns, _, kind, detail in events:
+            if inside(window, ns):
+                counts[kind] += 1
+            if (boundary := guest_boundary(kind, detail, ns)) and inside(window, boundary[0]):
+                displayed[boundary[1]] += 1
+        receipt["phases"][name] = dict(
+            checkpoint_bracket_ns=windows[name], joined_interval_ns=window,
+            requested_ns=phases.get(name, {}).get("request_ns"),
+            cpu=samples[name], guest_presents=dict(displayed), trace_events=dict(counts),
+            native_probe=native.get(name), black_checkpoints=phases.get(name, {}).get("screenshots"))
+        if window is None:
+            issues.append(f"{name}: no bounded screenshot/perf/causal overlap")
+        elif not samples[name]["count"]:
+            issues.append(f"{name}: no CPU samples in joined interval")
+        if not native.get(name, {}).get("calibrated_in_window_programs"):
+            issues.append(f"{name}: no calibrated native endpoints joined in interval")
+        if any(native.get(name, {}).get(key) for key in ("incomplete_batches", "unavailable_batches")):
+            issues.append(f"{name}: native GPU result tail incomplete or unavailable")
+    return receipt
