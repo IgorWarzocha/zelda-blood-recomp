@@ -23,6 +23,10 @@ impl ColourFormat {
 #[derive(Clone)]
 pub struct Surface(pub(crate) Arc<Image>);
 impl Surface {
+    /// Bytes bound to the optimal image, excluding auxiliary buffers and driver overhead.
+    pub fn allocation_bytes(&self) -> u64 {
+        self.0.allocation_bytes
+    }
     /// Content writer accepted on this device's queue, not physical completion or full coverage.
     pub fn last_write_value(&self) -> Option<u64> {
         std::num::NonZeroU64::new(self.0.writer.load(std::sync::atomic::Ordering::Acquire))
@@ -35,6 +39,7 @@ pub(crate) struct Image {
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
     memory: allocation::Memory,
+    allocation_bytes: u64,
     pub extent: vk::Extent3D,
     pub format: vk::Format,
     pub bytes: u64,
@@ -200,6 +205,7 @@ impl Image {
             ctx: ctx.clone(),
             handle,
             memory,
+            allocation_bytes: r.size,
             extent,
             astc,
             encoded: Default::default(),

@@ -14,6 +14,7 @@ use std::{
 };
 mod alias_geometry;
 mod aliases;
+mod census;
 mod initial;
 mod intervals;
 pub(super) use intervals::Intervals;
@@ -35,6 +36,7 @@ struct Entries {
 
 struct Owner {
     life: Weak<dyn Send + Sync>,
+    allocation_bytes: u64,
     desc: TexDesc,
     layout: Layout,
     storage: u64,
@@ -117,6 +119,7 @@ impl Registry {
             id,
             Owner {
                 life,
+                allocation_bytes: surface.allocation_bytes(),
                 desc,
                 layout,
                 storage,

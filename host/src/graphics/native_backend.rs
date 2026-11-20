@@ -291,7 +291,9 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
             can_retry: false,
         })?;
         return with_owner(cpu, &device.gpu, "native NVN device", |gpu, _| {
-            prepared.issue(gpu, address)
+            prepared
+                .issue(gpu, address)
+                .inspect_err(|_| gpu.resources.report_live_images())
         });
     }
     let mut retry = false;

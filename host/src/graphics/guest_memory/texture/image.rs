@@ -46,6 +46,20 @@ impl State {
     }
 }
 
+impl Textures {
+    pub(in crate::graphics::guest_memory) fn live_surface_ids(
+        &self,
+    ) -> Result<std::collections::HashSet<u64>, BootFault> {
+        let mut ids = std::collections::HashSet::new();
+        for owner in self.objects.values() {
+            if let Some(surface) = &owner.image.lock().map_err(fault)?.surface {
+                ids.insert(surface.identity());
+            }
+        }
+        Ok(ids)
+    }
+}
+
 fn shape(target: u32) -> Result<(vk::ImageType, vk::ImageViewType), BootFault> {
     Ok(match target {
         0 => (vk::ImageType::TYPE_1D, vk::ImageViewType::TYPE_1D),
