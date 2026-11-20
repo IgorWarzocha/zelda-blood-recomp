@@ -57,9 +57,7 @@ impl Coherence {
         if let Some(stamp) = old {
             Self::changed(space, pool, range, stamp, observation, staged)?;
         } else {
-            space
-                .canonical_read_append(at, length(bytes)?, staged.append(pool, range.start))
-                .map_err(mem)?;
+            staged.capture(space, pool, range)?;
         }
         staged.stamps.push((key, next));
         Ok(())
@@ -91,13 +89,7 @@ impl Coherence {
                 }
             }
         } else {
-            space
-                .canonical_read_append(
-                    GuestAddr::new(range.start),
-                    length(range.end - range.start)?,
-                    staged.append(pool, range.start),
-                )
-                .map_err(mem)?;
+            staged.capture(space, pool, range)?;
         }
         Ok(())
     }

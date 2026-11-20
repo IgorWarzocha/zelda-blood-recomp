@@ -62,6 +62,28 @@ impl super::AddressSpace {
         }
     }
 
+    /// Capture into a fresh upload slice without initializing it twice. A
+    /// short kernel copy never returns an initialized slice to the GPU owner.
+    pub fn canonical_capture<'a>(
+        &self,
+        address: GuestAddr,
+        out: &'a mut [std::mem::MaybeUninit<u8>],
+    ) -> Result<&'a [u8], Error> {
+        let addr = address.get();
+        let size = out.len() as u64;
+        if size != 0 && !self.host.is_readable(addr, size) {
+            return Err(Error::Unreadable { addr, size });
+        }
+        let pointer = if size == 0 {
+            addr
+        } else {
+            self.host
+                .canonical_address(addr, size)
+                .map_err(|_| Error::Unreadable { addr, size })?
+        };
+        crate::host::HostMap::read_uninit(pointer, out).ok_or(Error::Unreadable { addr, size })
+    }
+
     pub fn canonical_write(&mut self, address: GuestAddr, bytes: &[u8]) -> Result<(), Error> {
         self.host
             .canonical_write(address.get(), bytes)

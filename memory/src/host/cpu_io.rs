@@ -164,6 +164,21 @@ impl HostMap {
     }
 
     /// Fill owned spare capacity without exposing a partially copied suffix.
+    pub(crate) fn read_uninit(addr: u64, out: &mut [std::mem::MaybeUninit<u8>]) -> Option<&[u8]> {
+        (out.is_empty()
+            || read_into(
+                addr,
+                IoVec {
+                    iov_base: out.as_mut_ptr().cast(),
+                    iov_len: out.len(),
+                },
+            ))
+        .then(|| {
+            // A full synchronous kernel copy initialized exactly this slice.
+            unsafe { std::slice::from_raw_parts(out.as_ptr().cast(), out.len()) }
+        })
+    }
+
     pub(crate) fn read_append(addr: u64, size: usize, out: &mut Vec<u8>) -> bool {
         if size == 0 {
             return true;
@@ -174,11 +189,7 @@ impl HostMap {
         if out.try_reserve(size).is_err() {
             return false;
         }
-        let local = IoVec {
-            iov_base: out.spare_capacity_mut().as_mut_ptr().cast(),
-            iov_len: size,
-        };
-        if !read_into(addr, local) {
+        if Self::read_uninit(addr, &mut out.spare_capacity_mut()[..size]).is_none() {
             return false;
         }
         // SAFETY: reserve retained at least size writable spare bytes. The

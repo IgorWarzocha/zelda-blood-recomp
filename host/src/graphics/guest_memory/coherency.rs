@@ -4,11 +4,13 @@ mod capture;
 mod image_seed;
 mod plan;
 mod publication;
+mod staging;
 use super::super::native_backend::{SharedDevice, lock_device};
 use super::{pool::Pool, residency::ImagePage, *};
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
 use publication::{PagePublication, ReadyPage};
+use staging::{Payload, Staging};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
@@ -92,14 +94,19 @@ impl Coherence {
             .runs
             .into_iter()
             .map(|(pool, start, bytes)| {
-                let dst = pool.cpu_slice(start, bytes.len() as u64)?;
+                let dst = pool.cpu_slice(start, bytes.len())?;
                 Ok((dst, bytes))
             })
             .collect::<Result<Vec<_>, BootFault>>()?;
         let work = device
             .compile(|r| {
                 for (destination, bytes) in &runs {
-                    r.upload_physical(destination, bytes)?;
+                    match bytes {
+                        Payload::Small(bytes) => r.upload_physical(destination, bytes)?,
+                        Payload::Upload(source) => {
+                            r.copy_physical(source, destination, source.size())?
+                        }
+                    }
                 }
                 Ok(())
             })
@@ -156,7 +163,7 @@ impl Coherence {
         let _flush =
             platform::frame_trace::Span::begin("nvn_mapped_flush", format_args!("bytes={size}"));
         let space = shared_space();
-        let mut staged = Staging::default();
+        let mut staged = Staging::new(device);
         let physical = pool.cpu_slice(start, size)?.address();
         // The CPU witness alone cannot prove that the GPU kept its copy.
         let retained = aliases.cpu_seed_covers(physical..add(physical, size)?);
@@ -175,13 +182,10 @@ impl Coherence {
             platform::frame_trace::event(
                 "nvn_flush_capture",
                 format_args!(
-                    "bytes={size} reused={} copied={}",
+                    "bytes={size} reused={} copied={} direct={}",
                     staged.reused_bytes,
-                    staged
-                        .runs
-                        .iter()
-                        .map(|(_, _, bytes)| bytes.len())
-                        .sum::<usize>(),
+                    staged.copied(),
+                    staged.direct_bytes,
                 ),
             );
         }
@@ -202,24 +206,6 @@ struct Seed {
     physical: Vec<Range<u64>>,
     work: nvn::Program,
     stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
-}
-
-#[derive(Default)]
-struct Staging {
-    reused_bytes: u64,
-    runs: Vec<(Arc<Pool>, u64, Vec<u8>)>,
-    stamps: Vec<(SourceRange, Option<CpuSourceStamp>)>,
-}
-
-impl Staging {
-    fn append(&mut self, pool: &Arc<Pool>, start: u64) -> &mut Vec<u8> {
-        if !self.runs.last().is_some_and(|(owner, a, bytes)| {
-            owner.serial == pool.serial && a + bytes.len() as u64 == start
-        }) {
-            self.runs.push((pool.clone(), start, Vec::new()));
-        }
-        &mut self.runs.last_mut().unwrap().2
-    }
 }
 
 impl Resources {

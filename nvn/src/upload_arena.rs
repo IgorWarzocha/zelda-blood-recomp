@@ -4,6 +4,7 @@ use crate::{
     context::Context,
 };
 use ash::vk;
+use std::mem::MaybeUninit;
 use std::{
     ptr::NonNull,
     sync::{Arc, Mutex},
@@ -36,9 +37,24 @@ impl Uploads {
         }
     }
     pub fn capture(&self, ctx: &Arc<Context>, bytes: &[u8]) -> Result<Span, Error> {
-        let n = bytes.len() as u64;
+        self.fill(
+            ctx,
+            bytes.len(),
+            |e| e,
+            |out| Ok(out.write_copy_of_slice(bytes)),
+        )
+    }
+
+    pub(crate) fn fill<E>(
+        &self,
+        ctx: &Arc<Context>,
+        len: usize,
+        error: impl Fn(Error) -> E,
+        fill: impl for<'a> FnOnce(&'a mut [MaybeUninit<u8>]) -> Result<&'a [u8], E>,
+    ) -> Result<Span, E> {
+        let n = len as u64;
         if n == 0 {
-            return Err(Error::Invalid("empty native data"));
+            return Err(error(Error::Invalid("empty native data")));
         }
         let align = 256u64
             .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
@@ -46,7 +62,7 @@ impl Uploads {
         let mut slot = self
             .page
             .lock()
-            .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+            .map_err(|_| error(Error::Invalid("native upload allocator poisoned")))?;
         if let Some(p) = slot.as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
@@ -67,11 +83,17 @@ impl Uploads {
                 Buffer::shader_data(ctx, size)
             } else {
                 Buffer::new(ctx, size, true)
-            }?;
+            }
+            .map_err(&error)?;
             let dest = unsafe {
-                ctx.vk
-                    .map_memory(buffer.memory.raw, 0, buffer.size, vk::MemoryMapFlags::empty())
-            }?;
+                ctx.vk.map_memory(
+                    buffer.memory.raw,
+                    0,
+                    buffer.size,
+                    vk::MemoryMapFlags::empty(),
+                )
+            }
+            .map_err(|e| error(e.into()))?;
             *slot = Some(Page {
                 buffer,
                 mapped: NonNull::new(dest.cast()).expect("successful memory mapping"),
@@ -80,13 +102,12 @@ impl Uploads {
             0
         };
         let p = slot.as_mut().unwrap();
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                p.mapped.as_ptr().add(offset as usize),
-                bytes.len(),
-            )
-        };
+        // This range is not issued until the producer initialized all of it.
+        let dst = unsafe { p.mapped.as_ptr().add(offset as usize) };
+        let initialized = fill(unsafe { std::slice::from_raw_parts_mut(dst.cast(), len) })?;
+        if initialized.as_ptr() != dst || initialized.len() != len {
+            return Err(error(Error::Invalid("incomplete upload capture")));
+        }
         p.used = offset + n;
         Ok(Span {
             buffer: p.buffer.clone(),

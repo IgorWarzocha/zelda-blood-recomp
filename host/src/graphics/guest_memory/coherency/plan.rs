@@ -157,7 +157,7 @@ impl Resources {
                 .chain(images.keys().map(|p| (*p, PAGE_SIZE))),
         )?;
         let mut armed = Vec::new();
-        let mut staged = Staging::default();
+        let mut staged = Staging::new(device);
         let prepare = (|| {
             let mut memory = locked_space(space)?;
             let arming = platform::frame_trace::Span::begin(
@@ -218,18 +218,14 @@ impl Resources {
                 format_args!(
                     "programs={} copied={} unchanged={} copies={}",
                     programs.len(),
-                    staged
-                        .runs
-                        .iter()
-                        .map(|(_, _, bytes)| bytes.len())
-                        .sum::<usize>(),
+                    staged.copied(),
                     staged.reused_bytes,
                     staged.runs.len()
                 ),
             );
         }
-        let submit = prepare.and_then(|()| {
-            let seed = Coherence::seed(device, staged)?;
+        let seed = prepare.and_then(|()| Coherence::seed(device, staged));
+        let submit = seed.and_then(|seed| {
             let aliases = self.aliases.prepare(
                 device,
                 programs,

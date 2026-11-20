@@ -12,7 +12,7 @@ impl Coherence {
     ) -> Result<(), BootFault> {
         let physical = pool.cpu_slice(start, size)?.address();
         let gaps = aliases.unowned(physical..add(physical, size)?);
-        let mut staged = Staging::default();
+        let mut staged = Staging::new(device);
         if !gaps.is_empty() {
             let mut memory = locked_space(space)?;
             let mut observation = memory.cpu_write_observation();

@@ -1,0 +1,118 @@
+{
+  "scope": "Nine-second causal windows after third A, FSR Quality, native NVN. First flush of each large pool includes CPU capture, command construction and submission. Kernel and GPU work outside that span not inferred.",
+  "before": {
+    "run": "20261120T111331.580875Z-performance",
+    "host": "376294df1ec0035347b8f85c3450e3954a5a7e6bf0254810efef3e107ce4c066",
+    "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+    "guest": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+    "revision": "6f8b85354bb5c0d6fc6da818a8abfbcdef499f12",
+    "largest_flushes": [
+      {
+        "offset_s": 3.434,
+        "bytes": 156849664,
+        "ms": 160.27
+      },
+      {
+        "offset_s": 3.669,
+        "bytes": 121655168,
+        "ms": 50.82
+      },
+      {
+        "offset_s": 3.652,
+        "bytes": 35192832,
+        "ms": 16.03
+      },
+      {
+        "offset_s": 4.459,
+        "bytes": 21050816,
+        "ms": 15.95
+      },
+      {
+        "offset_s": 4.483,
+        "bytes": 21050816,
+        "ms": 12.45
+      }
+    ],
+    "direct_flush_bytes": 0,
+    "display_gaps_ms": [
+      [
+        3.426,
+        305.53
+      ],
+      [
+        2.345,
+        154.87
+      ],
+      [
+        0.441,
+        65.89
+      ],
+      [
+        4.454,
+        49.62
+      ],
+      [
+        8.971,
+        48.68
+      ]
+    ]
+  },
+  "after": {
+    "run": "20261120T111501.968070Z-performance",
+    "host": "95bf8c2ce5d022041486b3b07c8e53a397b08d20afe55491a358e357bb3bb6ba",
+    "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+    "guest": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+    "revision": "6f8b85354bb5c0d6fc6da818a8abfbcdef499f12",
+    "largest_flushes": [
+      {
+        "offset_s": 3.429,
+        "bytes": 156849664,
+        "ms": 107.35
+      },
+      {
+        "offset_s": 3.601,
+        "bytes": 121655168,
+        "ms": 22.19
+      },
+      {
+        "offset_s": 4.359,
+        "bytes": 21050816,
+        "ms": 15.81
+      },
+      {
+        "offset_s": 4.337,
+        "bytes": 21050816,
+        "ms": 12.31
+      },
+      {
+        "offset_s": 3.593,
+        "bytes": 35192832,
+        "ms": 7.61
+      }
+    ],
+    "direct_flush_bytes": 475914496,
+    "display_gaps_ms": [
+      [
+        3.429,
+        208.68
+      ],
+      [
+        2.373,
+        155.77
+      ],
+      [
+        1.142,
+        63.07
+      ],
+      [
+        4.352,
+        51.5
+      ],
+      [
+        1.553,
+        47.54
+      ]
+    ]
+  },
+  "note": "One before/after; release build overlapped part of baseline load. Copy count is structural, elapsed times are observations. Not gameplay acceptance."
+}

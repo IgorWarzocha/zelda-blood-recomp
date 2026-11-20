@@ -117,6 +117,16 @@ impl Device {
             false,
         ))
     }
+    pub fn capture_upload<E>(
+        &self,
+        len: usize,
+        error: impl Fn(Error) -> E,
+        fill: impl for<'a> FnOnce(&'a mut [std::mem::MaybeUninit<u8>]) -> Result<&'a [u8], E>,
+    ) -> Result<PhysicalSlice, E> {
+        self.uploads
+            .fill(self.context(), len, error, fill)
+            .map(|s| PhysicalSlice::private(s, false))
+    }
     pub fn private_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
         Ok(PhysicalSlice::private(
             self.shader_data.capture(self.context(), bytes)?,
