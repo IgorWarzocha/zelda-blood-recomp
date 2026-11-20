@@ -16,6 +16,7 @@ pub(crate) enum Op {
     Scene(Arc<crate::scene::SceneOp>),
     TileTransfer(Arc<crate::tiling::Transfer>),
     Astc(Arc<crate::astc::Decode>),
+    ReadBlocks(Arc<crate::astc::Read>),
     CopyImage(crate::texture_copy::ImageCopy),
     Regions(crate::region::TransferRegions),
     Clear(Arc<crate::clear::Clear>),

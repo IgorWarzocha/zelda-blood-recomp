@@ -11,6 +11,7 @@ layout(push_constant) uniform Params {
     uint x, y, z, row_bytes, rows, size, first_word, reverse, masks, aligned;
     Words packed, tight;
     Owned mask;
+    uint plane_row, plane_slice; // encoded ASTC plane, in words; zero for tight scratch
 } p;
 
 #define packed_words p.packed.data
@@ -39,16 +40,22 @@ void main() {
     uint word = p.first_word + gl_GlobalInvocationID.x;
     if (word >= (p.size + 3) / 4) return;
     uint first = word * 4;
+    uint storage = word;
+    if (p.plane_row != 0) {
+        uint row_words = p.row_bytes / 4;
+        uint row = word / row_words;
+        storage = (row / p.rows) * p.plane_slice + (row % p.rows) * p.plane_row + word % row_words;
+    }
     if (p.aligned != 0) {
         uint at = raw_address(first);
         if (owns_span(at, 4)) {
-            if (p.reverse == 0) tight_words[word] = packed_words[at / 4];
-            else packed_words[at / 4] = tight_words[word];
+            if (p.reverse == 0) tight_words[storage] = packed_words[at / 4];
+            else packed_words[at / 4] = tight_words[storage];
             return;
         }
     }
     if (p.reverse != 0) {
-        uint value = tight_words[word];
+        uint value = tight_words[storage];
         for (uint b = 0; b < 4 && first + b < p.size; ++b) {
             uint at = raw_address(first + b);
             if (!owns_span(at, 1)) continue;
@@ -63,12 +70,12 @@ void main() {
     }
     // A masked detile is seeded by the existing image. Retain non-authoritative
     // bytes there, including when raw ownership splits a physical texel word.
-    uint result = p.masks != 0 ? tight_words[word] : 0u;
+    uint result = p.masks != 0 ? tight_words[storage] : 0u;
     for (uint b = 0; b < 4 && first + b < p.size; ++b) {
         uint at = raw_address(first + b);
         if (!owns_span(at, 1)) continue;
         uint lane = (packed_words[at / 4] >> ((at % 4) * 8)) & 255u;
         result = (result & ~(255u << (b * 8))) | (lane << (b * 8));
     }
-    tight_words[word] = result;
+    tight_words[storage] = result;
 }

@@ -1,6 +1,8 @@
 //! GPU fallback for guest ASTC LDR textures without native image support.
+mod encoded;
 mod plan;
 mod record;
+mod transfer;
 mod workspace;
 
 use crate::{
@@ -8,8 +10,10 @@ use crate::{
     commands::Op,
 };
 use ash::vk;
+pub(crate) use encoded::{Blocks, Plane};
 use std::sync::{Arc, Mutex};
-use workspace::{Source, Workspace};
+pub(crate) use transfer::Read;
+use workspace::Workspace;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Format {
@@ -45,21 +49,20 @@ impl Format {
 pub(crate) struct Decoder(Mutex<Option<Arc<Workspace>>>);
 
 impl Decoder {
-    /// The producer fills this packed block span on the GPU immediately
-    /// before record(). No host capture or second compressed allocation.
-    pub(crate) fn packed(
+    /// The alias converter updates the original blocks on-device before this decode.
+    pub(crate) fn from_blocks(
         &self,
         image: &Surface,
         format: Format,
         region: TextureRegion,
-        span: Span,
+        blocks: &Blocks,
     ) -> Result<Decode, Error> {
-        let plan = plan::Plan::new(image, format, region, 0, 0)?;
-        if plan.bytes != span.len {
-            return Err(Error::Invalid("ASTC packed producer extent"));
+        let plan = plan::Plan::new(image, format, region, blocks.pitch, blocks.slice)?;
+        if plan.bytes != blocks.span.len {
+            return Err(Error::Invalid("ASTC encoded producer extent"));
         }
         let workspace = self.workspace(image)?;
-        let upload = plan.bind(&workspace, span)?;
+        let upload = plan.bind(blocks.span.clone())?;
         Ok(Decode {
             image: image.clone(),
             workspace,
@@ -91,9 +94,10 @@ pub(crate) struct Decode {
 }
 
 struct Upload {
+    capture: Option<encoded::Copy>,
     source: Span,
     region: TextureRegion,
-    binding: Source,
+    pitch: u32,
     chunks: Vec<plan::Chunk>,
 }
 
@@ -105,6 +109,9 @@ impl Decode {
     pub fn spans(&self, mut visit: impl FnMut(&Span)) {
         for upload in &self.uploads {
             visit(&upload.source);
+            if let Some(c) = &upload.capture {
+                visit(&c.source);
+            }
         }
     }
 
@@ -141,7 +148,7 @@ impl Recorder<'_> {
                 return Err(Error::Invalid("ASTC compressed upload length"));
             }
             let span = self.uploads.capture(self.ctx, u.bytes)?;
-            planned.push(p.bind(&workspace, span)?);
+            planned.push(p.capture(image, format, span)?);
         }
         self.ops.push(Op::Astc(Arc::new(Decode {
             image: image.clone(),
@@ -172,7 +179,7 @@ impl Recorder<'_> {
             }
         }
         let workspace = self.astc.workspace(image)?;
-        let upload = plan.bind(&workspace, source.span)?;
+        let upload = plan.capture(image, format, source.span)?;
         self.ops.push(Op::Astc(Arc::new(Decode {
             image: image.clone(),
             workspace,

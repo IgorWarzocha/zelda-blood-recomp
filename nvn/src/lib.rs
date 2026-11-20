@@ -22,6 +22,7 @@ mod image_footprint;
 pub use image_footprint::TextureAccess;
 pub mod guest_layout;
 mod hazards;
+mod kernel;
 mod map;
 mod null_slot;
 mod output;

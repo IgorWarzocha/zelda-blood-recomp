@@ -151,6 +151,7 @@ impl ImageFootprint {
                     self.add(d.image(), r, false, true, true)
                 }
             }
+            Op::ReadBlocks(r) => self.add(&r.image, r.region, true, false, false),
             Op::CopyImage(c) => {
                 self.add(&c.src, c.from, true, false, false);
                 self.add(&c.dst, c.to, false, true, true);

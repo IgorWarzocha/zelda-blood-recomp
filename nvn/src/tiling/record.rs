@@ -72,8 +72,45 @@ impl Transfer {
                     .buffer_memory_barriers(&raw),
             );
         }
-        self.workspace.bind(cmd, &self.addresses);
-        for (i, c) in self.chunks.iter().enumerate() {
+        if img.astc.is_none() {
+            self.workspace.bind(cmd, &self.addresses, [0; 2]);
+        }
+        for c in &self.chunks {
+            if let Target::Encoded {
+                blocks,
+                strides,
+                decode,
+            } = &c.target
+            {
+                let span = &blocks.span;
+                let access = if self.reverse {
+                    SR
+                } else if c.masked {
+                    SR | SW
+                } else {
+                    SW
+                };
+                let plane = buffer(span.buffer.handle, span.offset, span.len);
+                let before = [plane
+                    .src_stage_mask(ALL)
+                    .src_access_mask(general)
+                    .dst_stage_mask(COMPUTE)
+                    .dst_access_mask(access)];
+                unsafe {
+                    d.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().buffer_memory_barriers(&before),
+                    );
+                }
+                let mut addresses = self.addresses;
+                addresses[1] = span.buffer.address + span.offset;
+                self.workspace.bind(cmd, &addresses, *strides);
+                self.workspace.dispatch(cmd, c.push, c.size);
+                if let Some(decode) = decode {
+                    decode.record(cmd);
+                }
+                continue;
+            }
             let dense = buffer(scratch, 0, u64::from(c.size).next_multiple_of(4));
             let seed = self.reverse || c.masked;
             let prefix = [dense
@@ -106,15 +143,8 @@ impl Transfer {
                 }
             }
             self.workspace.dispatch(cmd, c.push, c.size);
-            let copy = match &c.target {
-                Target::Copy(copy) => copy,
-                Target::Decode(decode) => {
-                    decode.record(cmd);
-                    if i + 1 < self.chunks.len() {
-                        self.workspace.bind(cmd, &self.addresses);
-                    }
-                    continue;
-                }
+            let Target::Copy(copy) = &c.target else {
+                unreachable!()
             };
             if !self.reverse {
                 let linear = [dense

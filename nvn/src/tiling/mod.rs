@@ -37,7 +37,11 @@ struct Dispatch {
 
 enum Target {
     Copy(vk::BufferImageCopy),
-    Decode(crate::astc::Decode),
+    Encoded {
+        blocks: crate::astc::Blocks,
+        strides: [u32; 2],
+        decode: Option<crate::astc::Decode>,
+    },
 }
 
 impl Transfer {
@@ -124,11 +128,6 @@ impl Recorder<'_> {
         let info = image.0.info;
         let b = region.geometry.block;
         let expected = (u64::from(b.bytes), b.width, b.height);
-        if image.0.astc.is_some() && (reverse || masked) {
-            return Err(Error::Invalid(
-                "ASTC alias transfer needs original compressed bytes for preserved lanes",
-            ));
-        }
         if info.format != region.format.format
             || info.samples != 1
             || !info.usage.contains(usage)
@@ -212,16 +211,23 @@ impl Recorder<'_> {
             chunks.push(Dispatch {
                 region: c.image,
                 target: match image.0.astc {
-                    Some(format) => Target::Decode(self.astc.packed(
-                        image,
-                        format,
-                        c.image,
-                        Span {
-                            buffer: workspace.scratch.clone(),
-                            offset: 0,
-                            len: u64::from(c.size),
-                        },
-                    )?),
+                    Some(format) => {
+                        let blocks = crate::astc::Blocks::get(image, format, c.image)?;
+                        let word = |n: u64| {
+                            u32::try_from(n / 4)
+                                .map_err(|_| Error::Invalid("ASTC alias word index"))
+                        };
+                        word(blocks.span.len - 1)?;
+                        let strides = [word(blocks.pitch)?, word(blocks.slice)?];
+                        let decode = (!reverse)
+                            .then(|| self.astc.from_blocks(image, format, c.image, &blocks))
+                            .transpose()?;
+                        Target::Encoded {
+                            blocks,
+                            strides,
+                            decode,
+                        }
+                    }
                     None => Target::Copy(prepared.copy),
                 },
                 size: c.size,

@@ -18,6 +18,7 @@ pub(crate) enum Source<'a> {
     Texture(&'a Surface, TextureRegion),
 }
 enum Planned<'a> {
+    Blocks(&'a Surface, TextureRegion),
     Buffer(&'a PhysicalSlice),
     Texture(&'a Surface, vk::BufferImageCopy),
 }
@@ -39,9 +40,6 @@ impl Device {
             let (plan, n, align) = match source {
                 Source::Buffer(s) => (Planned::Buffer(s), s.size(), 1),
                 Source::Texture(image, r) => {
-                    if image.0.astc.is_some() {
-                        return Err(Error::Invalid("ASTC read requires compressed backing"));
-                    }
                     if !Arc::ptr_eq(self.context(), &image.0.ctx) {
                         return Err(Error::WrongDevice);
                     }
@@ -56,7 +54,11 @@ impl Device {
                     }
                     let region = r.prepare(image)?;
                     (
-                        Planned::Texture(image, region.copy),
+                        if image.0.astc.is_some() {
+                            Planned::Blocks(image, r)
+                        } else {
+                            Planned::Texture(image, region.copy)
+                        },
                         region.size,
                         region.alignment,
                     )
@@ -91,6 +93,15 @@ impl Device {
             let mut image_group: Option<TransferRegions> = None;
             for (plan, offset, _, n) in &rows {
                 match plan {
+                    Planned::Blocks(s, region) => {
+                        r.export_astc(
+                            s,
+                            *region,
+                            &PhysicalSlice::private(target.slice(*offset, *n), true),
+                            0,
+                            0,
+                        )?;
+                    }
                     Planned::Buffer(s) => {
                         r.attach(s, true, false, false)?;
                         r.ops.push(Op::Copy {

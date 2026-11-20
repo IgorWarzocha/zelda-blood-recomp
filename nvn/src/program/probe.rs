@@ -171,6 +171,7 @@ fn label(p: &Compiled) -> String {
             Op::TileTransfer(t) if t.to_image() => "detile",
             Op::TileTransfer(_) => "retile",
             Op::Astc(_) => "astc",
+            Op::ReadBlocks(_) => "read_astc_blocks",
             Op::CopyImage(_) => "copy_image",
             Op::Regions(_) => "region",
             Op::Clear(_) | Op::ClearTexture(_) => "clear",

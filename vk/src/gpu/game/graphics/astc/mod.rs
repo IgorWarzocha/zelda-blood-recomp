@@ -7,7 +7,7 @@ mod resources;
 mod tables;
 mod upload;
 
-pub use device::{AstcBinding, AstcPipeline, create_astc_pipeline};
+use device::{AstcBinding, AstcPipeline};
 pub use tables::TABLES as ASTC_TABLES;
 
 #[derive(Default)]

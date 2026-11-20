@@ -31,6 +31,7 @@ impl Surface {
 }
 pub(crate) struct Image {
     pub astc: Option<crate::astc::Format>,
+    pub encoded: std::sync::OnceLock<crate::astc::Plane>,
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
     memory: allocation::Memory,
@@ -201,6 +202,7 @@ impl Image {
             memory,
             extent,
             astc,
+            encoded: Default::default(),
             format,
             info: desc,
             writer: 0.into(),

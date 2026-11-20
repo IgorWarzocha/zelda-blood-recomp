@@ -1,10 +1,9 @@
 //! Validate logical compressed rectangles and split them into bounded strips.
-use super::{Format, Upload, Workspace, workspace::Source};
+use super::{Format, Upload};
 use crate::{Error, Surface, TextureRegion, allocation::Span};
 use ash::vk;
 
 pub(super) const PIXEL_BYTES: u64 = 4 * 1024 * 1024;
-pub(super) const BLOCK_BYTES: u64 = 1024 * 1024;
 
 pub(super) struct Plan {
     region: TextureRegion,
@@ -18,12 +17,9 @@ pub(super) struct Plan {
 
 pub(super) struct Chunk {
     pub source: u64,
-    pub compressed: u64,
     pub decoded: u64,
     pub extent: [u32; 2],
     pub copy: vk::BufferImageCopy,
-    /// Packed copies use the one contiguous region recorded on demand.
-    pub pitched: Vec<vk::BufferCopy>,
 }
 
 impl Plan {
@@ -83,9 +79,8 @@ impl Plan {
             .ok_or(Error::Invalid("ASTC source size overflow"))?;
         let pixel_row = u64::from(width) * 4;
         let limits = image.0.ctx.caps.limits.max_compute_work_group_count;
-        let rows_per_chunk = (PIXEL_BYTES / (pixel_row * u64::from(bh)))
-            .min(BLOCK_BYTES / row)
-            .min(u64::from(limits[1])) as u32;
+        let rows_per_chunk =
+            (PIXEL_BYTES / (pixel_row * u64::from(bh))).min(u64::from(limits[1])) as u32;
         if rows_per_chunk == 0 || blocks.div_ceil((64 / (bw * bh)).max(1)) > limits[0] {
             return Err(Error::Invalid("ASTC decoder strip exceeds device limits"));
         }
@@ -99,7 +94,6 @@ impl Plan {
                 let source = u64::from(dz) * slice + u64::from(dy) * pitch;
                 chunks.push(Chunk {
                     source,
-                    compressed: u64::from(count) * row,
                     decoded: u64::from(strip_height) * pixel_row,
                     extent: [width, strip_height],
                     copy: vk::BufferImageCopy::default()
@@ -120,17 +114,6 @@ impl Plan {
                             height: strip_height,
                             depth: 1,
                         }),
-                    pitched: if row != pitch && count > 1 {
-                        (0..u64::from(count))
-                            .map(|r| vk::BufferCopy {
-                                src_offset: source + r * pitch,
-                                dst_offset: r * row,
-                                size: row,
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    },
                 });
                 dy += count;
             }
@@ -151,32 +134,39 @@ impl Plan {
             && (self.region.extent[2] == 1 || self.slice == self.row * u64::from(self.rows))
     }
 
+    pub fn rows(&self) -> u64 {
+        self.rows.into()
+    }
+
+    pub fn capture(&self, image: &Surface, format: Format, source: Span) -> Result<Upload, Error> {
+        let blocks = super::Blocks::get(image, format, self.region)?;
+        if source.offset % 4 != 0 || source.len != self.bytes {
+            return Err(Error::Invalid("ASTC compressed source bounds or alignment"));
+        }
+        let copy = blocks.capture(source, self);
+        let plan = Self::new(image, format, self.region, blocks.pitch, blocks.slice)?;
+        let mut upload = plan.bind(blocks.span)?;
+        upload.capture = Some(copy);
+        Ok(upload)
+    }
+
     pub fn row_ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         (0..u64::from(self.region.extent[2])).flat_map(move |z| {
             (0..u64::from(self.rows)).map(move |y| (z * self.slice + y * self.pitch, self.row))
         })
     }
 
-    pub fn bind(mut self, workspace: &Workspace, source: Span) -> Result<Upload, Error> {
-        if source.offset % 4 != 0 {
-            return Err(Error::Invalid("unaligned ASTC compressed source"));
+    pub fn bind(self, source: Span) -> Result<Upload, Error> {
+        if source.offset % 16 != 0 || self.bytes != source.len || self.pitch % 16 != 0 {
+            return Err(Error::Invalid("ASTC encoded plane layout"));
         }
-        // Chunk offsets are absolute in the source buffer after installation.
-        for c in &mut self.chunks {
-            c.source += source.offset;
-            for row in &mut c.pitched {
-                row.src_offset += source.offset;
-            }
-        }
-        let binding = if self.packed() {
-            workspace.source(&source)?
-        } else {
-            Source::Staged
-        };
+        let pitch = u32::try_from(self.pitch / 16)
+            .map_err(|_| Error::Invalid("ASTC encoded row overflow"))?;
         Ok(Upload {
+            capture: None,
             source,
             region: self.region,
-            binding,
+            pitch,
             chunks: self.chunks,
         })
     }

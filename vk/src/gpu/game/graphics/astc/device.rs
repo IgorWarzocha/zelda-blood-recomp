@@ -11,17 +11,6 @@ pub struct AstcPipeline {
     descriptors: vk::DescriptorSetLayout,
 }
 
-/// Create the decoder without requiring a renderer, queue or pipeline cache.
-///
-/// # Safety
-/// The caller owns the live device and must keep both objects alive until
-/// every submitted command using the pipeline and bindings physically retires.
-pub unsafe fn create_astc_pipeline(device: &ash::Device) -> Result<AstcPipeline, vk::Result> {
-    AstcPipeline::create(device, |info| unsafe {
-        device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
-    })
-}
-
 impl AstcPipeline {
     pub(super) fn create(
         device: &ash::Device,

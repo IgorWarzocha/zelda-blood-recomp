@@ -171,6 +171,7 @@ impl Compiled {
                             writes.entry(s.0.handle).or_insert_with(|| s.clone());
                         }
                     }
+                    Op::ReadBlocks(r) => add(&r.target),
                     Op::Astc(d) => {
                         d.spans(add);
                         writes

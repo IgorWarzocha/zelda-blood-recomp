@@ -1,5 +1,5 @@
 //! Record bounded decoder chunks with explicit source, scratch and image dependencies.
-use super::{Decode, workspace::Source};
+use super::Decode;
 use ash::vk;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
@@ -18,20 +18,18 @@ impl Decode {
         let d = &image.ctx.vk;
         let w = &self.workspace;
         let pixels = w.pixels.handle;
-        let blocks = w.blocks.handle;
         let scratch = P::COPY | P::COMPUTE_SHADER;
         for upload in &self.uploads {
-            let (binding, input_stage, input_access) = match &upload.binding {
-                Source::Staged => (&w.scratch_set, P::COPY, A::TRANSFER_READ),
-                Source::Direct(b) => (&b.binding, P::COMPUTE_SHADER, A::SHADER_STORAGE_READ),
-            };
+            if let Some(copy) = &upload.capture {
+                copy.record(command);
+            }
             let source = upload.source.buffer.handle;
             let reads = [
                 buffer_range(source, upload.source.offset, upload.source.len)
                     .src_stage_mask(P::ALL_COMMANDS)
                     .src_access_mask(A::MEMORY_WRITE)
-                    .dst_stage_mask(input_stage)
-                    .dst_access_mask(input_access),
+                    .dst_stage_mask(P::COMPUTE_SHADER)
+                    .dst_access_mask(A::SHADER_STORAGE_READ),
             ];
             let image_range = vk::ImageSubresourceRange::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -51,7 +49,6 @@ impl Decode {
                 .dst_stage_mask(P::COPY)
                 .dst_access_mask(A::TRANSFER_WRITE)];
             unsafe {
-                w.pipeline.bind(command, binding);
                 d.cmd_pipeline_barrier2(
                     command,
                     &vk::DependencyInfo::default()
@@ -60,68 +57,27 @@ impl Decode {
                 );
             }
             for c in &upload.chunks {
-                let input_block = match &upload.binding {
-                    Source::Direct(b) => ((c.source - b.offset) / 16) as u32,
-                    Source::Staged => {
-                        let prepare = [buffer_range(blocks, 0, c.compressed)
-                            .src_stage_mask(scratch)
-                            .src_access_mask(A::SHADER_STORAGE_READ | A::TRANSFER_WRITE)
-                            .dst_stage_mask(P::COPY)
-                            .dst_access_mask(A::TRANSFER_WRITE)];
-                        let tight = [vk::BufferCopy {
-                            src_offset: c.source,
-                            dst_offset: 0,
-                            size: c.compressed,
-                        }];
-                        unsafe {
-                            d.cmd_pipeline_barrier2(
-                                command,
-                                &vk::DependencyInfo::default().buffer_memory_barriers(&prepare),
-                            );
-                            d.cmd_copy_buffer(
-                                command,
-                                source,
-                                blocks,
-                                if c.pitched.is_empty() {
-                                    &tight
-                                } else {
-                                    &c.pitched
-                                },
-                            );
-                        }
-                        0
-                    }
-                };
-                let before = [
-                    buffer_range(pixels, 0, c.decoded)
-                        .src_stage_mask(scratch)
-                        .src_access_mask(A::TRANSFER_READ | A::SHADER_STORAGE_WRITE)
-                        .dst_stage_mask(P::COMPUTE_SHADER)
-                        .dst_access_mask(A::SHADER_STORAGE_WRITE),
-                    buffer_range(blocks, 0, c.compressed)
-                        .src_stage_mask(P::COPY)
-                        .src_access_mask(A::TRANSFER_WRITE)
-                        .dst_stage_mask(P::COMPUTE_SHADER)
-                        .dst_access_mask(A::SHADER_STORAGE_READ),
-                ];
+                let before = [buffer_range(pixels, 0, c.decoded)
+                    .src_stage_mask(scratch)
+                    .src_access_mask(A::TRANSFER_READ | A::SHADER_STORAGE_WRITE)
+                    .dst_stage_mask(P::COMPUTE_SHADER)
+                    .dst_access_mask(A::SHADER_STORAGE_WRITE)];
                 let after = [buffer_range(pixels, 0, c.decoded)
                     .src_stage_mask(P::COMPUTE_SHADER)
                     .src_access_mask(A::SHADER_STORAGE_WRITE)
                     .dst_stage_mask(P::COPY)
                     .dst_access_mask(A::TRANSFER_READ)];
-                let staged = matches!(upload.binding, Source::Staged);
                 unsafe {
                     d.cmd_pipeline_barrier2(
                         command,
-                        &vk::DependencyInfo::default()
-                            .buffer_memory_barriers(&before[..1 + usize::from(staged)]),
+                        &vk::DependencyInfo::default().buffer_memory_barriers(&before),
                     );
-                    w.pipeline.dispatch(
+                    w.dispatch(
                         command,
-                        input_block,
-                        c.extent,
-                        self.format.block,
-                        self.format.srgb,
+                        c,
+                        upload.source.buffer.address + upload.source.offset + c.source,
+                        upload.pitch,
+                        self.format,
                     );
                     d.cmd_pipeline_barrier2(
                         command,

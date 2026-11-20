@@ -44,6 +44,7 @@ pub(super) fn record_op(
         return Ok(());
     }
     let conflict = match op {
+        Op::ReadBlocks(r) => seen.conflicts(&r.target, true),
         Op::Astc(d) => {
             let mut hit = false;
             d.spans(|s| hit |= seen.conflicts(s, false));
@@ -93,6 +94,11 @@ pub(super) fn record_op(
                     Transfer::Read
                 },
             );
+        }
+        Op::ReadBlocks(r) => {
+            seen.record(&r.target, true);
+            r.record(cmd);
+            images.insert(r.image.0.handle, Transfer::Read);
         }
         Op::Astc(d) => {
             d.spans(|s| seen.record(s, false));

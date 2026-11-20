@@ -17,9 +17,7 @@ impl Recorder<'_> {
         let i = &image.0;
         if i.astc.is_some() {
             if download {
-                return Err(Error::Invalid(
-                    "compressed read requires original ASTC backing",
-                ));
+                return self.export_astc(image, region, buffer, row_bytes, image_bytes);
             }
             return self.decode_astc_buffer(image, region, buffer, row_bytes, image_bytes);
         }
@@ -121,11 +119,6 @@ impl Recorder<'_> {
         dst: &Surface,
         to: TextureRegion,
     ) -> Result<(), Error> {
-        if src.0.astc.is_some() || dst.0.astc.is_some() {
-            return Err(Error::Invalid(
-                "decoded image copy requires compressed backing",
-            ));
-        }
         if !Arc::ptr_eq(self.ctx, &src.0.ctx) || !Arc::ptr_eq(self.ctx, &dst.0.ctx) {
             return Err(Error::WrongDevice);
         }
@@ -149,7 +142,9 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("overlapping image copy"));
         }
-        let command = if from.extent == to.extent {
+        let command = if let Some(format) = src.0.astc.or(dst.0.astc) {
+            Command::Blocks(Arc::new(self.move_astc(src, from, dst, to, format)?))
+        } else if from.extent == to.extent {
             Command::Copy(
                 vk::ImageCopy::default()
                     .src_offset(a.image_offset)
@@ -205,6 +200,7 @@ fn offsets(r: TextureRegion) -> Result<[vk::Offset3D; 2], Error> {
     Ok([xyz(false)?, xyz(true)?])
 }
 enum Command {
+    Blocks(Arc<crate::astc::Decode>),
     Copy(vk::ImageCopy),
     Blit(vk::ImageBlit),
 }
@@ -218,6 +214,7 @@ pub(crate) struct ImageCopy {
 impl ImageCopy {
     pub fn record(&self, cmd: vk::CommandBuffer) {
         let stage = match self.command {
+            Command::Blocks(ref blocks) => return blocks.record(cmd),
             Command::Copy(_) => vk::PipelineStageFlags2::COPY,
             Command::Blit(_) => vk::PipelineStageFlags2::BLIT,
         };
@@ -233,6 +230,7 @@ impl ImageCopy {
         let layout = vk::ImageLayout::GENERAL;
         unsafe {
             match self.command {
+                Command::Blocks(_) => unreachable!(),
                 Command::Copy(r) => gpu.cmd_copy_image(cmd, src, layout, dst, layout, &[r]),
                 Command::Blit(r) => {
                     gpu.cmd_blit_image(cmd, src, layout, dst, layout, &[r], vk::Filter::NEAREST)

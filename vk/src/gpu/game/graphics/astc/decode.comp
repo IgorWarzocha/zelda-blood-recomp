@@ -7,16 +7,24 @@
 // A workgroup of 64 lanes takes up to four blocks of one block row (main below): every lane decodes its block's header,
 // the block's lanes share the integer-sequence decode of its weights and colour values through shared memory, and
 // each lane then interpolates its own texels.
-// Compiled to runtime/astc_decode_spv.h by tools/build_shaders.py; vk_astc.c records the dispatch.
 #version 450
+#ifdef ASTC_BLOCK_PLANE
+#extension GL_EXT_buffer_reference : require
+#endif
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#ifdef ASTC_BLOCK_PLANE
+layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer Blocks { uvec4 blk[]; };
+layout(buffer_reference, std430, buffer_reference_align=4) writeonly buffer Pixels { uint px[]; };
+layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Tables { uint tab[]; };
+#else
 layout(std430, set = 0, binding = 0) readonly buffer Blocks { uvec4 blk[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Texels { uint px[]; };
 // uint 0..11: byte offsets of the weight unquantization rows (QUANT_2..QUANT_32), 12..27: of the colour rows
 // (QUANT_6..QUANT_256 minus one); the bytes follow (vk_astc.c astc_tables).
 layout(std430, set = 0, binding = 2) readonly buffer Tables { uint tab[]; };
+#endif
 
 layout(push_constant) uniform Params {
     uint in_base;    // first block of slice 0 (uvec4 index into blk)
@@ -26,7 +34,21 @@ layout(push_constant) uniform Params {
     uint bx;         // blocks per row
     uint bslice;     // blocks per slice
     uint srgb;
+#ifdef ASTC_BLOCK_PLANE
+    uint pitch;  // full encoded mip row, in blocks
+    Blocks input_plane;
+    Pixels output_plane;
+    Tables tables;
+#endif
 } pc;
+
+#ifdef ASTC_BLOCK_PLANE
+#define block_at(x,y) pc.input_plane.blk[(y) * pc.pitch + (x)]
+#define tab pc.tables.tab
+#define px pc.output_plane.px
+#else
+#define block_at(x,y) blk[pc.in_base + gl_WorkGroupID.z * pc.bslice + (y) * pc.bx + (x)]
+#endif
 
 uint tab_byte(uint i) { return (tab[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu; }
 
@@ -353,7 +375,7 @@ void main() {
     int bxi = int(gl_WorkGroupID.x) * bpw + lb, byi = int(gl_WorkGroupID.y);
     live = live && bxi < int(pc.bx);
     lb = min(lb, MAXB - 1);
-    uvec4 b = live ? blk[pc.in_base + gl_WorkGroupID.z * pc.bslice + uint(byi) * pc.bx + uint(bxi)] : uvec4(0u);
+    uvec4 b = live ? block_at(uint(bxi),uint(byi)) : uvec4(0u);
     Hdr H = header(b, bw, bh);
     bool work = live && !H.solid;
 
