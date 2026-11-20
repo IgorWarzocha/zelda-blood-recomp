@@ -109,7 +109,7 @@ impl Sample {
                 d.end_command_buffer(cmd)?;
             }
         }
-        s.labels = lists.iter().map(|p| label(&p.0)).collect();
+        s.labels = lists.iter().map(Program::diagnostic_label).collect();
         Ok(s)
     }
 
@@ -159,6 +159,12 @@ impl Drop for Sample {
             self.ctx.vk.destroy_command_pool(self.pool, None);
             self.ctx.vk.destroy_query_pool(self.queries, None);
         }
+    }
+}
+
+impl Program {
+    pub fn diagnostic_label(&self) -> String {
+        label(&self.0)
     }
 }
 

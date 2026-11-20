@@ -3,6 +3,7 @@ use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use std::borrow::Cow;
 mod observed;
 mod points;
+mod preflight;
 pub(super) use points::MaterialPlans;
 mod replicas;
 
@@ -220,6 +221,7 @@ impl Aliases {
         let mut selected = Cow::Borrowed(programs);
         let mut bridge_count = 0;
         let mut bytes = 0;
+        let mut audit = preflight::Audit::begin();
         for (index, points) in points.into_iter().enumerate() {
             let mut bridges = Vec::new();
             for point in points {
@@ -228,6 +230,9 @@ impl Aliases {
             }
             if bridges.is_empty() {
                 continue;
+            }
+            if let Some(audit) = &mut audit {
+                audit.inspect(index, programs, points.len(), &bridges)?;
             }
             let transfers = bridges
                 .iter()

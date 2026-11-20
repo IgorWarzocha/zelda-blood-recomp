@@ -147,6 +147,18 @@ impl Region {
     pub fn ranges(&self) -> &[Range<u64>] {
         &self.ranges
     }
+
+    /// Work the alias kernel would dispatch, not the number of authoritative bytes.
+    pub fn dispatch_shape(&self, mask: &[Range<u64>]) -> (u64, vk::Format, bool) {
+        let partial = mask != self.ranges();
+        let bytes = self
+            .chunks
+            .iter()
+            .filter(|c| !partial || super::intersects(&c.ranges, mask))
+            .map(|c| u64::from(c.size))
+            .sum();
+        (bytes, self.format.format, partial)
+    }
 }
 
 fn coverage(

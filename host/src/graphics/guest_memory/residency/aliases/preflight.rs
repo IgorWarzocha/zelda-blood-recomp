@@ -1,0 +1,95 @@
+//! Stop a diagnostic run before constructing or submitting an oversized alias batch.
+use super::*;
+use std::{collections::HashSet, sync::LazyLock};
+
+static ENABLED: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some());
+
+#[derive(Default)]
+pub(super) struct Audit {
+    transfers: usize,
+    dispatch: u64,
+    owned: u64,
+    spans: usize,
+    max_spans: usize,
+    directions: [usize; 2],
+    partial: usize,
+    surfaces: HashSet<u64>,
+    geometries: HashSet<usize>,
+}
+
+impl Audit {
+    pub fn begin() -> Option<Self> {
+        ENABLED.then(Self::default)
+    }
+
+    pub fn inspect(
+        &mut self,
+        at: usize,
+        batch: &[nvn::Program],
+        points: usize,
+        transfers: &[Bridge],
+    ) -> Result<(), BootFault> {
+        let mut encoded_partial_or_reverse = false;
+        for b in transfers {
+            let shape = b.image.geometry.region.as_ref().map_err(fault)?;
+            let (bytes, format, partial) = shape.dispatch_shape(&b.mask);
+            self.transfers += 1;
+            self.dispatch += bytes;
+            self.owned += b.mask.iter().map(|r| r.end - r.start).sum::<u64>();
+            self.spans += b.mask.len();
+            self.max_spans = self.max_spans.max(b.mask.len());
+            self.directions[usize::from(b.to_raw)] += 1;
+            self.partial += usize::from(partial);
+            self.surfaces.insert(b.image.surface.identity());
+            self.geometries
+                .insert(Arc::as_ptr(&b.image.geometry) as usize);
+            use nvn::abi::Format as F;
+            encoded_partial_or_reverse |= (b.to_raw || partial)
+                && (F::ASTC_4X4_UNORM_BLOCK.as_raw()..=F::ASTC_12X12_SRGB_BLOCK.as_raw())
+                    .contains(&format.as_raw());
+        }
+        let stop = self.dispatch > 128 << 20
+            || self.spans > 32768
+            || self.transfers > 256
+            || encoded_partial_or_reverse;
+        if stop {
+            let programs = batch.len();
+            let mut mix = BTreeMap::<String, usize>::new();
+            let mut ids = HashSet::new();
+            for p in batch {
+                *mix.entry(p.diagnostic_label()).or_default() += 1;
+                ids.insert(p.lifetime_key().0);
+            }
+            let mut mix: Vec<_> = mix.into_iter().collect();
+            mix.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            eprintln!(
+                "nvn.alias_batch unique={} native_commands={} top_shapes={:?}",
+                ids.len(),
+                batch
+                    .iter()
+                    .map(nvn::Program::native_commands)
+                    .sum::<usize>(),
+                &mix[..mix.len().min(12)]
+            );
+            eprintln!(
+                "nvn.alias_preflight program={at}/{programs} points={points} bridges={} directions_image_raw={:?} partial={} surfaces={} geometries={} dispatch_bytes={} mask_bytes={} spans={} max_spans={} encoded_partial_or_reverse={encoded_partial_or_reverse} stop={stop}",
+                self.transfers,
+                self.directions,
+                self.partial,
+                self.surfaces.len(),
+                self.geometries.len(),
+                self.dispatch,
+                self.owned,
+                self.spans,
+                self.max_spans
+            );
+        }
+        if stop {
+            return Err(fault(
+                "diagnostic alias preflight stopped before device recording and queue submission",
+            ));
+        }
+        Ok(())
+    }
+}

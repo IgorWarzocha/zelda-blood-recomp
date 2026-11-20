@@ -1,0 +1,29 @@
+{
+  "run": "20261120T123702.523357Z-performance",
+  "reference_cut": "20261120T123323.199461Z-performance",
+  "source": "c6a0cf921f9192b9c77f2a80385007beb1d46e8c plus ordered alias footprint change 9c349291 and preflight instrumentation",
+  "host_sha256": "26bbeea5a22a56791b6f5c02d4aeae43f915a09000b9a7d5885abb4ccff63233",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler_id": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "load": "Private hardware display, Quality, three A pulses; preflight rejected batch before queue submission. Not gameplay acceptance.",
+  "batch": {
+    "programs": 3716,
+    "distinct_programs": 3716,
+    "original_native_operations": 4512,
+    "one_draw_only_programs": 3273,
+    "one_barrier_one_draw_programs": 193
+  },
+  "alias_plan_at_cut": {
+    "last_program_index": 3581,
+    "raw_to_image": 264,
+    "image_to_raw": 0,
+    "distinct_surfaces": 21,
+    "distinct_geometries": 264,
+    "partial_masks": 0,
+    "dispatch_bytes": 4280888,
+    "authority_bytes": 4280888,
+    "physical_spans": 2024,
+    "largest_span_count": 71
+  },
+  "interpretation": "Matched complete-region prefix in both runs. It does not show a masked-copy byte explosion; most command buffers contain only one draw. This capture neither submitted this batch nor identified the later device reset."
+}
