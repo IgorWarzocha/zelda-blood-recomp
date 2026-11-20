@@ -42,7 +42,8 @@ pub struct GraphicsJob<S> {
     attributes: Box<[vk::VertexInputAttributeDescription]>,
     colors: Box<[ColorState]>,
     stages: Vec<GraphicsStage<S>>,
-    options: DeviceGraphicsOptions,
+    samples: vk::SampleCountFlags,
+    rate_op: vk::FragmentShadingRateCombinerOpKHR,
 }
 
 impl PipelineCompiler {
@@ -58,7 +59,7 @@ impl PipelineCompiler {
             .iter()
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
         let pipeline = self.graphics_layout(recipe, bindings, flags, samples, true)?;
-        let options = graphics_options(&pipeline, samples, false, 0, rate_op);
+        let dynamic_vertex_input = pipeline.0.dynamic_vertex_input;
         let job = GraphicsJob {
             pipeline: pipeline.clone(),
             recipe: GraphicsRecipe {
@@ -67,19 +68,20 @@ impl PipelineCompiler {
                 colors: &[],
                 ..*recipe
             },
-            bindings: if options.dynamic_vertex_input {
+            bindings: if dynamic_vertex_input {
                 Box::default()
             } else {
                 recipe.vertex_bindings.into()
             },
-            attributes: if options.dynamic_vertex_input {
+            attributes: if dynamic_vertex_input {
                 Box::default()
             } else {
                 recipe.vertex_attributes.into()
             },
             colors: recipe.colors.into(),
             stages,
-            options,
+            samples,
+            rate_op,
         };
         Ok((pipeline, job))
     }
@@ -128,7 +130,8 @@ impl<S: AsRef<[u32]>> GraphicsJob<S> {
     }
 
     fn create(&mut self, cache_only: bool) -> Result<vk::Pipeline, vk::Result> {
-        self.options.cache_only = cache_only;
+        let mut options = graphics_options(&self.pipeline, self.samples, false, 0, self.rate_op);
+        options.cache_only = cache_only;
         let recipe = GraphicsRecipe {
             vertex_bindings: &self.bindings,
             vertex_attributes: &self.attributes,
@@ -141,15 +144,7 @@ impl<S: AsRef<[u32]>> GraphicsJob<S> {
             .map(GraphicsStage::borrow)
             .collect::<Vec<_>>();
         let ctx = &self.pipeline.0.ctx;
-        unsafe {
-            create_device_graphics(
-                &ctx.vk,
-                &recipe,
-                &stages,
-                &self.options,
-                ctx.artifacts.get(),
-            )
-        }
+        unsafe { create_device_graphics(&ctx.vk, &recipe, &stages, &options, ctx.artifacts.get()) }
     }
 
     fn publish(&self, result: Result<vk::Pipeline, Error>) {

@@ -4,7 +4,9 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+mod heap;
 mod material;
+pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
 pub use material::{MaterialBinding, SampledGroup, SampledImage, SampledRow, SampledRows};
 
@@ -13,6 +15,7 @@ pub struct Sampler(Arc<SampleState>);
 struct SampleState {
     ctx: Arc<Context>,
     handle: vk::Sampler,
+    heap: Option<native_vk::graphics::HeapDescriptor>,
 }
 impl Drop for SampleState {
     fn drop(&mut self) {
@@ -25,10 +28,16 @@ impl Device {
             return Err(Error::Invalid("unsupported sampler chain"));
         }
         let ctx = self.context();
+        let heap = if ctx.caps.graphics_descriptor_heap {
+            Some(unsafe { ctx.renderer.encode_heap_sampler(info) }.map_err(heap::error)?)
+        } else {
+            None
+        };
         let handle = unsafe { ctx.vk.create_sampler(info, None) }?;
         Ok(Sampler(Arc::new(SampleState {
             ctx: ctx.clone(),
             handle,
+            heap,
         })))
     }
 }
@@ -92,7 +101,11 @@ pub trait TextureQualifier: Send + Sync {
     fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>>;
 }
 
-pub(crate) struct Bound {
+pub(crate) enum Bound {
+    Set(SetBound),
+    Heap(heap::HeapBound),
+}
+pub(crate) struct SetBound {
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
     pub set: vk::DescriptorSet,
@@ -103,7 +116,7 @@ pub(crate) struct BindingCache {
     // Retained commands, not an installed pipeline, own the bound resources.
     live: HashMap<[usize; 8], std::sync::Weak<Bound>>,
 }
-impl Drop for Bound {
+impl Drop for SetBound {
     fn drop(&mut self) {
         unsafe { self.ctx.vk.destroy_descriptor_pool(self.pool, None) }
     }
@@ -112,10 +125,21 @@ impl Pipeline {
     pub(crate) fn bind(
         &self,
         materials: &Arc<[DescriptorMaterial]>,
+        draw_layout: Option<&Arc<[crate::BindingLayout]>>,
     ) -> Result<Option<Arc<Bound>>, Error> {
         let p = &self.0;
         if materials.iter().any(|stage| stage.ordered_count() != 0) {
             return Err(Error::Invalid("binding unresolved descriptor material"));
+        }
+        if let Some(plan) = &p.heap {
+            return plan
+                .bind(
+                    &p.ctx,
+                    &p.bindings,
+                    materials,
+                    draw_layout.ok_or(Error::Invalid("heap draw lacks live descriptor layout"))?,
+                )
+                .map(Some);
         }
         let count = materials
             .iter()
@@ -159,7 +183,7 @@ impl Pipeline {
                 None,
             )
         }?;
-        let mut bound = Bound {
+        let mut bound = SetBound {
             ctx: ctx.clone(),
             pool,
             set: vk::DescriptorSet::null(),
@@ -272,7 +296,7 @@ impl Pipeline {
             })
             .collect::<Vec<_>>();
         unsafe { ctx.vk.update_descriptor_sets(&writes, &[]) };
-        let bound = Arc::new(bound);
+        let bound = Arc::new(Bound::Set(bound));
         if cache.live.len() >= 128 && cache.live.len() % 64 == 0 {
             cache.live.retain(|_, b| b.strong_count() != 0);
         }

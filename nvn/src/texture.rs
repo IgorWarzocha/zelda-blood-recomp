@@ -29,6 +29,7 @@ pub(crate) struct View {
     pub surface: Surface,
     pub handle: vk::ImageView,
     pub info: TextureViewInfo,
+    pub heap: [Option<native_vk::graphics::HeapDescriptor>; 2],
 }
 impl Drop for View {
     fn drop(&mut self) {
@@ -138,11 +139,13 @@ impl Device {
             .format(format)
             .components(vk::ComponentMapping { r, g, b, a })
             .subresource_range(range);
+        let heap = crate::descriptor::image_heap_descriptors(&image.ctx, &create, info.usage)?;
         let handle = unsafe { image.ctx.vk.create_image_view(&create, None) }?;
         Ok(TextureView(Arc::new(View {
             surface: surface.clone(),
             handle,
             info,
+            heap,
         })))
     }
     pub fn upload_texture(

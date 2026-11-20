@@ -57,11 +57,12 @@ impl Compiler {
             platform::frame_trace::event(
                 "nvn_graphics_pso",
                 format_args!(
-                    "phase=request pso={pso} key={:016x} words={} recipe={} known={}",
+                    "phase=request pso={pso} key={:016x} words={} recipe={} known={} heap={}",
                     key.trace_id(),
                     job.words(),
                     observation.as_ref().map_or("-", |r| r.name.as_str()),
                     observation.as_ref().is_some_and(|r| r.existed),
+                    device.caps().graphics_descriptor_heap,
                 ),
             );
         }

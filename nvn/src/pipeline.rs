@@ -12,6 +12,7 @@ use std::{
 mod deferred;
 mod layout;
 pub use deferred::{GraphicsJob, GraphicsStage};
+use layout::sets_layout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingLayout {
@@ -31,6 +32,7 @@ pub struct Pipeline(pub(crate) Arc<Installed>);
 #[derive(Clone)]
 pub struct PipelineCompiler(Arc<Context>);
 pub(crate) struct Installed {
+    pub heap: Option<Arc<crate::descriptor::HeapPlan>>,
     pub output: Option<crate::output::Output>,
     pub cache: std::sync::Mutex<crate::descriptor::BindingCache>,
     pub ctx: Arc<Context>,
@@ -49,8 +51,10 @@ impl Drop for Installed {
             if let Some(Ok(handle)) = self.executable.get() {
                 self.ctx.vk.destroy_pipeline(*handle, None);
             }
-            self.ctx.vk.destroy_pipeline_layout(self.layout, None);
-            self.ctx.vk.destroy_descriptor_set_layout(self.set, None);
+            if self.heap.is_none() {
+                self.ctx.vk.destroy_pipeline_layout(self.layout, None);
+                self.ctx.vk.destroy_descriptor_set_layout(self.set, None);
+            }
         }
     }
 }
@@ -125,7 +129,7 @@ impl PipelineCompiler {
         output: Option<crate::output::Output>,
         create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
     ) -> Result<Pipeline, Error> {
-        let pipeline = self.layout(bindings, point, stages, output, false)?;
+        let pipeline = self.layout(bindings, point, stages, output, false, false)?;
         let handle = create(pipeline.0.layout)?;
         pipeline.0.executable.set(Ok(handle)).unwrap();
         Ok(pipeline)
@@ -138,11 +142,12 @@ impl PipelineCompiler {
         stages: vk::ShaderStageFlags,
         output: Option<crate::output::Output>,
         dynamic_vertex_input: bool,
+        heap_route: bool,
     ) -> Result<Pipeline, Error> {
         let ctx = &self.0;
         let mut slots = BTreeMap::new();
         for &b in bindings {
-            if b.count == 0
+            if (b.count == 0) != (heap_route && b.runtime)
                 || b.stages.is_empty()
                 || !stages.contains(b.stages)
                 || slots.insert(b.binding, b).is_some()
@@ -150,55 +155,18 @@ impl PipelineCompiler {
                 return Err(Error::Invalid("invalid pipeline descriptor slot"));
             }
         }
-        let rows = slots
-            .values()
-            .map(|b| {
-                vk::DescriptorSetLayoutBinding::default()
-                    .binding(b.binding)
-                    .descriptor_type(b.kind)
-                    .descriptor_count(b.count)
-                    .stage_flags(b.stages)
-            })
-            .collect::<Vec<_>>();
-        let flags: Vec<_> = slots
-            .values()
-            .map(|b| {
-                if b.runtime && ctx.caps.partial_descriptors {
-                    vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                } else {
-                    vk::DescriptorBindingFlags::empty()
-                }
-            })
-            .collect();
-        let mut flag_info =
-            vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
-        let set = unsafe {
-            ctx.vk.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default()
-                    .bindings(&rows)
-                    .push_next(&mut flag_info),
-                None,
-            )
-        }?;
-        let range = [vk::PushConstantRange::default()
-            .stage_flags(stages)
-            .size(64)];
-        let sets = [set];
-        let layout = match unsafe {
-            ctx.vk.create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default()
-                    .set_layouts(&sets)
-                    .push_constant_ranges(&range),
-                None,
-            )
-        } {
-            Ok(l) => l,
-            Err(e) => {
-                unsafe { ctx.vk.destroy_descriptor_set_layout(set, None) };
-                return Err(e.into());
-            }
+        let heap = if heap_route {
+            Some(ctx.heap_plans.get(ctx, &slots)?)
+        } else {
+            None
+        };
+        let (set, layout) = if heap.is_some() {
+            (vk::DescriptorSetLayout::null(), vk::PipelineLayout::null())
+        } else {
+            sets_layout(ctx, &slots, stages)?
         };
         Ok(Pipeline(Arc::new(Installed {
+            heap,
             ctx: ctx.clone(),
             executable: OnceLock::new(),
             layout,
@@ -367,6 +335,7 @@ impl PipelineCompiler {
             flags,
             Some(crate::output::Output::new(recipe, samples)),
             guest && !mesh && self.caps().dynamic_vertex_input,
+            guest && self.caps().graphics_descriptor_heap,
         )
     }
 }
@@ -377,8 +346,9 @@ fn graphics_options(
     sample_shading: bool,
     patch_control_points: u32,
     rate_op: vk::FragmentShadingRateCombinerOpKHR,
-) -> DeviceGraphicsOptions {
+) -> DeviceGraphicsOptions<'_> {
     DeviceGraphicsOptions {
+        heap: pipeline.0.heap.as_ref().map(|plan| &plan.vk),
         dynamic_vertex_input: pipeline.0.dynamic_vertex_input,
         trace_id: Some(pipeline.identity()),
         layout: pipeline.0.layout,

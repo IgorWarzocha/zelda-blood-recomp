@@ -1,6 +1,20 @@
 use super::*;
 
 impl BindingLayout {
+    /// Exactly the executable schema. A heap's base offsets and runtime
+    /// capacities belong to the launch, not to the native pipeline.
+    pub fn graphics_schema(rows: &[Self], caps: &crate::GpuCaps) -> Arc<[Self]> {
+        let mut rows = rows.to_vec();
+        if caps.graphics_descriptor_heap {
+            for binding in rows.iter_mut().filter(|binding| binding.runtime) {
+                binding.count = 0;
+            }
+        } else {
+            Self::bucket_arrays(&mut rows, caps);
+        }
+        rows.into()
+    }
+
     /// Reserve capacity on a changed graphics assembly, never per draw on a
     /// retained assembly. The directory, not this reservation, controls lookup.
     pub fn bucket_arrays(rows: &mut [Self], caps: &crate::GpuCaps) {
@@ -57,4 +71,60 @@ fn capacity(b: &BindingLayout) -> Option<u32> {
     } else {
         Some(b.count)
     }
+}
+
+pub(super) fn sets_layout(
+    ctx: &Context,
+    slots: &BTreeMap<u32, BindingLayout>,
+    stages: vk::ShaderStageFlags,
+) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout), Error> {
+    let rows = slots
+        .values()
+        .map(|b| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(b.binding)
+                .descriptor_type(b.kind)
+                .descriptor_count(b.count)
+                .stage_flags(b.stages)
+        })
+        .collect::<Vec<_>>();
+    let flags: Vec<_> = slots
+        .values()
+        .map(|b| {
+            if b.runtime && ctx.caps.partial_descriptors {
+                vk::DescriptorBindingFlags::PARTIALLY_BOUND
+            } else {
+                vk::DescriptorBindingFlags::empty()
+            }
+        })
+        .collect();
+    let mut flag_info =
+        vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
+    let set = unsafe {
+        ctx.vk.create_descriptor_set_layout(
+            &vk::DescriptorSetLayoutCreateInfo::default()
+                .bindings(&rows)
+                .push_next(&mut flag_info),
+            None,
+        )
+    }?;
+    let range = [vk::PushConstantRange::default()
+        .stage_flags(stages)
+        .size(64)];
+    let sets = [set];
+    let layout = match unsafe {
+        ctx.vk.create_pipeline_layout(
+            &vk::PipelineLayoutCreateInfo::default()
+                .set_layouts(&sets)
+                .push_constant_ranges(&range),
+            None,
+        )
+    } {
+        Ok(l) => l,
+        Err(e) => {
+            unsafe { ctx.vk.destroy_descriptor_set_layout(set, None) };
+            return Err(e.into());
+        }
+    };
+    Ok((set, layout))
 }

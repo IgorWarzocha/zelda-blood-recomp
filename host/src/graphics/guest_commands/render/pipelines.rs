@@ -349,7 +349,7 @@ impl Cache {
             .map(|s| s.as_ref().map(|s| &s.artifact));
         let key = Key::new(
             artifacts.map(|stage| stage.map(Arc::as_ref)),
-            assembly.layouts.clone(),
+            assembly.schema.clone(),
             (!device.caps().dynamic_vertex_input && artifacts[0].is_some())
                 .then(|| inputs.fetch.clone()),
             inputs.colors.clone(),

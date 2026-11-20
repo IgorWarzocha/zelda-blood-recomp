@@ -217,15 +217,14 @@ impl<'a> Dispatcher<'a> {
             let refs = artifacts.each_ref().map(Option::as_deref);
             let job = match input {
                 Input::Fresh(path, record) => {
-                    let mut descriptors: Vec<_> = layouts
+                    let descriptors: Vec<_> = layouts
                         .iter()
                         .flatten()
                         .flat_map(|s| s.iter().copied())
                         .collect();
-                    BindingLayout::bucket_arrays(&mut descriptors, self.caps);
                     let key = Key::new(
                         refs,
-                        descriptors.into(),
+                        BindingLayout::graphics_schema(&descriptors, self.caps),
                         (!self.caps.dynamic_vertex_input && refs[0].is_some())
                             .then(|| Arc::new(Fetch::new(&record.bindings, &record.attributes))),
                         record.colors.clone(),
@@ -310,9 +309,10 @@ impl<'a> Dispatcher<'a> {
                         Err(_) => "error",
                     };
                     eprintln!(
-                        "nvn.graphics_startup_pso key={:016x} record={} outcome={outcome}",
+                        "nvn.graphics_startup_pso key={:016x} record={} outcome={outcome} heap={}",
                         job.key.trace_id(),
                         job.path.file_name().unwrap_or_default().to_string_lossy(),
+                        self.caps.graphics_descriptor_heap,
                     );
                 }
                 match result {

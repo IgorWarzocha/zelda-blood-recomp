@@ -9,6 +9,7 @@ pub(crate) struct Context {
     // Drop idle native recording pages before the retained Vulkan device.
     pub programs: crate::program::storage::Storage,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
+    pub heap_plans: crate::descriptor::HeapPlans,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
     pub vk: ash::Device,
@@ -32,6 +33,7 @@ impl Context {
             work: Default::default(),
             programs: Default::default(),
             artifacts: Default::default(),
+            heap_plans: Default::default(),
             timestamps: crate::timestamp::Support::load(
                 lease.entry(),
                 &instance,

@@ -58,6 +58,7 @@ struct Assembly {
     stages: pipelines::StageSet<Arc<StagePacket>>,
     packet: ShaderPacket,
     layouts: Arc<[BindingLayout]>,
+    schema: Arc<[BindingLayout]>,
 }
 
 pub(super) enum SceneDraw {
@@ -93,7 +94,7 @@ impl Assembly {
             null_checks.extend_from_slice(&stage.null_checks);
             qualifiers.extend_from_slice(&stage.qualifiers);
         }
-        BindingLayout::bucket_arrays(&mut layouts, caps);
+        let schema = BindingLayout::graphics_schema(&layouts, caps);
         Self {
             selector: rate::selector(&stages),
             stages,
@@ -105,6 +106,7 @@ impl Assembly {
                 qualifiers: qualifiers.into(),
             },
             layouts: layouts.into(),
+            schema,
         }
     }
 
@@ -363,6 +365,7 @@ impl Cache {
             scissor,
             index,
             vertices,
+            binding_layouts: assembly.layouts.clone(),
             vertex_input: inputs.vertex_input.clone(),
             args,
             diagnostics,

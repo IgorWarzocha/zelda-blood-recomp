@@ -11,10 +11,18 @@ enum Action {
     Indirect(PhysicalSlice),
     Draw(Draw),
 }
+impl Action {
+    fn binding_layouts(&self) -> Option<&Arc<[crate::BindingLayout]>> {
+        match self {
+            Self::Draw(draw) => Some(&draw.binding_layouts),
+            _ => None,
+        }
+    }
+}
 pub(crate) struct Launch {
     pub samples: Option<crate::Samples>,
     pipeline: Pipeline,
-    set: Option<Arc<Bound>>,
+    bound: Option<Arc<Bound>>,
     packet: ShaderPacket,
     action: Action,
 }
@@ -104,11 +112,13 @@ impl Launch {
             return Err(Error::Invalid("surplus ordered launch material"));
         }
         packet.qualifiers = Arc::default();
-        let set = self.pipeline.bind(&packet.materials)?;
+        let bound = self
+            .pipeline
+            .bind(&packet.materials, self.action.binding_layouts())?;
         Ok(Arc::new(Self {
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
-            set,
+            bound,
             packet,
             action: self.action.clone(),
         }))
@@ -198,6 +208,11 @@ impl Launch {
     }
     pub fn encode(&self, cmd: vk::CommandBuffer) -> Result<(), Error> {
         let p = &self.pipeline.0;
+        if p.heap.is_some() && !matches!(self.bound.as_deref(), Some(Bound::Heap(_))) {
+            return Err(Error::Invalid(
+                "unresolved descriptor heap at native encoding",
+            ));
+        }
         let handle = self
             .pipeline
             .executable()?
@@ -210,11 +225,16 @@ impl Launch {
         }
         unsafe {
             vk.cmd_bind_pipeline(cmd, p.point, handle);
-            if let Some(set) = &self.set {
-                vk.cmd_bind_descriptor_sets(cmd, p.point, p.layout, 0, &[set.set], &[])
+            let roots = &*self.packet.roots.as_ptr().cast::<[u8; 64]>();
+            match self.bound.as_deref() {
+                Some(Bound::Heap(heap)) => heap.snapshot.bind(cmd, roots),
+                set => {
+                    if let Some(Bound::Set(set)) = set {
+                        vk.cmd_bind_descriptor_sets(cmd, p.point, p.layout, 0, &[set.set], &[]);
+                    }
+                    vk.cmd_push_constants(cmd, p.layout, p.stages, 0, roots);
+                }
             }
-            let roots = std::slice::from_raw_parts(self.packet.roots.as_ptr().cast::<u8>(), 64);
-            vk.cmd_push_constants(cmd, p.layout, p.stages, 0, roots);
             match &self.action {
                 Action::Dispatch([x, y, z]) => vk.cmd_dispatch(cmd, *x, *y, *z),
                 Action::Indirect(s) => {
@@ -241,10 +261,10 @@ impl Recorder<'_> {
         if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
-        let set = if packet.materials.iter().any(|m| m.ordered_count() != 0) {
+        let bound = if packet.materials.iter().any(|m| m.ordered_count() != 0) {
             None
         } else {
-            p.bind(&packet.materials)?
+            p.bind(&packet.materials, action.binding_layouts())?
         };
         for check in packet.null_checks.iter() {
             check.record(self)?;
@@ -281,7 +301,7 @@ impl Recorder<'_> {
         self.ops.push(Op::Launch(Arc::new(Launch {
             samples: samples.cloned(),
             pipeline: p.clone(),
-            set,
+            bound,
             packet: packet.clone(),
             action,
         })));
