@@ -1,0 +1,31 @@
+{
+  "boundary": "One real Quality foliage draw-list, after the second nonblank world sample. Eighteen preselected original invocation rows; no trace atomics. Rows and actual pass12 tile list completed together at queue ticket 75447. Coverage is targeted, not a sample of all tile lists.",
+  "source": {
+    "native": "524b8fc720db4a785deec3f6d2f8b2f82c934bc10bc43b5dacfae591c65ecef9",
+    "c_original_control_code_fnv1a": "383a566958350efe",
+    "production_bad_artifact": "77fe9cb6721cd7ec2c7bcf28b9178f75f00d1b33709c7eeec137cbe8df87efa8",
+    "instrumented_bad_artifact": "66f653d40d5a537bc4679fb89c096346022f0a62d6753bcc956f901931113baa",
+    "source_base": "ed34ed68c107be821126ea2da44f86cab5b6bdc1",
+    "instrumented_host": "fff252a2068642c302805a0ad9c252574a222e56758a6d308210ab95a149f891",
+    "instrumented_compiler": "947483e714a9f25999e97e3848873dfc3e891a1f25d63b021f801bb66c40d346",
+    "guest": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3"
+  },
+  "resolution_control": {
+    "c_fixed": {"run": "20261120T193404.792273822Z-foliage-c-producer", "frame": 1858, "foliage_pass_extent": [1920, 1080], "ids": 923},
+    "c_original_sizing": {"run": "20261120T215152.776809600Z-foliage-c-original-sizing", "frame": 1845, "foliage_pass_extent": [569, 320], "ids": 915},
+    "c_shared_ids": 910,
+    "c_executable": "4a5b305381ada6d424c7cef4b301e9e517bd78c40a1e85c066bb605531389bb4",
+    "comparison": "Same verified boot save, docked mode, timed input and current C executable. The supported original guest sizing is not exactly 720p, but gives nearly unchanged tile coverage across a large render-size change and the same dense grass, shrubs and canopy. No Rust native-1080 retry."
+  },
+  "first_divergent_predicate": {
+    "site": "0x6b40 sets P2 when this lane is not the elected R7; BRA @P2 at 0x6b60 skips reservation",
+    "cause": "The actual unsigned FLO.SH at 0x6b30 was emitted as FindSMsb rather than FindUMsb. BREV sets the sign bit when lane zero is active. The signed scan chooses a zero bit instead of the first live lane. C uses an equivalent FindILsb on the original ballot, before preserving the R7 comparison.",
+    "examples": [
+      {"tile": 2016, "cta": 15, "lane": 0, "ballot": "00000001", "actual_lane": 1, "expected_lane": 0, "p2": true, "reserved": false, "same_tile_in_both_c_lists": true},
+      {"tile": 4224, "cta": 33, "lane": 0, "ballot": "fbffcf1f", "actual_lane": 5, "expected_lane": 0, "p2": true, "reserved": false, "same_tile_in_both_c_lists": true},
+      {"tile": 2013, "cta": 15, "lane": 29, "ballot": "20000000", "actual_lane": 29, "expected_lane": 29, "p2": false, "reserved": true, "same_tile_in_both_c_lists": true}
+    ],
+    "result": "All 13 selected C-kept/Rust-missing tiles were present at compaction and elected an inactive lane. All five selected retained controls elected the expected active lane. This is a lost reservation, not an LOD or visibility-plane rejection."
+  },
+  "shutdown": "Both operand pairs and the lane row finished before budget shutdown escalated after SIGTERM; this run diagnoses the faulty build and is not an acceptance run."
+}

@@ -3,6 +3,9 @@ use super::*;
 mod directed_mul;
 mod logic;
 
+const GLSL_FIND_S_MSB: u32 = 74;
+const GLSL_FIND_U_MSB: u32 = 75;
+
 pub(super) fn scale_bits(scale: u32) -> u32 {
     match scale {
         1 => 0x3e00_0000,
@@ -133,13 +136,21 @@ impl Gen {
                 invert,
             } => {
                 let value = self.bit_count_source(a, invert)?;
-                let (input, count) = if signed {
-                    (self.bitcast(self.int_ty, value), 73)
+                let (ty, input, scan) = if signed {
+                    (
+                        self.int_ty,
+                        self.bitcast(self.int_ty, value),
+                        GLSL_FIND_S_MSB,
+                    )
                 } else {
-                    (value, 74)
+                    (self.uint_ty, value, GLSL_FIND_U_MSB)
                 };
-                let msb = self.module.ext(self.int_ty, self.glsl, count, &[input]);
-                let msb = self.bitcast(self.uint_ty, msb);
+                let msb = self.module.ext(ty, self.glsl, scan, &[input]);
+                let msb = if signed {
+                    self.bitcast(self.uint_ty, msb)
+                } else {
+                    msb
+                };
                 if distance {
                     let none = self.uconst(u32::MAX);
                     let absent = self.module.with_id(170, self.bool_ty, &[msb, none]);

@@ -1,0 +1,31 @@
+{
+  "route": "Real Load and matched Kokiri Talk scene, native NVN, 1280x720 FSR Quality to 1920x1080. Normal fault tracking and desktop headroom retained. Clean runner exit, no attributed shader fault.",
+  "identity": {
+    "host_sha256": "17636625ee7124639467bc71c6e1c51fd489c642773d48f879319d6169b71c08",
+    "compiler": "310ce28c83228446190588e2caa2dd197291869b269253034d8e511db9154deb",
+    "guest": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "build_base": "ed34ed68c107be821126ea2da44f86cab5b6bdc1",
+    "tracked_diff_sha256": "cefc5aa8c66584de86674c578843acadca7f814a3aafea739a7affc30f2b1725",
+    "executed_draw_list_artifact": "0879666470d5144b9a60914a09a51aab1cb86f4285f9a1df120e0a2075375af4"
+  },
+  "compiled_semantics": "Extracted the exact retained artifact, checked stored identity and spirv-val --target-env vulkan1.4. Disassembly now shows typed FindUMsb after BREV. The signed form is separately encoded as FindSMsb. The shift-distance no-bit sentinel is unchanged.",
+  "production_results": {
+    "lane_pair": "Compared to 215643, the same 18 selected candidates elected real participant lanes. All 13 formerly missing candidates appeared in both complete lists. Tile 2016 has the same 0x1 ballot and now elects lane 0, clears P2 and reserves space. Tile 4224 retains ballot 0xfbffcf1f, elects lane 0 instead of 5, and reserves space.",
+    "pass12_candidates_before": [574, 574],
+    "pass12_candidates_after": [
+      {"ticket": 75330, "total": 939, "distinct": 939, "holes": 0, "shared_with_original_sizing_c": 912},
+      {"ticket": 75793, "total": 931, "distinct": 931, "holes": 0, "shared_with_original_sizing_c": 912}
+    ],
+    "c_original_sizing_candidates": 915,
+    "candidate_forwarding": "Every observed Vulkan dispatch grid matches its GPU-authored indirect argument and patched C0 grid.",
+    "pass12_mesh_heads_x": [[288, 36], [287, 36]],
+    "c_original_sizing_matching_mesh_groups_x": [289, 35],
+    "pass13_mesh_head_x": [23, 0],
+    "ground_cover_intermediate": "Two completed source-matched writer pairs: pass18 writes count X 246 and pass19 appends to X 267 in both samples, on the same physical range. Pass20 later appends to the same ground-cover buffer in C, so X 267 is not a final draw-count comparison."
+  },
+  "visual": {
+    "window": "window-324.png",
+    "private_comparison_sha256": "a2b3c7b7d1a38b4c69ac96c403a6d17384d1479e4545dcfc5779424b32a431c9",
+    "observation": "Canopy thickens and dense grass, shrubs and low cover reappear beside the trail and on the right bank. The static foliage is much closer to C; not a blanket pixel-for-pixel, ground-cover final-count, or performance acceptance claim."
+  }
+}

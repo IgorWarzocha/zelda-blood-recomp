@@ -25,3 +25,5 @@ Inspect work before a warm cache hit. Retain decoded sources and compiler produc
 
 Verify activation as well as generation. A host rebuild may leave an old guest library or shader product loaded. Smaller IR and static native coverage do not establish dynamic speed. Compare the affected stage on the same real input, then check the normal workload.
 
+For a lowering fix, inspect the named operation in the exact consumed module and join a real operand that distinguishes it from the wrong form. A valid SPIR-V module can still encode the wrong signedness or scan direction.
+
