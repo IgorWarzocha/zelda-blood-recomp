@@ -10,7 +10,8 @@ use std::{
 };
 
 /// A checked sampled view whose backing can be realized during ordered alias
-/// preparation without importing CPU inputs or changing the accepted byte ledger.
+/// preparation from retained inputs without reading guest CPU memory or
+/// changing the accepted byte ledger.
 pub trait SampledImage: Send + Sync {
     fn realize(&self, device: &mut Device) -> Result<TextureView, Error>;
 }

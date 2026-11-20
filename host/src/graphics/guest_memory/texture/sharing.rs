@@ -2,7 +2,7 @@
 //! virtual wrappers: their subsequent remap and retirement checks are distinct.
 use super::*;
 use memory::CpuSourceStamp;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Weak};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct Key {
@@ -33,17 +33,29 @@ impl TextureBinding {
     }
 }
 
-pub(super) enum Seed {
+enum Seed {
     Cpu(CpuSourceStamp),
     /// No private initializer. The ordered raw/image ledger supplies pending
     /// producers; the canonical surface is the same GPU storage interpretation.
     Device,
 }
 
+pub(super) enum Shared {
+    Surface(nvn::Surface),
+    Packed(Arc<image::CpuSeed>),
+}
+
+enum Owner {
+    Packed(Weak<image::CpuSeed>),
+    Surface {
+        surface: nvn::WeakSurface,
+        seed: Seed,
+        writer: Option<u64>,
+    },
+}
+
 struct Entry {
-    surface: nvn::WeakSurface,
-    seed: Seed,
-    writer: Option<u64>,
+    owner: Owner,
     external: u64,
 }
 
@@ -68,26 +80,49 @@ impl Cache {
         &mut self,
         key: Key,
         memory: Option<&mut memory::AddressSpace>,
-    ) -> Result<Option<nvn::Surface>, BootFault> {
+    ) -> Result<Option<Shared>, BootFault> {
         let Some(e) = self.entries.get(&key) else {
-            return Ok(None);
-        };
-        let Some(surface) = e.surface.upgrade() else {
             return Ok(None);
         };
         if self.external != e.external {
             return Ok(None);
         }
-        let current = match (&e.seed, memory) {
-            (Seed::Device, None) => true,
-            (Seed::Cpu(stamp), Some(m)) if surface.last_write_value() == e.writer => m
+        let unchanged = |memory: &mut memory::AddressSpace, stamp: &CpuSourceStamp| {
+            memory
                 .cpu_source_unchanged(stamp)
-                .map_err(|detail| BootFault::Memory { detail })?,
-            _ => false,
+                .map_err(|detail| BootFault::Memory { detail })
         };
-        if !current {
-            return Ok(None);
-        }
+        let surface = match &e.owner {
+            Owner::Packed(owner) => {
+                let (Some(initial), Some(memory)) = (owner.upgrade(), memory) else {
+                    return Ok(None);
+                };
+                let Some(stamp) = &initial.stamp else {
+                    return Ok(None);
+                };
+                return Ok(unchanged(memory, stamp)?.then_some(Shared::Packed(initial)));
+            }
+            Owner::Surface {
+                surface,
+                seed,
+                writer,
+            } => {
+                let Some(surface) = surface.upgrade() else {
+                    return Ok(None);
+                };
+                let current = match (seed, memory) {
+                    (Seed::Device, None) => true,
+                    (Seed::Cpu(stamp), Some(m)) if surface.last_write_value() == *writer => {
+                        unchanged(m, stamp)?
+                    }
+                    _ => false,
+                };
+                if !current {
+                    return Ok(None);
+                }
+                surface
+            }
+        };
         self.hits += 1;
         self.bytes += surface.allocation_bytes();
         if self.hits.is_power_of_two() {
@@ -96,20 +131,52 @@ impl Cache {
                 self.hits, self.bytes
             );
         }
-        Ok(Some(surface))
+        Ok(Some(Shared::Surface(surface)))
     }
 
-    pub fn install(&mut self, key: Key, surface: &nvn::Surface, seed: Seed) {
+    pub fn enroll_cpu(&mut self, key: Key, seed: &Arc<image::CpuSeed>) {
+        self.insert(key, Owner::Packed(Arc::downgrade(seed)));
+    }
+
+    pub fn publish_cpu(&mut self, key: Key, seed: &Arc<image::CpuSeed>, surface: &nvn::Surface) {
+        let Some(stamp) = seed.stamp.clone() else {
+            return;
+        };
+        let Some(entry) = self.entries.get_mut(&key) else {
+            return;
+        };
+        if matches!(&entry.owner, Owner::Packed(current) if current.as_ptr() == Arc::as_ptr(seed)) {
+            entry.owner = Owner::Surface {
+                surface: surface.downgrade(),
+                seed: Seed::Cpu(stamp),
+                writer: surface.last_write_value(),
+            };
+        }
+    }
+
+    pub fn install_device(&mut self, key: Key, surface: &nvn::Surface) {
+        self.insert(
+            key,
+            Owner::Surface {
+                surface: surface.downgrade(),
+                seed: Seed::Device,
+                writer: surface.last_write_value(),
+            },
+        );
+    }
+
+    fn insert(&mut self, key: Key, owner: Owner) {
         self.installs += 1;
         if self.installs % 256 == 0 {
-            self.entries.retain(|_, e| e.surface.is_live());
+            self.entries.retain(|_, e| match &e.owner {
+                Owner::Packed(seed) => seed.strong_count() != 0,
+                Owner::Surface { surface, .. } => surface.is_live(),
+            });
         }
         self.entries.insert(
             key,
             Entry {
-                surface: surface.downgrade(),
-                seed,
-                writer: surface.last_write_value(),
+                owner,
                 external: self.external,
             },
         );

@@ -12,19 +12,27 @@ impl PreparedTextureView {
         &self.info
     }
 
-    /// Private initialization can submit an upload; CPU backing can require
-    /// guarded input import. Neither belongs inside an ordered alias cut.
-    pub(in crate::graphics) fn can_defer_sampled(&self) -> Result<bool, BootFault> {
-        Ok(self.usage == TextureUsage::Sampled
-            && self.binding.owner.pool.source.is_none()
-            && self
-                .binding
-                .owner
-                .image
-                .lock()
-                .map_err(fault)?
-                .initial
-                .is_none())
+    /// Keep the original CPU acquisition cut; only creation and upload of
+    /// the private image can move. Guarded input import remains eager.
+    pub(in crate::graphics) fn prepare_ordered_sampled(
+        &self,
+        device: &nvn::Device,
+    ) -> Result<bool, BootFault> {
+        let owner = &self.binding.owner;
+        if self.usage != TextureUsage::Sampled {
+            return Ok(false);
+        }
+        if !owner.pool.is_live() {
+            return Err(fault("NVN sampled image backing has retired"));
+        }
+        let mut state = owner.image.lock().map_err(fault)?;
+        if state.surface.is_some() || state.initial.is_some() {
+            return Ok(false);
+        }
+        if owner.pool.source.is_none() {
+            return Ok(true);
+        }
+        Ok(self.binding.capture_cpu(device, &mut state)? && state.surface.is_none())
     }
 
     pub(in crate::graphics) fn realize(
@@ -38,7 +46,15 @@ impl PreparedTextureView {
 impl nvn::SampledImage for PreparedTextureView {
     fn realize(&self, device: &mut nvn::Device) -> Result<nvn::TextureView, nvn::Error> {
         let resource = |e: BootFault| nvn::Error::Resource(format!("{e:?}"));
-        if !self.can_defer_sampled().map_err(resource)? {
+        let ready = {
+            let owner = &self.binding.owner;
+            let state = owner.image.lock().map_err(fault).map_err(resource)?;
+            self.usage == TextureUsage::Sampled
+                && (state.surface.is_some()
+                    || state.captured.is_some()
+                    || (owner.pool.source.is_none() && state.initial.is_none()))
+        };
+        if !ready {
             return Err(nvn::Error::Invalid(
                 "ordered sampled view needs input capture",
             ));

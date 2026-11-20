@@ -1,7 +1,9 @@
 use super::*;
 use nvn::abi as vk;
 use std::collections::HashMap;
+mod initial;
 mod prepared;
+pub(super) use initial::CpuSeed;
 pub(in crate::graphics) use prepared::PreparedTextureView;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -14,6 +16,7 @@ pub(in crate::graphics) enum TextureUsage {
 
 pub(super) struct State {
     initial: Option<Vec<u8>>,
+    captured: Option<Arc<CpuSeed>>,
     surface: Option<nvn::Surface>,
     views: HashMap<(View, TextureUsage), nvn::TextureView>,
 }
@@ -22,23 +25,46 @@ impl State {
     pub fn new(initial: Option<Vec<u8>>) -> Self {
         Self {
             initial,
+            captured: None,
             surface: None,
             views: HashMap::new(),
         }
     }
 }
 
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct TextureResidency {
+    pub surfaces: std::collections::HashSet<u64>,
+    pub packed_seeds: usize,
+    pub packed_cpu_bytes: u64,
+}
+
 impl Textures {
-    pub(in crate::graphics::guest_memory) fn live_surface_ids(
+    pub(in crate::graphics::guest_memory) fn residency(
         &self,
-    ) -> Result<std::collections::HashSet<u64>, BootFault> {
-        let mut ids = std::collections::HashSet::new();
+    ) -> Result<TextureResidency, BootFault> {
+        let mut census = TextureResidency::default();
+        let mut seeds = std::collections::HashSet::new();
         for owner in self.objects.values() {
-            if let Some(surface) = &owner.image.lock().map_err(fault)?.surface {
-                ids.insert(surface.identity());
+            let state = owner.image.lock().map_err(fault)?;
+            if let Some(surface) = &state.surface {
+                census.surfaces.insert(surface.identity());
+            }
+            if let Some(seed) = &state.captured
+                && seeds.insert(Arc::as_ptr(seed))
+            {
+                match seed.residency()? {
+                    initial::SeedResidency::Packed(bytes) => {
+                        census.packed_seeds += 1;
+                        census.packed_cpu_bytes += bytes;
+                    }
+                    initial::SeedResidency::Image(id) => {
+                        census.surfaces.insert(id);
+                    }
+                }
             }
         }
-        Ok(ids)
+        Ok(census)
     }
 }
 
@@ -298,82 +324,61 @@ impl TextureBinding {
             usage,
             flags,
         };
-        let key = if !complete_overwrite && state.initial.is_none() {
-            self.share_key(device)?
-        } else {
-            None
-        };
-        let mut seed = None;
-        let mut guarded = false;
-        let initial = if complete_overwrite {
-            None
-        } else if let Some(bytes) = &state.initial {
-            Some(std::borrow::Cow::Borrowed(bytes.as_slice()))
-        } else if let Some(source) = self.owner.pool.source {
-            let base = source + (self.storage - self.owner.pool.address);
-            let size = self.layout.size;
-            let mut memory = self
-                .owner
-                .space
-                .lock()
-                .map_err(|_| BootFault::Poisoned { what: "memory" })?;
-            guarded = memory.cpu_guard().is_some_and(|g| g.overlaps(base, size));
-            if guarded {
-                None
-            } else {
-                if let Some(key) = key {
-                    let hit = self
-                        .owner
-                        .shared
-                        .lock()
-                        .map_err(fault)?
-                        .reuse(key, Some(&mut memory))?;
-                    if let Some(hit) = hit {
-                        state.surface = Some(hit.clone());
-                        return Ok(hit);
-                    }
-                    seed = memory
-                        .cpu_source_stamp(memory::GuestAddr::new(base), size)
-                        .map_err(|detail| BootFault::Memory { detail })?
-                        .map(sharing::Seed::Cpu);
-                }
-                let mut bytes = vec![0; length(size)?];
-                memory
-                    .read(memory::GuestAddr::new(base), &mut bytes)
-                    .map_err(|detail| BootFault::Memory { detail })?;
-                Some(std::borrow::Cow::Owned(bytes))
-            }
-        } else {
-            if let Some(key) = key {
-                let hit = self.owner.shared.lock().map_err(fault)?.reuse(key, None)?;
-                if let Some(hit) = hit {
-                    state.surface = Some(hit.clone());
-                    return Ok(hit);
-                }
-                seed = Some(sharing::Seed::Device);
-            }
-            None
-        };
-        let surface = device.create_texture(native).map_err(fault)?;
-        if let Some(bytes) = initial {
-            self.upload(device, &surface, &bytes, info)?;
+        let guarded = self.owner.pool.source.is_some()
+            && state.initial.is_none()
+            && !complete_overwrite
+            && !self.capture_cpu(device, state)?;
+        if let Some(surface) = &state.surface {
+            return Ok(surface.clone());
         }
-        self.owner.registry.install(
-            &surface,
-            self.desc,
-            self.layout,
-            self.storage,
-            self.owner.pool.clone(),
-            guarded,
-        )?;
-        if let (Some(key), Some(seed)) = (key, seed) {
+        let key =
+            if self.owner.pool.source.is_none() && !complete_overwrite && state.initial.is_none() {
+                self.share_key(device)?
+            } else {
+                None
+            };
+        if let Some(key) = key
+            && let Some(sharing::Shared::Surface(hit)) =
+                self.owner.shared.lock().map_err(fault)?.reuse(key, None)?
+        {
+            state.surface = Some(hit.clone());
+            return Ok(hit);
+        }
+        let mut create = |initial: Option<&[u8]>| {
+            let surface = device.create_texture(native).map_err(fault)?;
+            if let Some(bytes) = initial {
+                self.upload(device, &surface, bytes, info)?;
+            }
+            self.owner.registry.install(
+                &surface,
+                self.desc,
+                self.layout,
+                self.storage,
+                self.owner.pool.clone(),
+                guarded,
+            )?;
+            Ok(surface)
+        };
+        let surface = if let Some(captured) = &state.captured {
+            // A later SDK overwrite still follows earlier sampled users of
+            // this checked image. Install their original CPU contents first.
+            captured.realize(self, |bytes| create(Some(bytes)))?
+        } else {
+            create(
+                (!complete_overwrite)
+                    .then_some(state.initial.as_deref())
+                    .flatten(),
+            )?
+        };
+        if let Some(key) = key {
             self.owner
                 .shared
                 .lock()
                 .map_err(fault)?
-                .install(key, &surface, seed);
+                .install_device(key, &surface);
         }
         state.initial = None;
+        state.captured = None;
         state.surface = Some(surface.clone());
         Ok(surface)
     }

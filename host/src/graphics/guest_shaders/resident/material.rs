@@ -130,7 +130,7 @@ impl Material {
                                     .as_ref()
                                     .is_some_and(|q| q.may_skip(index, key))
                             {
-                                if image.can_defer_sampled()? {
+                                if image.prepare_ordered_sampled(device)? {
                                     DescriptorValue::DeferredSampled(image.clone())
                                 } else {
                                     DescriptorValue::OrderedSampled(image.realize(device)?)
