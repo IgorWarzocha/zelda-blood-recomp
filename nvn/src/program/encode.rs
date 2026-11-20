@@ -201,7 +201,7 @@ pub(super) fn record_op(
             dependency(ctx, cmd, stages, stages, access, access);
             seen.clear()
         }
-        Op::HostRead(s) => crate::readback::host_visibility(ctx, cmd, s),
+        Op::HostRead(s) => crate::readback::host_visibility(ctx, cmd, s.span()),
         Op::HostRaw(spans) => crate::readback::raw_visibility(ctx, cmd, spans),
     }
     Ok(())

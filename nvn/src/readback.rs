@@ -1,5 +1,8 @@
+mod arena;
 mod fade;
 mod pixels;
+pub(crate) use arena::Arena;
+pub(crate) use arena::Slice;
 pub(crate) use fade::FadeRead;
 pub use fade::{FadeValues, OperandWords, VertexInputs};
 pub(crate) use pixels::PixelRead;
@@ -88,26 +91,55 @@ impl PhysicalSlice {
 
 /// Private staging and its producing submission travel together; no global device borrow to publish.
 pub struct Readback {
-    pub(crate) stage: Arc<Buffer>,
+    pub(crate) stage: Slice,
     pub(crate) ticket: Submission,
 }
 
-/// Immutable coherent staging, owned independently of the device lock. No
-/// guest mapping or GPU writer can acquire this private allocation again.
+/// CPU ownership of one completed host-visible readback range. The arena
+/// cannot reuse it until this view (and the GPU's recording) has retired.
 pub struct PublishedReadback {
-    stage: Arc<Buffer>,
-    data: std::ptr::NonNull<u8>,
+    stage: Slice,
 }
 
 impl PublishedReadback {
     pub fn bytes(&self) -> &[u8] {
+        // Publication already verified this exact producer; this CPU loan
+        // keeps the range from being assigned to any future writer.
+        unsafe { self.stage.bytes_completed() }
+    }
+}
+
+/// The command stream retains the arena loan, even if the CPU drops its
+/// ticket before completion. Explicit diagnostic readbacks still own their
+/// separate staging through their existing retained-present callback.
+pub(crate) enum Release {
+    Leased(Slice),
+    Diagnostic(Span),
+}
+
+impl Release {
+    pub(crate) fn span(&self) -> &Span {
+        match self {
+            Self::Leased(slice) => slice.span(),
+            Self::Diagnostic(span) => span,
+        }
+    }
+}
+
+struct DiagnosticReadback {
+    stage: Arc<Buffer>,
+    data: std::ptr::NonNull<u8>,
+}
+
+impl DiagnosticReadback {
+    fn bytes(&self) -> &[u8] {
         // The exact readback completed, including its host-read barrier, and
         // the mapping and allocation both outlive the returned slice.
         unsafe { std::slice::from_raw_parts(self.data.as_ptr(), self.stage.size as usize) }
     }
 }
 
-impl Drop for PublishedReadback {
+impl Drop for DiagnosticReadback {
     fn drop(&mut self) {
         unsafe { self.stage.ctx.vk.unmap_memory(self.stage.memory.raw) };
     }
@@ -123,10 +155,7 @@ impl Readback {
         if !self.ticket.wait_timeout(u64::MAX)? {
             return Err(ash::vk::Result::TIMEOUT.into());
         }
-        Ok(PublishedReadback {
-            data: self.stage.map_readback()?,
-            stage: self.stage,
-        })
+        Ok(PublishedReadback { stage: self.stage })
     }
 }
 
@@ -163,12 +192,8 @@ impl Device {
                     size.checked_add(source.size())
                         .ok_or(Error::Invalid("observed readback size overflow"))
                 })?;
-                let stage = Buffer::readback(self.context(), size)?;
-                let dst = Span {
-                    buffer: stage.clone(),
-                    offset: 0,
-                    len: size,
-                };
+                let stage = self.readbacks.take(self.context(), size, 4)?;
+                let dst = stage.span();
                 let mut offset = 0;
                 for source in *group {
                     r.attach(source, true, false, false)?;
@@ -178,7 +203,7 @@ impl Device {
                     });
                     offset += source.size();
                 }
-                r.ops.push(Op::HostRead(dst));
+                r.ops.push(Op::HostRead(Release::Leased(stage.clone())));
                 stages.push(stage);
             }
             Ok(())

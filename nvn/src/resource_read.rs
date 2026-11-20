@@ -2,6 +2,7 @@ use crate::{
     Device, Error, PhysicalSlice, Program, Readback, Surface, TextureRegion,
     allocation::{Buffer, Span},
     commands::Op,
+    readback::Release,
     region::TransferRegions,
 };
 use ash::vk;
@@ -55,6 +56,7 @@ impl Device {
         let mut rows = Vec::with_capacity(sources.size_hint().0);
         let mut native = 0u64;
         let mut packed = 0u64;
+        let mut shared_alignment = Some(4u64);
         for source in sources {
             let (plan, n, align) = match source {
                 Source::Buffer(s) => (Planned::Buffer(s), s.size(), 1),
@@ -86,18 +88,25 @@ impl Device {
             let offset = native
                 .checked_next_multiple_of(align)
                 .ok_or(Error::Invalid("readback offset overflow"))?;
+            shared_alignment = shared_alignment
+                .filter(|_| align.is_power_of_two())
+                .map(|old| old.max(align));
             rows.push((plan, offset, packed, n));
             native = offset
                 .checked_add(n)
                 .ok_or(Error::Invalid("readback size overflow"))?;
             packed += n;
         }
-        let stage = Buffer::readback(self.context(), packed)?;
-        let dst = Span {
-            buffer: stage.clone(),
-            len: packed,
-            offset: 0,
+        // A non-power-of-two image block alignment still gets the former
+        // zero-based binding. If we repack from scratch only byte copies
+        // touch the host-visible slice.
+        let align = if native == packed {
+            shared_alignment.unwrap_or(0)
+        } else {
+            4
         };
+        let stage = self.readbacks.take(self.context(), packed, align)?;
+        let dst = stage.span();
         let scratch = if native != packed {
             Some(Span {
                 buffer: Buffer::new(self.context(), native, false)?,
@@ -108,7 +117,7 @@ impl Device {
             None
         };
         let list = self.compile(|r| {
-            let target = scratch.as_ref().unwrap_or(&dst);
+            let target = scratch.as_ref().unwrap_or(dst);
             let mut image_group: Option<TransferRegions> = None;
             for (plan, offset, _, n) in &rows {
                 match plan {
@@ -143,7 +152,7 @@ impl Device {
                                 regions: vec![],
                             })
                             .regions
-                            .push(region.buffer_offset(*offset));
+                            .push(region.buffer_offset(target.offset + *offset));
                     }
                 }
             }
@@ -158,7 +167,7 @@ impl Device {
                     })
                 }
             }
-            r.ops.push(Op::HostRead(dst));
+            r.ops.push(Op::HostRead(Release::Leased(stage.clone())));
             Ok(())
         })?;
         let ticket = if prefix.is_empty() {

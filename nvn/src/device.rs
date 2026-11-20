@@ -25,6 +25,7 @@ pub struct Device {
     timeline: Arc<Timeline>,
     pub(crate) maps: Maps,
     pub(crate) uploads: crate::upload_arena::Uploads,
+    pub(crate) readbacks: crate::readback::Arena,
     pub(crate) shader_data: crate::upload_arena::Uploads,
     pub(crate) fault: Arc<Bank>,
     faults: Faults,
@@ -62,6 +63,7 @@ impl Device {
             probe: Default::default(),
             window_trace: Default::default(),
             uploads: Default::default(),
+            readbacks: Default::default(),
             shader_data: crate::upload_arena::Uploads::shader_data(),
             ctx,
             timeline,
@@ -431,18 +433,14 @@ impl Device {
     }
     /// Pack only the observed bytes into one staging allocation under one producer receipt.
     pub fn begin_read_ranges(&mut self, ranges: &[(u64, u64)]) -> Result<crate::Readback, Error> {
-        use crate::{allocation::Span, commands::Op};
+        use crate::{commands::Op, readback::Release};
         let bytes = ranges.iter().try_fold(0u64, |n, (_, size)| {
             n.checked_add(*size)
                 .ok_or(Error::Invalid("readback overflow"))
         })?;
-        let stage = Buffer::readback(&self.ctx, bytes)?;
+        let stage = self.readbacks.take(&self.ctx, bytes, 4)?;
         let list = self.compile(|r| {
-            let all = Span {
-                buffer: stage.clone(),
-                offset: 0,
-                len: bytes,
-            };
+            let all = stage.span();
             let mut offset = 0;
             for &(source, n) in ranges {
                 if n != 0 {
@@ -450,7 +448,7 @@ impl Device {
                     offset += n;
                 }
             }
-            r.ops.push(Op::HostRead(all));
+            r.ops.push(Op::HostRead(Release::Leased(stage.clone())));
             Ok(())
         })?;
         let ticket = self.submit(&[list])?;

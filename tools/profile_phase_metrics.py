@@ -79,6 +79,7 @@ def host_window(events, bounds):
     pso, predicates, stage = Counter(), Counter(), []
     storage, storage_lanes = Counter(), defaultdict(list)
     submits, allocations = defaultdict(list), []
+    readback_arena = []
     for ns, tid, kind, detail in events:
         if kind == "guest_present_complete":
             boundary = guest_boundary(kind, detail, ns)
@@ -159,6 +160,10 @@ def host_window(events, bounds):
                 k: value for k in ("previous_requests", "reset_buffers")
                 if (value := number(detail, k)) is not None
             }))
+        elif kind == "nvn_readback_arena":
+            readback_arena.append((ns, {k: value for k in (
+                "leases", "requested_bytes", "pooled_pages", "dedicated_leases", "dedicated_bytes"
+            ) if (value := number(detail, k)) is not None}))
     return dict(**({"predicate_drive_totals_at_return": predicates} if predicates else {}),
                 **({"command_storage_allocations": storage,
                     "command_storage_lane_interiors": {
@@ -173,6 +178,7 @@ def host_window(events, bounds):
                 queue_api_ms_sum=sum(driver_ns) / 1e6 if driver_ns else None,
                 memory_driver_calls_by_site=driver_allocations(allocations) or None,
                 largest_observed_submit_gaps=largest_submit_gaps(submits, allocations),
+                readback_arena_interior=counter_delta(readback_arena),
                 issue_cuts=cuts, prefix_programs_by_cut=programs, publication_routes=publication,
                 publication_bytes=bytes_by_kind, graphics_pipeline_events=pso,
                 shader_stage_interior=counter_delta(stage))

@@ -1,4 +1,4 @@
-use super::PublishedReadback;
+use super::{DiagnosticReadback, Release};
 use crate::{
     Device, Error, Program,
     allocation::{Buffer, Span},
@@ -117,7 +117,7 @@ impl FadeRead {
                     dst: target.slice(range.offset, range.size),
                 });
             }
-            r.ops.push(Op::HostRead(target));
+            r.ops.push(Op::HostRead(Release::Diagnostic(target)));
             Ok(())
         })?;
         Ok(Some((
@@ -132,7 +132,7 @@ impl FadeRead {
 
     // The reader is called only by the validated retained WSI callback.
     pub(crate) fn summarize_completed(self) -> Result<FadeValues, Error> {
-        let mapped = PublishedReadback {
+        let mapped = DiagnosticReadback {
             data: self.stage.map_readback()?,
             stage: self.stage,
         };

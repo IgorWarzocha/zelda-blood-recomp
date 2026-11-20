@@ -358,7 +358,8 @@ impl Buffer {
         }
         Ok(())
     }
-    // Only the synchronous readback owner calls this, after its timeline value.
+    // Mapping coherent storage does not prove that its bytes are ready.
+    // The readback owner controls visibility and exclusive reuse separately.
     pub(super) fn map_readback(&self) -> Result<std::ptr::NonNull<u8>, Error> {
         if !self.host {
             return Err(Error::Invalid("unmappable readback"));

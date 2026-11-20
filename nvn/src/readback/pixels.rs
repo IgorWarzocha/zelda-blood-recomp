@@ -1,5 +1,5 @@
 //! Small diagnostic copies, inserted at the real ordered read or writer.
-use super::PublishedReadback;
+use super::{DiagnosticReadback, Release};
 use crate::{
     Device, Error, Recorder, Surface, TextureRegion,
     allocation::{Buffer, Span},
@@ -116,7 +116,7 @@ impl PixelRead {
     // the cumulative producer fault check can publish these bytes.
     pub(crate) fn summarize_completed(self) -> Result<PixelSummary, Error> {
         let stage = self.stage;
-        let mapped = PublishedReadback {
+        let mapped = DiagnosticReadback {
             data: stage.map_readback()?,
             stage,
         };
@@ -155,7 +155,8 @@ impl Recorder<'_> {
             regions: copy.regions.clone(),
             read: true,
         }));
-        self.ops.push(Op::HostRead(copy.buffer.clone()));
+        self.ops
+            .push(Op::HostRead(Release::Diagnostic(copy.buffer.clone())));
         Ok(())
     }
 }
