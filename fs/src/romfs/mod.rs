@@ -19,6 +19,7 @@ mod path;
 mod prepared;
 mod proof;
 mod read_profile;
+mod trace;
 
 pub use error::LoadError;
 pub use options::{IndexExpectation, LoadOptions, Patches, VerifyMode};
