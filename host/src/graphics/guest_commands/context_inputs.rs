@@ -78,13 +78,14 @@ macro_rules! fixed_fields {
             (18, patch_size),
             (19, depth_bias),
             (20, attributes),
-            (21, streams)
+            (21, streams),
+            (22, condition)
         )
     };
 }
 
-const TARGETS: u32 = 1 << 22;
-const CLEAR: u32 = TARGETS | 0b11;
+const TARGETS: u32 = 1 << 23;
+const CLEAR: u32 = TARGETS | (1 << 22) | 0b11;
 
 impl FixedNeeds {
     fn required(draw: bool) -> Self {

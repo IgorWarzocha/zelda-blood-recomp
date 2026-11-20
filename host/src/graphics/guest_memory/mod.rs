@@ -4,6 +4,8 @@ pub(super) use abi::invoke as invoke_abi;
 mod coherency;
 mod descriptor;
 mod pool;
+mod predicate;
+pub(super) use predicate::Operand;
 mod residency;
 mod texture;
 

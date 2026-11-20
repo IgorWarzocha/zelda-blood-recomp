@@ -21,6 +21,7 @@ pub(super) enum Work {
 }
 
 pub(super) struct Batch {
+    predicate: super::predicate::Cursor,
     lists: Vec<Arc<Native>>,
     syncs: VecDeque<SyncAction>,
     list: usize,
@@ -58,6 +59,7 @@ impl Batch {
             }
         }
         Ok(Self {
+            predicate: Default::default(),
             lists,
             syncs,
             list: 0,
@@ -74,6 +76,24 @@ impl Batch {
                 append(&mut native, &list.programs[self.program..*end]);
                 self.program = *end;
                 let pending = match point {
+                    Point::Conditional {
+                        test,
+                        programs,
+                        points,
+                    } => {
+                        flush(queue, gpu, &mut native)?;
+                        match self.predicate.observe(*test, gpu)? {
+                            Ok(run) => {
+                                if !run {
+                                    self.program += programs;
+                                    self.point += points;
+                                }
+                                None
+                            }
+                            Err(block) => Some(block),
+                        }
+                    }
+                    Point::Failure(error) => return Err((**error).clone()),
                     Point::Fence(_) => {
                         flush(queue, gpu, &mut native)?;
                         let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {

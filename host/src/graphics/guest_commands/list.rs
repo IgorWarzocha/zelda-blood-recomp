@@ -103,6 +103,7 @@ pub(super) struct Native {
     pub points: Vec<(usize, Point)>,
     requirements: Requirements,
     engine: Option<u8>,
+    unstable: bool,
 }
 
 pub(super) struct Realize<'a> {
@@ -161,7 +162,69 @@ impl Draft {
 }
 
 impl Native {
+    fn encode(
+        &mut self,
+        operation: &Launch,
+        context: &Context,
+        owner: &mut Realize<'_>,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<(), BootFault> {
+        let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+        self.requirements.contextual();
+        match operation {
+            Launch::Clear(clear) => {
+                self.requirements.modes(owner.modes)?;
+                clear.record(&context.graphics, owner.modes, owner.device, recording)?;
+            }
+            Launch::Draw(draw) => {
+                self.requirements.modes(owner.modes)?;
+                let scene = owner.render.record(
+                    *draw,
+                    &context.graphics,
+                    &context.registers,
+                    owner.modes,
+                    owner.shaders,
+                    owner.resources,
+                    owner.device,
+                    recording,
+                    &mut self.requirements,
+                    owner.scene_enabled,
+                )?;
+                match scene {
+                    Some(render::SceneDraw::Before { marker, draw }) => {
+                        self.flush(owner.device, pending)?;
+                        self.point(self.programs.len(), &Point::Scene(marker));
+                        *pending = Some(draw);
+                    }
+                    Some(render::SceneDraw::After(marker)) => {
+                        self.flush(owner.device, pending)?;
+                        self.point(self.programs.len(), &Point::Scene(marker));
+                    }
+                    None => {}
+                }
+            }
+            Launch::Dispatch(dispatch) => {
+                let marker = dispatch.encode(
+                    &context.registers,
+                    owner.shaders,
+                    owner.resources,
+                    owner.device,
+                    recording,
+                    &mut self.requirements,
+                    owner.scene_enabled,
+                )?;
+                if let Some(marker) = marker {
+                    self.flush(owner.device, pending)?;
+                    self.point(self.programs.len(), &Point::Scene(marker));
+                }
+            }
+            Launch::Texture(copy) => copy.encode(owner.device, recording, context.strides)?,
+        }
+        Ok(())
+    }
+
     fn append(&mut self, child: &Self) -> Result<(), BootFault> {
+        self.unstable |= child.unstable;
         let offset = self.programs.len();
         for (at, point) in &child.points {
             self.point(at + offset, point);
@@ -243,63 +306,40 @@ impl List {
                     let context = resolved
                         .entry(prefix.identity())
                         .or_insert_with(|| incoming.apply(prefix));
-                    let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
-                    native.requirements.contextual();
-                    match operation {
-                        Launch::Clear(clear) => {
-                            native.requirements.modes(owner.modes)?;
-                            clear.record(
-                                &context.graphics,
-                                owner.modes,
-                                owner.device,
-                                recording,
-                            )?;
-                        }
-                        Launch::Draw(draw) => {
-                            native.requirements.modes(owner.modes)?;
-                            let scene = owner.render.record(
-                                *draw,
-                                &context.graphics,
-                                &context.registers,
-                                owner.modes,
-                                owner.shaders,
-                                owner.resources,
-                                owner.device,
-                                recording,
-                                &mut native.requirements,
-                                owner.scene_enabled,
-                            )?;
-                            match scene {
-                                Some(render::SceneDraw::Before { marker, draw }) => {
-                                    native.flush(owner.device, &mut pending)?;
-                                    native.point(native.programs.len(), &Point::Scene(marker));
-                                    pending = Some(draw);
-                                }
-                                Some(render::SceneDraw::After(marker)) => {
-                                    native.flush(owner.device, &mut pending)?;
-                                    native.point(native.programs.len(), &Point::Scene(marker));
-                                }
-                                None => {}
+                    let condition = context.graphics.condition.flatten().filter(|_| {
+                        context.graphics.render_enable != Some(false)
+                            && match operation {
+                                Launch::Draw(d) => !d.empty(),
+                                Launch::Clear(_) => true,
+                                _ => false,
                             }
+                    });
+                    if let Some(test) = condition {
+                        native.flush(owner.device, &mut pending)?;
+                        let mut body = Native::default();
+                        let mut draw = None;
+                        if let Err(error) = body
+                            .encode(operation, context, owner, &mut draw)
+                            .and_then(|()| body.flush(owner.device, &mut draw))
+                        {
+                            // A disabled draw does not consume its inputs. Raise the
+                            // preparation failure only on entry to this branch.
+                            body = Native::default();
+                            body.unstable = true;
+                            body.point(0, &Point::Failure(Arc::new(error)));
                         }
-                        Launch::Dispatch(dispatch) => {
-                            let marker = dispatch.encode(
-                                &context.registers,
-                                owner.shaders,
-                                owner.resources,
-                                owner.device,
-                                recording,
-                                &mut native.requirements,
-                                owner.scene_enabled,
-                            )?;
-                            if let Some(marker) = marker {
-                                native.flush(owner.device, &mut pending)?;
-                                native.point(native.programs.len(), &Point::Scene(marker));
-                            }
-                        }
-                        Launch::Texture(copy) => {
-                            copy.encode(owner.device, recording, context.strides)?
-                        }
+                        native.requirements.contextual();
+                        native.point(
+                            native.programs.len(),
+                            &Point::Conditional {
+                                test,
+                                programs: body.programs.len(),
+                                points: body.points.len(),
+                            },
+                        );
+                        native.append(&body)?;
+                    } else {
+                        native.encode(operation, context, owner, &mut pending)?;
                     }
                 }
             }
@@ -308,6 +348,9 @@ impl List {
         let modes = native.requirements.modes;
         let native = Arc::new(native);
         let outgoing = incoming.apply(&self.patch);
+        if native.unstable {
+            return Ok((native, outgoing));
+        }
         let mut variants = self
             .variants
             .lock()

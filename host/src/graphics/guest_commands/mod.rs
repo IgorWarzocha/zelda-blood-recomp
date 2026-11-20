@@ -11,6 +11,7 @@ mod draw_args;
 mod events;
 mod graphics;
 mod list;
+mod predicate;
 mod queue;
 mod raster;
 mod render;
@@ -62,6 +63,12 @@ enum Point {
     Engine(u8),
     Event(events::Action),
     Scene(Arc<super::native_scene::Marker>),
+    Conditional {
+        test: predicate::Condition,
+        programs: usize,
+        points: usize,
+    },
+    Failure(Arc<BootFault>),
 }
 
 pub(crate) fn invoke(

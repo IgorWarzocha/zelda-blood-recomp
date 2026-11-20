@@ -24,6 +24,7 @@ pub(super) struct Graphics {
     pub scissor: Option<[i32; 4]>,
     pub depth_range: Option<[f32; 2]>,
     pub render_enable: Option<bool>,
+    pub condition: Option<Option<super::predicate::Condition>>,
     pub raster_discard: Option<bool>,
     pub depth_clamp: Option<bool>,
     pub restart: Option<Option<u32>>,
@@ -63,6 +64,7 @@ impl Graphics {
                 scissor,
                 depth_range,
                 render_enable,
+                condition,
                 raster_discard,
                 depth_clamp,
                 restart,
@@ -103,6 +105,7 @@ impl Graphics {
             scissor,
             depth_range,
             render_enable,
+            condition,
             raster_discard,
             depth_clamp,
             restart,
@@ -179,7 +182,13 @@ impl Graphics {
                     f32::from_le_bytes(raw[4..].try_into().unwrap()),
                 ]);
             }
-            "nvnCommandBufferSetRenderEnable" => self.render_enable = Some(x[1] as u8 != 0),
+            "nvnCommandBufferSetRenderEnable" => {
+                self.render_enable = Some(x[1] as u8 != 0);
+                self.condition = Some(None);
+            }
+            "nvnCommandBufferSetRenderEnableConditional" => {
+                self.condition = Some(Some(super::predicate::Condition::new(x[1] as u32, x[2])?));
+            }
             "nvnCommandBufferSetRasterizerDiscard" => self.raster_discard = Some(x[1] as u8 != 0),
             "nvnCommandBufferSetDepthClamp" => self.depth_clamp = Some(x[1] as u8 != 0),
             "nvnCommandBufferSetPrimitiveRestart" => {
