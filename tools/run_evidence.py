@@ -95,14 +95,15 @@ def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=F
     intentional = fault == "SIGINT" and (interrupted or bool(
         manual.get("pid") and manual.get("reason")))
     incomplete = mode == "load" and not fault and not exited
-    status = ("visual-failure" if gate.failure else "timeout" if timed_out else
+    gpu_stop = read_json(out / "gpu-headroom-stop.json")
+    status = ("gpu-headroom-stop" if gpu_stop else "visual-failure" if gate.failure else "timeout" if timed_out else
               "captured-interrupt" if intentional else "crash" if fault else
               "incomplete-debugger" if incomplete else
               "budget-stop-unresponsive" if budget_stopped and kill_escalated and returncode == -9 else
               "budget-complete" if budget_stopped and returncode == -15 else
               "process-error" if returncode not in (0, 124) else "ended")
     result = dict(status=status, runner_exit=returncode, signal=fault,
-                  outcome=gate.failure["reason"] if gate.failure else status,
+                  outcome=gpu_stop["reason"] if gpu_stop else gate.failure["reason"] if gate.failure else status,
                   intentional_interrupt=intentional, runner_escalated_stop=kill_escalated, gameplay_verified=False,
                   forest_verified=False,
                   boundary="Process, counters and nonblank pixels do not verify gameplay")
