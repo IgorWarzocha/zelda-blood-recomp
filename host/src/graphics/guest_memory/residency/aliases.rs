@@ -20,6 +20,7 @@ impl PartialEq for Image {
 #[derive(Clone, PartialEq)]
 enum OwnerPlane {
     Raw,
+    CpuSeed,
     Image { image: Image, mirrored: bool },
 }
 
@@ -231,10 +232,21 @@ impl Aliases {
         self.current.remove(range);
     }
 
-    pub fn raw_write(&mut self, range: Range<u64>) {
+    pub fn cpu_seed_covers(&self, range: Range<u64>) -> bool {
+        self.current
+            .overlaps(range.clone())
+            .next()
+            .is_some_and(|(part, owner)| part == range && matches!(owner, OwnerPlane::CpuSeed))
+    }
+
+    pub fn cpu_seed(&mut self, range: Range<u64>) {
+        self.write_raw_plane(range, OwnerPlane::CpuSeed);
+    }
+
+    fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
         self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
-        self.current.set(range, OwnerPlane::Raw);
+        self.current.set(range, plane);
     }
 
     pub fn prepare<'a, 'p>(
@@ -250,7 +262,7 @@ impl Aliases {
         );
         let mut cut = self.cut();
         for seed in seeds {
-            cut.pending.raw_write(seed.clone());
+            cut.pending.cpu_seed(seed.clone());
         }
         let mut selected = Cow::Borrowed(programs);
         let mut bridge_count = 0;
@@ -380,7 +392,7 @@ impl Cut<'_> {
         }
         for bytes in raw.iter().filter(|bytes| bytes.write) {
             let range = bytes.address..bytes.address + bytes.size;
-            self.pending.raw_write(range);
+            self.pending.write_raw_plane(range, OwnerPlane::Raw);
         }
         for access in images.iter().filter(|a| a.write) {
             self.pending.replicas.invalidate(

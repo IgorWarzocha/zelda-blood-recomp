@@ -1,0 +1,14 @@
+{
+  "base": "../20261120T013837.771918Z-performance/triforce-gaps.json",
+  "source": "c5bc981387d654ee7fa7f044602c6cc76839df8f plus retained mapped flushes and flush tracing in the commit containing this report",
+  "host_sha256": "552043833fb0125464281f7d728888baeba73498986b6913a3fc8b6fed49a34e",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "shader_compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "capture": "Same visible native-only FSR Quality run and three A inputs as base, trace 17 s from third press. Additional owned-window samples at spinner entry. 967 traced frames, dropped=0 and missing_gpu_results=0. Intentional loading-only budget, exit 0.",
+  "work": [
+    {"requested_bytes":121655168,"flushes":152,"reused_bytes":18329762560,"copied_bytes":161822976},
+    {"requested_bytes":35192832,"flushes":152,"reused_bytes":5288548352,"copied_bytes":60762112}
+  ],
+  "display": "Between +9 and +16.5 s after Load: 491 actual guest presentation intervals, max 27.5 ms, none above 100 ms. Baseline 216 intervals, max 172.4 ms, nine above 100 ms. Independent candidate without the extra image sampling (014633.600085Z, host e5824ef900586330981e58b62e7b668d49e855c5ae03f42fa2c4110a636aa73d) max 35.4 ms, none above 100 ms.",
+  "remaining": "Triforce present at +2.38, +2.88, +3.43, +3.98 and +4.87 s. Early gaps begin +2.275 s (373 ms), +3.534 s (607 ms), +4.838 s (138 ms). A first 156849664-byte flush accounts for 147 ms elapsed inside the largest gap; two first seed flushes took 11 and 37 ms near its end. Not a full explanation for the 607 ms. Separate candidate without extra screenshots has similar 393, 614 and 120 ms gaps. Subsequent world still stops at disabled depth-bounds; not gameplay acceptance."
+}

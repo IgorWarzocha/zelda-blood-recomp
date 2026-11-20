@@ -152,20 +152,42 @@ impl Coherence {
         start: u64,
         size: u64,
     ) -> Result<(), BootFault> {
+        let _flush =
+            platform::frame_trace::Span::begin("nvn_mapped_flush", format_args!("bytes={size}"));
         let space = shared_space();
         let mut staged = Staging::default();
+        let physical = pool.cpu_slice(start, size)?.address();
+        // The CPU witness alone cannot prove that the GPU kept its copy.
+        let retained = aliases.cpu_seed_covers(physical..add(physical, size)?);
+        let mut memory = locked_space(&space)?;
+        let mut observation = memory.cpu_write_observation();
         self.capture(
-            &mut *locked_space(&space)?,
+            &mut memory,
             pool,
             start..add(start, size)?,
-            true,
-            &mut CpuWriteObservation::default(),
+            !retained,
+            &mut observation,
             &mut staged,
         )?;
+        drop(memory);
+        if platform::frame_trace::event_enabled("nvn_flush_capture") {
+            platform::frame_trace::event(
+                "nvn_flush_capture",
+                format_args!(
+                    "bytes={size} reused={} copied={}",
+                    staged.reused_bytes,
+                    staged
+                        .runs
+                        .iter()
+                        .map(|(_, _, bytes)| bytes.len())
+                        .sum::<usize>(),
+                ),
+            );
+        }
         if let Some(seed) = Self::seed(device, staged)? {
             device.submit(&[seed.work]).map_err(fault)?;
             for span in seed.physical {
-                aliases.raw_write(span);
+                aliases.cpu_seed(span);
             }
             self.commit_seed(seed.stamps);
         }
