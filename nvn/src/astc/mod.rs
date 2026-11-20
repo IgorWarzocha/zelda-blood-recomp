@@ -131,6 +131,68 @@ impl Recorder<'_> {
             .ok_or(Error::Invalid("target is not a decoded ASTC image"))
     }
 
+    /// One-shot device uploads can seed a virgin coherent plane instead of
+    /// retaining staging and issuing a GPU copy. Retained recorder commands
+    /// must capture their input separately so replay reapplies the old bytes.
+    pub(crate) fn decode_initial_astc_upload(
+        &mut self,
+        image: &Surface,
+        uploads: &[TextureRegionUpload<'_>],
+    ) -> Result<(), Error> {
+        let slot = &image.0.encoded;
+        if uploads.is_empty() || slot.get().is_some() {
+            return self.decode_astc_regions(image, uploads);
+        }
+        let format = self.astc_target(image)?;
+        let info = image.0.info;
+        let mut seen = std::collections::HashSet::with_capacity(uploads.len());
+        let mut plans = Vec::with_capacity(uploads.len());
+        for u in uploads {
+            let p = plan::Plan::new(image, format, u.region, 0, 0)?;
+            if p.bytes != u.bytes.len() as u64 {
+                return Err(Error::Invalid("ASTC compressed upload length"));
+            }
+            let r = u.region;
+            if r.offset != [0; 3]
+                || r.extent != info.extent.map(|n| (n >> r.level).max(1))
+                || !seen.insert((r.level, r.layer))
+            {
+                return self.decode_astc_regions(image, uploads);
+            }
+            plans.push(p);
+        }
+        let mut plane = Plane::new(image, format)?;
+        let seeded = plane.seed(uploads)?;
+        if slot.set(plane).is_err() || !seeded {
+            return self.decode_astc_regions(image, uploads);
+        }
+        let plane = slot.get().unwrap();
+        let workspace = self.astc.workspace(image)?;
+        let planned = plans
+            .into_iter()
+            .zip(uploads)
+            .map(|(p, u)| p.bind(plane.blocks(format, u.region)?.span))
+            .collect::<Result<Vec<_>, _>>()?;
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static SEEDED: AtomicU64 = AtomicU64::new(0);
+        static BYTES: AtomicU64 = AtomicU64::new(0);
+        let bytes: u64 = planned.iter().map(|u| u.source.len).sum();
+        let bytes = BYTES.fetch_add(bytes, Relaxed) + bytes;
+        let surfaces = SEEDED.fetch_add(1, Relaxed) + 1;
+        if surfaces.is_power_of_two() {
+            eprintln!(
+                "nvn: ASTC initial uploads seeded in place surfaces={surfaces} copy_bytes_removed={bytes}"
+            );
+        }
+        self.ops.push(Op::Astc(Arc::new(Decode {
+            image: image.clone(),
+            workspace,
+            format,
+            uploads: planned,
+        })));
+        Ok(())
+    }
+
     pub(crate) fn decode_astc_regions(
         &mut self,
         image: &Surface,

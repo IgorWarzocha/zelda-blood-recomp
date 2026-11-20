@@ -165,7 +165,7 @@ impl Device {
                     bytes: u.bytes,
                 })
                 .collect::<Vec<_>>();
-            let list = self.compile(|r| r.upload_texture_regions(target, &regions))?;
+            let list = self.compile(|r| r.decode_initial_astc_upload(target, &regions))?;
             return self.submit(&[list]);
         }
         if !Arc::ptr_eq(self.context(), &image.ctx) {

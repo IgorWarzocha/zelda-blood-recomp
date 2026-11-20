@@ -40,6 +40,22 @@ fn memory_type(
     })
 }
 
+fn system_buffer_type(ctx: &Context, r: vk::MemoryRequirements) -> Option<u32> {
+    (0..ctx.heaps.memory_type_count).find(|&i| {
+        let t = ctx.heaps.memory_types[i as usize];
+        r.memory_type_bits & (1 << i) != 0
+            && t.property_flags.contains(
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )
+            && !t.property_flags.intersects(
+                vk::MemoryPropertyFlags::PROTECTED | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,
+            )
+            && !ctx.heaps.memory_heaps[t.heap_index as usize]
+                .flags
+                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+    })
+}
+
 fn allocate_type(
     ctx: &Context,
     size: u64,
@@ -84,6 +100,7 @@ enum Placement {
     Device,
     Mapped(vk::MemoryPropertyFlags),
     RawArena,
+    AstcBlocks,
 }
 
 impl Buffer {
@@ -107,6 +124,11 @@ impl Buffer {
             Placement::Device
         };
         Self::create(ctx, size, placement)
+    }
+
+    #[track_caller]
+    pub(crate) fn astc_blocks(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, size, Placement::AstcBlocks)
     }
 
     #[track_caller]
@@ -155,26 +177,32 @@ impl Buffer {
             } else {
                 vk::MemoryPropertyFlags::DEVICE_LOCAL
             };
-            let mem = if placement == Placement::RawArena {
+            let mut host = matches!(placement, Placement::Mapped(_));
+            let mem = if matches!(placement, Placement::RawArena | Placement::AstcBlocks) {
                 // Never import mutable guest pages. The private BDA owner,
                 // transfer order and completion lifetime are unchanged.
-                let system = (0..ctx.heaps.memory_type_count).find(|&i| {
-                    let t = ctx.heaps.memory_types[i as usize];
-                    r.memory_type_bits & (1 << i) != 0
-                        && t.property_flags.contains(
-                            vk::MemoryPropertyFlags::HOST_VISIBLE
-                                | vk::MemoryPropertyFlags::HOST_COHERENT,
-                        )
-                        && !t.property_flags.intersects(
-                            vk::MemoryPropertyFlags::PROTECTED
-                                | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,
-                        )
-                        && !ctx.heaps.memory_heaps[t.heap_index as usize]
-                            .flags
-                            .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-                });
-                static REPORT: std::sync::Once = std::sync::Once::new();
-                REPORT.call_once(|| eprintln!("nvn: large private raw pool system memory type={system:?} (None uses device-local backing)"));
+                let system = system_buffer_type(ctx, r);
+                if placement == Placement::AstcBlocks {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static SEEN: AtomicU64 = AtomicU64::new(0);
+                    let flag = 1 << system.unwrap_or(32);
+                    if SEEN.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
+                        if let Some(i) = system {
+                            eprintln!(
+                                "nvn: exact ASTC blocks in nonlocal memory type={i} heap={}",
+                                ctx.heaps.memory_types[i as usize].heap_index
+                            );
+                        } else {
+                            eprintln!(
+                                "nvn: no compatible nonlocal ASTC block memory; using guarded device-local backing"
+                            );
+                        }
+                    }
+                    host = system.is_some();
+                } else {
+                    static REPORT: std::sync::Once = std::sync::Once::new();
+                    REPORT.call_once(|| eprintln!("nvn: large private raw pool system memory type={system:?} (None uses device-local backing)"));
+                }
                 if let Some(i) = system {
                     allocate_type(ctx, r.size, i, true, site)?
                 } else {
@@ -213,10 +241,10 @@ impl Buffer {
                 unsafe { ctx.vk.free_memory(mem.raw, None) };
                 return Err(e.into());
             }
-            Ok(mem)
+            Ok((mem, host))
         };
         match allocate() {
-            Ok(memory) => Ok(Arc::new(Self {
+            Ok((memory, host)) => Ok(Arc::new(Self {
                 ctx: ctx.clone(),
                 handle,
                 memory,
@@ -226,7 +254,7 @@ impl Buffer {
                         &vk::BufferDeviceAddressInfo::default().buffer(handle),
                     )
                 },
-                host: matches!(placement, Placement::Mapped(_)),
+                host,
                 arena: Default::default(),
             })),
             Err(e) => {
@@ -249,6 +277,22 @@ impl Buffer {
     }
 
     fn initialize(buffer: Arc<Self>, chunks: &[(u64, &[u8])]) -> Result<Arc<Self>, Error> {
+        Self::seed_private(&buffer, chunks)?;
+        Ok(buffer)
+    }
+
+    /// Seed an untouched private allocation. A retained GPU span must never
+    /// observe the host replacing its bytes outside the device command order.
+    pub(crate) fn seed_new(buffer: &mut Arc<Self>, chunks: &[(u64, &[u8])]) -> Result<bool, Error> {
+        let b = Arc::get_mut(buffer).ok_or(Error::Invalid("initializing a shared buffer"))?;
+        if !b.host {
+            return Ok(false);
+        }
+        Self::seed_private(b, chunks)?;
+        Ok(true)
+    }
+
+    fn seed_private(buffer: &Self, chunks: &[(u64, &[u8])]) -> Result<(), Error> {
         let ctx = &buffer.ctx;
         unsafe {
             let dest = ctx.vk.map_memory(
@@ -267,7 +311,7 @@ impl Buffer {
             }
             ctx.vk.unmap_memory(buffer.memory.raw);
         }
-        Ok(buffer)
+        Ok(())
     }
     // Only the synchronous readback owner calls this, after its timeline value.
     pub(super) fn map_readback(&self) -> Result<std::ptr::NonNull<u8>, Error> {

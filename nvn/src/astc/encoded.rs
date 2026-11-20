@@ -1,7 +1,7 @@
 //! Original ASTC blocks are a GPU resource. The RGBA image is only their sampled view.
 use super::{Format, plan::Plan};
 use crate::{
-    Error, Surface, TextureRegion,
+    Error, Surface, TextureRegion, TextureRegionUpload,
     allocation::{Buffer, Span},
 };
 use ash::vk;
@@ -24,7 +24,7 @@ pub(crate) struct Blocks {
 }
 
 impl Plane {
-    fn new(image: &Surface, format: Format) -> Result<Self, Error> {
+    pub(super) fn new(image: &Surface, format: Format) -> Result<Self, Error> {
         let i = image.0.info;
         let mut size = 0u64;
         let mut mips = Vec::new();
@@ -47,21 +47,24 @@ impl Plane {
                 .ok_or_else(overflow)?;
         }
         Ok(Self {
-            buffer: Buffer::new(&image.0.ctx, size, false)?,
+            buffer: Buffer::astc_blocks(&image.0.ctx, size)?,
             mips,
         })
     }
-}
 
-impl Blocks {
-    pub(crate) fn get(image: &Surface, format: Format, r: TextureRegion) -> Result<Self, Error> {
-        r.prepare(image)?;
-        let slot = &image.0.encoded;
-        if slot.get().is_none() {
-            let _ = slot.set(Plane::new(image, format)?);
-        }
-        let plane = slot.get().unwrap();
-        let m = &plane.mips[r.level as usize];
+    pub(super) fn seed(&mut self, uploads: &[TextureRegionUpload<'_>]) -> Result<bool, Error> {
+        let chunks = uploads
+            .iter()
+            .map(|u| {
+                let m = &self.mips[u.region.level as usize];
+                (m.base + m.layer * u64::from(u.region.layer), u.bytes)
+            })
+            .collect::<Vec<_>>();
+        Buffer::seed_new(&mut self.buffer, &chunks)
+    }
+
+    pub(super) fn blocks(&self, format: Format, r: TextureRegion) -> Result<Blocks, Error> {
+        let m = &self.mips[r.level as usize];
         let [x, y, z] = r.offset;
         let [w, h, d] = r.extent;
         let [bw, bh] = format.block;
@@ -73,12 +76,12 @@ impl Blocks {
         let len = m.slice * u64::from(d - 1)
             + m.row * u64::from(h.div_ceil(bh) - 1)
             + u64::from(w.div_ceil(bw)) * 16;
-        if len > plane.buffer.size - offset {
+        if len > self.buffer.size - offset {
             return Err(Error::Invalid("ASTC encoded rectangle exceeds plane"));
         }
-        Ok(Self {
+        Ok(Blocks {
             span: Span {
-                buffer: plane.buffer.clone(),
+                buffer: self.buffer.clone(),
                 offset,
                 len,
             },
@@ -86,6 +89,18 @@ impl Blocks {
             slice: m.slice,
         })
     }
+}
+
+impl Blocks {
+    pub(crate) fn get(image: &Surface, format: Format, r: TextureRegion) -> Result<Self, Error> {
+        r.prepare(image)?;
+        let slot = &image.0.encoded;
+        if slot.get().is_none() {
+            let _ = slot.set(Plane::new(image, format)?);
+        }
+        slot.get().unwrap().blocks(format, r)
+    }
+
     pub(super) fn capture(&self, source: Span, plan: &Plan) -> Copy {
         let mut regions: Vec<vk::BufferCopy> = Vec::new();
         let rows = plan.rows();
