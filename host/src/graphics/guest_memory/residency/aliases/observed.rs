@@ -124,11 +124,9 @@ impl Aliases {
                 indices.push(i);
             }
         }
-        if let Some(seed) = seed {
-            batch.programs.to_mut().insert(0, seed);
-        }
-        let (receipt, copies) = device
-            .submit_observed(&batch.programs, &sources, host_writes)
+        let (receipt, copies) = batch
+            .programs
+            .submit_observed(device, seed, &sources, host_writes)
             .map_err(fault)?;
         self.commit(batch);
         for span in host_writes {

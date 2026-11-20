@@ -1,6 +1,6 @@
 //! Diagnostic endpoint stamps between sealed programs, with storage leased
 //! until the exact sampled submit physically retires.
-use super::{Compiled, ordered};
+use super::Compiled;
 use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
@@ -237,7 +237,7 @@ impl Program {
 
 fn label(p: &Compiled) -> String {
     let mut ops = std::collections::BTreeMap::new();
-    for op in ordered::interleaved(&p.source, &p._bridges, &p._launches) {
+    for op in p.ops() {
         *ops.entry(kind(op)).or_insert(0) += 1;
     }
     ops.into_iter()

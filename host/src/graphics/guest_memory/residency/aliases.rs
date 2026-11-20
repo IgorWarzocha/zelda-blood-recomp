@@ -1,7 +1,6 @@
 //! Resolve only mismatched live backing bytes in the native command order.
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
-use std::borrow::Cow;
 mod observed;
 mod points;
 mod preflight;
@@ -57,7 +56,7 @@ pub(super) struct Access {
 }
 
 pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
-    pub programs: Cow<'a, [nvn::Program]>,
+    programs: nvn::LinkedBatch<'a>,
     pending: Aliases,
     bridges: usize,
     bytes: u64,
@@ -80,7 +79,7 @@ impl Resources {
             &[],
             WordLoan::new(self.space.as_ref(), None),
         )?;
-        device.submit(&batch.programs).map_err(fault)?;
+        batch.programs.submit(device).map_err(fault)?;
         self.aliases.commit(batch);
         Ok(())
     }
@@ -192,7 +191,7 @@ impl Aliases {
         cut.pending.apply_cpu_seeds(seeds);
         let mut audit = preflight::Audit::begin();
         cut.project_words(points.clone().flatten(), &mut loan, audit.is_some());
-        let mut selected = Cow::Borrowed(programs);
+        let mut selected = nvn::OrderedBatch::new(programs);
         let mut bridge_count = 0;
         let mut bytes = 0;
         for (index, points) in points.enumerate() {
@@ -257,11 +256,10 @@ impl Aliases {
                 })
                 .collect::<Vec<_>>();
             bridge_count += transfers.len();
-            let (encoded, reused) = device
-                .encode_ordered(&programs[index], &transfers, &launches)
+            let reused = selected
+                .link(device, index, &transfers, &launches)
                 .map_err(fault)?;
             selection.emit_encoding(launches.len(), transfers.len(), reused);
-            selected.to_mut()[index] = encoded;
         }
         platform::frame_trace::event(
             "nvn_alias",
@@ -272,7 +270,7 @@ impl Aliases {
             ),
         );
         Ok(AliasBatch {
-            programs: selected,
+            programs: selected.finish(device).map_err(fault)?,
             pending: cut.finish(),
             bridges: bridge_count,
             bytes,

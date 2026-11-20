@@ -1,4 +1,5 @@
 mod encode;
+mod fusion;
 mod ordered;
 mod preparation;
 pub(crate) mod probe;
@@ -14,6 +15,7 @@ use crate::{
     map::{Mapping, Maps},
 };
 use ash::vk;
+pub use fusion::{LinkedBatch, OrderedBatch};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
 pub use preparation::RecordingPool;
@@ -100,6 +102,7 @@ struct Source {
     accesses: Vec<crate::BufferAccess>,
     mappings: Vec<Arc<Mapping>>,
     timestamp_count: u32,
+    has_scene: bool,
     window_extent: Option<[u32; 2]>,
     late_launches: Vec<usize>,
 }
@@ -108,6 +111,7 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
+    tail: Box<[fusion::Fragment]>,
     product: Product,
     pub ctx: Arc<Context>,
     checked: AtomicU64,
@@ -176,7 +180,11 @@ impl Compiled {
 
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
         if self.checked.load(Ordering::Relaxed) != maps.revision {
-            if self.source.mappings.iter().any(|m| !maps.current(m)) {
+            if std::iter::once(&*self.source)
+                .chain(self.tail.iter().map(|f| &*f.source))
+                .flat_map(|source| &source.mappings)
+                .any(|m| !maps.current(m))
+            {
                 return Err(Error::StaleMapping);
             }
             self.checked.store(maps.revision, Ordering::Relaxed);
@@ -209,6 +217,7 @@ impl Compiled {
 
     fn seal(r: Recording, window_extent: Option<[u32; 2]>) -> (Arc<Source>, Arc<Context>, u64) {
         let (points, publication, late_launches) = ordered::collect(&r.ops, r.physical);
+        let has_scene = r.ops.iter().any(|op| matches!(op, Op::Scene(_)));
         let source = Arc::new(Source {
             ops: r.ops,
             publication,
@@ -216,6 +225,7 @@ impl Compiled {
             accesses: r.footprint.seal(),
             mappings: r.used.into_values().collect(),
             timestamp_count: r.timestamp_count,
+            has_scene,
             window_extent,
             late_launches,
         });
@@ -232,6 +242,7 @@ impl Compiled {
             source,
             _bridges: Vec::new(),
             _launches: Vec::new(),
+            tail: Box::default(),
             product,
             ctx,
             checked: AtomicU64::new(revision),
@@ -243,6 +254,26 @@ impl Compiled {
         source: Arc<Source>,
         bridges: Vec<(usize, Vec<Op>)>,
         replacements: Vec<Op>,
+        revision: u64,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
+    ) -> Result<Program, Error> {
+        Self::build_streams(
+            ctx,
+            source,
+            bridges,
+            replacements,
+            Box::default(),
+            revision,
+            clock,
+        )
+    }
+
+    fn build_streams(
+        ctx: &Arc<Context>,
+        source: Arc<Source>,
+        bridges: Vec<(usize, Vec<Op>)>,
+        replacements: Vec<Op>,
+        tail: Box<[fusion::Fragment]>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
     ) -> Result<Program, Error> {
@@ -259,17 +290,20 @@ impl Compiled {
             bridges: &bridges,
             launches: &replacements,
         };
-        let recorded = match slot.record(|cmd| stream.record(cmd, timestamps.as_ref(), None)) {
-            Ok(body) => body,
-            Err(e) => {
-                ctx.retire_program_storage(slot);
-                return Err(e);
-            }
-        };
+        let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream(ctx)));
+        let recorded =
+            match slot.record(|cmd| stream::record(ctx, streams, cmd, timestamps.as_ref(), None)) {
+                Ok(body) => body,
+                Err(e) => {
+                    ctx.retire_program_storage(slot);
+                    return Err(e);
+                }
+            };
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,
             _launches: replacements,
+            tail,
             product: Product::Ready(Encoding {
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
@@ -282,5 +316,19 @@ impl Compiled {
             ctx: ctx.clone(),
             checked: AtomicU64::new(revision),
         })))
+    }
+
+    fn streams(&self) -> impl Iterator<Item = Stream<'_>> + Clone {
+        std::iter::once(Stream {
+            ctx: &self.ctx,
+            source: &self.source,
+            bridges: &self._bridges,
+            launches: &self._launches,
+        })
+        .chain(self.tail.iter().map(|fragment| fragment.stream(&self.ctx)))
+    }
+
+    fn ops(&self) -> impl Iterator<Item = &Op> {
+        self.streams().flat_map(Stream::ops)
     }
 }

@@ -72,8 +72,8 @@ pub use allocation::Pool;
 pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
-    AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess, Program, RawProducer,
-    RecordingPool,
+    AccessPoint, AliasTransfer, LaunchMaterials, LinkedBatch, OrderedBatch, PhysicalAccess,
+    Program, RawProducer, RecordingPool,
 };
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};

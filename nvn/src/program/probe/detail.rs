@@ -1,20 +1,16 @@
 //! Replace one selected command buffer with its instrumented encoding.
-use super::{Compiled, kind, ordered};
-use crate::{Error, commands::Op, context::Context, program::stream::Stream};
+use super::{Compiled, kind};
+use crate::{Error, commands::Op, context::Context, program::stream};
 use ash::vk;
 use std::sync::Arc;
 
 const MAX_OPS: usize = 64;
 
-fn ops(p: &Compiled) -> impl Iterator<Item = &Op> {
-    ordered::interleaved(&p.source, &p._bridges, &p._launches)
-}
-
 /// Only the small compute/tiling packets, never the UI draw lists or a
 /// program with guest timestamps or a one-shot scene operation.
 pub(super) fn eligible(p: &Compiled) -> bool {
     let (mut dispatches, mut tiles) = (0, false);
-    for (i, op) in ops(p).enumerate() {
+    for (i, op) in p.ops().enumerate() {
         if i >= MAX_OPS {
             return false;
         }
@@ -60,7 +56,8 @@ pub(super) struct Detail {
 impl Detail {
     pub fn record(p: &Compiled, slot: usize) -> Result<Self, Error> {
         let ctx = &p.ctx;
-        let labels = ops(p)
+        let labels = p
+            .ops()
             .map(|op| {
                 let meta = match op {
                     Op::Launch(l) => l.diagnostic(),
@@ -102,13 +99,7 @@ impl Detail {
                 None,
             )?;
         }
-        Stream {
-            ctx,
-            source: &p.source,
-            bridges: &p._bridges,
-            launches: &p._launches,
-        }
-        .record(detail.cmd, None, Some(detail.marks))?;
+        stream::record(ctx, p.streams(), detail.cmd, None, Some(detail.marks))?;
         Ok(detail)
     }
 

@@ -1,3 +1,4 @@
+use super::fusion::{Fragment, Linked};
 use crate::{
     DescriptorMaterial, Device, Error, MaterialBinding, PhysicalSlice, Program, Surface,
     TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint, tiling,
@@ -85,12 +86,8 @@ pub struct LaunchMaterials {
 pub(super) struct Encodings(Mutex<HashMap<Vec<usize>, Weak<super::Compiled>>>);
 
 impl Encodings {
-    fn lend(
-        &self,
-        launches: &[LaunchMaterials],
-        build: impl FnOnce() -> Result<Program, Error>,
-    ) -> Result<(Program, bool), Error> {
-        let key = launches
+    fn key(launches: &[LaunchMaterials]) -> Vec<usize> {
+        launches
             .iter()
             .flat_map(|launch| {
                 launch
@@ -99,42 +96,46 @@ impl Encodings {
                     .map(|b| b.resolved.identity())
                     .chain(std::iter::once(0))
             })
-            .collect();
+            .collect()
+    }
+
+    fn lookup(&self, key: &[usize]) -> Result<Option<Program>, Error> {
+        let variants = self
+            .0
+            .lock()
+            .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
+        Ok(variants.get(key).and_then(Weak::upgrade).map(Program))
+    }
+
+    pub(super) fn insert(&self, key: Vec<usize>, program: &Program) -> Result<(), Error> {
         let mut variants = self
             .0
             .lock()
             .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
-        if let Some(bound) = variants.get(&key).and_then(Weak::upgrade) {
-            return Ok((Program(bound), true));
-        }
-        let program = build()?;
         if variants.len() >= 16 {
             variants.retain(|_, compiled| compiled.strong_count() != 0);
         }
         variants.insert(key, Arc::downgrade(&program.0));
-        Ok((program, false))
+        Ok(())
     }
 }
 
 impl Device {
-    /// Link operation-local material receipts and alias bridges into a single
-    /// encoding and report whether it was reused. The retained logical
-    /// program is not modified on replay.
-    pub fn encode_ordered(
+    /// Link operation-local material receipts and alias bridges without
+    /// recording a physical buffer on a miss.
+    pub(super) fn link_ordered(
         &self,
         original: &Program,
         transfers: &[AliasTransfer<'_>],
         launches: &[LaunchMaterials],
-    ) -> Result<(Program, bool), Error> {
-        if transfers.is_empty() && launches.is_empty() && !original.needs_materials() {
-            return Ok((original.clone(), true));
-        }
+    ) -> Result<Linked, Error> {
         let program = &original.0;
         if !Arc::ptr_eq(self.context(), &program.ctx) {
             return Err(Error::WrongDevice);
         }
         if !program._bridges.is_empty()
             || !program._launches.is_empty()
+            || !program.tail.is_empty()
             || transfers
                 .last()
                 .is_some_and(|t| t.before >= program.source.ops.len())
@@ -149,23 +150,27 @@ impl Device {
             return Err(Error::Invalid("invalid native alias positions"));
         }
         program.validate(&self.maps)?;
-        if transfers.is_empty()
+        let key = if transfers.is_empty()
             && let super::Product::Material(cache) = &program.product
         {
-            return cache.lend(launches, || {
-                self.encode_variant(program, transfers, launches)
-            });
-        }
-        self.encode_variant(program, transfers, launches)
-            .map(|encoded| (encoded, false))
+            let key = Encodings::key(launches);
+            if let Some(bound) = cache.lookup(&key)? {
+                return Ok(Linked::Cached(bound));
+            }
+            Some(key)
+        } else {
+            None
+        };
+        self.link_variant(program, transfers, launches)
+            .map(|fragment| Linked::New(fragment, key))
     }
 
-    fn encode_variant(
+    fn link_variant(
         &self,
         program: &super::Compiled,
         transfers: &[AliasTransfer<'_>],
         launches: &[LaunchMaterials],
-    ) -> Result<Program, Error> {
+    ) -> Result<Fragment, Error> {
         let replacements = launches
             .iter()
             .map(|choice| {
@@ -194,14 +199,11 @@ impl Device {
                 transfers.len()
             );
         }
-        super::Compiled::build(
-            self.context(),
-            program.source.clone(),
-            parts,
-            replacements,
-            self.maps.revision,
-            self.timestamps.as_ref().map(|clock| &clock.engine),
-        )
+        Ok(Fragment {
+            source: program.source.clone(),
+            bridges: parts,
+            launches: replacements,
+        })
     }
 }
 

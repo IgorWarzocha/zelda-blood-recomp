@@ -11,6 +11,7 @@ use crate::{
 use ash::vk;
 use std::{collections::HashMap, sync::Arc};
 
+#[derive(Clone, Copy)]
 pub(super) struct Stream<'a> {
     pub ctx: &'a Context,
     pub source: &'a Source,
@@ -30,27 +31,69 @@ fn rw() -> vk::AccessFlags2 {
     vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE
 }
 
-impl Stream<'_> {
-    pub fn record(
-        &self,
+#[derive(Default)]
+struct Summary {
+    writes: HashMap<vk::Image, Surface>,
+    has_shaders: bool,
+    scene: Vec<Arc<crate::scene::SceneOp>>,
+    window_writes: window_trace::Writes,
+}
+
+pub(super) fn record<'a>(
+    ctx: &Context,
+    streams: impl Iterator<Item = Stream<'a>> + Clone,
+    cmd: vk::CommandBuffer,
+    timestamps: Option<&crate::timestamp::Batch>,
+    marks: Option<Marks>,
+) -> Result<Recorded, Error> {
+    let one_time = marks.is_some() || streams.clone().any(|s| s.source.has_scene);
+    unsafe {
+        ctx.vk.begin_command_buffer(
+            cmd,
+            &vk::CommandBufferBeginInfo::default().flags(if one_time {
+                vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+            } else {
+                vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
+            }),
+        )?;
+    }
+    if let Some(marks) = marks {
+        marks.begin(ctx, cmd);
+    }
+    let mut summary = Summary::default();
+    let mut mark_index = 0;
+    for stream in streams {
+        stream.record_fragment(cmd, timestamps, marks, &mut mark_index, &mut summary)?;
+    }
+    unsafe { ctx.vk.end_command_buffer(cmd) }?;
+    Ok(Recorded {
+        writes: summary.writes.into_values().collect(),
+        has_shaders: summary.has_shaders,
+        scene: summary.scene,
+        window_writes: summary.window_writes,
+    })
+}
+
+impl<'a> Stream<'a> {
+    pub fn ops(self) -> impl Iterator<Item = &'a Op> {
+        ordered::interleaved(self.source, self.bridges, self.launches)
+    }
+
+    fn record_fragment(
+        self,
         cmd: vk::CommandBuffer,
         timestamps: Option<&crate::timestamp::Batch>,
         marks: Option<Marks>,
-    ) -> Result<Recorded, Error> {
-        let Self {
-            ctx,
-            source,
-            bridges,
-            launches,
-        } = *self;
+        mark_index: &mut u32,
+        summary: &mut Summary,
+    ) -> Result<(), Error> {
+        let Self { ctx, source, .. } = self;
         let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
-        let mut writes = HashMap::new();
+        let writes = &mut summary.writes;
         let mut has_shaders = false;
-        let mut scene_ops = Vec::new();
-        let mut window_writes = window_trace::Writes::default();
-        for (seq, op) in ordered::interleaved(source, bridges, launches).enumerate() {
+        for (seq, op) in self.ops().enumerate() {
             if let Some(extent) = source.window_extent {
-                window_writes.record(extent, seq, op);
+                summary.window_writes.record(extent, seq, op);
             }
             let mut add = |s: &Span| {
                 buffers
@@ -68,7 +111,7 @@ impl Stream<'_> {
                             writes.entry(s.0.handle).or_insert_with(|| s.clone());
                         }
                     });
-                    scene_ops.push(scene.clone());
+                    summary.scene.push(scene.clone());
                 }
                 Op::TileTransfer(t) => {
                     let s = t.image();
@@ -163,21 +206,11 @@ impl Stream<'_> {
                 );
             }
         }
-        unsafe {
-            ctx.vk.begin_command_buffer(
-                cmd,
-                &vk::CommandBufferBeginInfo::default().flags(
-                    if scene_ops.is_empty() && marks.is_none() {
-                        vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
-                    } else {
-                        vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-                    },
-                ),
-            )?;
-            if let Some(marks) = marks {
-                marks.begin(ctx, cmd);
-            }
-            if !entry.is_empty() {
+        summary.has_shaders |= has_shaders;
+        // Keep the original entry dependency and image/sampling state at
+        // each fragment boundary even when Vulkan sees one command buffer.
+        if !entry.is_empty() {
+            unsafe {
                 ctx.vk.cmd_pipeline_barrier2(
                     cmd,
                     &vk::DependencyInfo::default().buffer_memory_barriers(&entry),
@@ -190,7 +223,7 @@ impl Stream<'_> {
             batch.begin(cmd);
         }
         let mut active: Option<&crate::Samples> = None;
-        for (index, op) in ordered::interleaved(source, bridges, launches).enumerate() {
+        for op in self.ops() {
             let next = match op {
                 Op::Launch(l) => l.samples.as_ref(),
                 _ => None,
@@ -209,22 +242,17 @@ impl Stream<'_> {
             }
             record_op(ctx, cmd, op, &mut seen, &mut images, timestamps, || {
                 if let Some(marks) = marks {
-                    marks.mark(ctx, cmd, 2 * index as u32 + 1);
+                    marks.mark(ctx, cmd, *mark_index + 1);
                 }
             })?;
             if let Some(marks) = marks {
-                marks.mark(ctx, cmd, 2 * index as u32 + 2);
+                *mark_index += 2;
+                marks.mark(ctx, cmd, *mark_index);
             }
         }
         if let Some(prior) = active {
             prior.end(cmd);
         }
-        unsafe { ctx.vk.end_command_buffer(cmd) }?;
-        Ok(Recorded {
-            writes: writes.into_values().collect(),
-            has_shaders,
-            scene: scene_ops,
-            window_writes,
-        })
+        Ok(())
     }
 }

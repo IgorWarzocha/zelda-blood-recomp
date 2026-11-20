@@ -1,5 +1,4 @@
 //! Metadata for the first shader binding of a sampled video-shaped upload.
-use super::ordered;
 use crate::{DescriptorValue, Program, Surface, allocation::Span, commands::Op};
 use ash::vk;
 use std::sync::Weak;
@@ -49,8 +48,7 @@ impl Planes {
         let mut lines = Vec::new();
         for (slot, p) in lists.iter().enumerate() {
             let p = &p.0;
-            for (op, cmd) in ordered::interleaved(&p.source, &p._bridges, &p._launches).enumerate()
-            {
+            for (op, cmd) in p.ops().enumerate() {
                 if self.scanned == MAX_SCANNED_OPS
                     || (self.uploads == MAX_UPLOADS && self.watched.is_empty())
                 {
