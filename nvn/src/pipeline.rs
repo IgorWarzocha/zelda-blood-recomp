@@ -233,6 +233,9 @@ impl PipelineCompiler {
         {
             return Err(Error::Invalid("requested raster extension not enabled"));
         }
+        if recipe.depth_bounds.is_some() && self.caps().core.depth_bounds == 0 {
+            return Err(Error::Invalid("Vulkan depth bounds test not enabled"));
+        }
         let flags = stages
             .iter()
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);

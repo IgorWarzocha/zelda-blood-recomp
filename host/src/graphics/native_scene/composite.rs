@@ -85,7 +85,10 @@ impl Effects {
         let rgb =
             vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
         Self {
-            depth_or_stencil: recipe.depth.test || recipe.depth.write || recipe.depth.stencil,
+            depth_or_stencil: recipe.depth.test
+                || recipe.depth.write
+                || recipe.depth.stencil
+                || recipe.depth_bounds.is_some(),
             color_reads_destination: recipe.logic_op.is_some()
                 || recipe.colors.iter().any(|state| {
                     state.blend.blend_enable != 0 || !state.blend.color_write_mask.contains(rgb)

@@ -23,6 +23,7 @@ pub(super) struct Graphics {
     pub viewport: Option<[f32; 4]>,
     pub scissor: Option<[i32; 4]>,
     pub depth_range: Option<[f32; 2]>,
+    pub depth_bounds: Option<Option<[u32; 2]>>,
     pub render_enable: Option<bool>,
     pub condition: Option<Option<super::predicate::Condition>>,
     pub raster_discard: Option<bool>,
@@ -63,6 +64,7 @@ impl Graphics {
                 viewport,
                 scissor,
                 depth_range,
+                depth_bounds,
                 render_enable,
                 condition,
                 raster_discard,
@@ -104,6 +106,7 @@ impl Graphics {
             viewport,
             scissor,
             depth_range,
+            depth_bounds,
             render_enable,
             condition,
             raster_discard,
@@ -191,6 +194,17 @@ impl Graphics {
             }
             "nvnCommandBufferSetRasterizerDiscard" => self.raster_discard = Some(x[1] as u8 != 0),
             "nvnCommandBufferSetDepthClamp" => self.depth_clamp = Some(x[1] as u8 != 0),
+            "nvnCommandBufferSetDepthBounds" => {
+                self.depth_bounds = Some(if x[1] as u8 != 0 {
+                    let limits = [float(0), float(1)];
+                    if !limits.iter().all(|x| (0.0..=1.0).contains(x)) {
+                        return Err(fault("NVN depth bounds outside the enabled Vulkan range"));
+                    }
+                    Some(limits.map(f32::to_bits))
+                } else {
+                    None
+                });
+            }
             "nvnCommandBufferSetPrimitiveRestart" => {
                 self.restart = Some((x[1] as u8 != 0).then_some(x[2] as u32))
             }

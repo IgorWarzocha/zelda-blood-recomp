@@ -69,6 +69,7 @@ struct Fixed {
     channel_mask: u32,
     polygon: u32,
     depth_stencil: u64,
+    depth_bounds: Option<[u32; 2]>,
     mask: u32,
     line: u32,
     coverage: bool,
@@ -102,6 +103,10 @@ impl Fixed {
             channel_mask: g.channel_mask.unwrap_or(u32::MAX),
             polygon: g.polygon.unwrap_or(POLYGON),
             depth_stencil: g.depth.unwrap_or(DEPTH),
+            depth_bounds: g
+                .depth_bounds
+                .flatten()
+                .filter(|_| depth != vk::Format::UNDEFINED),
             mask: g.sample_mask.unwrap_or(u32::MAX),
             line: g.line_width.unwrap_or(1.).to_bits(),
             coverage: g.alpha_to_coverage.unwrap_or_default(),
@@ -184,6 +189,7 @@ impl Key {
             )
             .map_err(InstallError::State)?,
             depth: raster::depth(g, p.depth, p.stencil).map_err(InstallError::State)?,
+            depth_bounds: p.depth_bounds.map(|b| b.map(f32::from_bits)),
             colors: &colors,
             depth_format: p.depth,
             stencil_format: p.stencil,

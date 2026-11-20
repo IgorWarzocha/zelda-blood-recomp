@@ -11,6 +11,7 @@ pub struct GraphicsRecipe<'a> {
     pub primitive_restart: bool,
     pub raster: RasterState,
     pub depth: DepthState,
+    pub depth_bounds: Option<[f32; 2]>,
     pub colors: &'a [ColorState],
     pub depth_format: vk::Format,
     pub stencil_format: vk::Format,
@@ -30,6 +31,7 @@ impl<'a> From<&GraphicsPipeline<'a>> for GraphicsRecipe<'a> {
             primitive_restart: spec.primitive_restart,
             raster: spec.raster,
             depth: spec.depth,
+            depth_bounds: None,
             colors: spec.colors,
             depth_format: spec.depth_format,
             stencil_format: spec.stencil_format,
@@ -128,7 +130,11 @@ impl FixedStorage {
             .sample_mask(&self.masks[..samples.as_raw().div_ceil(32) as usize])
             .alpha_to_coverage_enable(recipe.alpha_to_coverage);
         let d = &recipe.depth;
+        let [min, max] = recipe.depth_bounds.unwrap_or([0., 1.]);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
+            .depth_bounds_test_enable(recipe.depth_bounds.is_some())
+            .min_depth_bounds(min)
+            .max_depth_bounds(max)
             .depth_test_enable(d.test)
             .depth_write_enable(d.write)
             .depth_compare_op(d.compare)

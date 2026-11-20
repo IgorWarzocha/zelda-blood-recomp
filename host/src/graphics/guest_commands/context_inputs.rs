@@ -79,12 +79,13 @@ macro_rules! fixed_fields {
             (19, depth_bias),
             (20, attributes),
             (21, streams),
-            (22, condition)
+            (22, condition),
+            (23, depth_bounds)
         )
     };
 }
 
-const TARGETS: u32 = 1 << 23;
+const TARGETS: u32 = 1 << 24;
 const CLEAR: u32 = TARGETS | (1 << 22) | 0b11;
 
 impl FixedNeeds {

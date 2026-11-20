@@ -6,6 +6,7 @@ use std::{io::Read, path::PathBuf};
 const COMPLETE: &[u8; 8] = b"NVNGPS01";
 const PENDING: &[u8; 8] = b"NVNGPS02";
 const NATIVE: &[u8; 8] = b"NVNGPS03";
+const BOUNDED: &[u8; 8] = b"NVNGPS04";
 const MAX_BYTES: u64 = 16_384;
 
 pub(super) struct Record {
@@ -32,7 +33,8 @@ impl Record {
             return Err(malformed());
         }
         let pending = &header[..8] == PENDING;
-        if !pending && &header[..8] != COMPLETE && &header[..8] != NATIVE {
+        let bounded = &header[..8] == BOUNDED;
+        if !pending && !bounded && &header[..8] != COMPLETE && &header[..8] != NATIVE {
             return Ok(None);
         }
         let mut r = Reader(payload);
@@ -147,6 +149,16 @@ impl Record {
             bindings = fetch.bindings;
             attributes = fetch.attributes;
         }
+        if bounded {
+            let bounds = r.words::<2>()?;
+            if !bounds
+                .iter()
+                .all(|&w| (0.0..=1.0).contains(&f32::from_bits(w)))
+            {
+                return Err(malformed());
+            }
+            graphics.depth_bounds = Some(Some(bounds));
+        }
         if !r.0.is_empty() {
             return Err(malformed());
         }
@@ -198,6 +210,7 @@ impl Record {
                 || p.depth == p.stencil)
             && self.colors.len() <= limits.max_color_attachments as usize
             && (!p.clamp || caps.core.depth_clamp != 0)
+            && (p.depth_bounds.is_none() || caps.core.depth_bounds != 0)
             && (polygon == 2 || caps.core.fill_mode_non_solid != 0)
             && line.is_finite()
             && line > 0.0
@@ -299,13 +312,21 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     {
         put(v, &mut payload);
     }
+    let version = if let Some(bounds) = f.depth_bounds {
+        for word in bounds {
+            put(word, &mut payload);
+        }
+        BOUNDED
+    } else {
+        NATIVE
+    };
     let digest = n::preparation_digest(&payload);
     let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     let directory = root.join("nvn-device-graphics");
     let path: PathBuf = directory.join(format!("native-{name}.pipeline"));
     if !path.exists() {
         let mut record = Vec::with_capacity(40 + payload.len());
-        record.extend_from_slice(NATIVE);
+        record.extend_from_slice(version);
         record.extend_from_slice(&digest);
         record.extend_from_slice(&payload);
         n::publish_preparation_record(&path, &record).map_err(fault)?;
