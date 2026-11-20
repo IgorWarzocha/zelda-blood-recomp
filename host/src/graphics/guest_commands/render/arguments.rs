@@ -76,9 +76,9 @@ pub(super) fn physical_args(
             arguments,
             one_dimensional: true,
         } => {
-            *mesh_words = Some(device.binding(arguments, 16).map_err(fault)?);
-            // Vulkan takes {x,y,z}; NVN's 1D record supplies x and first
-            // in words 0 and 3. Only x is patched in the Vulkan argument.
+            *mesh_words = Some(device.binding(arguments, 8).map_err(fault)?);
+            // The NVN 1D ABI is {count, first}. Vulkan instead reads
+            // {x, y, z}; first is delivered through the stage inputs below.
             let dims = device
                 .private_data(&[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
                 .map_err(fault)?;
@@ -100,7 +100,7 @@ pub(super) fn patch_indirect(
         DrawArgs::MeshIndirect { source } => {
             if let Some(words) = mesh_words {
                 record.copy_physical(words, source, 4)?;
-                let first = words.slice(12, 4)?;
+                let first = words.slice(4, 4)?;
                 for stage in stages.iter().flatten() {
                     if let Some(root) = &stage.indirect_first_group {
                         record.copy_physical(&first, root, 4)?;

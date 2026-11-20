@@ -1,7 +1,7 @@
 //! The compiler's guarded global directory includes only currently bound
 //! storage and uniform ranges, and additional source-proven range candidates.
 pub(super) mod indexed;
-use super::*;
+use super::{banks::Bank, *};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -76,16 +76,12 @@ pub(super) fn windows(
     // its producer can still be in this command buffer.
     let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let mut extra = Vec::new();
-    for root in &analysis.global_roots {
-        if root.path.depth != 0 {
+    for (bank, byte, permission, path, shape) in direct_candidates(analysis, banks) {
+        if path.depth != 0 {
             continue;
         }
-        let Some(pointer) = word(root.bank, root.byte)
-            .zip(
-                root.byte
-                    .checked_add(4)
-                    .and_then(|byte| word(root.bank, byte)),
-            )
+        let Some(pointer) = word(bank, byte)
+            .zip(byte.checked_add(4).and_then(|byte| word(bank, byte)))
             .map(|(lo, hi)| u64::from(lo) | u64::from(hi) << 32)
         else {
             continue;
@@ -93,7 +89,7 @@ pub(super) fn windows(
         if pointer == 0 {
             continue;
         }
-        let Some(displacement) = root.extent.displacement.as_ref() else {
+        let Some(displacement) = shape.displacement.as_ref() else {
             continue;
         };
         let extent = if let Launch::Compute(groups) = launch {
@@ -110,7 +106,7 @@ pub(super) fn windows(
         let Some((start, end)) = pointer.checked_add_signed(extent.min).zip(
             pointer
                 .checked_add_signed(extent.max)
-                .and_then(|end| end.checked_add(root.extent.bytes.into())),
+                .and_then(|end| end.checked_add(shape.bytes.into())),
         ) else {
             continue;
         };
@@ -121,7 +117,7 @@ pub(super) fn windows(
                         .address
                         .checked_add(w.range.size)
                         .is_some_and(|bound| end <= bound)
-                    && w.access & root.access == root.access
+                    && w.access & permission == permission
             })
         {
             continue;
@@ -131,11 +127,38 @@ pub(super) fn windows(
                 address: start,
                 size: end - start,
             },
-            access: root.access & access,
+            access: permission & access,
         });
     }
     windows.extend(extra);
     windows
+}
+
+fn direct_candidates<'a>(
+    analysis: &'a n::Analysis,
+    banks: &'a Banks,
+) -> impl Iterator<Item = (u8, u32, u32, n::PointerPath, &'a n::GlobalExtent)> + 'a {
+    analysis
+        .global_roots
+        .iter()
+        .map(|r| (r.bank, r.byte, r.access, r.path, &r.extent))
+        .chain(analysis.indexed_global_roots.iter().filter_map(|r| {
+            // A singleton pointer does not bound an invocation-dependent
+            // leaf. Only admit accesses with a fixed leaf displacement here.
+            if r.path.depth != 0 || !r.extent.displacement.as_ref()?.terms.is_empty() {
+                return None;
+            }
+            let len = match banks.banks.get(usize::from(r.bank))? {
+                Bank::Bytes(bytes) => bytes.len(),
+                Bank::Source { len, .. } => *len,
+                _ => return None,
+            } as u64;
+            let end = u64::from(r.byte) + 8;
+            // A congruence can have just one complete pointer in this bank
+            // without being a fixed offset in the guest instruction.
+            (end <= len && end + u64::from(r.stride) > len)
+                .then_some((r.bank, r.byte, r.access, r.path, &r.extent))
+        }))
 }
 
 /// Partition *resident* overlapping intervals by exact access. Preserve a

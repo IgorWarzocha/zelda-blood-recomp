@@ -1,0 +1,27 @@
+{
+  "revision_base": "dc70269a2094c62f20c59d0dc0f7fb71c808cfcd",
+  "tracked_diff_sha256": "0fd86799215245f00c386f14d28b09bde7c655b70acd7076ca892366db3599e7",
+  "host_sha256": "7ae497bbed55acef49c98e0845961960137bdf4fbbd279a76dfffea8ef54dd25",
+  "compiler_id": "f98eee7c52ca4513d0c0280cf9159ac043f5116e9d9aa60cb26811e4a40d59c2",
+  "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+  "route": "Restored verified matched-forest boot save. Native NVN only, FSR Quality, private 1080p display, three Load inputs, all-live shader fault attribution and no operand readback probes.",
+  "reference": {
+    "run": "20261120T193404.792273822Z-foliage-c-producer",
+    "host_sha256": "4a5b305381ada6d424c7cef4b301e9e517bd78c40a1e85c066bb605531389bb4",
+    "scene": "Matched trail camera and Talk pose. C renders canopy clusters and right foreground grass and broadleaves. C is native 1080p; the Rust before/after pair both use Quality.",
+    "longshot": "89c3d21 gpu/vk/vk_draw.cpp orders the GPU-generated grid into C0 and reads first mesh workgroup from word 1. Word 3 belongs to the culling producer, not the NVN ABI."
+  },
+  "first_task_fault": {
+    "run": "20261120T194406.280205Z-performance",
+    "original_source": "b18edba1fa3f27d66d6b2ad76f1ab00e755698de29ad19009643e41535cc73bf",
+    "site": "0x27f0",
+    "input": "C0+0x690 plus fixed displacement 160, 4-byte read. Compiler facts proved one complete immutable indexed pointer candidate; host admission formerly covered plain roots only at this boundary.",
+    "result_with_exact_admission": "Fault not reproduced through visible Kokiri and exit 0; ordinary device mapping, permission and queue-use checks retained."
+  },
+  "visual": {
+    "before": "20261120T193053.204219Z-performance window-136, same Talk pose; independently present in attested 191549 forest.",
+    "after": "window-133, same Talk pose, SHA-256 2a7f3bfa1bb5afce43ea6e49043d72167b152ec97e352684ba85ec0bbd801fb9",
+    "result": "Recognizable forest and correct HUD transition; missing foliage and dark uncovered shapes persist. No foliage parity or performance claim."
+  },
+  "loading_probe_limit": "Early native zero indirect counts preceded the guest publishing the matched world culling view. Those records distinguish launch/conversion from its input but do not establish a late-scene culling fault or stale CPU publication."
+}
