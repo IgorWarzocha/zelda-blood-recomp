@@ -381,6 +381,13 @@ impl Cache {
             }
         };
         if std::mem::take(&mut installed.prepared) {
+            platform::frame_trace::event(
+                "nvn_graphics_pso",
+                format_args!(
+                    "phase=resident_selected pso={}",
+                    installed.pipeline.identity(),
+                ),
+            );
             self.startup_hits += 1;
             if self.startup_hits.is_power_of_two() {
                 eprintln!(
