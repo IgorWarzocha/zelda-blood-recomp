@@ -65,7 +65,7 @@ impl Device {
                         write: true,
                     },
                 ]),
-                descriptors: Default::default(),
+                materials: Default::default(),
                 null_checks: Default::default(),
             },
         })

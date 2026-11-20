@@ -61,43 +61,19 @@ pub(super) enum SceneDraw {
 }
 
 impl Assembly {
-    fn new(
-        stages: pipelines::StageSet<Arc<StagePacket>>,
-        caps: &nvn::GpuCaps,
-        previous: Option<&Self>,
-    ) -> Self {
+    fn new(stages: pipelines::StageSet<Arc<StagePacket>>, caps: &nvn::GpuCaps) -> Self {
         let mut layouts = Vec::new();
         let mut uses = Vec::new();
-        let mut materials = stages
+        let materials = stages
             .iter()
             .flatten()
-            .map(|s| &s.descriptors)
-            .filter(|s| !s.is_empty());
-        let descriptors = match (materials.next(), materials.next()) {
+            .map(|s| &s.materials)
+            .filter(|m| !m.is_empty());
+        let mut stages_with_material = materials.clone();
+        let materials = match (stages_with_material.next(), stages_with_material.next()) {
             (None, _) => Arc::default(),
-            (Some(only), None) => only.clone(),
-            _ => {
-                if let Some(last) = previous.filter(|last| {
-                    fn owners(
-                        stages: &pipelines::StageSet<Arc<StagePacket>>,
-                    ) -> impl Iterator<Item = *const nvn::Descriptor> + '_ {
-                        stages
-                            .iter()
-                            .flatten()
-                            .filter(|s| !s.descriptors.is_empty())
-                            .map(|s| s.descriptors.as_ptr())
-                    }
-                    owners(&last.stages).eq(owners(&stages))
-                }) {
-                    last.packet.descriptors.clone()
-                } else {
-                    stages
-                        .iter()
-                        .flatten()
-                        .flat_map(|s| s.descriptors.iter().cloned())
-                        .collect()
-                }
-            }
+            (Some(only), None) => Arc::clone(only),
+            _ => materials.flat_map(|s| s.iter().cloned()).collect(),
         };
         let mut null_checks = Vec::new();
         let mut roots = [0; 8];
@@ -115,7 +91,7 @@ impl Assembly {
                 null_checks: null_checks.into(),
                 roots,
                 uses: uses.into(),
-                descriptors,
+                materials,
             },
             layouts: layouts.into(),
         }
@@ -281,7 +257,7 @@ impl Cache {
             .as_ref()
             .is_none_or(|assembly| !assembly.matches(&stages))
         {
-            self.assembly = Some(Assembly::new(stages, device.caps(), self.assembly.as_ref()));
+            self.assembly = Some(Assembly::new(stages, device.caps()));
         }
         let assembly = self.assembly.as_ref().unwrap();
         let restart = if let Some(index_value) = graphics.restart.flatten() {

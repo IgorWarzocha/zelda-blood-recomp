@@ -4,6 +4,8 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+mod material;
+pub use material::DescriptorMaterial;
 
 #[derive(Clone)]
 pub struct Sampler(Arc<SampleState>);
@@ -49,24 +51,19 @@ pub struct ShaderPacket {
     pub null_checks: Arc<[crate::NullCheck]>,
     pub roots: [u64; 8],
     pub uses: Arc<[PhysicalUse]>,
-    pub descriptors: Arc<[Descriptor]>,
+    pub materials: Arc<[DescriptorMaterial]>,
 }
 
 pub(crate) struct Bound {
-    pub texture_accesses: Arc<[crate::TextureAccess]>,
-    pub texture_writes: Box<[usize]>,
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
     pub set: vk::DescriptorSet,
-    _descriptors: Arc<[Descriptor]>,
-    pub images: Arc<[(crate::Surface, bool)]>,
-    pub buffers: Vec<(PhysicalSlice, bool)>,
+    _materials: Arc<[DescriptorMaterial]>,
 }
 #[derive(Default)]
 pub(crate) struct BindingCache {
-    live: HashMap<usize, std::sync::Weak<Bound>>,
-    // Preserve the most recent immutable set across a frame with no in-flight list.
-    hot: Option<Arc<Bound>>,
+    // Retained commands, not an installed pipeline, own the bound resources.
+    live: HashMap<[usize; 8], std::sync::Weak<Bound>>,
 }
 impl Drop for Bound {
     fn drop(&mut self) {
@@ -74,25 +71,33 @@ impl Drop for Bound {
     }
 }
 impl Pipeline {
-    pub(crate) fn bind(&self, entries: &Arc<[Descriptor]>) -> Result<Option<Arc<Bound>>, Error> {
+    pub(crate) fn bind(
+        &self,
+        materials: &Arc<[DescriptorMaterial]>,
+    ) -> Result<Option<Arc<Bound>>, Error> {
         let p = &self.0;
-        if entries.is_empty() && p.bindings.is_empty() {
+        let count = materials
+            .iter()
+            .map(|stage| stage.descriptors().len())
+            .sum();
+        if count == 0 && p.bindings.is_empty() {
             return Ok(None);
         }
-        let key = entries.as_ptr() as usize;
+        let mut key = [0; 8];
+        if materials.len() > key.len() {
+            return Err(Error::Invalid("too many descriptor materials"));
+        }
+        for (id, stage) in key.iter_mut().zip(materials.iter()) {
+            *id = stage.identity();
+        }
         let mut cache = p
             .cache
             .lock()
             .map_err(|_| Error::Invalid("descriptor cache poisoned"))?;
-        if let Some(b) = &cache.hot
-            && b._descriptors.as_ptr() as usize == key
-        {
-            return Ok(Some(b.clone()));
-        }
         if let Some(b) = cache.live.get(&key).and_then(std::sync::Weak::upgrade) {
-            cache.hot = Some(b.clone());
             return Ok(Some(b));
         }
+        let entries = || materials.iter().flat_map(|stage| stage.descriptors());
         let mut counts = HashMap::<vk::DescriptorType, u32>::new();
         for b in p.bindings.values() {
             *counts.entry(b.kind).or_default() += b.count;
@@ -114,14 +119,10 @@ impl Pipeline {
             )
         }?;
         let mut bound = Bound {
-            texture_accesses: Arc::default(),
-            texture_writes: Box::default(),
             ctx: ctx.clone(),
             pool,
             set: vk::DescriptorSet::null(),
-            _descriptors: entries.clone(),
-            images: Arc::default(),
-            buffers: Vec::new(),
+            _materials: materials.clone(),
         };
         let layouts = [p.set];
         bound.set = unsafe {
@@ -131,13 +132,11 @@ impl Pipeline {
                     .set_layouts(&layouts),
             )
         }?[0];
-        let mut images = Vec::with_capacity(entries.len());
-        let mut buffers = Vec::with_capacity(entries.len());
+        let mut images = Vec::with_capacity(count);
+        let mut buffers = Vec::with_capacity(count);
         let mut used = HashSet::new();
         let mut occupied = HashMap::<u32, (u32, u32)>::new();
-        let mut image_access = HashMap::new();
-        let mut accesses = crate::image_footprint::ImageFootprint::default();
-        for d in entries.iter() {
+        for d in entries() {
             let b = p
                 .bindings
                 .get(&d.binding)
@@ -170,11 +169,6 @@ impl Pipeline {
                         return Err(Error::WrongDevice);
                     }
                     img.image_view = v.0.handle;
-                    accesses.view(v, None, u32::MAX, v.info().aspects, d.write, false);
-                    image_access
-                        .entry(v.surface().0.handle)
-                        .and_modify(|(_, write): &mut (_, bool)| *write |= d.write)
-                        .or_insert_with(|| (v.surface().clone(), d.write));
                 }
                 (V::NullSampledImage, T::SAMPLED_IMAGE) if ctx.caps.null_descriptor => {}
                 (V::Sampler(_), T::SAMPLER) => {}
@@ -186,7 +180,6 @@ impl Pipeline {
                         .buffer(s.span.buffer.handle)
                         .offset(s.span.offset)
                         .range(s.size());
-                    bound.buffers.push((s.clone(), d.write));
                 }
                 _ => {
                     return Err(Error::Invalid(
@@ -210,8 +203,7 @@ impl Pipeline {
                 return Err(Error::Invalid("descriptor packet missing bound prefix"));
             }
         }
-        let writes = entries
-            .iter()
+        let writes = entries()
             .enumerate()
             .map(|(i, d)| {
                 let w = vk::WriteDescriptorSet::default()
@@ -227,20 +219,11 @@ impl Pipeline {
             })
             .collect::<Vec<_>>();
         unsafe { ctx.vk.update_descriptor_sets(&writes, &[]) };
-        bound.images = image_access.into_values().collect();
-        bound.texture_accesses = accesses.finish().into();
-        bound.texture_writes = bound
-            .texture_accesses
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| a.write.then_some(i))
-            .collect();
         let bound = Arc::new(bound);
         if cache.live.len() >= 128 && cache.live.len() % 64 == 0 {
             cache.live.retain(|_, b| b.strong_count() != 0);
         }
         cache.live.insert(key, Arc::downgrade(&bound));
-        cache.hot = Some(bound.clone());
         Ok(Some(bound))
     }
 }

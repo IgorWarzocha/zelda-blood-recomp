@@ -1,6 +1,6 @@
 use crate::{
-    Draw, Error, PhysicalSlice, Pipeline, Recorder, ShaderPacket, Surface, allocation::Span,
-    commands::Op, descriptor::Bound,
+    DescriptorMaterial, Draw, Error, PhysicalSlice, Pipeline, Recorder, ShaderPacket, Surface,
+    allocation::Span, commands::Op, descriptor::Bound,
 };
 use ash::vk;
 use std::sync::Arc;
@@ -24,10 +24,8 @@ impl Launch {
             Action::Draw(_) => "draw",
         }
     }
-    pub(crate) fn material(&self) -> Option<&Bound> {
-        self.set
-            .as_deref()
-            .filter(|set| !set.texture_accesses.is_empty())
+    pub(crate) fn materials(&self) -> &Arc<[DescriptorMaterial]> {
+        &self.packet.materials
     }
     pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         if let Action::Draw(d) = &self.action
@@ -57,9 +55,9 @@ impl Launch {
         for u in self.packet.uses.iter() {
             visit(&u.range.span, u.write)
         }
-        if let Some(set) = &self.set {
-            for (s, w) in &set.buffers {
-                visit(&s.span, *w)
+        for stage in self.packet.materials.iter() {
+            for u in stage.buffers() {
+                visit(&u.range.span, u.write)
             }
         }
         match &self.action {
@@ -78,10 +76,13 @@ impl Launch {
         {
             visit(rate.source().surface(), false)
         }
-        if let Some(set) = &self.set {
-            for (s, w) in set.images.iter() {
-                visit(s, *w)
-            }
+        // A writer in any stage must leave the surface in write state even
+        // when another stage sees the same surface through a sampled view.
+        for stage in self.packet.materials.iter() {
+            stage.read_surfaces().iter().for_each(|s| visit(s, false));
+        }
+        for stage in self.packet.materials.iter() {
+            stage.written_surfaces().iter().for_each(|s| visit(s, true));
         }
         if let Action::Draw(d) = &self.action {
             self.pipeline
@@ -90,6 +91,23 @@ impl Launch {
                 .as_ref()
                 .unwrap()
                 .attachments(d, |v, _, w| visit(v.surface(), w));
+        }
+    }
+    pub fn written_images(&self, mut visit: impl FnMut(&Surface)) {
+        for stage in self.packet.materials.iter() {
+            stage.written_surfaces().iter().for_each(&mut visit);
+        }
+        if let Action::Draw(d) = &self.action {
+            self.pipeline
+                .0
+                .output
+                .as_ref()
+                .unwrap()
+                .attachments(d, |v, _, w| {
+                    if w {
+                        visit(v.surface());
+                    }
+                });
         }
     }
     pub fn encode(&self, cmd: vk::CommandBuffer) {
@@ -132,16 +150,16 @@ impl Recorder<'_> {
         if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
-        let set = p.bind(&packet.descriptors)?;
+        let set = p.bind(&packet.materials)?;
         for check in packet.null_checks.iter() {
             check.record(self)?;
         }
         for u in packet.uses.iter() {
             self.attach(&u.range, true, u.write, false)?
         }
-        if let Some(set) = &set {
-            for (s, w) in &set.buffers {
-                self.attach(s, true, *w, false)?
+        for stage in packet.materials.iter() {
+            for u in stage.buffers() {
+                self.attach(&u.range, true, u.write, false)?
             }
         }
         match &action {

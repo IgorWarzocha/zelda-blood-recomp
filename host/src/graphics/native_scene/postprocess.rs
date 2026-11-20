@@ -157,7 +157,7 @@ impl Lineage {
         let groups = params.groups.unwrap_or(groups);
         let mut writer = None;
         let mut replacements = Vec::new();
-        for item in &*packet.descriptors {
+        for item in packet.descriptors() {
             let view = match &item.value {
                 DescriptorValue::Texture(image) | DescriptorValue::Combined(image, _) => image,
                 _ => continue,

@@ -29,7 +29,7 @@ mod output;
 pub use null_slot::NullCheck;
 mod physical;
 mod texture_copy;
-pub use descriptor::{Descriptor, DescriptorValue, Sampler, ShaderPacket};
+pub use descriptor::{Descriptor, DescriptorMaterial, DescriptorValue, Sampler, ShaderPacket};
 mod pipeline;
 mod upload_arena;
 pub use map::MapVacancy;

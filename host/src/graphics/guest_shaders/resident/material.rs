@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 pub(in crate::graphics::guest_shaders) struct Material {
     pub(in crate::graphics::guest_shaders) descriptors: Descriptors<CheckedView>,
-    native: OnceLock<Arc<[Descriptor]>>,
+    native: OnceLock<Arc<[DescriptorMaterial]>>,
     directory: [OnceLock<Lookup>; 2],
 }
 
@@ -93,7 +93,7 @@ impl Material {
         &self,
         cache: &mut StableCache,
         device: &mut Device,
-    ) -> Result<Arc<[Descriptor]>, BootFault> {
+    ) -> Result<Arc<[DescriptorMaterial]>, BootFault> {
         if let Some(entries) = self.native.get() {
             return Ok(entries.clone());
         }
@@ -128,6 +128,15 @@ impl Material {
                 });
             }
         }
-        Ok(self.native.get_or_init(|| descriptors.into()).clone())
+        Ok(self
+            .native
+            .get_or_init(|| {
+                if descriptors.is_empty() {
+                    Arc::default()
+                } else {
+                    Arc::new([DescriptorMaterial::new(descriptors)])
+                }
+            })
+            .clone())
     }
 }

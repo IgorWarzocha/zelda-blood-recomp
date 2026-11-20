@@ -1,8 +1,8 @@
 //! The original qualified tone/composite, run on a private full canvas.
 use super::{BootFault, fault};
 use nvn::{
-    Descriptor, DescriptorValue, Device, Draw, ShaderPacket, Surface, TextureInfo, TextureView,
-    TextureViewInfo, abi as vk, scene::SceneFrame,
+    DescriptorMaterial, DescriptorValue, Device, Draw, ShaderPacket, Surface, TextureInfo,
+    TextureView, TextureViewInfo, abi as vk, scene::SceneFrame,
 };
 use std::sync::Arc;
 
@@ -28,8 +28,8 @@ struct Targets {
 
 struct Descriptors {
     hdr: u64,
-    original: Arc<[Descriptor]>,
-    promoted: Arc<[Descriptor]>,
+    original: Arc<[DescriptorMaterial]>,
+    promoted: Arc<[DescriptorMaterial]>,
 }
 
 #[derive(PartialEq)]
@@ -152,16 +152,20 @@ pub(super) fn plan(
         ));
     }
     let hdr = frame.hdr_identity();
-    let descriptors = if let Some(known) = &cache.descriptors
+    let materials = if let Some(known) = &cache.descriptors
         && known.hdr == hdr
-        && Arc::ptr_eq(&known.original, &shader.descriptors)
+        && known
+            .original
+            .iter()
+            .map(DescriptorMaterial::identity)
+            .eq(shader.materials.iter().map(DescriptorMaterial::identity))
     {
         known.promoted.clone()
     } else {
-        let promoted = replace_descriptors(&shader.descriptors, frame)?;
+        let promoted = replace_descriptors(&shader.materials, frame)?;
         cache.descriptors = Some(Descriptors {
             hdr,
-            original: shader.descriptors.clone(),
+            original: shader.materials.clone(),
             promoted: promoted.clone(),
         });
         promoted
@@ -196,7 +200,7 @@ pub(super) fn plan(
         ..vp
     };
     let mut shaders = shader.clone();
-    shaders.descriptors = descriptors;
+    shaders.materials = materials;
     let private_target = targets.colors[0].as_ref().unwrap().surface().clone();
     Ok(Composite {
         draw: promoted,
@@ -207,22 +211,44 @@ pub(super) fn plan(
 }
 
 fn replace_descriptors(
-    original: &[Descriptor],
+    original: &[DescriptorMaterial],
     frame: &SceneFrame,
-) -> Result<Arc<[Descriptor]>, BootFault> {
+) -> Result<Arc<[DescriptorMaterial]>, BootFault> {
+    let mut replaced = false;
+    let mut materials = Vec::with_capacity(original.len());
+    for stage in original {
+        if let Some(stage) = replace_stage(stage, frame)? {
+            replaced = true;
+            materials.push(stage);
+        } else {
+            materials.push(stage.clone());
+        }
+    }
+    if !replaced {
+        return Err(fault(
+            "FSR original composite does not sample the captured HDR allocation",
+        ));
+    }
+    Ok(materials.into())
+}
+
+fn replace_stage(
+    original: &DescriptorMaterial,
+    frame: &SceneFrame,
+) -> Result<Option<DescriptorMaterial>, BootFault> {
     let checks = [
         vk::ComponentSwizzle::R,
         vk::ComponentSwizzle::G,
         vk::ComponentSwizzle::B,
     ];
     let replacement = frame.sampled_output();
-    let mut replaced = false;
-    let mut entries = original.to_vec();
-    for entry in &mut entries {
+    let mut edited = None;
+    let entries = original.descriptors();
+    for (index, entry) in entries.iter().enumerate() {
         if entry.write {
             return Err(fault("FSR composite has an original shader image writer"));
         }
-        let selected = match &mut entry.value {
+        let selected = match &entry.value {
             DescriptorValue::Texture(image) | DescriptorValue::Combined(image, _) => image,
             _ => continue,
         };
@@ -251,15 +277,15 @@ fn replace_descriptors(
                 "FSR composite reads a different HDR view of the origin allocation",
             ));
         }
-        *selected = replacement.clone();
-        replaced = true;
+        let updated = &mut edited.get_or_insert_with(|| entries.to_vec())[index];
+        let (DescriptorValue::Texture(view) | DescriptorValue::Combined(view, _)) =
+            &mut updated.value
+        else {
+            unreachable!("replacement retains descriptor kind");
+        };
+        *view = replacement.clone();
     }
-    if !replaced {
-        return Err(fault(
-            "FSR original composite does not sample the captured HDR allocation",
-        ));
-    }
-    Ok(entries.into())
+    Ok(edited.map(DescriptorMaterial::new))
 }
 
 fn make_targets(

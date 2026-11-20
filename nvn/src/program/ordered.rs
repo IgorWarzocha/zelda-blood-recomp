@@ -1,6 +1,6 @@
 use crate::{
-    Device, Error, PhysicalSlice, Program, Surface, TextureAccess, allocation::Span, commands::Op,
-    image_footprint::ImageFootprint, tiling,
+    DescriptorMaterial, Device, Error, PhysicalSlice, Program, Surface, TextureAccess,
+    allocation::Span, commands::Op, image_footprint::ImageFootprint, tiling,
 };
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
@@ -56,7 +56,7 @@ pub struct AccessPoint {
     pub index: usize,
     pub physical: Vec<PhysicalAccess>,
     pub images: Vec<TextureAccess>,
-    pub material: Option<Arc<[TextureAccess]>>,
+    pub materials: Arc<[DescriptorMaterial]>,
 }
 
 /// Representation transfer inserted immediately before one sealed native op.
@@ -134,12 +134,10 @@ pub(super) fn interleaved<'a>(
         .chain(&original[parts.last().map_or(0, |(index, _)| *index)..])
 }
 
-pub(super) type MaterialSurfaces = Arc<[(Surface, bool)]>;
-
 #[derive(Default)]
 pub(super) struct Publication {
     pub local: Vec<Surface>,
-    pub materials: Vec<MaterialSurfaces>,
+    pub materials: Vec<Arc<[Surface]>>,
     pub writes: Vec<TextureAccess>,
 }
 
@@ -154,24 +152,33 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Pu
     for (index, op) in ops.iter().enumerate() {
         step.op(op);
         let images = step.take();
-        let material = match op {
-            Op::Launch(launch) => launch.material(),
+        let materials = match op {
+            Op::Launch(launch)
+                if launch
+                    .materials()
+                    .iter()
+                    .any(|m| !m.texture_accesses().is_empty()) =>
+            {
+                Some(launch.materials())
+            }
             _ => None,
         };
         let mut physical = Vec::new();
         while raw.peek().is_some_and(|p| p.index == index) {
             physical.push(raw.next().unwrap().access);
         }
-        if physical.is_empty() && images.is_empty() && material.is_none() {
+        if physical.is_empty() && images.is_empty() && materials.is_none() {
             continue;
         }
         // Publication needs membership at surface granularity and geometry
         // only for writes. Alias planning still gets *every* use at its op.
-        if let Some(group) = material.filter(|g| seen_materials.insert(g.texture_accesses.as_ptr()))
+        for group in materials
+            .into_iter()
+            .flat_map(|groups| groups.iter())
+            .filter(|g| !g.texture_accesses().is_empty() && seen_materials.insert(g.identity()))
         {
-            publication.materials.push(group.images.clone());
-            for &index in &group.texture_writes {
-                let access = &group.texture_accesses[index];
+            publication.materials.push(group.surfaces().clone());
+            for access in group.texture_writes() {
                 writes.add(&access.surface, access.region, false, true, false);
             }
         }
@@ -193,7 +200,7 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Pu
             index,
             physical,
             images,
-            material: material.map(|g| g.texture_accesses.clone()),
+            materials: materials.cloned().unwrap_or_default(),
         });
     }
     debug_assert!(raw.next().is_none(), "footprint has no consuming operation");

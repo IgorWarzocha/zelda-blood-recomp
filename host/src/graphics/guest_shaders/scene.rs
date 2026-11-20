@@ -2,7 +2,8 @@
 use super::{banks::Bank, resident::StagePacket, roots, *};
 use n::ScenePostprocessStage as Stage;
 use nvn::{
-    Descriptor, DescriptorValue, Device, PhysicalSlice, PhysicalUse, ShaderPacket, TextureView,
+    Descriptor, DescriptorMaterial, DescriptorValue, Device, PhysicalSlice, PhysicalUse,
+    ShaderPacket, TextureView,
 };
 use std::collections::BTreeMap;
 
@@ -106,7 +107,7 @@ impl StagePacket {
                 write: false,
             })
             .collect();
-        let descriptors = replace_images(self, &request)?;
+        let materials = replace_images(self, &request)?;
         rewrite_memory(
             device,
             original,
@@ -150,7 +151,7 @@ impl StagePacket {
                 null_checks: self.null_checks.clone(),
                 roots,
                 uses: uses.into(),
-                descriptors,
+                materials,
             },
             indirect_driver,
         })
@@ -299,7 +300,7 @@ fn overlap(a: u64, a_size: u64, b: u64, b_size: u64) -> bool {
 fn replace_images(
     original: &StagePacket,
     request: &ScenePatch<'_>,
-) -> Result<Arc<[Descriptor]>, BootFault> {
+) -> Result<Arc<[DescriptorMaterial]>, BootFault> {
     let mut replacements = BTreeMap::new();
     for image in request.images {
         if replacements
@@ -310,7 +311,7 @@ fn replace_images(
         }
     }
     let writers = original
-        .descriptors
+        .descriptors()
         .iter()
         .filter(|desc| desc.write)
         .count();
@@ -327,15 +328,15 @@ fn replace_images(
         return Err(fault("native scene compute does not have one exact writer"));
     }
     let identities: std::collections::BTreeSet<_> = original
-        .descriptors
+        .descriptors()
         .iter()
         .filter_map(|d| match &d.value {
             DescriptorValue::Texture(view) => Some(view.surface().identity()),
             _ => None,
         })
         .collect();
-    let mut output = Vec::with_capacity(original.descriptors.len());
-    for descriptor in original.descriptors.iter() {
+    let mut output = Vec::with_capacity(original.descriptors().len());
+    for descriptor in original.descriptors() {
         let Some(replacement) = replacements.remove(&(descriptor.binding, descriptor.element))
         else {
             if descriptor.write && !request.canonical_output {
@@ -367,7 +368,11 @@ fn replace_images(
             "native scene descriptor replacement has no original slot",
         ));
     }
-    Ok(output.into())
+    Ok(if request.images.is_empty() {
+        original.materials.clone()
+    } else {
+        Arc::new([DescriptorMaterial::new(output)])
+    })
 }
 
 fn compatible(old: &TextureView, new: &TextureView) -> bool {

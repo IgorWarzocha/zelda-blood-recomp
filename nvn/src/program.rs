@@ -31,12 +31,10 @@ impl Program {
     }
     pub fn texture_surfaces(&self) -> impl Iterator<Item = &Surface> {
         let publication = &self.0.source.publication;
-        publication.local.iter().chain(
-            publication
-                .materials
-                .iter()
-                .flat_map(|m| m.iter().map(|(s, _)| s)),
-        )
+        publication
+            .local
+            .iter()
+            .chain(publication.materials.iter().flat_map(|m| m.iter()))
     }
     pub fn access_points(&self) -> &[AccessPoint] {
         &self.0.source.points
@@ -210,10 +208,8 @@ impl Compiled {
                     }
                     Op::Launch(l) => {
                         l.spans(|s, _| add(s));
-                        l.images(|s, w| {
-                            if w {
-                                writes.entry(s.0.handle).or_insert_with(|| s.clone());
-                            }
+                        l.written_images(|s| {
+                            writes.entry(s.0.handle).or_insert_with(|| s.clone());
                         });
                         launches = true;
                     }

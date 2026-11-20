@@ -3,10 +3,19 @@
 use super::*;
 
 struct Resolved {
-    _source: Weak<[nvn::TextureAccess]>,
-    accesses: Weak<[Access]>,
+    source: Weak<dyn Send + Sync>,
+    accesses: Option<Weak<[Access]>>,
     map: Option<u64>,
     missing_at: Option<u64>,
+}
+
+impl Resolved {
+    fn lend(&self) -> Option<Option<Arc<[Access]>>> {
+        match &self.accesses {
+            None => Some(None),
+            Some(rows) => rows.upgrade().map(Some),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -21,18 +30,18 @@ impl Entries {
     fn material(
         &mut self,
         pools: &Pools,
-        source: &Arc<[nvn::TextureAccess]>,
-    ) -> Result<(Arc<[Access]>, bool), BootFault> {
-        let id = source.as_ptr() as usize;
+        source: &nvn::DescriptorMaterial,
+    ) -> Result<(Option<Arc<[Access]>>, bool), BootFault> {
+        let id = source.identity();
         if let Some(known) = self.materials.entries.get(&id)
             && known
                 .map
                 .is_none_or(|r| r == pools.descriptor_map_revision())
             && known.missing_at.is_none_or(|n| n == self.installs)
-            && let Some(rows) = known.accesses.upgrade()
+            && let Some(rows) = known.lend()
         {
             self.materials.lent += 1;
-            self.materials.saved_rows += rows.len() as u64;
+            self.materials.saved_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
             if self.materials.lent.is_power_of_two() {
                 eprintln!(
                     "nvn: material alias plans lent={} prepared={} geometry_rows_reused={}",
@@ -44,22 +53,25 @@ impl Entries {
         let mut rows = Vec::new();
         let mut mapped = false;
         let mut missing = false;
-        for access in source.iter() {
-            missing |= !self.owners.contains_key(&access.surface.identity());
-            mapped |= self.collect_use(pools, access, &mut rows)?;
+        for access in source.texture_accesses() {
+            match self.collect_existing(pools, access, &mut rows)? {
+                Some(virtual_owner) => mapped |= virtual_owner,
+                None => missing = true,
+            }
         }
-        let rows: Arc<[_]> = rows.into();
+        let rows = (!rows.is_empty()).then(|| Arc::from(rows));
         self.materials.installed += 1;
         if self.materials.installed % 128 == 0 {
-            self.materials
-                .entries
-                .retain(|_, e| e.accesses.strong_count() != 0 && e._source.strong_count() != 0);
+            self.materials.entries.retain(|_, e| {
+                e.source.strong_count() != 0
+                    && e.accesses.as_ref().is_none_or(|r| r.strong_count() != 0)
+            });
         }
         self.materials.entries.insert(
             id,
             Resolved {
-                _source: Arc::downgrade(source),
-                accesses: Arc::downgrade(&rows),
+                source: source.lifetime_key().1,
+                accesses: rows.as_ref().map(Arc::downgrade),
                 map: mapped.then(|| pools.descriptor_map_revision()),
                 missing_at: missing.then_some(self.installs),
             },
@@ -88,19 +100,24 @@ impl Registry {
             for texture in &point.images {
                 virtual_owner |= entries.collect_use(pools, texture, &mut images)?;
             }
-            let material = if let Some(dir) = &point.material {
+            let mut materials = Vec::new();
+            for dir in point
+                .materials
+                .iter()
+                .filter(|dir| !dir.texture_accesses().is_empty())
+            {
                 let (rows, mapped) = entries.material(pools, dir)?;
                 virtual_owner |= mapped;
-                rows
-            } else {
-                Arc::default()
-            };
-            if !raw.is_empty() || !images.is_empty() || !material.is_empty() {
+                if let Some(rows) = rows {
+                    materials.push(rows);
+                }
+            }
+            if !raw.is_empty() || !images.is_empty() || !materials.is_empty() {
                 rows.push(AliasPoint {
                     index: point.index,
                     raw,
                     images,
-                    material,
+                    materials,
                 });
             }
         }
@@ -115,8 +132,19 @@ impl Entries {
         texture: &nvn::TextureAccess,
         images: &mut Vec<Access>,
     ) -> Result<bool, BootFault> {
+        Ok(self
+            .collect_existing(pools, texture, images)?
+            .unwrap_or(false))
+    }
+
+    fn collect_existing(
+        &mut self,
+        pools: &Pools,
+        texture: &nvn::TextureAccess,
+        images: &mut Vec<Access>,
+    ) -> Result<Option<bool>, BootFault> {
         let Some(owner) = self.owners.get_mut(&texture.surface.identity()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let virtual_owner = owner.pool.is_virtual();
         for geometry in owner.alias_geometry(pools, texture.region)? {
@@ -129,6 +157,6 @@ impl Entries {
                 write: texture.write,
             });
         }
-        Ok(virtual_owner)
+        Ok(Some(virtual_owner))
     }
 }

@@ -9,8 +9,8 @@ use super::{
 };
 use crate::graphics::guest_memory::DescriptorWitness;
 use nvn::{
-    BindingLayout, Descriptor, DescriptorValue, Device, PhysicalSlice, PhysicalUse, Pipeline,
-    Sampler,
+    BindingLayout, Descriptor, DescriptorMaterial, DescriptorValue, Device, PhysicalSlice,
+    PhysicalUse, Pipeline, Sampler,
 };
 use std::collections::VecDeque;
 mod mappings;
@@ -115,7 +115,7 @@ pub(crate) struct StagePacket {
     pub root: u64,
     pub uses: Arc<[PhysicalUse]>,
     pub layout: Arc<[BindingLayout]>,
-    pub descriptors: Arc<[Descriptor]>,
+    pub materials: Arc<[DescriptorMaterial]>,
     pub indirect_driver: Option<PhysicalSlice>,
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
@@ -136,6 +136,12 @@ impl StagePacket {
         &self.witnesses
     }
 
+    pub fn descriptors(&self) -> &[Descriptor] {
+        self.materials
+            .first()
+            .map_or(&[], DescriptorMaterial::descriptors)
+    }
+
     pub fn single_stage(&self) -> nvn::ShaderPacket {
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = self.root;
@@ -143,7 +149,7 @@ impl StagePacket {
             null_checks: self.null_checks.clone(),
             roots,
             uses: Arc::clone(&self.uses),
-            descriptors: Arc::clone(&self.descriptors),
+            materials: Arc::clone(&self.materials),
         }
     }
 
@@ -294,7 +300,18 @@ impl Recipe {
         }
 
         let stage = graphics::stage_flags(self.artifact.stage);
-        let descriptors = self.material.native(cache, device)?;
+        let materials = self.material.native(cache, device)?;
+        if let Some(material) = materials.first()
+            && material.texture_accesses().len() >= 64
+            && std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
+        {
+            eprintln!(
+                "nvn.stage_material material={:x} source={} rows={}",
+                material.identity(),
+                super::startup::hex(self.source.identity()),
+                material.texture_accesses().len()
+            );
+        }
         let mut state = roots::state(
             constants,
             memory,
@@ -346,7 +363,7 @@ impl Recipe {
             root: address,
             uses: uses.into(),
             layout: self.layout.clone(),
-            descriptors,
+            materials,
             indirect_driver,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),
