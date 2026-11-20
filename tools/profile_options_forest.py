@@ -143,7 +143,9 @@ class Capture:
             raise RuntimeError("B did not return to a nonblank title candidate")
         # 161625 verified Options remains highlighted after B. Up twice
         # selects Continue; the measured three-pulse route proceeds to Load.
-        self.press(("Up", "Up"), hold=.4, rest=.8)
+        self.press(("Up", "Up"))
+        if self.snapshot("title-continue")["classification"] != "nonblank":
+            raise RuntimeError("title selection became blank before Load inputs")
         for press in range(1, 4):
             self.press(("A",), hold=.4, rest=.8, press=press, route="load")
         edges = (json.loads(line) for line in (self.run / "menu-input-events.jsonl").read_text().splitlines())
