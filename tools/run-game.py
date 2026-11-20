@@ -19,7 +19,6 @@ from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, select_profile, validate_fault_source, verification
 import run_capture
 import run_resources
-from run_gpu_headroom import Guard as GpuHeadroomGuard
 from run_window_capture import WindowCapture
 from run_visual import VisualGate
 from run_visual_observation import Observation
@@ -347,12 +346,7 @@ def main():
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
-                if pid is None and (pid := game_pid(proc.pid)) is not None:
-                    try:
-                        guard = GpuHeadroomGuard(out, pid, lambda p: descendant(p, proc.pid))
-                    except ProcessLookupError:
-                        continue
-                    cleanup.callback(guard.close)
+                pid = pid or game_pid(proc.pid)
                 previous_ready = ready_at
                 gate.observe_log(elapsed)
                 if gpu_telemetry:
