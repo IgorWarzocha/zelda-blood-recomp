@@ -116,16 +116,15 @@ pub(crate) struct Encoding {
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: Option<crate::timestamp::Batch>,
-    pool: vk::CommandPool,
+    slot: Option<storage::Slot>,
     pub cmd: vk::CommandBuffer,
     writes: Vec<Surface>,
     pub(crate) window_writes: window_trace::Writes,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
-        if let Some(encoding) = &self.encoding {
-            self.ctx
-                .retire_program_storage((encoding.pool, encoding.cmd))
+        if let Some(slot) = self.encoding.as_mut().and_then(|e| e.slot.take()) {
+            self.ctx.retire_program_storage(slot);
         }
     }
 }
@@ -218,17 +217,17 @@ impl Compiled {
                 source.timestamp_count,
             )?)
         };
-        let (pool, cmd) = ctx.program_storage()?;
+        let slot = ctx.program_storage()?;
         let stream = Stream {
             ctx,
             source: &source,
             bridges: &bridges,
             launches: &replacements,
         };
-        let recorded = match stream.record(cmd, timestamps.as_ref(), None) {
+        let recorded = match slot.record(|cmd| stream.record(cmd, timestamps.as_ref(), None)) {
             Ok(body) => body,
             Err(e) => {
-                unsafe { ctx.vk.destroy_command_pool(pool, None) };
+                ctx.retire_program_storage(slot);
                 return Err(e);
             }
         };
@@ -241,8 +240,8 @@ impl Compiled {
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
                 timestamps,
-                pool,
-                cmd,
+                cmd: slot.command(),
+                slot: Some(slot),
                 writes: recorded.writes,
                 window_writes: recorded.window_writes,
             }),

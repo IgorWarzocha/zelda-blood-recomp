@@ -6,7 +6,8 @@ pub(crate) mod work;
 pub(crate) struct Context {
     headroom: Option<preflight::Guard>,
     pub work: Arc<work::WorkProgress>,
-    pub programs: std::sync::Mutex<crate::program::storage::Storage>,
+    // Drop idle native recording pages before the retained Vulkan device.
+    pub programs: crate::program::storage::Storage,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
@@ -52,11 +53,5 @@ impl Context {
             heaps: lease.heaps,
             renderer: lease,
         })
-    }
-}
-
-impl Drop for Context {
-    fn drop(&mut self) {
-        crate::program::storage::drain(&mut self.programs, &self.vk);
     }
 }

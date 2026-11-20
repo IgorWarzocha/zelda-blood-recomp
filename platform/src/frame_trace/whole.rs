@@ -130,6 +130,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_ordered_encoding"
             | "nvn_ordered_material"
             | "nvn_stage_preparation"
+            | "nvn_program_page"
+            | "nvn_program_storage"
             | "native_shader_store_load"
             | "nvn_pool_issue_retirement"
             | "nvn_publication_bytes"

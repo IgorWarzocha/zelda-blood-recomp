@@ -43,6 +43,7 @@ def host_window(events, bounds):
     movies, spans, durations = defaultdict(list), {}, defaultdict(list)
     cuts, programs, publication, bytes_by_kind = Counter(), Counter(), Counter(), Counter()
     pso, predicates, stage = Counter(), Counter(), []
+    storage, storage_lanes = Counter(), defaultdict(list)
     for ns, tid, kind, detail in events:
         if kind == "guest_present_complete":
             boundary = guest_boundary(kind, detail, ns)
@@ -103,7 +104,19 @@ def host_window(events, bounds):
                 "directory_reused", "directory_upload_bytes", "native_catalogue_classified_rows",
                 "native_catalogue_lent_rows", "native_material_expanded_rows"
             ) if (value := number(detail, k)) is not None}))
+        elif kind == "nvn_program_page":
+            storage["allocated_pools"] += 1
+            storage["allocated_buffers"] += number(detail, "slots", 0)
+        elif kind == "nvn_program_storage":
+            storage_lanes[number(detail, "lane")].append((ns, {
+                k: value for k in ("previous_requests", "reset_buffers")
+                if (value := number(detail, k)) is not None
+            }))
     return dict(**({"predicate_drive_totals_at_return": predicates} if predicates else {}),
+                **({"command_storage_allocations": storage,
+                    "command_storage_lane_interiors": {
+                        lane: counter_delta(rows) for lane, rows in storage_lanes.items()
+                    }} if storage or storage_lanes else {}),
                 window_seconds=(end - start) / 1e9, guest_display=cadence(displayed),
                 other_guest_completions=skipped,
                 movie_delivery_per_decoder=[cadence(ts) for ts in movies.values()],

@@ -1,81 +1,207 @@
+//! Physical recording slots are rented to retained programs, not guest lists.
 use crate::{Error, context::Context};
 use ash::vk;
-use std::sync::Mutex;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
-type Slot = (vk::CommandPool, vk::CommandBuffer);
+const LANES: usize = 8;
+const PAGE_SLOTS: u32 = 32;
+const IDLE_PAGES_PER_LANE: usize = 2;
+
+static NEXT_LANE: AtomicUsize = AtomicUsize::new(0);
+std::thread_local! {
+    static LANE: usize = NEXT_LANE.fetch_add(1, Ordering::Relaxed) % LANES;
+}
 
 #[derive(Default)]
-pub(crate) struct Storage {
-    idle: Vec<Slot>,
-    reused: u64,
-    created: u64,
+pub(crate) struct Storage([Mutex<Lane>; LANES]);
+
+#[derive(Default)]
+struct Lane {
+    ready: BTreeMap<u64, Ready>,
+    serial: u64,
+    idle_pages: usize,
+    requests: u64,
+    reset_buffers: u64,
+}
+
+struct Page {
+    device: vk::Device,
+    destroy: vk::PFN_vkDestroyCommandPool,
+    pool: vk::CommandPool,
+    serial: u64,
+    lane: usize,
+    capacity: AtomicUsize,
+    recording: Mutex<()>,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        unsafe { (self.destroy)(self.device, self.pool, std::ptr::null()) };
+    }
+}
+
+struct Ready {
+    page: Arc<Page>,
+    free: Vec<vk::CommandBuffer>,
+}
+
+pub(super) struct Slot {
+    page: Arc<Page>,
+    buffer: vk::CommandBuffer,
+}
+
+impl Slot {
+    pub(super) fn command(&self) -> vk::CommandBuffer {
+        self.buffer
+    }
+
+    pub(super) fn record<T>(
+        &self,
+        record: impl FnOnce(vk::CommandBuffer) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // Vulkan requires external synchronization of the pool across
+        // concurrent recording as well as reset/allocation. Already-issued
+        // sibling commands may remain pending.
+        let _recording = self.page.recording.lock().unwrap();
+        record(self.buffer)
+    }
 }
 
 impl Context {
-    pub(crate) fn program_storage(&self) -> Result<Slot, Error> {
+    pub(super) fn program_storage(&self) -> Result<Slot, Error> {
         self.preflight_memory(0)?;
-        let slot = {
-            let mut cache = self.programs.lock().unwrap();
-            let slot = cache.idle.pop();
-            if slot.is_some() {
-                cache.reused += 1;
-            } else {
-                cache.created += 1;
-            }
-            if (cache.reused + cache.created).is_power_of_two() && cache.reused >= 1024 {
-                eprintln!(
-                    "nvn.program_storage created={} reused={} idle={}",
-                    cache.created,
-                    cache.reused,
-                    cache.idle.len()
-                );
-            }
-            slot
-        };
-        if let Some((pool, cmd)) = slot {
-            // Exclusive again: the SDK no longer owns the program and every
-            // physical submission containing it has retired.
-            if let Err(e) = unsafe { self.vk.reset_command_pool(pool, Default::default()) } {
-                unsafe { self.vk.destroy_command_pool(pool, None) };
-                return Err(e.into());
-            }
-            return Ok((pool, cmd));
+        let index = LANE.with(|lane| *lane);
+        let mut lane = self.programs.0[index].lock().unwrap();
+        lane.requests += 1;
+        if lane.requests.is_multiple_of(1024) {
+            platform::frame_trace::event(
+                "nvn_program_storage",
+                format_args!(
+                    "lane={index} previous_requests={} pages_allocated={} reset_buffers={} idle_pages={}",
+                    lane.requests - 1,
+                    lane.serial,
+                    lane.reset_buffers,
+                    lane.idle_pages,
+                ),
+            );
         }
+        if let Some(mut entry) = lane.ready.last_entry() {
+            let ready = entry.get_mut();
+            let was_idle = ready.free.len() == ready.page.capacity.load(Ordering::Relaxed);
+            let buffer = ready
+                .free
+                .pop()
+                .expect("ready command pool has a free slot");
+            let page = ready.page.clone();
+            if ready.free.is_empty() {
+                entry.remove();
+            }
+            lane.idle_pages -= usize::from(was_idle);
+            return Ok(Slot { page, buffer });
+        }
+        lane.serial = lane
+            .serial
+            .checked_add(1)
+            .expect("command pool identity exhausted");
+        let serial = lane.serial;
+        drop(lane);
+
         let pool = unsafe {
             self.vk.create_command_pool(
-                &vk::CommandPoolCreateInfo::default().queue_family_index(self.family),
+                &vk::CommandPoolCreateInfo::default()
+                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
+                    .queue_family_index(self.family),
                 None,
             )
         }?;
-        match unsafe {
+        let page = Arc::new(Page {
+            device: self.vk.handle(),
+            destroy: self.vk.fp_v1_0().destroy_command_pool,
+            pool,
+            serial,
+            lane: index,
+            capacity: AtomicUsize::new(PAGE_SLOTS as usize),
+            recording: Mutex::default(),
+        });
+        // No other recording can see this pool until the first tranche is
+        // made available. Batch the driver requests across future programs.
+        let mut free = unsafe {
             self.vk.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
+                    .command_buffer_count(PAGE_SLOTS),
             )
-        } {
-            Ok(cmds) => Ok((pool, cmds[0])),
-            Err(e) => {
-                unsafe { self.vk.destroy_command_pool(pool, None) };
-                Err(e.into())
+        }?;
+        platform::frame_trace::event(
+            "nvn_program_page",
+            format_args!("lane={index} page={serial} slots={PAGE_SLOTS}"),
+        );
+        let buffer = free.pop().expect("allocated command pool tranche");
+        self.programs.0[index].lock().unwrap().ready.insert(
+            serial,
+            Ready {
+                page: page.clone(),
+                free,
+            },
+        );
+        Ok(Slot { page, buffer })
+    }
+
+    pub(super) fn retire_program_storage(&self, slot: Slot) {
+        let Slot { page, buffer } = slot;
+        let reset = {
+            let _recording = page.recording.lock().unwrap();
+            // Reset before Compiled releases the launch's descriptor/heap
+            // reservations. Only this slot has reached physical retirement.
+            let reset = unsafe {
+                self.vk
+                    .reset_command_buffer(buffer, vk::CommandBufferResetFlags::empty())
+            };
+            if let Err(e) = reset {
+                eprintln!("nvn: retired command buffer reset failed: {e:?}");
+                unsafe { self.vk.free_command_buffers(page.pool, &[buffer]) };
+            }
+            reset.is_ok()
+        };
+        let mut lane = self.programs.0[page.lane].lock().unwrap();
+        let serial = page.serial;
+        let capacity = if reset {
+            lane.reset_buffers += 1;
+            page.capacity.load(Ordering::Relaxed)
+        } else {
+            page.capacity.fetch_sub(1, Ordering::Relaxed) - 1
+        };
+        if reset {
+            lane.ready
+                .entry(serial)
+                .or_insert_with(|| Ready {
+                    page,
+                    free: Vec::new(),
+                })
+                .free
+                .push(buffer);
+        }
+        if lane
+            .ready
+            .get(&serial)
+            .is_some_and(|entry| entry.free.len() == capacity)
+        {
+            if lane.idle_pages < IDLE_PAGES_PER_LANE {
+                lane.idle_pages += 1;
+            } else {
+                // A full free list certifies no recording or physical
+                // submission still has a slot. Release outside the lane lock.
+                let retired = lane.ready.remove(&serial);
+                drop(lane);
+                drop(retired);
             }
         }
-    }
-
-    pub(crate) fn retire_program_storage(&self, slot: Slot) {
-        let mut cache = self.programs.lock().unwrap();
-        if cache.idle.len() < 128 {
-            cache.idle.push(slot);
-        } else {
-            drop(cache);
-            unsafe { self.vk.destroy_command_pool(slot.0, None) };
-        }
-    }
-}
-
-pub(crate) fn drain(cache: &mut Mutex<Storage>, vk: &ash::Device) {
-    for (pool, _) in cache.get_mut().unwrap().idle.drain(..) {
-        unsafe { vk.destroy_command_pool(pool, None) };
     }
 }
