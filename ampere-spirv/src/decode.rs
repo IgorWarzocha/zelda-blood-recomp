@@ -292,9 +292,9 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0x23e => pack_f16(word, guard, mode),
         0xe24 | 0x2a5 => imad(word, opcode, guard, mode),
         0x299 | 0x499 | 0x219 | 0xa19 | 0xc19 | 0x419 => shift_any(word, opcode, guard, mode),
-        0x300 | 0xd00 | 0x2bd => unary(word, Alu::Flo, guard),
-        0x309 | 0xd09 | 0x2bf => unary(word, Alu::Popc, guard),
-        0x2be | 0x301 => unary(word, Alu::BitRev, guard),
+        0x300 | 0xd00 | 0x2bd | 0x309 | 0xd09 | 0x2bf | 0x2be | 0x301 => {
+            bit_count(word, guard, mode)
+        }
         0x287 | 0x887 => usel(word, opcode, guard),
         0x83b => Ok(Inst::Local {
             store: false,

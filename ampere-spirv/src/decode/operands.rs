@@ -78,6 +78,9 @@ pub(super) fn guard(word: Word) -> Guard {
                 | 0x887
                 | 0x89c
                 | 0x883
+                | 0x2bd
+                | 0x2be
+                | 0x2bf
         ),
     }
 }

@@ -1,0 +1,31 @@
+{
+  "route": "Real Kokiri Load on native NVN, FSR Quality 1280x720 to 1920x1080. Per-invocation tracing armed after two nonblank windows following Load black; no trace atomics or guest override. Exact draw-list and pass12 source bytes checked. GPU readbacks waited for physical completion and live fault verdict.",
+  "build": {
+    "host_sha256": "8eef378767a16c02190eaa0a4563afc22bec4171c8870cdc30d18fe655425ac2",
+    "guest_sha256": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+    "source_base": "3fb1a5bd56d268c7864f29bce930c13119af392d",
+    "tracked_diff_sha256": "b6295b69150b858524d3871b8b7b9d896c84dc199db20a7c919d436a636d3ab0",
+    "compiler_id": "d43cc40ab7f0db8ccd429b13d65b66c4dd5942fe8845fe99da3cb496e6571f16",
+    "producer_artifact": "2381082f2d1e8f5a4750cb3d36266234a331d1b0e20fe45e13cc7f18135ff190",
+    "consumer_artifact": "6e3321bf87255a153b99c1cceed6e09b3693bba197f73f20f97efb8770d87395"
+  },
+  "producer": {
+    "ticket": 76624,
+    "boundary": "Executed stores to the first candidate span actually consumed by pass12",
+    "advertised_entries": 407,
+    "store_attempts_in_span": 950,
+    "distinct_candidate_values": 950,
+    "distinct_destination_slots": 227,
+    "zero_broadcast_base": 747,
+    "result": "Foliage generation does not supply duplicate candidate IDs in this span. Distinct candidates collide writing to the same slots. In captured CTA/warp 15/1, the elected lane reserved 301; some other lanes computed a zero base even though the ordered join was present."
+  },
+  "consumer": {
+    "same_input_ids_as_c": [4263, 4265, 4423],
+    "observed_invocations": 192,
+    "common_exit": "0xa560",
+    "predicate": "EXIT @!P1 after PLOP3 at 0xa4e0 (LUT 0xa8 over P3, P1 and PT). Blocking branch is identified in Rust; C's corresponding lane-local predicate values are not yet captured.",
+    "continuation": "Typed bit-operation fix affects both shaders. After it, first compare candidate writes and nonzero mesh work; only repeat the consumer predicate trace if rejection survives."
+  },
+  "cause": "Original BREV at 0x6b20 reads R6 from bits 32..39 to reverse the active warp mask. Old Rust reads R1 from bits 0..7 (opcode). Next FLO.SH at 0x6b30 must compute a leading offset, not the index of the most-significant bit. The subsequent elected lane and SHFL source depend on the result. Uniform-input and uniform-destination forms also used the wrong banks. The repair implements the instruction families, not a foliage-specific substitution.",
+  "exit": 0
+}

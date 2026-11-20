@@ -162,8 +162,14 @@ pub(crate) enum Alu {
     },
     LeaHi,
     IAbs,
-    Popc,
-    Flo,
+    Popc {
+        invert: bool,
+    },
+    Flo {
+        signed: bool,
+        distance: bool,
+        invert: bool,
+    },
     BitRev,
     PackF16 {
         merge: bool,

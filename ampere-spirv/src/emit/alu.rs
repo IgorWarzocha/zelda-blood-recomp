@@ -16,6 +16,15 @@ pub(super) fn scale_bits(scale: u32) -> u32 {
 }
 
 impl Gen {
+    fn bit_count_source(&mut self, operand: Operand, invert: bool) -> Result<u32, Error> {
+        let value = self.operand(operand, false)?;
+        Ok(if invert {
+            self.module.with_id(200, self.uint_ty, &[value])
+        } else {
+            value
+        })
+    }
+
     pub(super) fn alu(
         &mut self,
         op: Alu,
@@ -114,15 +123,32 @@ impl Gen {
             Alu::I2F(conversion) => self.int_to_float(a, conversion)?,
             Alu::IMnmx { signed, select } => self.imnmx(a, b, signed, select)?,
             Alu::Mufu { op } => self.mufu(op, a)?,
-            Alu::Popc => {
-                let value = self.operand(a, false)?;
+            Alu::Popc { invert } => {
+                let value = self.bit_count_source(a, invert)?;
                 self.module.with_id(205, self.uint_ty, &[value])
             }
-            Alu::Flo => {
-                let value = self.operand(a, false)?;
-                let signed = self.bitcast(self.int_ty, value);
-                let msb = self.module.ext(self.int_ty, self.glsl, 74, &[signed]);
-                self.bitcast(self.uint_ty, msb)
+            Alu::Flo {
+                signed,
+                distance,
+                invert,
+            } => {
+                let value = self.bit_count_source(a, invert)?;
+                let (input, count) = if signed {
+                    (self.bitcast(self.int_ty, value), 73)
+                } else {
+                    (value, 74)
+                };
+                let msb = self.module.ext(self.int_ty, self.glsl, count, &[input]);
+                let msb = self.bitcast(self.uint_ty, msb);
+                if distance {
+                    let none = self.uconst(u32::MAX);
+                    let absent = self.module.with_id(170, self.bool_ty, &[msb, none]);
+                    let top = self.uconst(31);
+                    let clz = self.module.with_id(130, self.uint_ty, &[top, msb]);
+                    self.module.with_id(169, self.uint_ty, &[absent, none, clz])
+                } else {
+                    msb
+                }
             }
             Alu::BitRev => {
                 let value = self.operand(a, false)?;

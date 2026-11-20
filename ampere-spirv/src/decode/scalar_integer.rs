@@ -288,26 +288,36 @@ pub(super) fn extend(word: Word, guard: Guard, mode: Error) -> Result<Inst, Erro
     })
 }
 
-pub(super) fn unary(word: Word, op: Alu, guard: Guard) -> Result<Inst, Error> {
-    let uniform = matches!(word.opcode(), 0xd00 | 0xd09 | 0x2bd | 0x2bf);
+pub(super) fn bit_count(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    let opcode = word.opcode();
+    // FLO/POPC have both register and uniform-source forms. Only the
+    // U-prefixed encodings select a uniform destination and predicate bank.
+    let uniform_destination = matches!(opcode, 0x2bd | 0x2be | 0x2bf);
+    let uniform_source = uniform_destination || matches!(opcode, 0xd00 | 0xd09);
+    let source = word.bits(32, 8) as u8;
+    let destination = word.bits(16, 8) as u8;
+    let invert = word.bits(63, 1) != 0;
+    let op = match opcode {
+        0x300 | 0xd00 | 0x2bd => Alu::Flo {
+            signed: opcode != 0x2bd && word.bits(73, 1) == 0,
+            distance: word.bits(74, 1) != 0,
+            invert: opcode != 0x2bd && invert,
+        },
+        0x309 | 0xd09 | 0x2bf => Alu::Popc { invert },
+        0x301 | 0x2be => Alu::BitRev,
+        _ => return Err(mode),
+    };
+    if (uniform_source && source > 63) || (uniform_destination && destination > 63) {
+        return Err(mode);
+    }
     Ok(Inst::Alu {
-        dest: if uniform {
-            Dest::Ur(word.bits(16, 8) as u8)
+        dest: if uniform_destination {
+            Dest::Ur(destination)
         } else {
-            Dest::Reg(word.bits(16, 8) as u8)
+            Dest::Reg(destination)
         },
         op,
-        a: reg_or_ur(
-            word,
-            if word.opcode() == 0x301 {
-                0
-            } else if uniform {
-                24
-            } else {
-                32
-            },
-            uniform,
-        ),
+        a: reg_or_ur(word, 32, uniform_source),
         b: zero_op(),
         c: zero_op(),
         scale: 4,

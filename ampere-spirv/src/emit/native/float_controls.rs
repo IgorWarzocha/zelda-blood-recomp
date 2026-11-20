@@ -23,8 +23,8 @@ pub(super) fn module_flush_safe(guest: &Guest, insts: &[Inst]) -> bool {
                 | Alu::Extend { .. }
                 | Alu::LeaHi
                 | Alu::IAbs
-                | Alu::Popc
-                | Alu::Flo
+                | Alu::Popc { .. }
+                | Alu::Flo { .. }
                 | Alu::BitRev
                 | Alu::Redux => true,
                 _ => false,
