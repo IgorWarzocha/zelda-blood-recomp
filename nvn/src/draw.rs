@@ -1,6 +1,8 @@
 use crate::{Error, PhysicalSlice, TextureView};
 use ash::vk;
 use std::sync::Arc;
+mod vertex_input;
+pub use vertex_input::VertexInput;
 #[derive(Clone)]
 pub enum DrawArgs {
     Mesh {
@@ -39,6 +41,7 @@ pub struct Draw {
     pub viewport: vk::Viewport,
     pub scissor: vk::Rect2D,
     pub vertices: Arc<[(u32, PhysicalSlice)]>,
+    pub vertex_input: Option<Arc<VertexInput>>,
     pub index: Option<(PhysicalSlice, vk::IndexType)>,
     pub args: DrawArgs,
     /// Exact sources and operand owners for the optional window receipt only.
@@ -90,7 +93,12 @@ impl Draw {
         }
         Ok(())
     }
-    pub(crate) fn encode(&self, ctx: &crate::context::Context, cmd: vk::CommandBuffer) {
+    pub(crate) fn encode(
+        &self,
+        ctx: &crate::context::Context,
+        cmd: vk::CommandBuffer,
+        dynamic_vertex_input: bool,
+    ) {
         let device = &ctx.vk;
         let attachment = |v: &TextureView| {
             vk::RenderingAttachmentInfo::default()
@@ -124,6 +132,9 @@ impl Draw {
             device.cmd_begin_rendering(cmd, &info);
             device.cmd_set_viewport(cmd, 0, &[self.viewport]);
             device.cmd_set_scissor(cmd, 0, &[self.scissor]);
+            if dynamic_vertex_input {
+                self.vertex_input.as_ref().unwrap().encode(ctx, cmd);
+            }
             for (i, s) in self.vertices.iter() {
                 device.cmd_bind_vertex_buffers(cmd, *i, &[s.span.buffer.handle], &[s.span.offset]);
             }

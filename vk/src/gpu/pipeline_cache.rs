@@ -148,6 +148,16 @@ impl PipelineCache {
         device: &ash::Device,
         infos: &[vk::GraphicsPipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
+        self.create_graphics_traced(device, infos, None)
+    }
+
+    pub(super) fn create_graphics_traced(
+        &self,
+        device: &ash::Device,
+        infos: &[vk::GraphicsPipelineCreateInfo<'_>],
+        trace_id: Option<usize>,
+    ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
+        use platform::frame_trace as trace;
         let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
         let mut feedback_infos: Vec<_> = feedback
             .iter_mut()
@@ -164,7 +174,34 @@ impl PipelineCache {
             .collect();
         let state = self.creation_state(device);
         let call = self.progress.begin("graphics", infos.len());
+        let trace = trace_id
+            .filter(|_| trace::event_enabled("nvn_graphics_pso"))
+            .map(|pso| (pso, trace::now_ns()));
         let result = unsafe { device.create_graphics_pipelines(state.handle, &instrumented, None) };
+        if let Some((pso, begin_ns)) = trace {
+            let end_ns = trace::now_ns();
+            let [valid, app_hits] = feedback.iter().fold([0, 0], |[valid, hits], f| {
+                use vk::PipelineCreationFeedbackFlags as F;
+                let hit = f
+                    .flags
+                    .contains(F::VALID | F::APPLICATION_PIPELINE_CACHE_HIT);
+                [
+                    valid + u32::from(f.flags.contains(F::VALID)),
+                    hits + u32::from(hit),
+                ]
+            });
+            let cache_only = infos.iter().all(|info| {
+                info.flags
+                    .contains(vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
+            });
+            let error = result.as_ref().err().map(|(_, error)| error.as_raw());
+            trace::event(
+                "nvn_graphics_pso",
+                format_args!(
+                    "phase=driver_return pso={pso} begin_ns={begin_ns} end_ns={end_ns} cache_only={cache_only} feedback_valid={valid} app_hits={app_hits} error={error:?}"
+                ),
+            );
+        }
         if result.is_ok() {
             state.generation.fetch_add(
                 cache_updates(&feedback, infos.iter().map(|info| info.flags)),

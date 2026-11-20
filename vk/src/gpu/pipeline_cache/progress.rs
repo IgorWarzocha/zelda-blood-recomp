@@ -66,7 +66,7 @@ impl Call {
         self.remove(Some(false), true);
         self.id = 0;
     }
-    fn remove(&self, success: Option<bool>, cache_miss: bool) {
+    fn remove(&self, success: Option<bool>, probe_miss: bool) {
         let call = self
             .progress
             .0
@@ -76,10 +76,10 @@ impl Call {
             .remove(&self.id);
         if let Some(call) = call {
             if call.started.elapsed() >= Duration::from_secs(1)
-                || !cache_miss && success != Some(true)
+                || !probe_miss && success != Some(true)
             {
                 eprintln!(
-                    "vk.native_compile returned id={} kind={} pipelines={} thread={} elapsed_ms={} success={success:?} cache_miss={cache_miss}; native object creation only, not execution or presentation",
+                    "vk.native_compile returned id={} kind={} pipelines={} thread={} elapsed_ms={} success={success:?} probe_miss={probe_miss}; native object creation only, not execution or presentation",
                     self.id,
                     call.kind,
                     call.count,

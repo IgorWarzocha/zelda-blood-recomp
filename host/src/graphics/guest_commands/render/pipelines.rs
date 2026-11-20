@@ -27,7 +27,7 @@ pub(super) struct Cache {
 struct Key {
     stages: StageSet<[u8; 32]>,
     descriptors: Arc<[BindingLayout]>,
-    fetch: Arc<Fetch>,
+    fetch: Option<Arc<Fetch>>,
     colors: Arc<[vk::Format]>,
     fixed: Fixed,
 }
@@ -109,8 +109,10 @@ impl Fixed {
             blend: g.blend.map(|v| v.unwrap_or(BLEND) & !7),
             color: g.color.unwrap_or(COLOR) & 0xfff,
             channel_mask: g.channel_mask.unwrap_or(u32::MAX),
-            polygon: g.polygon.unwrap_or(POLYGON),
-            depth_stencil: g.depth.unwrap_or(DEPTH),
+            // Only these bits reach raster::raster and raster::depth. The
+            // guest objects also carry data outside their packed state fields.
+            polygon: g.polygon.unwrap_or(POLYGON) & 0xff,
+            depth_stencil: g.depth.unwrap_or(DEPTH) & ((1 << 39) - 1),
             depth_bounds: g
                 .depth_bounds
                 .flatten()
@@ -156,7 +158,7 @@ impl Key {
     fn new(
         artifacts: StageSet<&n::Artifact>,
         descriptors: Arc<[BindingLayout]>,
-        fetch: Arc<Fetch>,
+        fetch: Option<Arc<Fetch>>,
         colors: Arc<[vk::Format]>,
         mut fixed: Fixed,
     ) -> Self {
@@ -183,15 +185,7 @@ impl Key {
         let p = &self.fixed;
         let (pipeline, effects) = self.prepare(device.caps(), e, |recipe, shaders| {
             device
-                .graphics(
-                    recipe,
-                    shaders,
-                    &self.descriptors,
-                    p.samples,
-                    false,
-                    0,
-                    p.rate.op,
-                )
+                .guest_graphics(recipe, shaders, &self.descriptors, p.samples, p.rate.op)
                 .map_err(InstallError::Device)
         })?;
         Ok(Installed {
@@ -339,7 +333,8 @@ impl Cache {
         let key = Key::new(
             artifacts.map(|stage| stage.map(Arc::as_ref)),
             assembly.layouts.clone(),
-            inputs.fetch.clone(),
+            (!device.caps().dynamic_vertex_input && artifacts[0].is_some())
+                .then(|| inputs.fetch.clone()),
             inputs.colors.clone(),
             Fixed {
                 rate,
@@ -377,7 +372,7 @@ impl Cache {
                                 .map(|s| s.graphics_request())
                                 .collect::<Option<Vec<_>>>()
                         {
-                            startup::record::publish(root, &links, key)?;
+                            startup::record::publish(root, &links, key, &inputs.fetch)?;
                         }
                         Ok(())
                     },

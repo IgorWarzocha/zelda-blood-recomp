@@ -15,6 +15,8 @@ pub struct DeviceShaderStage<'a> {
 
 pub struct DeviceGraphicsOptions {
     pub cache_only: bool,
+    pub dynamic_vertex_input: bool,
+    pub trace_id: Option<usize>,
     pub rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
     pub layout: vk::PipelineLayout,
     pub samples: vk::SampleCountFlags,
@@ -27,6 +29,8 @@ impl Default for DeviceGraphicsOptions {
     fn default() -> Self {
         Self {
             cache_only: false,
+            dynamic_vertex_input: false,
+            trace_id: None,
             rate_op: None,
             layout: vk::PipelineLayout::null(),
             samples: vk::SampleCountFlags::TYPE_1,
@@ -134,6 +138,27 @@ pub unsafe fn create_device_graphics(
             Stage::info(module, spec, *stage, subgroup.as_deref_mut())
         })
         .collect::<Vec<_>>();
+    let dynamic_vertex = [
+        DYNAMIC_RECTANGLES[0],
+        DYNAMIC_RECTANGLES[1],
+        vk::DynamicState::VERTEX_INPUT_EXT,
+    ];
+    let dynamic = if options.dynamic_vertex_input {
+        &dynamic_vertex[..]
+    } else {
+        &DYNAMIC_RECTANGLES
+    };
+    let static_recipe;
+    let recipe = if options.dynamic_vertex_input {
+        static_recipe = GraphicsRecipe {
+            vertex_bindings: &[],
+            vertex_attributes: &[],
+            ..*recipe
+        };
+        &static_recipe
+    } else {
+        recipe
+    };
     let mut fixed = FixedStorage::new(recipe, false);
     let mut fixed = fixed.state(
         recipe,
@@ -141,7 +166,7 @@ pub unsafe fn create_device_graphics(
         options.sample_shading,
         options.patch_control_points,
         recipe.negative_one_to_one,
-        &DYNAMIC_RECTANGLES,
+        dynamic,
     );
     let mut info = fixed.info(&stage_infos, options.layout, mesh);
     if options.cache_only {
@@ -160,7 +185,9 @@ pub unsafe fn create_device_graphics(
     pipeline_result(
         device,
         match &shard {
-            Some(job) => job.cache().create_graphics(device, &[info]),
+            Some(job) => job
+                .cache()
+                .create_graphics_traced(device, &[info], options.trace_id),
             None => unsafe {
                 device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
             },

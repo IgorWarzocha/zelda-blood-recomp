@@ -43,6 +43,7 @@ struct InputLayout {
     vertices: Vertices,
     interface: Arc<GraphicsInterface>,
     fetch: Arc<pipelines::Fetch>,
+    vertex_input: Option<Arc<nvn::VertexInput>>,
     colors: Arc<[vk::Format]>,
 }
 
@@ -178,10 +179,19 @@ impl Cache {
                 &vertices.bindings,
                 &vertices.attributes,
             ));
+            let vertex_input = if device.caps().dynamic_vertex_input && !mesh {
+                Some(Arc::new(
+                    nvn::VertexInput::new(device.caps(), &vertices.bindings, &vertices.attributes)
+                        .map_err(fault)?,
+                ))
+            } else {
+                None
+            };
             let inputs = Arc::new(InputLayout {
                 vertices,
                 interface: Arc::new(interface),
                 fetch,
+                vertex_input,
                 colors: attachments.formats.as_ref().into(),
             });
             self.interfaces.insert(input_key.clone(), inputs.clone());
@@ -345,6 +355,7 @@ impl Cache {
             scissor,
             index,
             vertices,
+            vertex_input: inputs.vertex_input.clone(),
             args,
             diagnostics,
         };

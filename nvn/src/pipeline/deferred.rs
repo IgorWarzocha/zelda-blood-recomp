@@ -57,7 +57,7 @@ impl PipelineCompiler {
         let flags = stages
             .iter()
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
-        let pipeline = self.graphics_layout(recipe, bindings, flags, samples)?;
+        let pipeline = self.graphics_layout(recipe, bindings, flags, samples, true)?;
         let options = graphics_options(&pipeline, samples, false, 0, rate_op);
         let job = GraphicsJob {
             pipeline: pipeline.clone(),
@@ -67,8 +67,16 @@ impl PipelineCompiler {
                 colors: &[],
                 ..*recipe
             },
-            bindings: recipe.vertex_bindings.into(),
-            attributes: recipe.vertex_attributes.into(),
+            bindings: if options.dynamic_vertex_input {
+                Box::default()
+            } else {
+                recipe.vertex_bindings.into()
+            },
+            attributes: if options.dynamic_vertex_input {
+                Box::default()
+            } else {
+                recipe.vertex_attributes.into()
+            },
             colors: recipe.colors.into(),
             stages,
             options,
@@ -78,6 +86,10 @@ impl PipelineCompiler {
 }
 
 impl<S: AsRef<[u32]>> GraphicsJob<S> {
+    pub fn pipeline_identity(&self) -> usize {
+        self.pipeline.identity()
+    }
+
     pub fn words(&self) -> usize {
         self.stages.iter().map(|s| s.words.as_ref().len()).sum()
     }

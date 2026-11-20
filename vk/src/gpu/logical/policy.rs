@@ -2,6 +2,39 @@
 use crate::Error;
 use ash::vk;
 
+pub(super) fn select<'a>(
+    features: vk::PhysicalDeviceFeatures2<'a>,
+    enabled: bool,
+    feature: &'a mut impl vk::ExtendsPhysicalDeviceFeatures2,
+) -> vk::PhysicalDeviceFeatures2<'a> {
+    if enabled {
+        features.push_next(feature)
+    } else {
+        features
+    }
+}
+
+pub(super) fn vertex_input(
+    loaded: &super::Loaded,
+    adapter: &super::Adapter,
+    available: bool,
+) -> vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT<'static> {
+    let mut feature = vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT::default();
+    if available {
+        unsafe {
+            loaded.instance().get_physical_device_features2(
+                adapter.physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut feature),
+            );
+        }
+    }
+    eprintln!(
+        "vk: NVN dynamic vertex input enabled={}; unavailable devices retain fixed vertex fetch PSOs",
+        feature.vertex_input_dynamic_state != 0,
+    );
+    feature
+}
+
 pub(super) fn capture_features(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,

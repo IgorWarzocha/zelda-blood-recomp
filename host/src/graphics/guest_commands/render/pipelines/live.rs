@@ -56,7 +56,29 @@ impl Compiler {
             })
             .map_err(InstallError::boot)?;
         remember()?;
-        match job.try_cached() {
+        let pso = pipeline.identity();
+        if platform::frame_trace::event_enabled("nvn_graphics_pso") {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hash = DefaultHasher::new();
+            key.hash(&mut hash);
+            platform::frame_trace::event(
+                "nvn_graphics_pso",
+                format_args!(
+                    "phase=request pso={pso} key={:016x} words={}",
+                    hash.finish(),
+                    job.words()
+                ),
+            );
+        }
+        let probe = job.try_cached();
+        platform::frame_trace::event(
+            "nvn_graphics_pso",
+            format_args!(
+                "phase=cache_probe pso={pso} supported={} result={probe:?}",
+                device.caps().pipeline_cache_control,
+            ),
+        );
+        match probe {
             Ok(true) => {
                 self.restored += 1;
                 if self.restored.is_power_of_two() {
@@ -155,6 +177,11 @@ impl Drop for Pool {
 }
 
 fn compile(job: Work, ceiling: usize, stop: &AtomicBool) {
+    let pso = job.pipeline_identity();
+    platform::frame_trace::event(
+        "nvn_graphics_pso",
+        format_args!("phase=admission pso={pso}",),
+    );
     let mut request =
         DriverAdmissionRequest::for_pipeline(job.words(), DriverKind::Graphics, ceiling, true);
     let permit = loop {
@@ -177,10 +204,25 @@ fn compile(job: Work, ceiling: usize, stop: &AtomicBool) {
     };
     match permit {
         Ok(mut permit) => {
-            if job.compile() {
+            platform::frame_trace::event(
+                "nvn_graphics_pso",
+                format_args!("phase=driver_start pso={pso}",),
+            );
+            let ready = job.compile();
+            platform::frame_trace::event(
+                "nvn_graphics_pso",
+                format_args!("phase=published pso={pso} success={ready}",),
+            );
+            if ready {
                 permit.driver_completed();
             }
         }
-        Err(error) => job.reject(error),
+        Err(error) => {
+            job.reject(error);
+            platform::frame_trace::event(
+                "nvn_graphics_pso",
+                format_args!("phase=admission_failed pso={pso}",),
+            );
+        }
     }
 }

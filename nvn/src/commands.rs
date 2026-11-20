@@ -51,12 +51,16 @@ impl Recording {
     /// Check only executable dependencies seen pending during recording.
     /// A later failure must not overtake an earlier unresolved draw.
     pub fn pipelines_ready(&self) -> Result<bool, Error> {
+        Ok(self.blocking_pipeline()?.is_none())
+    }
+
+    pub fn blocking_pipeline(&self) -> Result<Option<usize>, Error> {
         for pipeline in &self.pending {
             if pipeline.executable()?.is_none() {
-                return Ok(false);
+                return Ok(Some(pipeline.identity()));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// A queue-wide memory dependency captures no guest mappings.

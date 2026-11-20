@@ -174,7 +174,7 @@ impl Launch {
                 Action::Indirect(s) => {
                     vk.cmd_dispatch_indirect(cmd, s.span.buffer.handle, s.span.offset)
                 }
-                Action::Draw(d) => d.encode(&p.ctx, cmd),
+                Action::Draw(d) => d.encode(&p.ctx, cmd, p.dynamic_vertex_input),
             }
         }
         Ok(())
@@ -215,6 +215,11 @@ impl Recorder<'_> {
             Action::Indirect(s) => self.attach(s, true, false, false)?,
             Action::Draw(d) => {
                 d.check()?;
+                if p.0.dynamic_vertex_input && d.vertex_input.is_none() {
+                    return Err(Error::Invalid(
+                        "dynamic graphics draw lacks a vertex input declaration",
+                    ));
+                }
                 p.0.output.as_ref().unwrap().check(d, &p.0)?;
                 for s in d.inputs() {
                     self.attach(s, true, false, false)?

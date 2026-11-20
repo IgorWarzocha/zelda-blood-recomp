@@ -284,6 +284,7 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     root: &Path,
     links: &[[u8; 32]],
     key: &Key,
+    fetch: &Fetch,
 ) -> Result<(), BootFault> {
     let f = &key.fixed;
     let mut payload = Vec::new();
@@ -340,11 +341,11 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         .chain([
             f.depth.as_raw() as u32,
             f.stencil.as_raw() as u32,
-            key.fetch.bindings.len() as u32,
+            fetch.bindings.len() as u32,
         ])
-        .chain(key.fetch.bindings.iter().flatten().copied())
-        .chain([key.fetch.attributes.len() as u32])
-        .chain(key.fetch.attributes.iter().flatten().copied())
+        .chain(fetch.bindings.iter().flatten().copied())
+        .chain([fetch.attributes.len() as u32])
+        .chain(fetch.attributes.iter().flatten().copied())
         .chain(f.rate.rates)
         .chain([f.rate.op.as_raw() as u32])
     {

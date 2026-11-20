@@ -29,6 +29,7 @@ pub struct GpuCaps {
     pub mirror_clamp: bool,
     pub dynamic_texture_offsets: bool,
     pub pipeline_cache_control: bool,
+    pub dynamic_vertex_input: bool,
     pub cooperative_matrix: bool,
     pub depth_clip_control: bool,
     pub provoking_last: bool,
@@ -95,6 +96,7 @@ impl GameRenderer {
                 mirror_clamp: l.sampler_mirror_clamp_to_edge,
                 dynamic_texture_offsets: l.dynamic_texture_offsets,
                 pipeline_cache_control: l.pipeline_cache_control,
+                dynamic_vertex_input: l.vertex_input.is_some(),
                 cooperative_matrix: l.cooperative_matrix,
                 depth_clip_control: l.depth_clip_control,
                 provoking_last: l.provoking_last,
@@ -115,6 +117,10 @@ impl GameRenderer {
     }
 }
 impl RetainedDevice {
+    pub fn vertex_input(&self) -> Option<&ash::ext::vertex_input_dynamic_state::Device> {
+        self.owner.logical.vertex_input.as_ref()
+    }
+
     pub fn device_memory_budget(&self) -> Option<[u64; 2]> {
         self.owner
             .logical

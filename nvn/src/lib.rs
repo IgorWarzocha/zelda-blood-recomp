@@ -15,7 +15,7 @@ mod region;
 pub use rate::RateBinding;
 pub use region::{TextureRegion, TextureRegionUpload};
 mod draw;
-pub use draw::{Draw, DrawArgs};
+pub use draw::{Draw, DrawArgs, VertexInput};
 mod device;
 mod footprint;
 mod image_footprint;

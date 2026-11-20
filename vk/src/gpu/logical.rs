@@ -74,6 +74,12 @@ impl Logical {
         let mut maintenance8 = unsafe {
             maintenance8::query(loaded.instance(), adapter.physical, has(maintenance8::NAME))
         };
+        let mut vertex_input = policy::vertex_input(
+            loaded,
+            adapter,
+            has(ash::ext::vertex_input_dynamic_state::NAME),
+        );
+        let dynamic_vertex_input = vertex_input.vertex_input_dynamic_state != 0;
         let dynamic_texture_offsets = maintenance8.enabled != 0;
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let has_matrix = has(ash::khr::cooperative_matrix::NAME);
@@ -99,24 +105,12 @@ impl Logical {
             has(ash::ext::external_memory_host::NAME),
         );
         eprintln!("vk host import: alignment={host_import_alignment:?}");
-        if has_provoking {
-            query = query.push_next(&mut provoking);
-        }
-        if has_mesh {
-            query = query.push_next(&mut mesh);
-        }
-        if has_clip {
-            query = query.push_next(&mut clip);
-        }
-        if has_index8 {
-            query = query.push_next(&mut index8);
-        }
-        if has_feedback {
-            query = query.push_next(&mut feedback);
-        }
-        if has_robustness2 {
-            query = query.push_next(&mut robustness2);
-        }
+        query = policy::select(query, has_provoking, &mut provoking);
+        query = policy::select(query, has_mesh, &mut mesh);
+        query = policy::select(query, has_clip, &mut clip);
+        query = policy::select(query, has_index8, &mut index8);
+        query = policy::select(query, has_feedback, &mut feedback);
+        query = policy::select(query, has_robustness2, &mut robustness2);
         unsafe {
             loaded
                 .instance()
@@ -242,6 +236,10 @@ impl Logical {
             (dynamic_output, ash::ext::extended_dynamic_state2::NAME),
             (native_graphics, ash::khr::maintenance5::NAME),
             (
+                dynamic_vertex_input,
+                ash::ext::vertex_input_dynamic_state::NAME,
+            ),
+            (
                 shading_rate.is_some(),
                 ash::khr::fragment_shading_rate::NAME,
             ),
@@ -296,15 +294,10 @@ impl Logical {
                 .push_next(&mut fsr_requirements.mixed)
                 .push_next(&mut fsr_requirements.derivatives);
         }
-        if dynamic_texture_offsets {
-            features = features.push_next(&mut maintenance8);
-        }
-        if fault_reporting {
-            features = features.push_next(&mut fault_features);
-        }
-        if capture_request.is_some() {
-            features = features.push_next(&mut capture_features);
-        }
+        features = policy::select(features, dynamic_texture_offsets, &mut maintenance8);
+        features = policy::select(features, dynamic_vertex_input, &mut vertex_input);
+        features = policy::select(features, fault_reporting, &mut fault_features);
+        features = policy::select(features, capture_request.is_some(), &mut capture_features);
         let mut heap_features = super::descriptor_heap::Features::default();
         heap_features.descriptor_heap = native_graphics.into();
         let mut library_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
@@ -435,6 +428,9 @@ impl Logical {
             shader_stencil_export,
             maintenance5: maintenance5_enabled,
             dynamic_texture_offsets,
+            vertex_input: dynamic_vertex_input.then(|| {
+                ash::ext::vertex_input_dynamic_state::Device::new(loaded.instance(), &device)
+            }),
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
             host_query_reset: supported12.host_query_reset != 0,
             texel_alignment: [

@@ -40,6 +40,7 @@ pub(crate) struct Installed {
     pub bindings: BTreeMap<u32, BindingLayout>,
     pub point: vk::PipelineBindPoint,
     pub stages: vk::ShaderStageFlags,
+    pub dynamic_vertex_input: bool,
 }
 impl Drop for Installed {
     fn drop(&mut self) {
@@ -53,6 +54,10 @@ impl Drop for Installed {
     }
 }
 impl Pipeline {
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub(crate) fn executable(&self) -> Result<Option<vk::Pipeline>, Error> {
         self.0.executable.get().cloned().transpose()
     }
@@ -119,7 +124,7 @@ impl PipelineCompiler {
         output: Option<crate::output::Output>,
         create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
     ) -> Result<Pipeline, Error> {
-        let pipeline = self.layout(bindings, point, stages, output)?;
+        let pipeline = self.layout(bindings, point, stages, output, false)?;
         let handle = create(pipeline.0.layout)?;
         pipeline.0.executable.set(Ok(handle)).unwrap();
         Ok(pipeline)
@@ -131,6 +136,7 @@ impl PipelineCompiler {
         point: vk::PipelineBindPoint,
         stages: vk::ShaderStageFlags,
         output: Option<crate::output::Output>,
+        dynamic_vertex_input: bool,
     ) -> Result<Pipeline, Error> {
         let ctx = &self.0;
         let mut slots = BTreeMap::new();
@@ -199,6 +205,7 @@ impl PipelineCompiler {
             bindings: slots,
             point,
             stages,
+            dynamic_vertex_input,
             output,
             cache: Default::default(),
         })))
@@ -267,11 +274,45 @@ impl PipelineCompiler {
         patch_control_points: u32,
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
     ) -> Result<Pipeline, Error> {
+        self.create_graphics(
+            recipe,
+            stages,
+            bindings,
+            samples,
+            sample_shading,
+            patch_control_points,
+            rate_op,
+            false,
+        )
+    }
+
+    pub fn guest_graphics(
+        &self,
+        recipe: &GraphicsRecipe<'_>,
+        stages: &[DeviceShaderStage<'_>],
+        bindings: &[BindingLayout],
+        samples: vk::SampleCountFlags,
+        rate_op: vk::FragmentShadingRateCombinerOpKHR,
+    ) -> Result<Pipeline, Error> {
+        self.create_graphics(recipe, stages, bindings, samples, false, 0, rate_op, true)
+    }
+
+    fn create_graphics(
+        &self,
+        recipe: &GraphicsRecipe<'_>,
+        stages: &[DeviceShaderStage<'_>],
+        bindings: &[BindingLayout],
+        samples: vk::SampleCountFlags,
+        sample_shading: bool,
+        patch_control_points: u32,
+        rate_op: vk::FragmentShadingRateCombinerOpKHR,
+        guest: bool,
+    ) -> Result<Pipeline, Error> {
         let flags = stages
             .iter()
             .map(|s| s.stage)
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s);
-        let pipeline = self.graphics_layout(recipe, bindings, flags, samples)?;
+        let pipeline = self.graphics_layout(recipe, bindings, flags, samples, guest)?;
         let options = graphics_options(
             &pipeline,
             samples,
@@ -292,6 +333,7 @@ impl PipelineCompiler {
         bindings: &[BindingLayout],
         flags: vk::ShaderStageFlags,
         samples: vk::SampleCountFlags,
+        guest: bool,
     ) -> Result<Pipeline, Error> {
         if recipe.negative_one_to_one && !self.caps().depth_clip_control
             || recipe.raster.provoking_vertex_last && !self.caps().provoking_last
@@ -318,6 +360,7 @@ impl PipelineCompiler {
             vk::PipelineBindPoint::GRAPHICS,
             flags,
             Some(crate::output::Output::new(recipe, samples)),
+            guest && !mesh && self.caps().dynamic_vertex_input,
         )
     }
 }
@@ -330,6 +373,8 @@ fn graphics_options(
     rate_op: vk::FragmentShadingRateCombinerOpKHR,
 ) -> DeviceGraphicsOptions {
     DeviceGraphicsOptions {
+        dynamic_vertex_input: pipeline.0.dynamic_vertex_input,
+        trace_id: Some(pipeline.identity()),
         layout: pipeline.0.layout,
         samples,
         sample_shading,
