@@ -3,13 +3,31 @@
 use super::*;
 
 struct Slot {
-    source: nvn::PhysicalSlice,
+    sources: Box<[nvn::PhysicalSlice]>,
     value: Option<nvn::Readback>,
 }
 
 impl Slot {
-    fn range(&self) -> Range<u64> {
-        self.source.address()..self.source.address() + self.source.size()
+    fn ranges(&self) -> impl Iterator<Item = Range<u64>> + '_ {
+        self.sources
+            .iter()
+            .map(|s| s.address()..s.address() + s.size())
+    }
+
+    fn matches(&self, wanted: &[nvn::ReadResource]) -> bool {
+        // Retaining each backing prevents its physical address from being reused.
+        self.sources.len() == wanted.len()
+            && self.sources.iter().zip(wanted).all(|(saved, wanted)| {
+                raw_source(wanted)
+                    .is_some_and(|s| saved.address() == s.address() && saved.size() == s.size())
+            })
+    }
+}
+
+fn raw_source(source: &nvn::ReadResource) -> Option<&nvn::PhysicalSlice> {
+    match source {
+        nvn::ReadResource::Buffer(source) => Some(source),
+        nvn::ReadResource::Texture { .. } => None,
     }
 }
 
@@ -19,14 +37,14 @@ pub(super) struct Observed(std::collections::VecDeque<Slot>);
 impl Observed {
     pub(super) fn forget(&mut self, range: &Range<u64>) {
         self.0.retain(|s| {
-            let r = s.range();
-            r.end <= range.start || r.start >= range.end
+            s.ranges()
+                .all(|r| r.end <= range.start || r.start >= range.end)
         });
     }
 
     pub(super) fn invalidate(&mut self, cut: &Intervals<OwnerPlane>) {
         for slot in &mut self.0 {
-            if slot.value.is_some() && cut.overlaps(slot.range()).next().is_some() {
+            if slot.value.is_some() && slot.ranges().any(|r| cut.overlaps(r).next().is_some()) {
                 slot.value = None;
             }
         }
@@ -36,16 +54,21 @@ impl Observed {
 impl Aliases {
     pub(in crate::graphics::guest_memory) fn observe_raw(
         &mut self,
-        source: &nvn::PhysicalSlice,
+        sources: &[nvn::ReadResource],
         producer: u64,
     ) -> Option<nvn::Readback> {
-        if source.size() > 256 || (source.address() | source.size()) % 4 != 0 {
+        if sources.is_empty() {
             return None;
         }
+        sources.iter().try_fold(256u64, |remaining, source| {
+            let s = raw_source(source)?;
+            if !(s.address() | s.size()).is_multiple_of(4) {
+                return None;
+            }
+            remaining.checked_sub(s.size())
+        })?;
         let slots = &mut self.observed.0;
-        if let Some(i) = slots.iter().position(|s| {
-            s.source.address() == source.address() && s.source.size() == source.size()
-        }) {
+        if let Some(i) = slots.iter().position(|slot| slot.matches(sources)) {
             let mut slot = slots.remove(i).unwrap();
             let value = slot
                 .value
@@ -58,7 +81,7 @@ impl Aliases {
             slots.pop_front();
         }
         slots.push_back(Slot {
-            source: source.clone(),
+            sources: sources.iter().filter_map(raw_source).cloned().collect(),
             value: None,
         });
         None
@@ -73,23 +96,20 @@ impl Aliases {
         let mut sources = Vec::new();
         let mut indices = Vec::new();
         for (i, slot) in self.observed.0.iter().enumerate() {
-            let range = slot.range();
-            if batch
-                .pending
-                .current
-                .overlaps(range.clone())
-                .next()
-                .is_none()
+            if !slot
+                .ranges()
+                .any(|r| batch.pending.current.overlaps(r).next().is_some())
             {
                 continue;
             }
-            let mut raw = true;
-            self.current
-                .visible(&batch.pending.current, range, |_, plane| {
+            if slot.ranges().all(|r| {
+                let mut raw = true;
+                self.current.visible(&batch.pending.current, r, |_, plane| {
                     raw &= !matches!(plane, OwnerPlane::Image(_));
                 });
-            if raw {
-                sources.push(slot.source.clone());
+                raw
+            }) {
+                sources.push(slot.sources.as_ref());
                 indices.push(i);
             }
         }

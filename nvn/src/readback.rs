@@ -79,29 +79,41 @@ impl Readback {
 
 impl Device {
     /// Append the host-visible copies to the actual producer batch. Each
-    /// observer gets private storage and the same fault-checked receipt.
+    /// observer gets private storage and the same fault-checked receipt. Pack
+    /// each observer's exact fragments in order without reading their gaps.
     pub fn submit_observed(
         &mut self,
         programs: &[Program],
-        sources: &[PhysicalSlice],
+        sources: &[&[PhysicalSlice]],
     ) -> Result<(Submission, Vec<Readback>), Error> {
         if sources.is_empty() {
             return Ok((self.submit(programs)?, Vec::new()));
         }
         let mut stages = Vec::with_capacity(sources.len());
         let suffix = self.compile(|r| {
-            for source in sources {
-                r.attach(source, true, false, false)?;
-                let stage = Buffer::readback(self.context(), source.size())?;
+            for group in sources {
+                let size = group.iter().try_fold(0u64, |size, source| {
+                    if !(source.address() | source.size()).is_multiple_of(4) {
+                        return Err(Error::Invalid("unaligned observed readback"));
+                    }
+                    size.checked_add(source.size())
+                        .ok_or(Error::Invalid("observed readback size overflow"))
+                })?;
+                let stage = Buffer::readback(self.context(), size)?;
                 let dst = Span {
                     buffer: stage.clone(),
                     offset: 0,
-                    len: source.size(),
+                    len: size,
                 };
-                r.ops.push(Op::Copy {
-                    src: source.span.clone(),
-                    dst: dst.clone(),
-                });
+                let mut offset = 0;
+                for source in *group {
+                    r.attach(source, true, false, false)?;
+                    r.ops.push(Op::Copy {
+                        src: source.span.clone(),
+                        dst: dst.slice(offset, source.size()),
+                    });
+                    offset += source.size();
+                }
                 r.ops.push(Op::HostRead(dst));
                 stages.push(stage);
             }

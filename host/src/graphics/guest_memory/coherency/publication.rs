@@ -213,10 +213,8 @@ impl Resources {
                 }
             }
         }
-        let snapshot = match (&pages[..], &sources[..]) {
-            ([page], [nvn::ReadResource::Buffer(source)]) => {
-                self.aliases.observe_raw(source, page.submission)
-            }
+        let snapshot = match &pages[..] {
+            [page] => self.aliases.observe_raw(&sources, page.submission),
             _ => None,
         };
         let producer_copy = snapshot.is_some();
@@ -228,13 +226,14 @@ impl Resources {
             platform::frame_trace::event(
                 "nvn_cpu_readback",
                 format_args!(
-                    "first_page={} first_patch={:?} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={} producer_copy={producer_copy}",
+                    "first_page={} first_patch={:?} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={} readback_batch={} producer_copy={producer_copy}",
                     pages[0].address,
                     pages[0].patches.first().map(|(at, r)| (*at, r.len())),
                     pages.len(),
                     sources.len(),
                     native_offset - raw_bytes,
-                    pages.iter().map(|p| p.submission).max().unwrap()
+                    pages.iter().map(|p| p.submission).max().unwrap(),
+                    readback.receipt().value(),
                 ),
             );
         }
