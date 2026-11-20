@@ -11,6 +11,13 @@
     "encoded_astc_at_both": {"bytes": 730079568, "planes": 1301, "candidate_heap": 0, "prior_heap": 1},
     "meaning": "Nearest preceding heap censuses. Nonlocal type 2 was used for cold exact blocks. The sampling images remain device local."
   },
+  "late_shared_group": {
+    "join": "1477/6617 call group, per-program qualifier and projected-word counts matched across captures",
+    "candidate_then_prior_optimal_image_bytes": [8340282112, 9782974976],
+    "candidate_then_prior_optimal_image_count": [3856, 4628],
+    "fewer_live_optimal_image_bytes": 1442692864,
+    "fewer_live_optimal_images": 772
+  },
   "observed": {"qualified_material_groups": 5750, "selector_fallbacks": 0, "in_place_astc_copy_bytes_removed_at_least": 570813824, "in_place_initial_uploads_at_least": 1024},
   "scene_cuts": "Scenes 8 through 19 returned a WSI acceptance; scene 20 returned NotReady. For all 13 joined receipts 25/25 original HDR samples and 25/25 final FSR canvas samples were positive, while 0/25 sampled guest window source pixels were positive. This locates a contrast across guest composition, not proof of a broken pass or a wholly black image. Last captured window at 176s was classified black.",
   "result": "Expected wide descriptor slot deferral was observed, but the whole-trace allowlist did not retain exact omitted-slot events. No reserve stop before the budget stop. Do not compare last-image totals against the prior failure without matched progress. No visibly verified forest."
