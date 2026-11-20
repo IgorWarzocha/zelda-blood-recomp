@@ -159,8 +159,8 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, help="fresh offline evidence directory")
     parser.add_argument("--server", default="server", help="offline CPU producer SSH alias")
     parser.add_argument("--desktop-only", action="store_true", help="prepare on this computer without connecting to the server")
-    parser.add_argument("--cpu-executable", type=Path, default=ROOT / "target/release/prepare-shaders",
-                        help="matching desktop offline CPU producer")
+    parser.add_argument("--cpu-executable", type=Path,
+                        help="matching prebuilt desktop producer; default builds the workspace producer")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     parser.add_argument("--cpu-limit", type=int, default=75)
     options = parser.parse_args()

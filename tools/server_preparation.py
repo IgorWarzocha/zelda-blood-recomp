@@ -47,6 +47,7 @@ class Session:
         self.producer_revision = producer_revision
         self.resume = resume
         self.desktop_only = desktop_only
+        self.build_cpu_executable = cpu_executable is None and producer_revision is None
         self.cpu_executable = Path(cpu_executable or self.root / "target/release/prepare-shaders").resolve()
         self.pipeline = None
         self.node_reports = {}

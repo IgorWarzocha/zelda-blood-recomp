@@ -29,9 +29,10 @@ class Desktop:
                 *map(str, arguments)]
 
     def verify(self):
-        binary = self.session.cpu_executable
-        if binary == self.session.root / "target/release/prepare-shaders" and not binary.exists():
-            # The game build does not compile the offline producer.
+        if self.session.build_cpu_executable:
+            # The game build can leave an executable with a stale emission ID.
+            # Cargo validates the default producer; explicit binaries and
+            # frozen revisions instead require an exact prebuilt match.
             self.session.run(self.command([
                 "cargo", "build", "--manifest-path", self.session.root / "host/Cargo.toml",
                 "--release", "--locked", "--offline", "--features", "legacy-nvn",
