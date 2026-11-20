@@ -323,13 +323,17 @@ impl Recipe {
                 !qualifiers.is_empty()
             );
         }
-        let mut state = roots::state(
-            constants,
-            memory,
-            image,
-            device.fault_address(&self.source.identity()),
-            self.words,
-        );
+        let (fault_address, tagged) = device.fault_lane(&self.source.identity());
+        if tagged {
+            let ranges: Vec<_> = spans.iter().map(|s| (s.guest, s.bytes, s.access)).collect();
+            eprintln!(
+                "nvn.fault_packet source={} roots={:x?} requested={:x?} resident={ranges:x?}",
+                super::startup::hex(self.source.identity()),
+                self.hint_pointers,
+                self.windows
+            );
+        }
+        let mut state = roots::state(constants, memory, image, fault_address, self.words);
         state.hint_address = hint_address;
         state.hint_count = hints.len() as u32;
         if !hints.is_empty() {

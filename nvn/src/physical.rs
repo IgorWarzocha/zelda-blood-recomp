@@ -143,8 +143,10 @@ impl Device {
             true,
         ))
     }
-    pub fn fault_address(&self, source: &[u8; 32]) -> u64 {
-        self.fault.address + crate::fault::offset(source)
+    /// Device verdict address and whether this original has a private diagnostic lane.
+    pub fn fault_lane(&self, source: &[u8; 32]) -> (u64, bool) {
+        let offset = crate::fault::offset(source);
+        (self.fault.address + offset, offset != 0)
     }
     pub fn begin_read_physical_ranges(
         &mut self,
