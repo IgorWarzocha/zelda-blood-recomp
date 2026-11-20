@@ -5,8 +5,13 @@ use native_vk::graphics::{
     DeviceGraphicsOptions, DeviceShaderStage, GraphicsRecipe, create_device_compute_artifact,
     create_device_graphics,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+mod deferred;
 mod layout;
+pub use deferred::{GraphicsJob, GraphicsStage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingLayout {
@@ -29,7 +34,7 @@ pub(crate) struct Installed {
     pub output: Option<crate::output::Output>,
     pub cache: std::sync::Mutex<crate::descriptor::BindingCache>,
     pub ctx: Arc<Context>,
-    pub handle: vk::Pipeline,
+    executable: OnceLock<Result<vk::Pipeline, Error>>,
     pub layout: vk::PipelineLayout,
     pub set: vk::DescriptorSetLayout,
     pub bindings: BTreeMap<u32, BindingLayout>,
@@ -39,10 +44,21 @@ pub(crate) struct Installed {
 impl Drop for Installed {
     fn drop(&mut self) {
         unsafe {
-            self.ctx.vk.destroy_pipeline(self.handle, None);
+            if let Some(Ok(handle)) = self.executable.get() {
+                self.ctx.vk.destroy_pipeline(*handle, None);
+            }
             self.ctx.vk.destroy_pipeline_layout(self.layout, None);
             self.ctx.vk.destroy_descriptor_set_layout(self.set, None);
         }
+    }
+}
+impl Pipeline {
+    pub(crate) fn executable(&self) -> Result<Option<vk::Pipeline>, Error> {
+        self.0.executable.get().cloned().transpose()
+    }
+
+    pub(crate) fn installed(&self) -> bool {
+        matches!(self.0.executable.get(), Some(Ok(_)))
     }
 }
 impl Device {
@@ -103,6 +119,19 @@ impl PipelineCompiler {
         output: Option<crate::output::Output>,
         create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
     ) -> Result<Pipeline, Error> {
+        let pipeline = self.layout(bindings, point, stages, output)?;
+        let handle = create(pipeline.0.layout)?;
+        pipeline.0.executable.set(Ok(handle)).unwrap();
+        Ok(pipeline)
+    }
+
+    fn layout(
+        &self,
+        bindings: &[BindingLayout],
+        point: vk::PipelineBindPoint,
+        stages: vk::ShaderStageFlags,
+        output: Option<crate::output::Output>,
+    ) -> Result<Pipeline, Error> {
         let ctx = &self.0;
         let mut slots = BTreeMap::new();
         for &b in bindings {
@@ -162,26 +191,17 @@ impl PipelineCompiler {
                 return Err(e.into());
             }
         };
-        match create(layout) {
-            Ok(handle) => Ok(Pipeline(Arc::new(Installed {
-                ctx: ctx.clone(),
-                handle,
-                layout,
-                set,
-                bindings: slots,
-                point,
-                stages,
-                output,
-                cache: Default::default(),
-            }))),
-            Err(e) => {
-                unsafe {
-                    ctx.vk.destroy_pipeline_layout(layout, None);
-                    ctx.vk.destroy_descriptor_set_layout(set, None)
-                };
-                Err(e.into())
-            }
-        }
+        Ok(Pipeline(Arc::new(Installed {
+            ctx: ctx.clone(),
+            executable: OnceLock::new(),
+            layout,
+            set,
+            bindings: slots,
+            point,
+            stages,
+            output,
+            cache: Default::default(),
+        })))
     }
     pub fn compute_artifact(
         &self,
@@ -247,6 +267,32 @@ impl PipelineCompiler {
         patch_control_points: u32,
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
     ) -> Result<Pipeline, Error> {
+        let flags = stages
+            .iter()
+            .map(|s| s.stage)
+            .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s);
+        let pipeline = self.graphics_layout(recipe, bindings, flags, samples)?;
+        let options = graphics_options(
+            &pipeline,
+            samples,
+            sample_shading,
+            patch_control_points,
+            rate_op,
+        );
+        let result = unsafe {
+            create_device_graphics(&self.0.vk, recipe, stages, &options, self.0.artifacts.get())
+        }?;
+        pipeline.0.executable.set(Ok(result)).unwrap();
+        Ok(pipeline)
+    }
+
+    fn graphics_layout(
+        &self,
+        recipe: &GraphicsRecipe<'_>,
+        bindings: &[BindingLayout],
+        flags: vk::ShaderStageFlags,
+        samples: vk::SampleCountFlags,
+    ) -> Result<Pipeline, Error> {
         if recipe.negative_one_to_one && !self.caps().depth_clip_control
             || recipe.raster.provoking_vertex_last && !self.caps().provoking_last
         {
@@ -255,9 +301,6 @@ impl PipelineCompiler {
         if recipe.depth_bounds.is_some() && self.caps().core.depth_bounds == 0 {
             return Err(Error::Invalid("Vulkan depth bounds test not enabled"));
         }
-        let flags = stages
-            .iter()
-            .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
         use vk::ShaderStageFlags as S;
         let mesh = flags.contains(S::MESH_EXT);
         let supported = if mesh {
@@ -270,27 +313,28 @@ impl PipelineCompiler {
         if !supported {
             return Err(Error::Invalid("unsupported graphics stage combination"));
         }
-        self.install(
+        self.layout(
             bindings,
             vk::PipelineBindPoint::GRAPHICS,
             flags,
             Some(crate::output::Output::new(recipe, samples)),
-            |layout| unsafe {
-                create_device_graphics(
-                    &self.0.vk,
-                    recipe,
-                    stages,
-                    &DeviceGraphicsOptions {
-                        layout,
-                        samples,
-                        sample_shading,
-                        patch_control_points,
-                        rate_op: (rate_op != vk::FragmentShadingRateCombinerOpKHR::KEEP)
-                            .then_some(rate_op),
-                    },
-                    self.0.artifacts.get(),
-                )
-            },
         )
+    }
+}
+
+fn graphics_options(
+    pipeline: &Pipeline,
+    samples: vk::SampleCountFlags,
+    sample_shading: bool,
+    patch_control_points: u32,
+    rate_op: vk::FragmentShadingRateCombinerOpKHR,
+) -> DeviceGraphicsOptions {
+    DeviceGraphicsOptions {
+        layout: pipeline.0.layout,
+        samples,
+        sample_shading,
+        patch_control_points,
+        rate_op: (rate_op != vk::FragmentShadingRateCombinerOpKHR::KEEP).then_some(rate_op),
+        cache_only: false,
     }
 }

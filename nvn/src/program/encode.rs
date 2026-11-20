@@ -154,7 +154,7 @@ pub(super) fn record_op(
                     );
                 }
             });
-            l.encode(cmd);
+            l.encode(cmd)?;
         }
         Op::InitializeImage(surface) => surface.0.barrier(
             cmd,

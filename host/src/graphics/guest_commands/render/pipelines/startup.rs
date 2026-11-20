@@ -28,6 +28,7 @@ impl State {
         mut progress: impl FnMut(&mut Device, usize, usize) -> Result<(), BootFault>,
     ) -> Result<(), BootFault> {
         self.render.pipelines.root = Some(root.to_path_buf());
+        self.render.pipelines.live.bind_wake(self.wake.clone());
         let mut paths = Vec::new();
         // Install native observations first; their exact PSO state is known to
         // this producer. Older records remain usable compatibility candidates.
@@ -93,7 +94,7 @@ impl State {
                             Work::Driver { mut job, artifacts } => {
                                 let result = job.install(
                                     &compiler,
-                                    artifacts.each_ref().map(Option::as_deref),
+                                    artifacts.each_ref().map(Option::as_ref),
                                     workers,
                                     cancel,
                                     measurements,

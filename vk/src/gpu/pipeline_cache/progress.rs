@@ -59,10 +59,14 @@ impl Progress {
 }
 impl Call {
     pub(super) fn finish(mut self, success: bool) {
-        self.remove(Some(success));
+        self.remove(Some(success), false);
         self.id = 0;
     }
-    fn remove(&self, success: Option<bool>) {
+    pub(super) fn cache_probe_miss(mut self) {
+        self.remove(Some(false), true);
+        self.id = 0;
+    }
+    fn remove(&self, success: Option<bool>, cache_miss: bool) {
         let call = self
             .progress
             .0
@@ -71,9 +75,11 @@ impl Call {
             .calls
             .remove(&self.id);
         if let Some(call) = call {
-            if call.started.elapsed() >= Duration::from_secs(1) || success != Some(true) {
+            if call.started.elapsed() >= Duration::from_secs(1)
+                || !cache_miss && success != Some(true)
+            {
                 eprintln!(
-                    "vk.native_compile returned id={} kind={} pipelines={} thread={} elapsed_ms={} success={success:?}; native object creation only, not execution or presentation",
+                    "vk.native_compile returned id={} kind={} pipelines={} thread={} elapsed_ms={} success={success:?} cache_miss={cache_miss}; native object creation only, not execution or presentation",
                     self.id,
                     call.kind,
                     call.count,
@@ -87,7 +93,7 @@ impl Call {
 impl Drop for Call {
     fn drop(&mut self) {
         if self.id != 0 {
-            self.remove(None);
+            self.remove(None, false);
         }
     }
 }

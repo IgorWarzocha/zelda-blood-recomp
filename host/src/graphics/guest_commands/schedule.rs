@@ -94,6 +94,20 @@ impl Batch {
                         }
                     }
                     Point::Failure(error) => return Err((**error).clone()),
+                    Point::Pipeline(recording) => match recording.poll(gpu.device) {
+                        Ok(Some(program)) => {
+                            native.to_mut().push(program);
+                            None
+                        }
+                        Ok(None) => {
+                            flush(queue, gpu, &mut native)?;
+                            Some(Block::Issue)
+                        }
+                        Err(error) => {
+                            flush(queue, gpu, &mut native)?;
+                            return Err(error);
+                        }
+                    },
                     Point::Fence(_) => {
                         flush(queue, gpu, &mut native)?;
                         let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {

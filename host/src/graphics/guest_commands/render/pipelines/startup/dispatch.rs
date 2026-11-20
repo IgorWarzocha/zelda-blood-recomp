@@ -363,7 +363,7 @@ impl Job {
     pub fn install(
         &mut self,
         device: &PipelineCompiler,
-        artifacts: super::super::StageSet<&n::Artifact>,
+        artifacts: super::super::StageSet<&Arc<n::Artifact>>,
         workers: usize,
         cancel: &AtomicBool,
         measurements: &Measurements,

@@ -64,6 +64,7 @@ enum Point {
     Engine(u8),
     Event(events::Action),
     Scene(Arc<super::native_scene::Marker>),
+    Pipeline(Arc<list::Pending>),
     Conditional {
         test: predicate::Condition,
         programs: usize,

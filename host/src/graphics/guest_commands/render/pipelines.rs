@@ -1,4 +1,5 @@
 //! Startup and live drawing install the same device-local graphics executable.
+mod live;
 mod startup;
 
 use super::{
@@ -19,6 +20,7 @@ pub(super) struct Cache {
     installed: HashMap<Key, Installed>,
     root: Option<PathBuf>,
     startup_hits: usize,
+    live: live::Compiler,
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -142,8 +144,9 @@ pub(super) struct DrawPipeline {
     pub composite: Option<Effects>,
 }
 
+#[derive(Clone, Copy)]
 struct Executable<'a> {
-    artifacts: StageSet<&'a n::Artifact>,
+    artifacts: StageSet<&'a Arc<n::Artifact>>,
     bindings: &'a [vk::VertexInputBindingDescription],
     attributes: &'a [vk::VertexInputAttributeDescription],
     graphics: &'a Graphics,
@@ -177,6 +180,36 @@ impl Key {
         e: Executable<'_>,
         prepared: bool,
     ) -> Result<Installed, InstallError> {
+        let p = &self.fixed;
+        let (pipeline, effects) = self.prepare(device.caps(), e, |recipe, shaders| {
+            device
+                .graphics(
+                    recipe,
+                    shaders,
+                    &self.descriptors,
+                    p.samples,
+                    false,
+                    0,
+                    p.rate.op,
+                )
+                .map_err(InstallError::Device)
+        })?;
+        Ok(Installed {
+            pipeline,
+            effects,
+            prepared,
+        })
+    }
+
+    fn prepare<R>(
+        &self,
+        caps: &nvn::GpuCaps,
+        e: Executable<'_>,
+        start: impl FnOnce(
+            &GraphicsRecipe<'_>,
+            &[nvn::graphics::DeviceShaderStage<'_>],
+        ) -> Result<R, InstallError>,
+    ) -> Result<(R, Effects), InstallError> {
         let g = e.graphics;
         let p = &self.fixed;
         let words = e.artifacts[1].map_or(0, |s| s.program.fragment_mask);
@@ -224,14 +257,10 @@ impl Key {
             .into_iter()
             .flatten()
             .map(|s| {
-                let mut stage = guest_shaders::device_stage(s, device.caps());
+                let mut stage = guest_shaders::device_stage(s, caps);
                 if s.interface.writes_shading_rate {
-                    if !device
-                        .caps()
-                        .fragment_rates
-                        .as_ref()
-                        .is_some_and(|c| c.primitive)
-                        || s.stage == n::Stage::Mesh && !device.caps().mesh_rate
+                    if !caps.fragment_rates.as_ref().is_some_and(|c| c.primitive)
+                        || s.stage == n::Stage::Mesh && !caps.mesh_rate
                     {
                         return Err(InstallError::State(fault(
                             "native primitive shading rate is not enabled for stage",
@@ -247,21 +276,8 @@ impl Key {
             .iter()
             .flatten()
             .any(|s| s.interface.global_access & n::ACCESS_WRITE != 0);
-        Ok(Installed {
-            pipeline: device
-                .graphics(
-                    &recipe,
-                    &shaders,
-                    &self.descriptors,
-                    p.samples,
-                    false,
-                    0,
-                    p.rate.op,
-                )
-                .map_err(InstallError::Device)?,
-            effects: Effects::from_pipeline(&recipe, writes),
-            prepared,
-        })
+        let effects = Effects::from_pipeline(&recipe, writes);
+        Ok((start(&recipe, &shaders)?, effects))
     }
 }
 
@@ -319,9 +335,9 @@ impl Cache {
         let artifacts = assembly
             .stages
             .each_ref()
-            .map(|s| s.as_ref().map(|s| s.artifact.as_ref()));
+            .map(|s| s.as_ref().map(|s| &s.artifact));
         let key = Key::new(
-            artifacts,
+            artifacts.map(|stage| stage.map(Arc::as_ref)),
             assembly.layouts.clone(),
             inputs.fetch.clone(),
             inputs.colors.clone(),
@@ -341,30 +357,31 @@ impl Cache {
         let installed = match self.installed.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                let installed = e
-                    .key()
-                    .install(
-                        &device.pipeline_compiler(),
-                        Executable {
-                            artifacts,
-                            bindings: &inputs.vertices.bindings,
-                            attributes: &inputs.vertices.attributes,
-                            graphics,
-                        },
-                        false,
-                    )
-                    .map_err(InstallError::boot)?;
-                if let Some(root) = &self.root {
-                    let links = assembly
-                        .stages
-                        .iter()
-                        .flatten()
-                        .map(|s| s.graphics_request())
-                        .collect::<Option<Vec<_>>>();
-                    if let Some(links) = links {
-                        startup::record::publish(root, &links, e.key())?;
-                    }
-                }
+                let key = e.key();
+                let root = self.root.as_deref();
+                let installed = self.live.start(
+                    key,
+                    &device.pipeline_compiler(),
+                    Executable {
+                        artifacts,
+                        bindings: &inputs.vertices.bindings,
+                        attributes: &inputs.vertices.attributes,
+                        graphics,
+                    },
+                    || {
+                        if let Some(root) = root
+                            && let Some(links) = assembly
+                                .stages
+                                .iter()
+                                .flatten()
+                                .map(|s| s.graphics_request())
+                                .collect::<Option<Vec<_>>>()
+                        {
+                            startup::record::publish(root, &links, key)?;
+                        }
+                        Ok(())
+                    },
+                )?;
                 e.insert(installed)
             }
         };

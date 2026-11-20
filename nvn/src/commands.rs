@@ -38,6 +38,7 @@ pub struct Recording {
     pub(crate) revision: u64,
     pub(crate) used: BTreeMap<u64, Arc<Mapping>>,
     pub(crate) ops: Vec<Op>,
+    pub(crate) pending: Vec<crate::Pipeline>,
     pub(crate) poisoned: bool,
     pub(crate) footprint: crate::footprint::Footprint,
     pub(crate) physical: Vec<crate::program::Positioned>,
@@ -45,6 +46,17 @@ pub struct Recording {
 impl Recording {
     pub fn native_commands(&self) -> usize {
         self.ops.len()
+    }
+
+    /// Check only executable dependencies seen pending during recording.
+    /// A later failure must not overtake an earlier unresolved draw.
+    pub fn pipelines_ready(&self) -> Result<bool, Error> {
+        for pipeline in &self.pending {
+            if pipeline.executable()?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// A queue-wide memory dependency captures no guest mappings.
@@ -78,6 +90,7 @@ pub struct Recorder<'a> {
     pub(crate) maps: &'a Maps,
     pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
     pub(crate) ops: &'a mut Vec<Op>,
+    pub(crate) pending: &'a mut Vec<crate::Pipeline>,
     pub(crate) footprint: &'a mut crate::footprint::Footprint,
     pub(crate) physical: &'a mut Vec<crate::program::Positioned>,
 }

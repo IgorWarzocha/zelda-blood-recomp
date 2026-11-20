@@ -121,6 +121,7 @@ impl Device {
             revision: self.maps.revision,
             used: Default::default(),
             ops: Default::default(),
+            pending: Vec::new(),
             poisoned: false,
             footprint: Default::default(),
             physical: Vec::new(),
@@ -143,6 +144,7 @@ impl Device {
             tiling: &self.tiling,
             used: &mut owned.used,
             ops: &mut owned.ops,
+            pending: &mut owned.pending,
             footprint: &mut owned.footprint,
             physical: &mut owned.physical,
         })?;
@@ -151,6 +153,9 @@ impl Device {
     }
     pub fn finish(&self, mut owned: Recording) -> Result<Program, Error> {
         owned.validate(&self.ctx, &self.maps)?;
+        if !owned.pipelines_ready()? {
+            return Err(Error::Invalid("recording has an unresolved pipeline"));
+        }
         Compiled::finish(owned, self.timestamps.as_ref())
     }
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.

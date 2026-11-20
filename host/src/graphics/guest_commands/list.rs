@@ -2,6 +2,7 @@
 //! stream of SDK calls. An inherited suffix is realized once per compatible
 //! incoming state and reused by both CallCommands and queue submission.
 mod encode;
+mod pending;
 use super::{
     BootFault, DeviceModes, DeviceRef, Point, bindings::Registers, clear::Clear, compute::Dispatch,
     context_inputs::Inputs, draw_args::Draw, fault, graphics::Graphics, render,
@@ -11,6 +12,7 @@ use crate::graphics::{
     guest_memory::{DescriptorCached, Resources},
     guest_shaders,
 };
+pub(super) use pending::Pending;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
@@ -324,7 +326,14 @@ impl Native {
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
         if let Some(pending) = pending.take() {
-            self.programs.push(device.finish(pending).map_err(fault)?);
+            if matches!(pending.pipelines_ready(), Ok(true)) {
+                self.programs.push(device.finish(pending).map_err(fault)?);
+            } else {
+                self.point(
+                    self.programs.len(),
+                    &Point::Pipeline(Arc::new(Pending::new(pending))),
+                );
+            }
         }
         Ok(())
     }

@@ -37,7 +37,7 @@ mod pipeline;
 mod upload_arena;
 pub use map::MapVacancy;
 pub use physical::{PhysicalSlice, PhysicalUse};
-pub use pipeline::{BindingLayout, Pipeline, PipelineCompiler};
+pub use pipeline::{BindingLayout, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler};
 pub mod graphics {
     pub use native_vk::graphics::{
         ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState, ShadingRateState,
@@ -72,11 +72,12 @@ pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};
 
 use ash::vk;
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Error {
     ShaderFault([u32; 8]),
     AttributedShaderFault { source: [u8; 32], words: [u32; 8] },
     Loader(String),
+    DriverAdmission(String),
     NoDevice(&'static str),
     Vulkan(vk::Result),
     Address(u64),

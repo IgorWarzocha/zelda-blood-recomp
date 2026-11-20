@@ -171,7 +171,16 @@ impl PipelineCache {
                 Ordering::Relaxed,
             );
         }
-        call.finish(result.is_ok());
+        if matches!(&result, Err((_, vk::Result::PIPELINE_COMPILE_REQUIRED)))
+            && infos.iter().all(|info| {
+                info.flags
+                    .contains(vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
+            })
+        {
+            call.cache_probe_miss();
+        } else {
+            call.finish(result.is_ok());
+        }
         result
     }
 

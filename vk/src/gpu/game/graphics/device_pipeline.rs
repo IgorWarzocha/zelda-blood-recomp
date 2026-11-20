@@ -14,6 +14,7 @@ pub struct DeviceShaderStage<'a> {
 }
 
 pub struct DeviceGraphicsOptions {
+    pub cache_only: bool,
     pub rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
     pub layout: vk::PipelineLayout,
     pub samples: vk::SampleCountFlags,
@@ -25,6 +26,7 @@ pub struct DeviceGraphicsOptions {
 impl Default for DeviceGraphicsOptions {
     fn default() -> Self {
         Self {
+            cache_only: false,
             rate_op: None,
             layout: vk::PipelineLayout::null(),
             samples: vk::SampleCountFlags::TYPE_1,
@@ -94,6 +96,7 @@ fn pipeline_result(
 /// stages whose interface matches the live layout on `device`. Required
 /// features must be enabled, including dynamic rendering and, when requested,
 /// depth clip control, last provoking vertex, and per-stage subgroup size control.
+/// Cache-only creation requires enabled pipeline creation cache control.
 /// Pipeline lifetime and submission synchronization are the caller's responsibility.
 pub unsafe fn create_device_graphics(
     device: &ash::Device,
@@ -141,6 +144,9 @@ pub unsafe fn create_device_graphics(
         &DYNAMIC_RECTANGLES,
     );
     let mut info = fixed.info(&stage_infos, options.layout, mesh);
+    if options.cache_only {
+        info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
+    }
     let mut rates =
         vk::PipelineFragmentShadingRateStateCreateInfoKHR::default().fragment_size(vk::Extent2D {
             width: 1,

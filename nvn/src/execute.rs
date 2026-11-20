@@ -113,8 +113,12 @@ impl Launch {
                 });
         }
     }
-    pub fn encode(&self, cmd: vk::CommandBuffer) {
+    pub fn encode(&self, cmd: vk::CommandBuffer) -> Result<(), Error> {
         let p = &self.pipeline.0;
+        let handle = self
+            .pipeline
+            .executable()?
+            .ok_or(Error::Invalid("unresolved executable at native encoding"))?;
         let vk = &p.ctx.vk;
         if let Action::Draw(d) = &self.action
             && let Some(rate) = &d.rate
@@ -122,7 +126,7 @@ impl Launch {
             rate.convert(cmd)
         }
         unsafe {
-            vk.cmd_bind_pipeline(cmd, p.point, p.handle);
+            vk.cmd_bind_pipeline(cmd, p.point, handle);
             if let Some(set) = &self.set {
                 vk.cmd_bind_descriptor_sets(cmd, p.point, p.layout, 0, &[set.set], &[])
             }
@@ -136,6 +140,7 @@ impl Launch {
                 Action::Draw(d) => d.encode(&p.ctx, cmd),
             }
         }
+        Ok(())
     }
 }
 impl Recorder<'_> {
@@ -188,6 +193,14 @@ impl Recorder<'_> {
             packet: packet.clone(),
             action,
         })));
+        if !p.installed()
+            && !self
+                .pending
+                .iter()
+                .any(|pipeline| Arc::ptr_eq(&pipeline.0, &p.0))
+        {
+            self.pending.push(p.clone());
+        }
         Ok(())
     }
     pub fn draw(&mut self, p: &Pipeline, packet: &ShaderPacket, d: &Draw) -> Result<(), Error> {
