@@ -130,6 +130,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_pool_issue_retirement"
             | "nvn_publication_bytes"
             | "nvn_queue_submit"
+            | "nvn_cpu_readback"
+            | "nvn_graphics_pso"
             | "native_dependencies"
             | "native_enqueue_result"
             | "gpu_clock"
