@@ -55,6 +55,15 @@ def launch(command):
     # Trigger flags retain the runner's published spelling, including a linked
     # diagnostics directory. Resolving that alias here changes the PID key.
     run = published[0].absolute()
+    # A source build is not a missing host. Start PID discovery after Cargo
+    # finishes rather than burning its watchdog while the linker still runs.
+    if "--build" in command:
+        built = run / "build-result.json"
+        while not built.is_file():
+            if child.poll() is not None:
+                raise RuntimeError(f"runner exited during host build: {run}")
+            time.sleep(.2)
+        deadline = time.monotonic() + 120
     expected = f"ZELDA_FRAME_CAUSAL_TRIGGER={run / 'frame-causal-now'}".encode()
     while time.monotonic() < deadline and child.poll() is None:
         for proc in Path("/proc").iterdir():
