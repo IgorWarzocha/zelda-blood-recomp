@@ -2,6 +2,7 @@ use crate::GpuCaps;
 use ash::vk;
 use std::sync::Arc;
 pub(crate) struct Context {
+    pub programs: std::sync::Mutex<crate::program::storage::Storage>,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
@@ -22,6 +23,7 @@ impl Context {
         let instance = lease.instance().clone();
         let vk = lease.device().clone();
         Arc::new(Self {
+            programs: Default::default(),
             artifacts: Default::default(),
             timestamps: crate::timestamp::Support::load(
                 lease.entry(),
@@ -44,5 +46,11 @@ impl Context {
             heaps: lease.heaps,
             renderer: lease,
         })
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        crate::program::storage::drain(&mut self.programs, &self.vk);
     }
 }

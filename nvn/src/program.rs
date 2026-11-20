@@ -1,6 +1,7 @@
 mod encode;
 mod ordered;
 pub(crate) mod probe;
+pub(crate) mod storage;
 use crate::surface::{Surface, Transfer};
 use crate::{
     Error,
@@ -69,7 +70,7 @@ pub(crate) struct Compiled {
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
-        unsafe { self.ctx.vk.destroy_command_pool(self.pool, None) }
+        self.ctx.retire_program_storage((self.pool, self.cmd))
     }
 }
 const TRANSFER: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::ALL_TRANSFER;
@@ -139,21 +140,8 @@ impl Compiled {
                 source.timestamp_count,
             )?)
         };
-        let pool = unsafe {
-            ctx.vk.create_command_pool(
-                &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
-                None,
-            )
-        }?;
+        let (pool, cmd) = ctx.program_storage()?;
         let record = || -> Result<_, Error> {
-            let cmd = unsafe {
-                ctx.vk.allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(pool)
-                        .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(1),
-                )
-            }?[0];
             let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
             let mut writes = HashMap::new();
             let mut launches = false;
