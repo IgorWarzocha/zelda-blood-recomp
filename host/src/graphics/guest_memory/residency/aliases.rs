@@ -62,6 +62,12 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
     bytes: u64,
 }
 
+impl AliasBatch<'_> {
+    pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
+        self.programs.submit(device).map_err(fault)
+    }
+}
+
 impl Resources {
     pub fn submit_texels(
         &mut self,
@@ -79,7 +85,7 @@ impl Resources {
             &[],
             WordLoan::new(self.space.as_ref(), None),
         )?;
-        batch.programs.submit(device).map_err(fault)?;
+        batch.submit(device)?;
         self.aliases.commit(batch);
         Ok(())
     }

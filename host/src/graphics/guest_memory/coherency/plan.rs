@@ -132,7 +132,7 @@ impl Resources {
                 &[],
                 WordLoan::new(Some(space), None),
             )?;
-            let receipt = device.submit(&aliases.programs).map_err(fault)?;
+            let receipt = aliases.submit(device)?;
             self.aliases.commit(aliases);
             return Ok(receipt);
         }
