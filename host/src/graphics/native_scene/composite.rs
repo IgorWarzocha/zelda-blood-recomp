@@ -201,6 +201,7 @@ pub(super) fn plan(
     };
     let mut shaders = shader.clone();
     shaders.materials = materials;
+    shaders.qualifiers = Default::default();
     let private_target = targets.colors[0].as_ref().unwrap().surface().clone();
     Ok(Composite {
         draw: promoted,

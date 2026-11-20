@@ -2,6 +2,7 @@
 use std::sync::Arc;
 mod domain;
 mod evaluate;
+mod queued;
 pub use evaluate::{ScalarDomainWork, ScalarEvaluator, ScalarProgram, ScalarProgramWork};
 mod range;
 mod rebind;

@@ -27,6 +27,9 @@ impl Launch {
     pub(crate) fn materials(&self) -> &Arc<[DescriptorMaterial]> {
         &self.packet.materials
     }
+    pub(crate) fn qualifiers(&self) -> &Arc<[Arc<dyn crate::TextureQualifier>]> {
+        &self.packet.qualifiers
+    }
     pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         if let Action::Draw(d) = &self.action
             && let Some(rate) = &d.rate

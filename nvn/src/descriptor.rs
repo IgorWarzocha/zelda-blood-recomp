@@ -52,6 +52,17 @@ pub struct ShaderPacket {
     pub roots: [u64; 8],
     pub uses: Arc<[PhysicalUse]>,
     pub materials: Arc<[DescriptorMaterial]>,
+    pub qualifiers: Arc<[Arc<dyn TextureQualifier>]>,
+}
+
+/// Optional proof over the original queued shader inputs. This does not
+/// change the descriptor set or replace an executed guest read.
+pub trait TextureQualifier: Send + Sync {
+    fn material(&self) -> usize;
+    /// The callback supplies an authoritative, operation-local physical word.
+    /// Returns the conservative union of surface identities, or `None` to
+    /// consume this material's complete footprint.
+    fn select(&self, read: &mut dyn FnMut(u64) -> Option<u32>) -> Option<Vec<u64>>;
 }
 
 pub(crate) struct Bound {

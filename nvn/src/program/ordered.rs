@@ -57,6 +57,7 @@ pub struct AccessPoint {
     pub physical: Vec<PhysicalAccess>,
     pub images: Vec<TextureAccess>,
     pub materials: Arc<[DescriptorMaterial]>,
+    pub qualifiers: Arc<[Arc<dyn crate::TextureQualifier>]>,
 }
 
 /// Representation transfer inserted immediately before one sealed native op.
@@ -149,6 +150,7 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Pu
     let mut seen_materials = HashSet::new();
     let mut points = Vec::new();
     let mut raw = raw.into_iter().peekable();
+    let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
         step.op(op);
         let images = step.take();
@@ -201,6 +203,10 @@ pub(super) fn collect(ops: &[Op], raw: Vec<Positioned>) -> (Vec<AccessPoint>, Pu
             physical,
             images,
             materials: materials.cloned().unwrap_or_default(),
+            qualifiers: match op {
+                Op::Launch(launch) => launch.qualifiers().clone(),
+                _ => Arc::clone(&empty_qualifiers),
+            },
         });
     }
     debug_assert!(raw.next().is_none(), "footprint has no consuming operation");

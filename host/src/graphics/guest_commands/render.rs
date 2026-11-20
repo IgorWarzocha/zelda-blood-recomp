@@ -76,12 +76,14 @@ impl Assembly {
             _ => materials.flat_map(|s| s.iter().cloned()).collect(),
         };
         let mut null_checks = Vec::new();
+        let mut qualifiers = Vec::new();
         let mut roots = [0; 8];
         for stage in stages.iter().flatten() {
             roots[stage.artifact.stage.native_index()] = stage.root;
             layouts.extend_from_slice(&stage.layout);
             uses.extend_from_slice(&stage.uses);
             null_checks.extend_from_slice(&stage.null_checks);
+            qualifiers.extend_from_slice(&stage.qualifiers);
         }
         BindingLayout::bucket_arrays(&mut layouts, caps);
         Self {
@@ -92,6 +94,7 @@ impl Assembly {
                 roots,
                 uses: uses.into(),
                 materials,
+                qualifiers: qualifiers.into(),
             },
             layouts: layouts.into(),
         }

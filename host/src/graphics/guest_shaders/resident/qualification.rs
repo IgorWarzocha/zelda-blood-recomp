@@ -1,0 +1,307 @@
+//! Bind compiler-proven handle expressions to the unmodified queued launch.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+const TIC_MASK: u32 = (1 << 20) - 1;
+type BankWord = (u8, u32);
+
+pub(super) struct Plan {
+    fixed: BTreeMap<usize, BTreeSet<u32>>,
+    whole: BTreeSet<usize>,
+    picks: Vec<Pick>,
+    dependencies: BTreeSet<BankWord>,
+}
+
+#[derive(PartialEq)]
+struct Pick {
+    groups: Vec<usize>,
+    source: n::ImageHandleValue,
+    word_offset: u32,
+}
+
+impl Plan {
+    pub(super) fn compile(
+        descriptors: &super::super::descriptors::Descriptors<CheckedView>,
+        analysis: &n::Analysis,
+        words: &[Option<u32>],
+    ) -> Option<Self> {
+        if analysis.images.len() != words.len() {
+            return None;
+        }
+        let mut plan = Self {
+            fixed: BTreeMap::new(),
+            whole: BTreeSet::new(),
+            picks: Vec::new(),
+            dependencies: BTreeSet::new(),
+        };
+        for (index, group) in descriptors.images.iter().enumerate() {
+            // Never narrow storage accesses: their read/write authority is a
+            // separate fact from the sampled handle selected at this cut.
+            if group.declaration.kind != n::ImageKind::Sampled {
+                plan.whole.insert(index);
+            }
+        }
+        for (usage, word) in analysis.images.iter().zip(words) {
+            if usage.kind != n::ImageKind::Sampled {
+                continue;
+            }
+            let groups: Vec<_> = descriptors
+                .images
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.declaration.instructions.contains(&usage.instruction))
+                .map(|(index, _)| index)
+                .collect();
+            if groups.is_empty() {
+                continue;
+            }
+            if let Some(word) = word {
+                for index in groups {
+                    plan.fixed.entry(index).or_default().insert(word & TIC_MASK);
+                }
+                continue;
+            }
+            if let Some((source, word_offset, words)) = uniform_origin(*usage, analysis) {
+                let pick = Pick {
+                    groups,
+                    source,
+                    word_offset,
+                };
+                if !plan.picks.contains(&pick) {
+                    plan.dependencies.extend(words);
+                    plan.picks.push(pick);
+                }
+            } else {
+                plan.whole.extend(groups);
+            }
+        }
+        (!plan.picks.is_empty()).then_some(plan)
+    }
+
+    pub(super) fn realize(
+        self: &Arc<Self>,
+        descriptors: &super::super::descriptors::Descriptors<CheckedView>,
+        material: &DescriptorMaterial,
+    ) -> Option<Arc<Selector>> {
+        let mut groups = Vec::with_capacity(descriptors.images.len());
+        let mut all = BTreeSet::new();
+        let mut fixed = BTreeSet::new();
+        let mut slots = material.descriptors().iter();
+        for (index, group) in descriptors.images.iter().enumerate() {
+            let mut keys = Vec::with_capacity(group.elements.len());
+            for (element, &key) in group.elements.keys().enumerate() {
+                let descriptor = slots.next()?;
+                if descriptor.binding != group.declaration.binding
+                    || descriptor.element as usize != element
+                {
+                    return None;
+                }
+                let surface = match &descriptor.value {
+                    DescriptorValue::Texture(view) => Some(view.surface().identity()),
+                    DescriptorValue::NullSampledImage => None,
+                    _ => return None,
+                };
+                if let Some(surface) = surface {
+                    all.insert(surface);
+                    if descriptor.write
+                        || self.whole.contains(&index)
+                        || self
+                            .fixed
+                            .get(&index)
+                            .is_some_and(|keys| keys.contains(&key))
+                    {
+                        fixed.insert(surface);
+                    }
+                }
+                keys.push((key, surface));
+            }
+            groups.push(keys.into_boxed_slice());
+        }
+        if all == fixed {
+            return None;
+        }
+        Some(Arc::new(Selector {
+            plan: self.clone(),
+            material: material.identity(),
+            groups,
+            fixed: fixed.into_iter().collect(),
+        }))
+    }
+}
+
+fn uniform_origin(
+    usage: n::ImageUse,
+    analysis: &n::Analysis,
+) -> Option<(n::ImageHandleValue, u32, Vec<BankWord>)> {
+    let (source, word_offset) = match usage.handle {
+        n::ImageHandle::Constant { bank, byte } => (
+            n::ImageHandleValue::Scalar(n::ScalarExpr::cbuf(bank, byte)?),
+            0,
+        ),
+        n::ImageHandle::Register { .. } => {
+            let mut facts = analysis
+                .image_handle_sources
+                .iter()
+                .filter(|fact| fact.instruction == usage.instruction);
+            let fact = facts.next()?;
+            if facts.next().is_some() {
+                return None;
+            }
+            (fact.value.clone(), fact.word_offset)
+        }
+    };
+    let mut words = Vec::new();
+    let mut visit = |bank, byte| words.push((bank, byte));
+    let complete = match &source {
+        n::ImageHandleValue::Scalar(expr) => expr.queued_words(&mut visit),
+        n::ImageHandleValue::Loaded(root) => {
+            if root.path.depth != 0
+                || root.access != n::ACCESS_READ
+                || !word_offset.is_multiple_of(4)
+                || word_offset.checked_add(4)? > root.extent.bytes
+            {
+                return None;
+            }
+            visit(root.bank, root.byte);
+            visit(root.bank, root.byte.checked_add(4)?);
+            root.extent
+                .displacement
+                .as_ref()?
+                .terms
+                .iter()
+                .all(|term| term.queued_words(&mut visit))
+        }
+    };
+    complete.then_some((source, word_offset, words))
+}
+
+pub(super) struct Selector {
+    plan: Arc<Plan>,
+    material: usize,
+    groups: Vec<Box<[(u32, Option<u64>)]>>,
+    fixed: Vec<u64>,
+}
+
+enum Input {
+    Constant(u32),
+    Queued(u64),
+}
+
+struct BoundSelector {
+    selector: Arc<Selector>,
+    words: BTreeMap<BankWord, Input>,
+    spans: Arc<[n::MemorySpan]>,
+}
+
+impl Selector {
+    pub(super) fn bind(
+        self: &Arc<Self>,
+        recipe: &Recipe,
+        constants: &[n::ConstantBank; n::CBUF_COUNT],
+        spans: &[n::MemorySpan],
+    ) -> Option<Arc<dyn nvn::TextureQualifier>> {
+        let mut words = BTreeMap::new();
+        for &(bank, byte) in &self.plan.dependencies {
+            let slot = usize::from(bank);
+            let mapped = constants.get(slot)?;
+            if !byte.is_multiple_of(4)
+                || mapped.address == 0
+                || mapped.flags & n::ACCESS_READ == 0
+                || byte.checked_add(4)? > mapped.bytes
+            {
+                return None;
+            }
+            let input = if let Some(word) =
+                recipe
+                    .banks
+                    .immutable_word(&recipe.source, recipe.driver_patch, bank, byte)
+            {
+                Input::Constant(word)
+            } else if matches!(&recipe.banks.banks[slot], Bank::Guest(_)) {
+                let at = mapped.address.checked_add(u64::from(byte))?;
+                if !at.is_multiple_of(4) {
+                    return None;
+                }
+                Input::Queued(at)
+            } else {
+                // Includes GPU-patched indirect driver words.
+                return None;
+            };
+            words.insert((bank, byte), input);
+        }
+        Some(Arc::new(BoundSelector {
+            selector: self.clone(),
+            words,
+            spans: spans.into(),
+        }))
+    }
+}
+
+impl nvn::TextureQualifier for BoundSelector {
+    fn material(&self) -> usize {
+        self.selector.material
+    }
+
+    fn select(&self, read: &mut dyn FnMut(u64) -> Option<u32>) -> Option<Vec<u64>> {
+        let mut selected = self.selector.fixed.clone();
+        for pick in &self.selector.plan.picks {
+            let key = self.word(pick, read)? & TIC_MASK;
+            let mut matched = false;
+            for &index in &pick.groups {
+                let group = &self.selector.groups[index];
+                if let Ok(index) = group.binary_search_by_key(&key, |&(id, _)| id) {
+                    matched = true;
+                    selected.extend(group[index].1);
+                }
+            }
+            if !matched {
+                return None;
+            }
+        }
+        selected.sort_unstable();
+        selected.dedup();
+        Some(selected)
+    }
+}
+
+impl BoundSelector {
+    fn word(&self, pick: &Pick, read: &mut dyn FnMut(u64) -> Option<u32>) -> Option<u32> {
+        let mut cbuf = |bank, byte| match self.words.get(&(bank, byte))? {
+            Input::Constant(value) => Some(*value),
+            Input::Queued(address) => read(*address),
+        };
+        match &pick.source {
+            n::ImageHandleValue::Scalar(expr) => expr.eval_queued_uniform(&mut cbuf),
+            n::ImageHandleValue::Loaded(root) => {
+                let low = cbuf(root.bank, root.byte)?;
+                let high = cbuf(root.bank, root.byte.checked_add(4)?)?;
+                let pointer = u64::from(low) | (u64::from(high) << 32);
+                let offset = root.extent.displacement.as_ref()?;
+                let displacement = offset.terms.iter().try_fold(offset.constant, |sum, term| {
+                    sum.checked_add(i64::from(term.eval_queued_uniform(&mut cbuf)?))
+                })?;
+                // Validate the entire load against the shader's admitted
+                // directory, even when only one register supplies the handle.
+                let guest = pointer.checked_add_signed(displacement)?;
+                let span = &self.spans[self
+                    .spans
+                    .partition_point(|s| s.guest <= guest)
+                    .checked_sub(1)?];
+                let delta = guest - span.guest;
+                let bytes = u64::from(root.extent.bytes);
+                if span.access & root.access != root.access
+                    || delta.checked_add(bytes)? > span.bytes
+                {
+                    return None;
+                }
+                guest.checked_add(bytes)?;
+                let base = span.physical.checked_add(delta)?;
+                base.checked_add(bytes)?;
+                if base == 0 || !base.is_multiple_of(4) {
+                    return None;
+                }
+                read(base.checked_add(u64::from(pick.word_offset))?)
+            }
+        }
+    }
+}

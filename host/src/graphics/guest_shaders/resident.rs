@@ -15,6 +15,7 @@ use nvn::{
 use std::collections::VecDeque;
 mod mappings;
 mod material;
+mod qualification;
 use mappings::resident_uses;
 pub(super) use material::Material;
 
@@ -116,6 +117,7 @@ pub(crate) struct StagePacket {
     pub uses: Arc<[PhysicalUse]>,
     pub layout: Arc<[BindingLayout]>,
     pub materials: Arc<[DescriptorMaterial]>,
+    pub qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]>,
     pub indirect_driver: Option<PhysicalSlice>,
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
@@ -150,6 +152,7 @@ impl StagePacket {
             roots,
             uses: Arc::clone(&self.uses),
             materials: Arc::clone(&self.materials),
+            qualifiers: Arc::clone(&self.qualifiers),
         }
     }
 
@@ -300,16 +303,24 @@ impl Recipe {
         }
 
         let stage = graphics::stage_flags(self.artifact.stage);
-        let materials = self.material.native(cache, device)?;
+        let native = self.material.native(cache, device)?;
+        let materials = native.materials.clone();
+        let qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]> = native
+            .selector
+            .as_ref()
+            .and_then(|selector| selector.bind(self, &constants, &spans))
+            .map_or_else(Arc::default, |qualifier| Arc::new([qualifier]));
         if let Some(material) = materials.first()
             && material.texture_accesses().len() >= 64
             && std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
         {
             eprintln!(
-                "nvn.stage_material material={:x} source={} rows={}",
+                "nvn.stage_material material={:x} source={} rows={} selector={} bound={}",
                 material.identity(),
                 super::startup::hex(self.source.identity()),
-                material.texture_accesses().len()
+                material.texture_accesses().len(),
+                native.selector.is_some(),
+                !qualifiers.is_empty()
             );
         }
         let mut state = roots::state(
@@ -364,6 +375,7 @@ impl Recipe {
             uses: uses.into(),
             layout: self.layout.clone(),
             materials,
+            qualifiers,
             indirect_driver,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),

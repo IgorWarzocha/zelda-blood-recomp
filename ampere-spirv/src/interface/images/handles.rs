@@ -17,4 +17,6 @@ pub struct ImageHandleSource {
     /// Original image instruction; register names alone do not identify values.
     pub instruction: u32,
     pub value: ImageHandleValue,
+    /// Original loaded register word within the full load, zero for scalar values.
+    pub word_offset: u32,
 }

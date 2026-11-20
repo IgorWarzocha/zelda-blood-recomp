@@ -288,7 +288,7 @@ fn uniform_origins(
     use ImagePreparationRejection::*;
     let mut by_site = BTreeMap::new();
     for fact in &analysis.image_handle_sources {
-        if by_site.insert(fact.instruction, &fact.value).is_some() {
+        if by_site.insert(fact.instruction, fact).is_some() {
             return Err(IncompleteOrigins);
         }
     }
@@ -297,13 +297,14 @@ fn uniform_origins(
     }
     let mut origins = Vec::new();
     for usage in &analysis.images {
-        let value = *by_site.get(&usage.instruction).ok_or(IncompleteOrigins)?;
+        let fact = *by_site.get(&usage.instruction).ok_or(IncompleteOrigins)?;
+        let value = &fact.value;
         let bounded = match value {
             ImageHandleValue::Scalar(value) => value.invocation_invariant(),
             ImageHandleValue::Loaded(root) => {
                 root.access == ACCESS_READ
                     && root.path.depth == 0
-                    && root.extent.bytes == 4
+                    && fact.word_offset + 4 <= root.extent.bytes
                     && root.extent.displacement.as_ref().is_some_and(|offset| {
                         offset.terms.iter().all(ScalarExpr::invocation_invariant)
                     })
@@ -312,11 +313,12 @@ fn uniform_origins(
         if !bounded {
             return Err(UnboundedOrigins);
         }
-        if !origins.contains(&value) {
+        let origin = (value, fact.word_offset);
+        if !origins.contains(&origin) {
             if origins.len() == 2 {
                 return Err(UnboundedOrigins);
             }
-            origins.push(value);
+            origins.push(origin);
         }
     }
     if origins.is_empty() {

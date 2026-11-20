@@ -66,6 +66,7 @@ impl Device {
                     },
                 ]),
                 materials: Default::default(),
+                qualifiers: Default::default(),
                 null_checks: Default::default(),
             },
         })

@@ -5,7 +5,9 @@ use crate::interface::{GlobalRoot, ImageHandle, ImageHandleSource, ImageHandleVa
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Sources(BTreeMap<u16, GlobalRoot>);
+pub(super) struct Sources(BTreeMap<u16, Loaded>);
+
+pub(in super::super) type Loaded = (GlobalRoot, u32);
 
 fn key(dest: Dest) -> Option<u16> {
     match dest {
@@ -16,7 +18,7 @@ fn key(dest: Dest) -> Option<u16> {
 }
 
 impl Sources {
-    pub(super) fn write(&mut self, dest: Dest, value: Option<GlobalRoot>) {
+    pub(super) fn write(&mut self, dest: Dest, value: Option<Loaded>) {
         if let Some(key) = key(dest) {
             if let Some(value) = value {
                 self.0.insert(key, value);
@@ -32,11 +34,11 @@ impl Sources {
         old != self.0.len()
     }
 
-    fn get(&self, dest: Dest) -> Option<GlobalRoot> {
+    fn get(&self, dest: Dest) -> Option<Loaded> {
         self.0.get(&key(dest)?).cloned()
     }
 
-    pub(super) fn copied(&self, word: Word, instruction: &Inst) -> Option<(Dest, GlobalRoot)> {
+    pub(super) fn copied(&self, word: Word, instruction: &Inst) -> Option<(Dest, Loaded)> {
         let (dest, source) = match *instruction {
             Inst::Alu {
                 dest,
@@ -83,10 +85,11 @@ impl State {
     pub(in super::super) fn image_load(
         &self,
         index: usize,
-        word: Word,
+        words: &[Word],
         registers: &Bank<Origins>,
         uniforms: &Bank<Origins>,
-    ) -> Vec<(Dest, GlobalRoot)> {
+    ) -> Vec<(Dest, Loaded)> {
+        let word = words[index];
         if self.image_sources.is_none()
             || !matches!(word.opcode(), 0x381 | 0x981)
             || !matches!(word.bits(73, 3), 4..=6)
@@ -102,10 +105,24 @@ impl State {
         if input.1 || origin.stride != 1 << 31 || origin.path != PointerPath::default() {
             return Vec::new();
         }
-        let extent = consumer::extent(word, origin.delta.clone());
-        let Some(displacement) = extent.displacement else {
+        // The maximum congruence is still a residue, not an exact CB offset.
+        // Verify that the originating instruction really uses this fixed slot.
+        let producer = words[origin.producer / 4];
+        let byte = producer.bits(38, 16);
+        if byte != origin.byte
+            || !match producer.opcode() {
+                0xa11 | 0xab9 => true,
+                0xabb => producer.bits(24, 6) == 63 && byte < 0x8000,
+                0xb82 => producer.bits(24, 8) == 255 && byte < 0x8000,
+                _ => false,
+            }
+        {
             return Vec::new();
-        };
+        }
+        let extent = consumer::extent(word, origin.delta.clone());
+        if extent.displacement.is_none() {
+            return Vec::new();
+        }
         // This DAG describes the value at this load. Do not rebind it when a
         // later register acquires another value. Varying terms are complete
         // candidate domains, not a selected address. Runtime accepts only a
@@ -116,26 +133,25 @@ impl State {
                 if register >= 255 {
                     return None;
                 }
-                let displacement = displacement.clone().shifted(i64::from(part * 4))?;
                 Some((
                     Dest::Reg(register as u8),
-                    GlobalRoot {
-                        instruction: index as u32 * 16,
-                        bank: origin.bank,
-                        byte: origin.byte,
-                        access: crate::interface::ACCESS_READ,
-                        path: origin.path,
-                        extent: crate::interface::GlobalExtent {
-                            displacement: Some(displacement),
-                            bytes: 4,
+                    (
+                        GlobalRoot {
+                            instruction: index as u32 * 16,
+                            bank: origin.bank,
+                            byte: origin.byte,
+                            access: crate::interface::ACCESS_READ,
+                            path: origin.path,
+                            extent: extent.clone(),
                         },
-                    },
+                        part * 4,
+                    ),
                 ))
             })
             .collect()
     }
 
-    pub(in super::super) fn publish_image_load(&mut self, values: Vec<(Dest, GlobalRoot)>) {
+    pub(in super::super) fn publish_image_load(&mut self, values: Vec<(Dest, Loaded)>) {
         if let Some(sources) = &mut self.image_sources {
             for (dest, value) in values {
                 sources.write(dest, Some(value));
@@ -166,22 +182,25 @@ impl State {
             .image_sources
             .as_ref()
             .and_then(|sources| sources.get(dest));
-        let value = match (scalar, loaded) {
-            (Some(value), _) if value.invocation_invariant() => ImageHandleValue::Scalar(value),
+        let (value, word_offset) = match (scalar, loaded) {
+            (Some(value), _) if value.invocation_invariant() => {
+                (ImageHandleValue::Scalar(value), 0)
+            }
             // Block entry gives unknown registers an abstract Range. Keep the
             // original load witness instead of replacing it with that range.
-            (_, Some(origin)) => ImageHandleValue::Loaded(origin),
+            (_, Some((origin, word_offset))) => (ImageHandleValue::Loaded(origin), word_offset),
             (Some(value), None) if value.bounded_value() != Some((0, u32::MAX)) => {
                 // SEL, first-active and bounded CFG values can identify a small
                 // complete handle set despite differing between invocations.
                 // Runtime retains the opaque route when that set is too large.
-                ImageHandleValue::Scalar(value)
+                (ImageHandleValue::Scalar(value), 0)
             }
             _ => return None,
         };
         Some(ImageHandleSource {
             instruction: usage.instruction,
             value,
+            word_offset,
         })
     }
 }

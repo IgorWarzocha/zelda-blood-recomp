@@ -210,10 +210,9 @@ fn run(
             {
                 facts.image_handles.push(value);
             }
-            let loaded =
-                state
-                    .scalars
-                    .image_load(index, words[index], &state.origins, &state.uniform);
+            let loaded = state
+                .scalars
+                .image_load(index, words, &state.origins, &state.uniform);
             transfer::step(index, words, instructions, state, facts.as_deref_mut());
             let written = state
                 .scalars

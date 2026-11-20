@@ -152,6 +152,7 @@ impl StagePacket {
                 roots,
                 uses: uses.into(),
                 materials,
+                qualifiers: Default::default(),
             },
             indirect_driver,
         })

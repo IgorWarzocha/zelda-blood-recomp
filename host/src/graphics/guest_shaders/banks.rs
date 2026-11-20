@@ -134,8 +134,18 @@ impl Banks {
         bank: u8,
         byte: u32,
     ) -> Option<u32> {
+        self.immutable_word(source, launch.driver_patch(), bank, byte)
+    }
+
+    pub(super) fn immutable_word(
+        &self,
+        source: &n::Source,
+        patch: Option<(u64, u64)>,
+        bank: u8,
+        byte: u32,
+    ) -> Option<u32> {
         if bank == 0
-            && let Some((offset, size)) = launch.driver_patch()
+            && let Some((offset, size)) = patch
         {
             let byte = u64::from(byte);
             if byte < offset + size && offset < byte + 4 {

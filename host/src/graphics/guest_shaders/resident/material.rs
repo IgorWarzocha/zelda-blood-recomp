@@ -5,8 +5,14 @@ use std::sync::OnceLock;
 
 pub(in crate::graphics::guest_shaders) struct Material {
     pub(in crate::graphics::guest_shaders) descriptors: Descriptors<CheckedView>,
-    native: OnceLock<Arc<[DescriptorMaterial]>>,
+    qualify: Option<Arc<qualification::Plan>>,
+    native: OnceLock<Native>,
     directory: [OnceLock<Lookup>; 2],
+}
+
+pub(super) struct Native {
+    pub materials: Arc<[DescriptorMaterial]>,
+    pub selector: Option<Arc<qualification::Selector>>,
 }
 
 struct Lookup {
@@ -16,9 +22,15 @@ struct Lookup {
 }
 
 impl Material {
-    pub(in crate::graphics::guest_shaders) fn new(descriptors: Descriptors<CheckedView>) -> Self {
+    pub(in crate::graphics::guest_shaders) fn new(
+        descriptors: Descriptors<CheckedView>,
+        analysis: &n::Analysis,
+        words: &[Option<u32>],
+    ) -> Self {
+        let qualify = qualification::Plan::compile(&descriptors, analysis, words).map(Arc::new);
         Self {
             descriptors,
+            qualify,
             native: Default::default(),
             directory: Default::default(),
         }
@@ -93,9 +105,9 @@ impl Material {
         &self,
         cache: &mut StableCache,
         device: &mut Device,
-    ) -> Result<Arc<[DescriptorMaterial]>, BootFault> {
+    ) -> Result<&Native, BootFault> {
         if let Some(entries) = self.native.get() {
-            return Ok(entries.clone());
+            return Ok(entries);
         }
         let mut descriptors = Vec::new();
         for group in &self.descriptors.images {
@@ -128,15 +140,23 @@ impl Material {
                 });
             }
         }
-        Ok(self
-            .native
-            .get_or_init(|| {
-                if descriptors.is_empty() {
-                    Arc::default()
-                } else {
-                    Arc::new([DescriptorMaterial::new(descriptors)])
+        Ok(self.native.get_or_init(|| {
+            if descriptors.is_empty() {
+                Native {
+                    materials: Arc::default(),
+                    selector: None,
                 }
-            })
-            .clone())
+            } else {
+                let material = DescriptorMaterial::new(descriptors);
+                let selector = self
+                    .qualify
+                    .as_ref()
+                    .and_then(|plan| plan.realize(&self.descriptors, &material));
+                Native {
+                    materials: Arc::new([material]),
+                    selector,
+                }
+            }
+        }))
     }
 }
