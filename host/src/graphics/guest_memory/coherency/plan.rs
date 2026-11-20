@@ -222,9 +222,13 @@ impl Resources {
                 ),
             );
         }
-        let submit = prepare.and_then(|memory| {
-            let seed = self.coherence.seed(device, space, staged)?;
-            drop(capture);
+        let prepared = prepare.and_then(|memory| {
+            self.coherence
+                .seed(device, space, staged)
+                .map(|seed| (memory, seed))
+        });
+        drop(capture);
+        let submit = prepared.and_then(|(memory, seed)| {
             let aliases = self.aliases.prepare(
                 device,
                 programs,
