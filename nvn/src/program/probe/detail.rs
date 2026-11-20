@@ -50,6 +50,7 @@ impl Marks {
 
 pub(super) struct Detail {
     ctx: Arc<Context>,
+    pool: vk::CommandPool,
     marks: Marks,
     labels: Vec<(&'static str, String)>,
     pub slot: usize,
@@ -57,16 +58,8 @@ pub(super) struct Detail {
 }
 
 impl Detail {
-    pub fn record(p: &Compiled, pool: vk::CommandPool, slot: usize) -> Result<Self, Error> {
+    pub fn record(p: &Compiled, slot: usize) -> Result<Self, Error> {
         let ctx = &p.ctx;
-        let cmd = unsafe {
-            ctx.vk.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )
-        }?[0];
         let labels = ops(p)
             .map(|op| {
                 let meta = match op {
@@ -78,31 +71,44 @@ impl Detail {
             })
             .collect::<Vec<_>>();
         let count = 2 * labels.len() as u32 + 1;
-        let queries = unsafe {
-            ctx.vk.create_query_pool(
-                &vk::QueryPoolCreateInfo::default()
-                    .query_type(vk::QueryType::TIMESTAMP)
-                    .query_count(count),
+        let pool = unsafe {
+            ctx.vk.create_command_pool(
+                &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
                 None,
             )
         }?;
-        let detail = Self {
+        let mut detail = Self {
             ctx: ctx.clone(),
+            pool,
             marks: Marks {
-                pool: queries,
+                pool: vk::QueryPool::null(),
                 count,
             },
             labels,
             slot,
-            cmd,
+            cmd: vk::CommandBuffer::null(),
         };
+        unsafe {
+            detail.cmd = ctx.vk.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )?[0];
+            detail.marks.pool = ctx.vk.create_query_pool(
+                &vk::QueryPoolCreateInfo::default()
+                    .query_type(vk::QueryType::TIMESTAMP)
+                    .query_count(count),
+                None,
+            )?;
+        }
         Stream {
             ctx,
             source: &p.source,
             bridges: &p._bridges,
             launches: &p._launches,
         }
-        .record(cmd, None, Some(detail.marks))?;
+        .record(detail.cmd, None, Some(detail.marks))?;
         Ok(detail)
     }
 
@@ -138,6 +144,9 @@ impl Detail {
 
 impl Drop for Detail {
     fn drop(&mut self) {
-        unsafe { self.ctx.vk.destroy_query_pool(self.marks.pool, None) };
+        unsafe {
+            self.ctx.vk.destroy_command_pool(self.pool, None);
+            self.ctx.vk.destroy_query_pool(self.marks.pool, None);
+        }
     }
 }

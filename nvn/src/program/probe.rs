@@ -1,12 +1,14 @@
-//! Diagnostic endpoint stamps between sealed programs. Each sampled submit
-//! owns fresh queries. Never reset a query behind another in-flight execution.
+//! Diagnostic endpoint stamps between sealed programs, with storage leased
+//! until the exact sampled submit physically retires.
 use super::{Compiled, ordered};
 use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 mod detail;
+mod stamps;
 use detail::Detail;
 pub(super) use detail::Marks;
+use stamps::{Cache, MAX_PENDING, MAX_PENDING_MARKS, Stamps};
 
 const MAX_MARKS: usize = 4096;
 const MAX_DETAILED: usize = 4;
@@ -19,6 +21,11 @@ pub(crate) struct Probe {
     phased: bool,
     detailed_remaining: usize,
     pending: VecDeque<(u64, Sample)>,
+    pending_marks: usize,
+    cache: Cache,
+    pressure_skips: u64,
+    peak_pending: usize,
+    peak_marks: usize,
 }
 
 impl Probe {
@@ -50,6 +57,19 @@ impl Probe {
         if count > self.remaining {
             return Ok(None);
         }
+        let capacity = count.next_power_of_two();
+        if self.pending.len() == MAX_PENDING || self.pending_marks + capacity > MAX_PENDING_MARKS {
+            self.pressure_skips += 1;
+            if self.pressure_skips.is_power_of_two() {
+                eprintln!(
+                    "nvn.probe_pressure phase={generation} capacity={capacity} pending={} pending_marks={} skipped_submits={}",
+                    self.pending.len(),
+                    self.pending_marks,
+                    self.pressure_skips,
+                );
+            }
+            return Ok(None);
+        }
         if self.remaining == MAX_MARKS {
             ctx.renderer.trace_clock();
         }
@@ -58,17 +78,21 @@ impl Probe {
             .then(|| lists.iter().position(|p| detail::eligible(&p.0)))
             .flatten();
         self.detailed_remaining -= usize::from(detail_slot.is_some());
-        Sample::new(ctx, lists, generation, detail_slot).map(Some)
+        let stamps = self.cache.acquire(ctx, capacity)?;
+        Ok(Some(Sample::new(stamps, lists, generation, detail_slot)))
     }
 
     pub(crate) fn retain(&mut self, value: u64, sample: Sample) {
         eprintln!(
             "nvn.probe_admit phase={} owner={} batch={value} programs={}",
             sample.generation,
-            sample.ctx.renderer.trace_owner(),
+            sample.stamps.ctx.renderer.trace_owner(),
             sample.labels.len()
         );
+        self.pending_marks += sample.stamps.marks.len();
         self.pending.push_back((value, sample));
+        self.peak_pending = self.peak_pending.max(self.pending.len());
+        self.peak_marks = self.peak_marks.max(self.pending_marks);
     }
 
     pub(crate) fn retire(&mut self, done: u64) {
@@ -79,15 +103,23 @@ impl Probe {
         {
             let (value, sample) = self.pending.pop_front().unwrap();
             sample.report(value);
+            self.pending_marks -= sample.stamps.marks.len();
+            self.cache.recycle(sample.stamps);
+        }
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        if self.generation.is_some() {
+            self.cache
+                .report(self.pressure_skips, self.peak_pending, self.peak_marks);
         }
     }
 }
 
 pub(crate) struct Sample {
-    ctx: Arc<Context>,
-    pool: vk::CommandPool,
-    queries: vk::QueryPool,
-    marks: Vec<vk::CommandBuffer>,
+    stamps: Stamps,
     labels: Vec<String>,
     detail: Option<Detail>,
     start: Instant,
@@ -95,81 +127,32 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
-    fn new(
-        ctx: &Arc<Context>,
-        lists: &[Program],
-        generation: u64,
-        detail_slot: Option<usize>,
-    ) -> Result<Self, Error> {
-        let bits = ctx.caps.timestamp_bits;
-        if !(1..=64).contains(&bits) {
-            return Err(Error::Invalid("no queue timestamp support"));
-        }
-        let d = &ctx.vk;
-        let count = lists.len() as u32 + 1;
-        let pool = unsafe {
-            d.create_command_pool(
-                &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
-                None,
-            )
-        }?;
-        let mut s = Self {
-            ctx: ctx.clone(),
-            pool,
-            queries: vk::QueryPool::null(),
-            marks: vec![],
-            labels: vec![],
-            detail: None,
-            start: Instant::now(),
-            generation,
-        };
-        unsafe {
-            s.queries = d.create_query_pool(
-                &vk::QueryPoolCreateInfo::default()
-                    .query_type(vk::QueryType::TIMESTAMP)
-                    .query_count(count),
-                None,
-            )?;
-            s.marks = d.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(count),
-            )?;
-            for (i, &cmd) in s.marks.iter().enumerate() {
-                d.begin_command_buffer(
-                    cmd,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )?;
-                if i == 0 {
-                    d.cmd_reset_query_pool(cmd, s.queries, 0, count);
-                }
-                d.cmd_write_timestamp2(
-                    cmd,
-                    vk::PipelineStageFlags2::ALL_COMMANDS,
-                    s.queries,
-                    i as u32,
-                );
-                d.end_command_buffer(cmd)?;
-            }
-        }
-        s.labels = lists.iter().map(Program::diagnostic_label).collect();
-        if let Some(slot) = detail_slot {
-            match Detail::record(&lists[slot].0, pool, slot) {
-                Ok(detailed) => s.detail = Some(detailed),
-                Err(error) => eprintln!(
+    fn new(stamps: Stamps, lists: &[Program], generation: u64, detail_slot: Option<usize>) -> Self {
+        let start = Instant::now();
+        let labels = lists.iter().map(Program::diagnostic_label).collect();
+        let detail = detail_slot.and_then(|slot| match Detail::record(&lists[slot].0, slot) {
+            Ok(detailed) => Some(detailed),
+            Err(error) => {
+                eprintln!(
                     "nvn.gpu_op phase={generation} slot={slot} not_recorded={error:?}; using sealed program"
-                ),
+                );
+                None
             }
+        });
+        Self {
+            stamps,
+            labels,
+            detail,
+            start,
+            generation,
         }
-        Ok(s)
     }
 
     pub(crate) fn interleave(&self, buffers: &mut Vec<vk::CommandBufferSubmitInfo<'static>>) {
         let originals = std::mem::take(buffers);
+        debug_assert_eq!(originals.len(), self.labels.len());
         buffers.reserve(originals.len() * 2 + 1);
-        for (slot, (mut info, &mark)) in originals.into_iter().zip(&self.marks).enumerate() {
+        for (slot, (mut info, &mark)) in originals.into_iter().zip(&self.stamps.marks).enumerate() {
             if let Some(detail) = &self.detail
                 && detail.slot == slot
             {
@@ -179,24 +162,19 @@ impl Sample {
             buffers.push(info);
         }
         buffers.push(
-            vk::CommandBufferSubmitInfo::default().command_buffer(*self.marks.last().unwrap()),
+            vk::CommandBufferSubmitInfo::default()
+                .command_buffer(self.stamps.marks[self.labels.len()]),
         );
     }
 
     fn report(&self, value: u64) {
         let generation = self.generation;
-        let owner = self.ctx.renderer.trace_owner();
-        let mut times = vec![0u64; self.marks.len()];
-        let bits = self.ctx.caps.timestamp_bits;
-        let period = f64::from(self.ctx.caps.limits.timestamp_period);
-        let result = unsafe {
-            self.ctx.vk.get_query_pool_results(
-                self.queries,
-                0,
-                &mut times,
-                vk::QueryResultFlags::TYPE_64,
-            )
-        };
+        let ctx = &self.stamps.ctx;
+        let owner = ctx.renderer.trace_owner();
+        let mut times = vec![0u64; self.labels.len() + 1];
+        let bits = ctx.caps.timestamp_bits;
+        let period = f64::from(ctx.caps.limits.timestamp_period);
+        let result = self.stamps.results(&mut times);
         if result.is_err()
             || self.start.elapsed().as_secs_f64() * 1e9 >= period * 2f64.powi(bits as i32)
         {
@@ -215,15 +193,6 @@ impl Sample {
         }
         if let Some(detail) = &self.detail {
             detail.report(value, generation, owner, bits, period);
-        }
-    }
-}
-
-impl Drop for Sample {
-    fn drop(&mut self) {
-        unsafe {
-            self.ctx.vk.destroy_command_pool(self.pool, None);
-            self.ctx.vk.destroy_query_pool(self.queries, None);
         }
     }
 }
