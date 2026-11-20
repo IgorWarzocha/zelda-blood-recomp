@@ -128,49 +128,28 @@ impl crate::Kernel {
         if resume == Some(KernelResult::Timeout.code()) {
             return self.finish_sync(id, KernelResult::Timeout.code(), 0, regs);
         }
-        for _ in 0..8 {
-            if self.thread(id)?.cancel_sync {
-                self.thread_mut(id)?.cancel_sync = false;
-                return self.finish_sync(id, KernelResult::Cancelled.code(), 0, regs);
-            }
-            let sync = self.thread(id)?.sync.as_ref().map(|wait| SyncWait {
-                handles: wait.handles.clone(),
-                timeout: wait.timeout,
-                start: wait.start,
-            });
-            let Some(sync) = sync else {
-                return self.finish_sync(id, KernelResult::BadState.code(), 0, regs);
-            };
-            match self.scan(&sync.handles)? {
-                Scan::Bad => return self.finish_sync(id, KernelResult::BadHandle.code(), 0, regs),
-                Scan::Yes(index) => return self.finish_sync(id, 0, index as u64, regs),
-                Scan::No => {}
-            }
-            let left = self.remaining(&sync)?;
-            if let Some(0) = left {
-                return self.finish_sync(id, KernelResult::Timeout.code(), 0, regs);
-            }
-            let ns = left.unwrap_or(sync.timeout);
-            match self.begin_wait(id, WaitKind::Sync, ns)? {
-                WaitStart::Ready(code) if code == KernelResult::Timeout.code() => {
-                    return self.finish_sync(id, code, 0, regs);
-                }
-                WaitStart::Ready(_) => continue,
-                WaitStart::Parked => return Ok(Exec::Parked),
-            }
+        if self.thread(id)?.cancel_sync {
+            self.thread_mut(id)?.cancel_sync = false;
+            return self.finish_sync(id, KernelResult::Cancelled.code(), 0, regs);
         }
-        self.finish_sync(id, KernelResult::Timeout.code(), 0, regs)
-    }
-
-    fn remaining(&self, sync: &SyncWait) -> Result<Option<i64>, KernelError> {
-        if sync.timeout <= 0 {
-            return Ok(None);
+        let Some(sync) = self.thread(id)?.sync.as_ref() else {
+            return self.finish_sync(id, KernelResult::BadState.code(), 0, regs);
+        };
+        match self.scan(&sync.handles)? {
+            Scan::Bad => return self.finish_sync(id, KernelResult::BadHandle.code(), 0, regs),
+            Scan::Yes(index) => return self.finish_sync(id, 0, index as u64, regs),
+            Scan::No => {}
         }
-        let spent = self.now_ns.saturating_sub(sync.start);
-        if spent >= sync.timeout as u64 {
-            return Ok(Some(0));
+        let ns = if sync.timeout > 0 {
+            let spent = self.now_ns.saturating_sub(sync.start);
+            (sync.timeout as u64).saturating_sub(spent) as i64
+        } else {
+            sync.timeout
+        };
+        match self.begin_wait(id, WaitKind::Sync, ns)? {
+            WaitStart::TimedOut => self.finish_sync(id, KernelResult::Timeout.code(), 0, regs),
+            WaitStart::Parked => Ok(Exec::Parked),
         }
-        Ok(Some((sync.timeout as u64 - spent) as i64))
     }
 
     fn scan(&self, handles: &[u32]) -> Result<Scan, KernelError> {

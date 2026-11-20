@@ -8,7 +8,7 @@ use crate::phase::{After, Finish, Phase};
 use crate::thread::SchedState;
 
 pub(crate) enum WaitStart {
-    Ready(u32),
+    TimedOut,
     Parked,
 }
 
@@ -109,7 +109,7 @@ impl crate::Kernel {
         ns: i64,
     ) -> Result<WaitStart, KernelError> {
         if ns == 0 {
-            return Ok(WaitStart::Ready(KernelResult::Timeout.code()));
+            return Ok(WaitStart::TimedOut);
         }
         self.core_put(id)?;
         let deadline = deadline(self.now_ns, ns);
@@ -158,7 +158,7 @@ impl crate::Kernel {
     fn finish_timeout(&mut self, id: ThreadId) -> Result<WaitStart, KernelError> {
         let code = KernelResult::Timeout.code();
         if self.core_take(id)? {
-            return Ok(WaitStart::Ready(code));
+            return Ok(WaitStart::TimedOut);
         }
         self.park_result(id, code)?;
         Ok(WaitStart::Parked)

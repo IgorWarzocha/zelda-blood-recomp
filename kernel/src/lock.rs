@@ -159,8 +159,8 @@ impl crate::Kernel {
         regs: &mut Registers,
     ) -> Result<Exec, KernelError> {
         match self.begin_wait(id, kind, ns)? {
-            WaitStart::Ready(code) => {
-                regs.x[0] = u64::from(code);
+            WaitStart::TimedOut => {
+                regs.x[0] = u64::from(KernelResult::Timeout.code());
                 Ok(Exec::Done(SvcHandled::Kernel))
             }
             WaitStart::Parked => Ok(Exec::Parked),
