@@ -20,6 +20,7 @@ pub struct Device {
     pub(crate) uploads: crate::upload_arena::Uploads,
     pub(crate) fault: Arc<Buffer>,
     faults: Faults,
+    probe: crate::program::probe::Probe,
     submitted: u64,
     pending: VecDeque<(u64, Program)>,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
@@ -41,6 +42,7 @@ impl Device {
             tiling: Default::default(),
             fault,
             faults: Default::default(),
+            probe: Default::default(),
             uploads: Default::default(),
             ctx,
             timeline,
@@ -49,6 +51,10 @@ impl Device {
             pending: Default::default(),
             new_images: Vec::new(),
         })
+    }
+    /// Capture GPU program endpoints only during the host's diagnostic window.
+    pub fn profile_programs(&mut self, active: fn() -> bool) {
+        self.probe.arm(active);
     }
     pub fn name(&self) -> &str {
         &self.ctx.name
@@ -171,6 +177,22 @@ impl Device {
                 .chain(lists)
                 .map(|p| vk::CommandBufferSubmitInfo::default().command_buffer(p.0.cmd)),
         );
+        let probe = if self.probe.active.is_some() {
+            let mut sampled = Vec::new();
+            let lists = if let Some(init) = &init {
+                sampled.push(init.clone());
+                sampled.extend_from_slice(lists);
+                sampled.as_slice()
+            } else {
+                lists
+            };
+            self.probe.begin(&self.ctx, lists)?
+        } else {
+            None
+        };
+        if let Some(sample) = &probe {
+            sample.interleave(&mut buffers);
+        }
         if scene {
             for program in lists {
                 program.0.claim_scene()?;
@@ -182,10 +204,16 @@ impl Device {
                 if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
                     self.pending
                         .extend(init.iter().chain(lists).map(|p| (u64::MAX, p.clone())));
+                    if let Some(sample) = probe {
+                        self.probe.retain(u64::MAX, sample);
+                    }
                 }
                 return Err(error);
             }
         };
+        if let Some(sample) = probe {
+            self.probe.retain(receipt.value, sample);
+        }
         self.new_images.clear();
         if let Some(init) = init {
             self.pending.push_back((receipt.value, init));
@@ -308,6 +336,7 @@ impl Device {
         Ok(completed)
     }
     fn release(&mut self, value: u64) -> Result<(), Error> {
+        self.probe.retire(value);
         if let Some(clock) = &mut self.timestamps {
             clock.retire(value);
         }

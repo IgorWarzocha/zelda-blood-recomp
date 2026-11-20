@@ -16,6 +16,13 @@ pub(crate) struct Launch {
     action: Action,
 }
 impl Launch {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self.action {
+            Action::Dispatch(_) => "dispatch",
+            Action::Indirect(_) => "dispatch_indirect",
+            Action::Draw(_) => "draw",
+        }
+    }
     pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
         if let Some(set) = &self.set {
             for a in &set.texture_accesses {

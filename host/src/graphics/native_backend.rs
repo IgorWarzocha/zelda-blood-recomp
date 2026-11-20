@@ -75,6 +75,9 @@ impl GuestDevice {
             nvn::Device::on_renderer(&renderer).map_err(|error| BootFault::Graphics {
                 detail: format!("nvn device creation: {error}"),
             })?;
+        if std::env::var("ZELDA_GPU_OPERATION_PROFILE_CAUSAL").as_deref() == Ok("1") {
+            device.profile_programs(platform::frame_trace::active);
+        }
         device
             .set_timestamp_clock(crate::ticks::now, crate::ticks::HZ)
             .map_err(fault)?;

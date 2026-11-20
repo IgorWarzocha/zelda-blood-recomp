@@ -1,5 +1,6 @@
 mod encode;
 mod ordered;
+pub(crate) mod probe;
 use crate::surface::{Surface, Transfer};
 use crate::{
     Error,
