@@ -67,6 +67,14 @@ impl Launch {
     pub(crate) fn materials(&self) -> &Arc<[DescriptorMaterial]> {
         &self.packet.materials
     }
+
+    pub(crate) fn probe_pipeline(&self) -> (&Pipeline, Option<[u32; 3]>) {
+        let groups = match self.action {
+            Action::Dispatch(groups) => Some(groups),
+            _ => None,
+        };
+        (&self.pipeline, groups)
+    }
     pub(crate) fn qualifiers(&self) -> &Arc<[Arc<dyn crate::TextureQualifier>]> {
         &self.packet.qualifiers
     }

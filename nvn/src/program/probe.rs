@@ -5,6 +5,7 @@ use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 mod detail;
+mod planes;
 mod stamps;
 use detail::Detail;
 pub(super) use detail::Marks;
@@ -26,6 +27,7 @@ pub(crate) struct Probe {
     pressure_skips: u64,
     peak_pending: usize,
     peak_marks: usize,
+    planes: planes::Planes,
 }
 
 impl Probe {
@@ -38,6 +40,7 @@ impl Probe {
         &mut self,
         ctx: &Arc<Context>,
         lists: &[Program],
+        next_batch: u64,
     ) -> Result<Option<Sample>, Error> {
         let generation = self.generation.map_or(0, |generation| generation());
         if generation == 0 {
@@ -45,6 +48,7 @@ impl Probe {
         }
         if generation > self.sampled_generation {
             self.sampled_generation = generation;
+            self.planes.gap();
             self.remaining = MAX_MARKS;
             // The route controller uses generation 1 for verified Options.
             self.detailed_remaining = if self.phased && generation == 1 {
@@ -55,10 +59,12 @@ impl Probe {
         }
         let count = lists.len() + 1;
         if count > self.remaining {
+            self.planes.gap();
             return Ok(None);
         }
         let capacity = count.next_power_of_two();
         if self.pending.len() == MAX_PENDING || self.pending_marks + capacity > MAX_PENDING_MARKS {
+            self.planes.gap();
             self.pressure_skips += 1;
             if self.pressure_skips.is_power_of_two() {
                 eprintln!(
@@ -79,7 +85,22 @@ impl Probe {
             .flatten();
         self.detailed_remaining -= usize::from(detail_slot.is_some());
         let stamps = self.cache.acquire(ctx, capacity)?;
-        Ok(Some(Sample::new(stamps, lists, generation, detail_slot)))
+        let planes = if self.phased && generation == 1 {
+            self.planes.sample(next_batch, lists)
+        } else {
+            Vec::new()
+        };
+        Ok(Some(Sample::new(
+            stamps,
+            lists,
+            generation,
+            detail_slot,
+            planes,
+        )))
+    }
+
+    pub fn discard_lineage(&mut self) {
+        self.planes.gap();
     }
 
     pub(crate) fn retain(&mut self, value: u64, sample: Sample) {
@@ -122,12 +143,19 @@ pub(crate) struct Sample {
     stamps: Stamps,
     labels: Vec<String>,
     detail: Option<Detail>,
+    planes: Vec<String>,
     start: Instant,
     generation: u64,
 }
 
 impl Sample {
-    fn new(stamps: Stamps, lists: &[Program], generation: u64, detail_slot: Option<usize>) -> Self {
+    fn new(
+        stamps: Stamps,
+        lists: &[Program],
+        generation: u64,
+        detail_slot: Option<usize>,
+        planes: Vec<String>,
+    ) -> Self {
         let start = Instant::now();
         let labels = lists.iter().map(Program::diagnostic_label).collect();
         let detail = detail_slot.and_then(|slot| match Detail::record(&lists[slot].0, slot) {
@@ -143,6 +171,7 @@ impl Sample {
             stamps,
             labels,
             detail,
+            planes,
             start,
             generation,
         }
@@ -193,6 +222,9 @@ impl Sample {
         }
         if let Some(detail) = &self.detail {
             detail.report(value, generation, owner, bits, period);
+        }
+        for line in &self.planes {
+            eprintln!("{line} batch={value} phase={generation} owner={owner}");
         }
     }
 }

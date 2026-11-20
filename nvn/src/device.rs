@@ -225,7 +225,8 @@ impl Device {
             } else {
                 ordered.as_ref()
             };
-            self.probe.begin(&self.ctx, lists)?
+            self.probe
+                .begin(&self.ctx, lists, self.submitted.saturating_add(1))?
         } else {
             None
         };
@@ -241,6 +242,7 @@ impl Device {
         let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
             Ok(receipt) => receipt,
             Err(error) => {
+                self.probe.discard_lineage();
                 if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
                     self.pending.extend(
                         init.iter()
