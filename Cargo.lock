@@ -510,6 +510,7 @@ name = "nvn"
 version = "0.0.0"
 dependencies = [
  "ash",
+ "platform",
  "vk",
 ]
 
