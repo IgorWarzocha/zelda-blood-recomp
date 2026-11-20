@@ -1,4 +1,4 @@
-use super::Transfer;
+use super::{Target, Transfer};
 use ash::vk;
 use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
 
@@ -73,7 +73,7 @@ impl Transfer {
             );
         }
         self.workspace.bind(cmd, &self.binding);
-        for c in &self.chunks {
+        for (i, c) in self.chunks.iter().enumerate() {
             let dense = buffer(scratch, 0, u64::from(c.size).next_multiple_of(4));
             let seed = self.reverse || c.masked;
             let prefix = [dense
@@ -86,8 +86,14 @@ impl Transfer {
                     cmd,
                     &vk::DependencyInfo::default().buffer_memory_barriers(&prefix),
                 );
-                if seed {
-                    d.cmd_copy_image_to_buffer(cmd, img.handle, L::GENERAL, scratch, &[c.copy]);
+                if seed && let Target::Copy(copy) = &c.target {
+                    d.cmd_copy_image_to_buffer(
+                        cmd,
+                        img.handle,
+                        L::GENERAL,
+                        scratch,
+                        std::slice::from_ref(copy),
+                    );
                     let filled = [dense
                         .src_stage_mask(COPY)
                         .src_access_mask(CW)
@@ -100,6 +106,16 @@ impl Transfer {
                 }
             }
             self.workspace.dispatch(cmd, c.push, c.size);
+            let copy = match &c.target {
+                Target::Copy(copy) => copy,
+                Target::Decode(decode) => {
+                    decode.record(cmd);
+                    if i + 1 < self.chunks.len() {
+                        self.workspace.bind(cmd, &self.binding);
+                    }
+                    continue;
+                }
+            };
             if !self.reverse {
                 let linear = [dense
                     .src_stage_mask(COMPUTE)
@@ -118,7 +134,13 @@ impl Transfer {
                             .buffer_memory_barriers(&linear)
                             .image_memory_barriers(&original[..usize::from(c.masked)]),
                     );
-                    d.cmd_copy_buffer_to_image(cmd, scratch, img.handle, L::GENERAL, &[c.copy]);
+                    d.cmd_copy_buffer_to_image(
+                        cmd,
+                        scratch,
+                        img.handle,
+                        L::GENERAL,
+                        std::slice::from_ref(copy),
+                    );
                 }
             }
         }

@@ -30,10 +30,15 @@ pub(crate) struct Transfer {
 
 struct Dispatch {
     region: TextureRegion,
-    copy: vk::BufferImageCopy,
+    target: Target,
     push: [u32; 16],
     size: u32,
     masked: bool,
+}
+
+enum Target {
+    Copy(vk::BufferImageCopy),
+    Decode(crate::astc::Decode),
 }
 
 impl Transfer {
@@ -120,12 +125,37 @@ impl Recorder<'_> {
         let info = image.0.info;
         let b = region.geometry.block;
         let expected = (u64::from(b.bytes), b.width, b.height);
-        if image.0.astc.is_some()
-            || image.0.format != region.format.format
+        if image.0.astc.is_some() && (reverse || masked) {
+            return Err(Error::Invalid(
+                "ASTC alias transfer needs original compressed bytes for preserved lanes",
+            ));
+        }
+        if info.format != region.format.format
             || info.samples != 1
             || !info.usage.contains(usage)
             || block_geometry(info.format, region.aspect())? != expected
         {
+            eprintln!(
+                "nvn: alias transfer rejected direction={} logical={:?} native={:?} layout={:?} block={expected:?} samples={} usage={:?} required={usage:?} region={:?} masked={masked} spans={} bytes={}",
+                if reverse {
+                    "image-to-raw"
+                } else {
+                    "raw-to-image"
+                },
+                info.format,
+                image.0.format,
+                region.format.format,
+                info.samples,
+                info.usage,
+                (
+                    region.image.level,
+                    region.image.layer,
+                    region.image.offset,
+                    region.image.extent
+                ),
+                exact.len(),
+                exact.iter().map(|r| r.end - r.start).sum::<u64>()
+            );
             return Err(Error::Invalid(
                 "GPU alias tiling cannot reinterpret this image representation",
             ));
@@ -178,6 +208,14 @@ impl Recorder<'_> {
         } else {
             None
         };
+        let workspace = match self.tiling.get() {
+            Some(workspace) => workspace.clone(),
+            None => {
+                let candidate = Arc::new(Workspace::new(self.ctx)?);
+                let _ = self.tiling.set(candidate.clone());
+                self.tiling.get().cloned().unwrap_or(candidate)
+            }
+        };
         let mut chunks = Vec::new();
         for c in &region.chunks {
             if masked && !intersects(&c.ranges, exact) {
@@ -193,7 +231,19 @@ impl Recorder<'_> {
             let aligned = (base | x | c.row | region.stride).is_multiple_of(4);
             chunks.push(Dispatch {
                 region: c.image,
-                copy: prepared.copy,
+                target: match image.0.astc {
+                    Some(format) => Target::Decode(self.astc.packed(
+                        image,
+                        format,
+                        c.image,
+                        Span {
+                            buffer: workspace.scratch.clone(),
+                            offset: 0,
+                            len: u64::from(c.size),
+                        },
+                    )?),
+                    None => Target::Copy(prepared.copy),
+                },
                 size: c.size,
                 masked,
                 push: [
@@ -216,14 +266,6 @@ impl Recorder<'_> {
                 ],
             });
         }
-        let workspace = match self.tiling.get() {
-            Some(workspace) => workspace.clone(),
-            None => {
-                let candidate = Arc::new(Workspace::new(self.ctx)?);
-                let _ = self.tiling.set(candidate.clone());
-                self.tiling.get().cloned().unwrap_or(candidate)
-            }
-        };
         let binding = workspace.binding(&descriptor, masks.as_ref())?;
         let aligned_access = merge(
             exact

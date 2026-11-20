@@ -45,6 +45,29 @@ impl Format {
 pub(crate) struct Decoder(Mutex<Option<Arc<Workspace>>>);
 
 impl Decoder {
+    /// The producer fills this packed block span on the GPU immediately
+    /// before record(). No host capture or second compressed allocation.
+    pub(crate) fn packed(
+        &self,
+        image: &Surface,
+        format: Format,
+        region: TextureRegion,
+        span: Span,
+    ) -> Result<Decode, Error> {
+        let plan = plan::Plan::new(image, format, region, 0, 0)?;
+        if plan.bytes != span.len {
+            return Err(Error::Invalid("ASTC packed producer extent"));
+        }
+        let workspace = self.workspace(image)?;
+        let upload = plan.bind(&workspace, span)?;
+        Ok(Decode {
+            image: image.clone(),
+            workspace,
+            format,
+            uploads: vec![upload],
+        })
+    }
+
     fn workspace(&self, image: &Surface) -> Result<Arc<Workspace>, Error> {
         let mut cached = self
             .0
