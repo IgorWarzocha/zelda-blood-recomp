@@ -12,11 +12,22 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Context {
     pub graphics: Arc<Graphics>,
     pub registers: Arc<Registers>,
     pub strides: texture_copy::Strides,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        static EMPTY: std::sync::LazyLock<Context> = std::sync::LazyLock::new(|| Context {
+            graphics: Default::default(),
+            registers: Default::default(),
+            strides: Default::default(),
+        });
+        EMPTY.clone()
+    }
 }
 
 type ContextKey = (*const Graphics, *const Registers, texture_copy::Strides);
@@ -32,8 +43,10 @@ impl Context {
 
     pub fn apply(&self, patch: &Self) -> Self {
         let mut next = self.clone();
-        if !self.registers.covers(&patch.registers.patch) {
-            Arc::make_mut(&mut next.registers).merge(&patch.registers.patch);
+        if !Arc::ptr_eq(&self.registers, &patch.registers)
+            && !self.registers.covers(&patch.registers)
+        {
+            Arc::make_mut(&mut next.registers).merge(&patch.registers);
         }
         if !self.graphics.covers(&patch.graphics) {
             Arc::make_mut(&mut next.graphics).merge(&patch.graphics);

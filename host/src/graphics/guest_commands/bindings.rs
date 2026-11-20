@@ -4,10 +4,10 @@ use super::{BootFault, Call, fault};
 use crate::graphics::guest_memory::{DescriptorPool, Resources};
 use crate::graphics::guest_shaders::{self, Bindings, Range};
 use shader::native::Source;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::sync::Arc;
+mod slots;
+use slots::Mask;
+pub(super) use slots::ShaderNeeds;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Slot {
@@ -43,7 +43,7 @@ impl PartialEq for Value {
 
 #[derive(Clone, Default)]
 pub(super) struct Patch {
-    writes: BTreeMap<(usize, Slot), Value>,
+    writes: [Option<Arc<Mask>>; 8],
     pub texture_pool: Option<DescriptorPool>,
     pub sampler_pool: Option<DescriptorPool>,
 }
@@ -61,7 +61,8 @@ pub(super) struct Registers {
 }
 
 impl Registers {
-    pub fn covers(&self, patch: &Patch) -> bool {
+    pub fn covers(&self, other: &Self) -> bool {
+        let patch = &other.patch;
         let pool = |want: &Option<DescriptorPool>, have: &Option<DescriptorPool>| {
             want.as_ref().is_none_or(|want| {
                 have.as_ref()
@@ -70,10 +71,13 @@ impl Registers {
         };
         pool(&patch.texture_pool, &self.patch.texture_pool)
             && pool(&patch.sampler_pool, &self.patch.sampler_pool)
-            && patch
-                .writes
-                .iter()
-                .all(|(slot, value)| self.patch.writes.get(slot) == Some(value))
+            && patch.writes.iter().enumerate().all(|(i, mask)| {
+                mask.as_ref().is_none_or(|want| {
+                    let have = self.patch.writes[i].as_deref().unwrap_or(&Mask::EMPTY);
+                    want.without(have) == Mask::EMPTY
+                        && want.equal_values(&self.stages[i], &other.stages[i])
+                })
+            })
     }
 
     fn set(&mut self, stage: usize, slot: Slot, value: Value) {
@@ -112,12 +116,25 @@ impl Registers {
             }
             _ => unreachable!("typed shader binding setter"),
         }
-        self.patch.writes.insert((stage, slot), value);
+        let mask = self.patch.writes[stage].get_or_insert_with(Default::default);
+        if !mask.contains(slot) {
+            Arc::make_mut(mask).insert(slot);
+        }
     }
 
-    pub fn merge(&mut self, patch: &Patch) {
-        for (&(stage, slot), value) in &patch.writes {
-            self.set(stage, slot, value.clone());
+    pub fn merge(&mut self, other: &Self) {
+        let patch = &other.patch;
+        for (stage, mask) in patch.writes.iter().enumerate() {
+            let Some(written) = mask else { continue };
+            let have = self.patch.writes[stage].as_deref().unwrap_or(&Mask::EMPTY);
+            if have.without(written) == Mask::EMPTY {
+                self.stages[stage] = other.stages[stage].clone();
+                self.patch.writes[stage] = mask.clone();
+            } else {
+                for slot in written.slots() {
+                    self.set(stage, slot, other.stages[stage].value(slot));
+                }
+            }
         }
         if let Some(pool) = &patch.texture_pool {
             self.patch.texture_pool = Some(pool.clone());
@@ -273,89 +290,6 @@ impl Registers {
             _ => return Ok(false),
         }
         Ok(true)
-    }
-}
-
-/// Each selected stage inherits all applicable slots except those that every
-/// consumer of that stage overrides locally. The inherited complement can
-/// include a runtime-indexed shader operand, so it remains conservative.
-#[derive(Default)]
-pub(super) struct ShaderNeeds {
-    overwritten: [Option<BTreeSet<Slot>>; 8],
-    textures: bool,
-    samplers: bool,
-}
-
-impl ShaderNeeds {
-    fn add(&mut self, stage: usize, written: impl Iterator<Item = Slot>) {
-        let written: BTreeSet<_> = written.collect();
-        if let Some(previous) = &mut self.overwritten[stage] {
-            previous.retain(|slot| written.contains(slot));
-        } else {
-            self.overwritten[stage] = Some(written);
-        }
-    }
-
-    pub fn note(&mut self, mask: u8, local: &Patch) {
-        self.textures |= local.texture_pool.is_none();
-        self.samplers |= local.sampler_pool.is_none();
-        for stage in stages(u64::from(mask)) {
-            if let Some(previous) = &mut self.overwritten[stage] {
-                previous.retain(|slot| local.writes.contains_key(&(stage, *slot)));
-            } else {
-                self.add(
-                    stage,
-                    local
-                        .writes
-                        .range((stage, Slot::Program)..)
-                        .take_while(|((s, _), _)| *s == stage)
-                        .map(|((_, slot), _)| *slot),
-                );
-            }
-        }
-    }
-
-    pub fn include(&mut self, child: &Self, local: &Patch) {
-        self.textures |= child.textures && local.texture_pool.is_none();
-        self.samplers |= child.samplers && local.sampler_pool.is_none();
-        for (stage, writes) in child.overwritten.iter().enumerate() {
-            if let Some(writes) = writes {
-                self.add(
-                    stage,
-                    writes.iter().copied().chain(
-                        local
-                            .writes
-                            .range((stage, Slot::Program)..)
-                            .take_while(|((s, _), _)| *s == stage)
-                            .map(|((_, slot), _)| *slot),
-                    ),
-                );
-            }
-        }
-    }
-
-    pub fn equal(&self, a: &Registers, b: &Registers) -> bool {
-        let same_pool = |a: &Option<DescriptorPool>, b: &Option<DescriptorPool>| {
-            a.as_ref().map(DescriptorPool::identity) == b.as_ref().map(DescriptorPool::identity)
-        };
-        if self.textures && !same_pool(&a.patch.texture_pool, &b.patch.texture_pool)
-            || self.samplers && !same_pool(&a.patch.sampler_pool, &b.patch.sampler_pool)
-        {
-            return false;
-        }
-        if self.overwritten.iter().all(Option::is_none) {
-            return true;
-        }
-        let borrowed = |(stage, slot): &(usize, Slot)| {
-            self.overwritten[*stage]
-                .as_ref()
-                .is_some_and(|written| !written.contains(slot))
-        };
-        a.patch.writes.iter().filter(|(at, _)| borrowed(at)).eq(b
-            .patch
-            .writes
-            .iter()
-            .filter(|(at, _)| borrowed(at)))
     }
 }
 
