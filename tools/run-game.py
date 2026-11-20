@@ -19,6 +19,7 @@ from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, select_profile, validate_fault_source, verification
 import run_capture
 import run_gamescope
+import run_host_build
 import run_resources
 from run_window_capture import WindowCapture
 from run_visual import VisualGate
@@ -250,27 +251,16 @@ def main():
         env["DKB_LIVE_INPUT"] = str(live_input)
     observed_input = Path(env["DKB_LIVE_INPUT"]) if env.get("DKB_LIVE_INPUT") else None
     if args.build:
-        build_env = env.copy()
-        for name in ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
-            build_env.pop(name, None)
-        build_env.update(CARGO_PROFILE_RELEASE_DEBUG="2")
         jobs = max(1, int(manifest["cpu_budget"]["cpu_equivalents"]))
-        print(f"Rust host build: {jobs} Cargo jobs inside the run CPU budget", flush=True)
         build_start = time.monotonic()
         gate.checkpoint("build-started", 0)
-        with (out / "build.log").open("x") as log:
-            built = subprocess.run(["cargo", "build", "--jobs", str(jobs), "--release", "--offline", "--locked", "-p", "host",
-                                    *(["--features", "legacy-nvn"] if env.get("ZELDA_NVN_BACKEND") == "nvn-old" else []),
-                                    "--bin", "host"],
-                                   env=build_env, stdout=log, stderr=subprocess.STDOUT)
-        (out / "build-result.json").write_text(json.dumps(dict(
-            exit_code=built.returncode, jobs=jobs, elapsed_seconds=time.monotonic() - build_start)))
-        if built.returncode:
-            gate.checkpoint("build-failed", 0, exit_code=built.returncode)
+        build_code = run_host_build.build(out, env, jobs)
+        if build_code:
+            gate.checkpoint("build-failed", 0, exit_code=build_code)
             verification(out)
             publish(out, args.report_to, "build")
             print(f"Build failed; game not started; artifacts: {out}", flush=True)
-            return built.returncode
+            return build_code
         gate.checkpoint("build-complete", 0, duration=time.monotonic() - build_start)
     manifest["executable"] = binary_identity(ROOT / "target/release/host", args.expected_compiler_id)
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
