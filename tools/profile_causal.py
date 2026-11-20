@@ -173,7 +173,7 @@ def main():
                     after_present_seconds=args.after_present, whole_run=args.whole_run,
                     cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
                     perf_stack_bytes=stack)
-    duration = 4
+    duration = int(whole_at_load) if whole_at_load else 4
     if load_mode:
         duration = args.sample_seconds or (min(120, int(whole_at_load) + 8)
                                            if whole_at_load else duration)
@@ -218,14 +218,13 @@ def main():
                 from profile_video import Video
                 video = Video(run, args.pid)
                 video.start()
-        preparation = float(manifest["preparation_seconds"]) + float(manifest["input_delay"]) + 30 if load_mode else 60
-        deadline, ready_at = time.monotonic() + preparation, None
+        deadline, ready_at = time.monotonic() + float(manifest["preparation_seconds"]), None
         if load_mode:
-            deadline += args.after_load
+            deadline += float(manifest["input_delay"]) + 30
         while ready_at is None or time.monotonic() < ready_at:
             if any(r.process.poll() is not None for r in recordings) or not proc_root.exists() or (run / "result.json").exists():
                 raise RuntimeError("game/perf ended before trigger")
-            if time.monotonic() >= deadline:
+            if ready_at is None and time.monotonic() >= deadline:
                 raise TimeoutError("configured capture edge did not arrive within the owned run budget")
             if ready_at is None:
                 if load_mode:
