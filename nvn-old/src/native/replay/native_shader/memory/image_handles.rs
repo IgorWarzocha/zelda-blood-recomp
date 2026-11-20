@@ -65,24 +65,24 @@ fn recover(
     let mut result = BTreeMap::new();
     let mut reason = Reason::Resolved;
     let outcome = (|| {
-        let mut resolved = Vec::<(&n::ImageHandleValue, Option<HandleSelection>)>::new();
+        let mut resolved = Vec::<((&n::ImageHandleValue, u32), Option<HandleSelection>)>::new();
         for fact in &analysis.image_handle_sources {
-            let value =
-                if let Some((_, value)) = resolved.iter().find(|(old, _)| *old == &fact.value) {
-                    value.clone()
-                } else {
-                    let value = match values.image_handle(&fact.value)? {
-                        Ok(word) => Some(word),
-                        Err(rejected) => {
-                            if reason == Reason::Resolved {
-                                reason = rejected;
-                            }
-                            None
+            let key = (&fact.value, fact.word_offset);
+            let value = if let Some((_, value)) = resolved.iter().find(|(old, _)| *old == key) {
+                value.clone()
+            } else {
+                let value = match values.image_handle(fact)? {
+                    Ok(word) => Some(word),
+                    Err(rejected) => {
+                        if reason == Reason::Resolved {
+                            reason = rejected;
                         }
-                    };
-                    resolved.push((&fact.value, value.clone()));
-                    value
+                        None
+                    }
                 };
+                resolved.push((key, value.clone()));
+                value
+            };
             // Source-CFG collection must agree even if a consumer was encountered
             // more than once. Conflicts retain the ordinary opaque directory.
             result

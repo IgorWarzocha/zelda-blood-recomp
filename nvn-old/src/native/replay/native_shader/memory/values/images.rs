@@ -13,7 +13,7 @@ impl<'a> Words<'a> {
 
     pub(in crate::native::replay::native_shader) fn image_handle(
         &mut self,
-        value: &n::ImageHandleValue,
+        fact: &n::ImageHandleSource,
     ) -> Result<Result<HandleSelection, Reason>, Error> {
         self.image_rejection = None;
         let Some(inputs) = self.image_inputs else {
@@ -22,7 +22,7 @@ impl<'a> Words<'a> {
         if !inputs.current(self.executor, self.runtime)? {
             return Ok(Err(Reason::StaleProof));
         }
-        let selection = match value {
+        let selection = match &fact.value {
             n::ImageHandleValue::Scalar(expression) => {
                 let Some(values) = self.selected_image_values(expression)? else {
                     return Ok(Err(self
@@ -31,7 +31,9 @@ impl<'a> Words<'a> {
                 };
                 HandleSelection::selected(values).ok_or(Reason::ScalarUnavailable)
             }
-            n::ImageHandleValue::Loaded(origin) => self.loaded_image_handles(origin)?,
+            n::ImageHandleValue::Loaded(origin) => {
+                self.loaded_image_handles(origin, fact.word_offset)?
+            }
         };
         if !inputs.current(self.executor, self.runtime)? {
             return Ok(Err(Reason::StaleProof));
@@ -63,8 +65,17 @@ impl<'a> Words<'a> {
     fn loaded_image_handles(
         &mut self,
         origin: &n::GlobalRoot,
+        word_offset: u32,
     ) -> Result<Result<HandleSelection, Reason>, Error> {
-        if origin.path.depth != 0 || origin.extent.bytes != 4 || origin.access != n::ACCESS_READ {
+        let width = u64::from(origin.extent.bytes);
+        if origin.path.depth != 0
+            || !matches!(width, 4 | 8 | 16)
+            || !word_offset.is_multiple_of(4)
+            || word_offset
+                .checked_add(4)
+                .is_none_or(|end| end > origin.extent.bytes)
+            || origin.access != n::ACCESS_READ
+        {
             return Ok(Err(Reason::UnsupportedLoad));
         }
         let Some(displacement) = &origin.extent.displacement else {
@@ -80,13 +91,27 @@ impl<'a> Words<'a> {
         };
         let mut addresses = Vec::with_capacity(offsets.len());
         for offset in offsets {
-            let Some(address) = pointer
-                .checked_add_signed(offset)
-                .filter(|address| address.is_multiple_of(4) && address.checked_add(4).is_some())
-            else {
+            let Some(base) = pointer.checked_add_signed(offset).filter(|address| {
+                address.is_multiple_of(4) && address.checked_add(width).is_some()
+            }) else {
                 return Ok(Err(Reason::InvalidAddress));
             };
-            addresses.push(address);
+            // Qualify the original vector footprint; the ordered discovery
+            // only needs the single lane that supplies the texture handle.
+            if width > 4
+                && let Some(inputs) = self.image_inputs
+                && let Some(reason) = inputs.rejection(
+                    self.executor,
+                    self.runtime,
+                    Range {
+                        address: base,
+                        size: width,
+                    },
+                )?
+            {
+                return Ok(Err(reason));
+            }
+            addresses.push(base + u64::from(word_offset));
         }
         let mut selected = Vec::with_capacity(addresses.len());
         let mut complete = true;
