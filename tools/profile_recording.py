@@ -124,6 +124,21 @@ class Pressure:
             self.thread.join()
 
 
+def dwarf_export():
+    # Some perf builds advertise DWARF but their automatic script route
+    # attempts an unavailable libunwind, leaving sampled callchains empty.
+    try:
+        options = subprocess.run(["perf", "version", "--build-options"], text=True,
+                                 capture_output=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    for line in options.splitlines():
+        name, _, value = line.strip().partition(":")
+        if name == "libdw-dwarf-unwind" and "[on]" in value.replace(" ", ""):
+            return ["--unwind-style", "libdw"]
+    return []
+
+
 def export_recordings(recordings):
     """Export real recorded data, including raw IPs when unwinding fails."""
     for recording in recordings:
@@ -131,7 +146,9 @@ def export_recordings(recordings):
             continue
         formats = [(recording.name + "-events.txt", [])]
         if recording.name == "perf":
-            formats = [("samples.txt", ["-F", "tid,time,ip,sym,dso"]),
+            unwind = dwarf_export()
+            recording.evidence["samples_unwind"] = unwind[-1] if unwind else "perf default"
+            formats = [("samples.txt", [*unwind, "-F", "tid,time,ip,sym,dso,dsoff"]),
                        ("ips.txt", ["-G", "-F", "tid,time,ip,sym,dso"])]
         for name, arguments in formats:
             command = ["perf", "script", "--ns", "--show-lost-events",
