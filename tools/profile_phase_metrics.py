@@ -5,6 +5,7 @@ from statistics import median
 
 from diagnostics.frame_causal import guest_boundary, number, word
 import profile_phase_gpu
+import profile_phase_pipelines
 
 
 def distribution(values):
@@ -223,5 +224,6 @@ def collect(run, events, overlaps, phases, joined_programs, compiler, end):
               "Submit gaps are host API return to next entry among observed successful calls on one owner, not device idle; "
               "allocation totals include only fully observed calls and can overlap across threads.",
         windows={name: host_window(events, interval) for name, interval in overlaps.items()},
+        graphics_pipelines=profile_phase_pipelines.collect(run, events),
         after_last_display=post_display_pipeline_waits(events, end),
         gpu=profile_phase_gpu.collect(run, phases, joined_programs, compiler))
