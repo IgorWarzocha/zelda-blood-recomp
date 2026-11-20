@@ -351,8 +351,10 @@ impl Cut<'_> {
                 self.saved_probes += image.geometry.ranges.len();
                 continue;
             }
-            for span in &image.geometry.ranges {
-                self.visit(span.clone(), |part, source| {
+            self.accepted.current.visible_ranges(
+                &self.pending.current,
+                &image.geometry.ranges,
+                |part, source| {
                     if let OwnerPlane::Image {
                         image: prior,
                         mirrored,
@@ -366,8 +368,8 @@ impl Cut<'_> {
                         }
                     }
                     group(&mut work.to_image, image, part);
-                });
-            }
+                },
+            );
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.

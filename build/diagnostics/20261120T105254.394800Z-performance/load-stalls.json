@@ -1,0 +1,27 @@
+{
+  "baseline": "2b275df684848993fff2e2f462f71fc9763567a2",
+  "host_sha256": "1d4d53ad59fb6be9b421c253446e74fa81d973987da38c035c6ae039f74e19c2",
+  "guest_sha256": "330633fad9bac4b0d1f39def4784782c8366db55889354c371e82d53ac3be962",
+  "compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
+  "capture": "65s unprivileged perf cpu-clock:u from third A, 60s guest-present trace; 28700 samples, zero reported lost; 1 missing GPU result. Diagnostic, not timing acceptance.",
+  "spinner": "262.8ms at Load+3.451s; mapped 156849664B flush occupied 141.05ms then 35192832B 12.07ms and 121655168B 36.83ms. Earlier 154.3ms gap at +2.36s.",
+  "late_gaps": [
+    {
+      "at": 20.687,
+      "ms": 5837.9,
+      "observation": "2192 source-analysis samples, not by itself a serial dependency."
+    },
+    {
+      "at": 29.401,
+      "ms": 4570.8,
+      "observation": "Guest-82 synchronous 4263ms driver graphics pipeline creation returned before next present."
+    },
+    {
+      "at": 36.205,
+      "ms": 4969,
+      "observation": "NVN queue progress: 752 CPU samples, 637 in BTreeMap leaf range searches, 75 in owner interval routines. Hardware GPU time not inferred."
+    }
+  ],
+  "exact_records": "For the same f96b5a57b7ee / 9c689ab1f19a stage tuple, the run published 5 PSO requests varying the sampled-image count: 18/23/28/32/37 at binding 1026, other group counts and 169 sampler policies equal. Broader forest material 24554efa had 6193,6254 elements in its largest image group across two consecutive loads. A change to count alone does not prove code equivalence.",
+  "visual": "Last displayed guest completion within trace at Load+41.174s. Indicator then black, no verified world frame. Host redraws excluded."
+}

@@ -101,26 +101,50 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
     }
 
-    pub fn visible(
+    pub fn visible(&self, overlay: &Self, range: Range<u64>, visit: impl FnMut(Range<u64>, &T)) {
+        self.visible_ranges(overlay, std::slice::from_ref(&range), visit)
+    }
+
+    /// The tiling owner supplies sorted disjoint runs. Walk both authority
+    /// planes once; the envelope grants no access to gaps between texel runs.
+    pub fn visible_ranges(
         &self,
         overlay: &Self,
-        range: Range<u64>,
+        ranges: &[Range<u64>],
         mut visit: impl FnMut(Range<u64>, &T),
     ) {
-        for (range, original) in self.overlaps(range.clone()) {
-            let mut cursor = range.start;
-            for (replaced, _) in overlay.overlaps(range.clone()) {
-                if cursor < replaced.start {
-                    visit(cursor..replaced.start, original);
+        let Some(first) = ranges.first() else { return };
+        let envelope = first.start..ranges.last().unwrap().end;
+        let mut original = self.overlaps(envelope.clone()).peekable();
+        let mut pending = overlay.overlaps(envelope).peekable();
+        for range in ranges {
+            let mut at = range.start;
+            while at < range.end {
+                let (next, replacement) = plane_at(&mut pending, at, range.end);
+                if let Some(owner) = replacement {
+                    visit(at..next, owner);
+                    at = next;
+                } else {
+                    let (end, prior) = plane_at(&mut original, at, next);
+                    if let Some(owner) = prior {
+                        visit(at..end, owner);
+                    }
+                    at = end;
                 }
-                cursor = replaced.end;
-            }
-            if cursor < range.end {
-                visit(cursor..range.end, original);
             }
         }
-        for (range, replacement) in overlay.overlaps(range) {
-            visit(range, replacement);
-        }
+    }
+}
+
+fn plane_at<'a, T>(
+    plane: &mut std::iter::Peekable<impl Iterator<Item = (Range<u64>, &'a T)>>,
+    at: u64,
+    limit: u64,
+) -> (u64, Option<&'a T>) {
+    while plane.next_if(|(r, _)| r.end <= at).is_some() {}
+    match plane.peek() {
+        Some((r, v)) if r.start <= at => (r.end.min(limit), Some(*v)),
+        Some((r, _)) => (r.start.min(limit), None),
+        None => (limit, None),
     }
 }
