@@ -83,6 +83,13 @@ impl Resources {
 }
 
 impl Aliases {
+    pub(in crate::graphics::guest_memory) fn host_releases(
+        &self,
+        range: Range<u64>,
+    ) -> impl Iterator<Item = (Range<u64>, &nvn::Submission)> {
+        self.host_visible.overlaps(range).map(|(part, r)| (part, &r.0))
+    }
+
     pub(in crate::graphics::guest_memory) fn discard_host_release(
         &mut self,
         span: &nvn::PhysicalSlice,

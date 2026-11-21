@@ -182,18 +182,22 @@ impl Resources {
             for (range, owner) in self.coherence.raw.overlaps(address..address + PAGE_SIZE) {
                 if direct && owner.0.has_mapped_raw() {
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
-                    if let Some(release) = self
-                        .aliases
-                        .host_release(span.address()..span.address() + span.size())
-                    {
+                    let base = span.address();
+                    let end = base + span.size();
+                    let mut cursor = base;
+                    for (part, release) in self.aliases.host_releases(base..end) {
+                        if part.start != cursor {
+                            break;
+                        }
+                        let source = range.start + (part.start - base);
                         mapped.push(DirectPatch {
-                            at: (range.start - address) as usize,
-                            span,
-                            release,
+                            at: (source - address) as usize,
+                            span: owner.0.cpu_slice(source, part.end - part.start)?,
+                            release: release.clone(),
                         });
-                    } else {
-                        direct = false;
+                        cursor = part.end;
                     }
+                    direct &= cursor == end;
                 } else {
                     direct = false;
                 }
