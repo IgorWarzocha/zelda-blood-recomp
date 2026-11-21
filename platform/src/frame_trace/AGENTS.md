@@ -1,3 +1,7 @@
+- Accumulate operation counts in their existing owners and publish bounded
+  aggregates at established reporting points. Preserve the original event
+  identity and counter endpoints; instrumentation must not add a global hot-path
+  lock, per-command clock read or full resource scan.
 - Bound whole-run capture by duration and record count. Select events for the
   dependency being measured; do not enable per-command tracing just to time
   displayed frames. Reject invalid trigger settings instead of silently

@@ -1,4 +1,4 @@
-Build a game-specific native Zelda PC recompilation, not merely correct Rust.
+Build a game-specific native Zelda PC recompilation.
 The goal is full-speed 60 FPS movies and playable 60 FPS gameplay with correct
 audio, frame pacing and responsive input on Igor's normal desktop. Local
 correctness and benchmark wins are not game acceptance.
@@ -146,8 +146,13 @@ correctness and benchmark wins are not game acceptance.
   parallel running evidence diary. Keep game inputs, binary caches, raw sampled
   stack bytes and private visibility data private.
 - Curate root and nested `AGENTS.md` as you work. When local evidence contradicts
-  guidance, replace or delete the rule at its source. Document the invariant,
-  not today's worker count or queue depth. Keep run results with captures.
+  guidance, replace or delete the rule at its source. Each nested file should
+  state its owned products, intended normal path, real invalidation events and
+  observable boundaries. Explain which repeated work the owner should remove,
+  alongside the semantics it must preserve. Replace obsolete mechanism rules
+  when ownership changes; keep accurate contracts without blanket revalidation
+  or a growing list of bans. Document invariants rather than today's worker count
+  or queue depth, and keep run results with captures.
   Save a completion checkpoint and
   end naturally; completion delivery is automatic, not a parent message. If nothing
   changed, save one short note and stop without duplicate no-update reports.
