@@ -1,0 +1,507 @@
+{
+  "route": "Same 225933 native guest library/Quality preset, 1280x720\u21921920x1080, same save and three A presses. Both private Gamescope. 000452 built and exited 0 without legacy. Restored Kokiri Talk scene with canopy and ground cover visually checked in actual captured window-184.png. Audio/control not separately accepted.",
+  "native_changes": [
+    "ae2c8953",
+    "eb4f8ae0",
+    "4ba3f2b5"
+  ],
+  "retirement": "9d0749c5, b3f67d76 and f36b0777",
+  "runs": [
+    {
+      "run": "20261120T232436.630257Z-performance",
+      "build": {
+        "revision": "4ec38d6457168e8f130b7ffe0dcf3885e75a7f5d",
+        "tracked_dirty": true,
+        "tracked_diff_sha256": "a0b50bfc397b928f62bc660977f521d7709caffebaee88aa71f04cc5ee5393b2",
+        "untracked_content_unattested": true
+      },
+      "exe": "225f11c2228fb17c123b6a92831f5b12f3db346b85b2e7800a3c0f1e86e6b1b8",
+      "guest": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+      "compiler": "2b6022e9cd5e28349c80d1d371e2464784e3b13bf40034f6994b6587b48eb976",
+      "display": {
+        "guest_intervals": 11,
+        "displayed": 11,
+        "not_displayed": 0,
+        "unknown": 0,
+        "seconds": 11.840021257,
+        "guest_completion_hz": 0.9290523860754586,
+        "displayed_fps": 0.9290523860754586,
+        "full_window": true,
+        "uninterrupted": {
+          "intervals": 11,
+          "seconds": 11.840021257,
+          "displayed_fps": 0.9290523860754586
+        },
+        "planned": {
+          "whole": true,
+          "duration_ns": 12000000000,
+          "whole_on_trigger": "true",
+          "frames": null
+        },
+        "display_limits": [],
+        "display_issues": []
+      },
+      "summary": {
+        "median_ms": 1030.423,
+        "median_gap_ms": 182.127,
+        "per_interval_median_summed_host_spans_ms": {
+          "nvn_submit_realize": 190.745,
+          "nvn_submit_owner": 0.812,
+          "nvn_issue": 258.753,
+          "nvn_issue_aliases": 161.933,
+          "nvn_gpu_park": 100.879
+        },
+        "median_submits": 443,
+        "median_logical_programs": 1748,
+        "median_physical_programs": 1719,
+        "phase_counter_frame_completions": 10,
+        "phase_counter_deltas_per_completion": {
+          "previous_requests": 5632.0,
+          "recipe_hits": 1029.5,
+          "material_hits": 3544.5,
+          "material_builds": 1058.0,
+          "catalogue_classified_rows": 28209.0,
+          "directory_upload_bytes": 5188705.6,
+          "native_material_expanded_rows": 57087.1,
+          "recipe_misses": 4602.5
+        },
+        "cpu_perf_top": {
+          "nvn-queue-progr": 482,
+          "guest-82": 359,
+          "nvn-reclaim": 352,
+          "guest-164": 163,
+          "3462619": 133,
+          "3458866": 116,
+          "guest-142": 85,
+          "guest-145": 82
+        },
+        "perf_actual_sample_window_ns": [
+          189603823886074,
+          189625806004171
+        ],
+        "perf_lost_records_printed": 0,
+        "cgroup_memory_peak_bytes": 10463244288,
+        "cgroup_swap_peak_bytes": 0
+      },
+      "display_frame_ms": [
+        1301.37,
+        1275.858,
+        1030.423,
+        977.239,
+        1028.398,
+        1085.75,
+        1001.173,
+        1019.731,
+        1067.485,
+        991.724,
+        1060.871
+      ],
+      "rms_note": "Engine activity follows same-client fdinfo. Time is the sampled interior, not a shader duration.",
+      "sampled_gfx_median_engine_ms": 442.625,
+      "sampled_gfx_median_engine_fraction": 0.4887131816239951,
+      "slow_frame_join": [
+        {
+          "frame": 3519,
+          "source_batch": 86448,
+          "interval_ms": 1301.37,
+          "queue_submits": 443,
+          "queue_api_wall_ms_sum": 24.991,
+          "logical_programs": 1752,
+          "physical_programs": 1722,
+          "largest_nv_issue_gap": {
+            "batches": [
+              86050,
+              86051
+            ],
+            "host_tids": [
+              3462970,
+              3462967
+            ],
+            "monotonic_ns": [
+              189604038662417,
+              189604220788938
+            ],
+            "gap_ms": 182.127,
+            "first_batch_last_calibrated_timestamp_after_submit_return_ms": 0.086,
+            "next_batch_first_calibrated_timestamp_after_submit_start_ms": 0.176,
+            "cpu_samples_top": [
+              [
+                "guest-82",
+                33
+              ],
+              [
+                "nvn-record-0",
+                3
+              ],
+              [
+                3462619,
+                2
+              ]
+            ],
+            "span_union_ms": {
+              "nvn_submit_realize": 181.796
+            }
+          },
+          "nv_program_envelope_ms": 412.897,
+          "drm_gfx_client_busy_ms_and_sample_window_ms": [
+            435.923,
+            1125.562
+          ],
+          "host_span_union_ms": {
+            "nvn_submit_realize": 190.745,
+            "nvn_submit_owner": 0.896,
+            "nvn_issue": 352.817,
+            "nvn_issue_aliases": 149.628,
+            "nvn_gpu_park": 103.794
+          }
+        },
+        {
+          "frame": 3520,
+          "source_batch": 86905,
+          "interval_ms": 1275.858,
+          "queue_submits": 455,
+          "queue_api_wall_ms_sum": 23.5,
+          "logical_programs": 1746,
+          "physical_programs": 1716,
+          "largest_nv_issue_gap": {
+            "batches": [
+              86516,
+              86517
+            ],
+            "host_tids": [
+              3458866,
+              3458866
+            ],
+            "monotonic_ns": [
+              189605414701966,
+              189605615731148
+            ],
+            "gap_ms": 201.029,
+            "first_batch_last_calibrated_timestamp_after_submit_return_ms": 0.06,
+            "next_batch_first_calibrated_timestamp_after_submit_start_ms": 1.339,
+            "cpu_samples_top": [
+              [
+                "guest-82",
+                32
+              ],
+              [
+                3462619,
+                3
+              ],
+              [
+                "nvn-record-2",
+                2
+              ]
+            ],
+            "span_union_ms": {
+              "nvn_submit_realize": 200.661,
+              "nvn_submit_owner": 0.249
+            }
+          },
+          "nv_program_envelope_ms": 282.657,
+          "drm_gfx_client_busy_ms_and_sample_window_ms": [
+            485.356,
+            1250.594
+          ],
+          "host_span_union_ms": {
+            "nvn_submit_realize": 211.39,
+            "nvn_submit_owner": 1.463,
+            "nvn_issue": 316.889,
+            "nvn_issue_aliases": 168.936,
+            "nvn_gpu_park": 109.546
+          }
+        }
+      ]
+    },
+    {
+      "run": "20261121T000452.768799Z-performance",
+      "build": {
+        "revision": "4ba3f2b5f8cef38553723a648e2e41cbfc6cdbfd",
+        "tracked_dirty": true,
+        "tracked_diff_sha256": "3669c02d6c445c015b049ffeb0da234473258e892712fddd953874a1c07bc0be",
+        "untracked_content_unattested": true
+      },
+      "exe": "f4974562e1292e4b6a5f46049648e4d60a43a2d017fb3a8e5284b6fdcf85ceea",
+      "guest": "9bf3a9004c2e0a6d0c9b702ce441c98635e9d01a2ce6680e6cc99aa01f24c9a3",
+      "compiler": "2b6022e9cd5e28349c80d1d371e2464784e3b13bf40034f6994b6587b48eb976",
+      "display": {
+        "guest_intervals": 11,
+        "displayed": 11,
+        "not_displayed": 0,
+        "unknown": 0,
+        "seconds": 11.273699846,
+        "guest_completion_hz": 0.9757222695531396,
+        "displayed_fps": 0.9757222695531396,
+        "full_window": true,
+        "uninterrupted": {
+          "intervals": 11,
+          "seconds": 11.273699846,
+          "displayed_fps": 0.9757222695531396
+        },
+        "planned": {
+          "whole": true,
+          "duration_ns": 12000000000,
+          "whole_on_trigger": "true",
+          "frames": null
+        },
+        "display_limits": [],
+        "display_issues": []
+      },
+      "summary": {
+        "median_ms": 1008.541,
+        "median_gap_ms": 173.163,
+        "per_interval_median_summed_host_spans_ms": {
+          "nvn_submit_realize": 178.654,
+          "nvn_submit_owner": 0.603,
+          "nvn_issue": 247.057,
+          "nvn_issue_aliases": 147.961,
+          "nvn_gpu_park": 101.303
+        },
+        "median_submits": 434,
+        "median_logical_programs": 1752,
+        "median_physical_programs": 1722,
+        "phase_counter_frame_completions": 10,
+        "phase_counter_deltas_per_completion": {
+          "previous_requests": 5632.0,
+          "recipe_hits": 1031.0,
+          "material_hits": 3552.8,
+          "material_builds": 1048.2,
+          "catalogue_classified_rows": 28781.6,
+          "directory_upload_bytes": 5218513.6,
+          "native_material_expanded_rows": 57419.1,
+          "recipe_misses": 4601.0
+        },
+        "cpu_perf_top": {
+          "nvn-queue-progr": 470,
+          "nvn-reclaim": 315,
+          "guest-82": 309,
+          "guest-164": 192,
+          "3714047": 145,
+          "guest-141": 92,
+          "3710181": 87,
+          "guest-145": 74
+        },
+        "perf_actual_sample_window_ns": [
+          192024282518404,
+          192046273422210
+        ],
+        "perf_lost_records_printed": 0,
+        "cgroup_memory_peak_bytes": 11497226240,
+        "cgroup_swap_peak_bytes": 0
+      },
+      "display_frame_ms": [
+        1172.369,
+        1056.101,
+        1008.541,
+        985.809,
+        888.807,
+        1022.504,
+        1200.753,
+        968.731,
+        969.944,
+        1025.529,
+        974.612
+      ],
+      "rms_note": "Engine activity follows same-client fdinfo. Time is the sampled interior, not a shader duration.",
+      "sampled_gfx_median_engine_ms": 430.543,
+      "sampled_gfx_median_engine_fraction": 0.4604211358376683,
+      "slow_frame_join": [
+        {
+          "frame": 3477,
+          "source_batch": 86985,
+          "interval_ms": 1172.369,
+          "queue_submits": 414,
+          "queue_api_wall_ms_sum": 25.999,
+          "logical_programs": 1752,
+          "physical_programs": 1722,
+          "largest_nv_issue_gap": {
+            "batches": [
+              86614,
+              86615
+            ],
+            "host_tids": [
+              3714540,
+              3714539
+            ],
+            "monotonic_ns": [
+              192025183503594,
+              192025361628487
+            ],
+            "gap_ms": 178.125,
+            "first_batch_last_calibrated_timestamp_after_submit_return_ms": 0.102,
+            "next_batch_first_calibrated_timestamp_after_submit_start_ms": 0.187,
+            "cpu_samples_top": [
+              [
+                "guest-82",
+                25
+              ],
+              [
+                "nvn-reclaim",
+                13
+              ],
+              [
+                3714047,
+                3
+              ]
+            ],
+            "span_union_ms": {
+              "nvn_submit_realize": 177.743,
+              "nvn_submit_owner": 0.061
+            }
+          },
+          "nv_program_envelope_ms": 331.497,
+          "drm_gfx_client_busy_ms_and_sample_window_ms": [
+            425.011,
+            1000.51
+          ],
+          "host_span_union_ms": {
+            "nvn_submit_realize": 185.213,
+            "nvn_submit_owner": 0.868,
+            "nvn_issue": 397.905,
+            "nvn_issue_aliases": 140.619,
+            "nvn_gpu_park": 89.021
+          }
+        },
+        {
+          "frame": 3478,
+          "source_batch": 87416,
+          "interval_ms": 1056.101,
+          "queue_submits": 430,
+          "queue_api_wall_ms_sum": 24.142,
+          "logical_programs": 1755,
+          "physical_programs": 1730,
+          "largest_nv_issue_gap": {
+            "batches": [
+              87027,
+              87028
+            ],
+            "host_tids": [
+              3714538,
+              3714538
+            ],
+            "monotonic_ns": [
+              192026364590648,
+              192026526651086
+            ],
+            "gap_ms": 162.06,
+            "first_batch_last_calibrated_timestamp_after_submit_return_ms": 0.065,
+            "next_batch_first_calibrated_timestamp_after_submit_start_ms": 0.074,
+            "cpu_samples_top": [
+              [
+                "guest-82",
+                26
+              ],
+              [
+                "nvn-reclaim",
+                10
+              ],
+              [
+                "nvn-record-1",
+                4
+              ]
+            ],
+            "span_union_ms": {
+              "nvn_submit_realize": 161.817,
+              "nvn_submit_owner": 0.162
+            }
+          },
+          "nv_program_envelope_ms": 301.269,
+          "drm_gfx_client_busy_ms_and_sample_window_ms": [
+            430.543,
+            1000.501
+          ],
+          "host_span_union_ms": {
+            "nvn_submit_realize": 170.596,
+            "nvn_submit_owner": 0.505,
+            "nvn_issue": 311.834,
+            "nvn_issue_aliases": 132.401,
+            "nvn_gpu_park": 74.944
+          }
+        }
+      ]
+    }
+  ],
+  "admitted_root_work": {
+    "jobs": 24215,
+    "wall_sum_ms": 340.126868,
+    "max_ms": 0.435805,
+    "overlap_with_frame_ms": 311.970382,
+    "awaited": {},
+    "basis": "Paired timed worker spans inside actual uninterrupted interval; successful publication gates issue. Counts are across 11 displayed intervals; sums overlap SDK/GPU work."
+  },
+  "image_visibility": {
+    "shader_read_acquires_removed": 296061,
+    "shader_read_releases": 13941,
+    "basis": "Actual issued linked programs in the 11 completed intervals. Producer-side release coalesces visibility per fragment; alias and writer dependencies remain. Counts compare removed read acquires to new release barriers, not true GPU-only work."
+  },
+  "heavy_indirect_compute": {
+    "outer_envelopes_ms": [
+      26.04496,
+      31.58848
+    ],
+    "top_exact_installed_fingerprints": [
+      {
+        "fingerprint": "10052a2c89c87ff9a3394da56fd1e927d3f3c51aff7a37838602537cac6ae816",
+        "spirv_words": 233621,
+        "memory_model": "GLSL450",
+        "control_flow": "BlockDispatch",
+        "memory_barriers": 320,
+        "workgroup_control_barriers": 0,
+        "order5_loads": 36,
+        "order5_stores": 124,
+        "fence_encodings": 0,
+        "hmma_encodings": 0,
+        "sampled_timing": {
+          "groups": "indirect (not captured)",
+          "median_op_ns": 9672340.0,
+          "op_index": 17,
+          "phase": "forest",
+          "samples": 2,
+          "sum_op_ns": 19344680
+        }
+      },
+      {
+        "fingerprint": "61601b12243455355433558994b34dcd9abf934ee4625a50fe7edbf8a1fd162a",
+        "spirv_words": 227723,
+        "memory_model": "GLSL450",
+        "control_flow": "BlockDispatch",
+        "memory_barriers": 304,
+        "workgroup_control_barriers": 0,
+        "order5_loads": 28,
+        "order5_stores": 124,
+        "fence_encodings": 0,
+        "hmma_encodings": 0,
+        "sampled_timing": {
+          "groups": "indirect (not captured)",
+          "median_op_ns": 8617180.0,
+          "op_index": 20,
+          "phase": "forest",
+          "samples": 2,
+          "sum_op_ns": 17234360
+        }
+      },
+      {
+        "fingerprint": "40bfb51b5cce12c3f6bb98825ab9648ff7ba85ced1a3ee093c65bd0df3beb338",
+        "spirv_words": 167903,
+        "memory_model": "GLSL450",
+        "control_flow": "BlockDispatch",
+        "memory_barriers": 120,
+        "workgroup_control_barriers": 0,
+        "order5_loads": 11,
+        "order5_stores": 49,
+        "fence_encodings": 0,
+        "hmma_encodings": 0,
+        "sampled_timing": {
+          "groups": "indirect (not captured)",
+          "median_op_ns": 7598240.0,
+          "op_index": 14,
+          "phase": "forest",
+          "samples": 2,
+          "sum_op_ns": 15196480
+        }
+      }
+    ],
+    "scope": "Detailed sampled original command bodies with ALL_COMMANDS endpoints, not instruction timing. 7/7 exact installed executable joins; no direct/indirect dimensions inferred. Three repeatable dispatches dominate this group, not the whole frame."
+  },
+  "verdict": "Retain verified work removal. ~5% diagnostic display difference is not acceptance, and ~1 FPS remains. ~179ms realization, ~247ms native issue and ~430ms sampled engine activity each individually exceed the whole 16.7ms frame target. Do not add overlapping measures."
+}
