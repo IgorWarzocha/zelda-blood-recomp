@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 const MAX_OPS: usize = 64;
 
-/// Only the small compute/tiling packets, never the UI draw lists or a
-/// program with guest timestamps or a one-shot scene operation.
-pub(super) fn eligible(p: &Compiled, indirect_detail: bool) -> bool {
+/// Never replace a program with guest timestamps or a one-shot scene operation.
+pub(super) fn eligible(p: &Compiled, indirect_detail: bool, compute_detail: bool) -> bool {
     let (mut dispatches, mut indirect, mut tiles) = (0, 0, false);
     for (i, op) in p.ops().enumerate() {
         if i >= MAX_OPS {
@@ -22,7 +21,9 @@ pub(super) fn eligible(p: &Compiled, indirect_detail: bool) -> bool {
             _ => {}
         }
     }
-    if indirect_detail {
+    if compute_detail {
+        dispatches + indirect != 0
+    } else if indirect_detail {
         indirect >= 4
     } else {
         dispatches >= 8 && tiles
