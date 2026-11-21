@@ -42,7 +42,13 @@ machine-routing skill before offloading builds or accessing another machine.
   repairing perf's internal module state. Bounded Load captures attach at the
   sampling edge and retain ping/enable acknowledgements before the causal trigger.
   Sampling-edge attachment can preserve named threads while overlapping-module
-  errors and empty caller chains remain. Check the actual recovered callers.
+  errors and empty caller chains remain. Select a compiled-in offline backend
+  with `--perf-decoder` and `--perf-unwind-style` before expanding stack capture.
+  Keep the live host ELF snapshot and verify recovered caller return PCs against
+  it. Stack exports omit inline names because some inline resolvers still read
+  the current path for an archived binary. Resolve finer locations explicitly
+  from the matching ELF. User-mode CPU excludes kernel execution, so wall minus
+  user CPU is an unaccounted budget, not a proven wait.
   When generic instantiations share an instruction address, the printed type
   name does not identify the caller's owner. For unresolved copies, match the
   exact ELF and libc, prove return slots from disassembly and check DWARF type
@@ -93,20 +99,29 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
 - **Recipe working set.** Small per-source and per-stage recipe limits can evict
   products rapidly while uniform-buffer addresses change. Measure equivalent
   key returns and retained physical backing before choosing a larger budget or
-  changing key projection. Misses alone do not prove reusable products. Preserve
-  pointer, descriptor and mapping qualification at every actual use.
+  changing key projection. Enable `ZELDA_RECIPE_REUSE_HISTORY=1` only for that
+  bounded diagnostic, record its own cost, then disable it for ordinary causal
+  runs. Misses alone do not prove reusable products. Preserve pointer, descriptor
+  and mapping qualification at every actual use.
 - **Issue-side predecessor work.** Fewer physical programs can leave queue CPU
-  dominated by interval and ownership bookkeeping. Separate positive authority
-  queries, actual plane mutations, required word/replica invalidation and write
-  history. Seal exact transfer footprints once for publication and bridge
-  emission. Close the item when the releasing producer reaches its signal
-  sooner without omitting visibility, sparse holes or write history.
-- **Internal fragment boundaries.** Classify actual issue cuts. A Native prefix
-  ending is not necessarily a guest observation. Consider carrying a bounded
-  accumulator across immediately ready compatible prefixes, preserving every
-  original completion identity. Flush for genuine events, predicates, resource
-  retirement, faults and observers, or when the next prefix is unavailable.
-  Measure removed batch-end submissions and unchanged progress guarantees.
+  dominated by interval ownership bookkeeping. Attribute generic tree and copy
+  leaves to their actual callers. A sparse transfer must not remove and rebuild
+  unchanged ownership entries across its entire envelope. Retain untouched holes
+  in situ, and measure removed, inserted and retained entries independently.
+  Close this item when the releasing producer reaches its signal sooner while
+  preserving exact visibility, original image owners and write history.
+- **Inventory input validation.** Native-stage preparation can reload and hash
+  one original source for many distinct specializations. Retain the validated
+  immutable input owner by its checked source identity, with bounded memory and
+  per-request verification. Do not retain unbounded private analysis cells or
+  replace content identity with filenames. Check hashing CPU, load/reuse counts
+  and any foreground dependency on the same products before closing this item.
+- **Later scalar queries.** A first-root activation cache can hit while later
+  queries repeatedly rebuild private graph growth and root-window plans. Match
+  that cost to actual callers. Retain only a proven immutable plan and preserve
+  fresh consumed values, reached-node order, callback order and word IDs. Never
+  pre-activate unseen roots merely to enlarge a cache. Close this item when those
+  later-query costs disappear without changing pointer or resource admission.
 - **Yielding guest workers.** Successful integer-only lease services still
   consume CPU while waiting for a late producer. Keep busy waiting distinct
   from required per-frame guest computation. Preserve the exact live eligibility

@@ -19,6 +19,13 @@ dominate while named project functions show scattered small costs. Distinguish
 the sampled instruction from unreliable unwind tails, and qualify partial
 caller evidence. If generic functions share an instruction address, the printed
 type name does not establish the calling owner.
+Verify compiled-in unwind support in the actual decoder, rather than relying on
+an installed library or advertised option. Re-decode the same raw capture with a
+supported backend before expanding stack capture. Preserve the original ELF
+across rebuilds and check a recovered caller against its call instruction. If
+inline lookup reads a newer file at the same path, omit inline names and resolve
+locations against the matching snapshot. User-mode sampling excludes kernel
+execution, so wall minus user CPU is an unaccounted budget, not a measured wait.
 
 Classify busy polling and repeated successful yields as waiting work even when
 they consume CPU. Separate fixed-rate audio and background compiler children
