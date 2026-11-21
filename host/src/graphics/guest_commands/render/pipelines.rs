@@ -1,5 +1,7 @@
 //! Startup and live drawing install the same device-local graphics executable.
 mod live;
+mod retained;
+pub(super) use retained::Retained;
 mod startup;
 pub(in crate::graphics::guest_commands) use live::Demand;
 
@@ -143,6 +145,7 @@ impl Fixed {
     }
 }
 
+#[derive(Clone)]
 struct Installed {
     pipeline: Pipeline,
     effects: Effects,
@@ -366,6 +369,7 @@ impl Cache {
         assembly: &Assembly,
         scene_enabled: bool,
         rate: super::rate::Primitive,
+        retained: Option<&mut Retained>,
     ) -> Result<DrawPipeline, BootFault> {
         let artifacts = assembly
             .stages
@@ -390,6 +394,16 @@ impl Cache {
                 )
             },
         );
+        let composite = scene_enabled
+            && assembly.stages[1].as_ref().and_then(|s| s.scene_stage())
+                == Some(n::ScenePostprocessStage::Composite);
+        if let Some(installed) = retained.as_deref().and_then(|slot| slot.get(&key)) {
+            return Ok(DrawPipeline {
+                original: installed.pipeline.clone(),
+                composite: composite.then_some(installed.effects),
+            });
+        }
+        let retain_key = retained.is_some().then(|| key.clone());
         let installed = match self.installed.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
@@ -437,9 +451,10 @@ impl Cache {
                 );
             }
         }
-        let composite = scene_enabled
-            && assembly.stages[1].as_ref().and_then(|s| s.scene_stage())
-                == Some(n::ScenePostprocessStage::Composite);
+        if let (Some(slot), Some(key)) = (retained, retain_key) {
+            slot.install(key, installed.clone());
+        }
+
         Ok(DrawPipeline {
             original: installed.pipeline.clone(),
             composite: composite.then_some(installed.effects),
