@@ -99,7 +99,7 @@ impl Launch {
                 if shared[0] <= 4 {
                     let _ = write!(
                         label,
-                        " image_shared={:x}:stages{:x}:access{:x}:guest_write{}",
+                        " image_shared_ref={:x}:stages{:x}:access{:x}:guest_write{}",
                         surface.identity(),
                         use_.stages.as_raw(),
                         use_.access.as_raw(),
