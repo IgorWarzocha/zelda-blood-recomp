@@ -109,7 +109,7 @@ pub(super) struct List {
     parts: Box<[Part]>,
     syncs: syncs::Sequence,
     state_only: Option<Option<u8>>,
-    single_launch: bool,
+    inline_launches: bool,
     inputs: Inputs,
     // Hold the incoming context with a variant so identity comparisons cannot
     // confuse a retired allocation with a new SDK state at the same address.
@@ -196,13 +196,14 @@ impl Draft {
         let syncs = syncs::Sequence::new(&self.parts);
         let mut inputs = Inputs::default();
         let mut state_only = Some(None);
-        let mut launches = 0usize;
+        let mut has_launch = false;
         let mut straight_line = true;
         let mut fixed = HashSet::new();
         let mut programmable = HashSet::new();
         for part in &self.parts {
             match part {
-                Part::Launch { .. } => launches += 1,
+                Part::Launch { .. } => has_launch = true,
+                Part::Call { list, .. } if list.inline_launches => has_launch = true,
                 Part::Point(Point::Engine(_)) | Part::Barrier => {}
                 Part::Call { list, .. } if list.state_only.is_some() => {}
                 _ => straight_line = false,
@@ -254,7 +255,7 @@ impl Draft {
             parts: self.parts.into_boxed_slice(),
             syncs,
             state_only,
-            single_launch: straight_line && launches == 1,
+            inline_launches: straight_line && has_launch,
             inputs,
             variants: Default::default(),
         }

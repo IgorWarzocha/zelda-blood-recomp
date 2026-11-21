@@ -56,7 +56,10 @@ impl List {
                     native.point(native.programs.len(), point);
                 }
                 Part::Call { list, prefix } => {
-                    if list.single_launch {
+                    // A sealed straight-line call tree introduces no observation
+                    // boundary. Its own points and the recording limit still drain
+                    // at their original positions.
+                    if list.inline_launches {
                         list.encode_parts(
                             &resolve(prefix)?,
                             owner,
