@@ -93,9 +93,11 @@ impl Cache {
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded}",
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} material_link_hits={} material_link_builds={}",
                     self.requests - 1,
                     self.recipe_hits,
+                    compilation.material_link_hits,
+                    compilation.material_link_builds,
                 ),
             );
         }
@@ -193,14 +195,8 @@ impl Cache {
             }
             Ok(resident::Material::new(descriptors, &analysis, words))
         })?;
-        let mut specialization = n::Specialization::default();
-        if let Some(graphics) = input.graphics {
-            graphics.specialize(info.stage, &mut specialization);
-        }
-        material.descriptors.specialize(&mut specialization);
-        let caps = device.caps();
-        let specialization = super::startup::capability_spec(input.source, specialization, caps)?;
-        let (artifact, link) = compilation.compile(input.source, &specialization, caps)?;
+        let (artifact, link) =
+            material.executable(compilation, input.source, input.graphics, device.caps())?;
         let mut windows = roots::windows(
             &analysis,
             input.bindings,

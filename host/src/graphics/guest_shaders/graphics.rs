@@ -12,6 +12,18 @@ pub(crate) struct GraphicsInterface {
 }
 
 impl GraphicsInterface {
+    pub(super) fn same_stage(&self, other: &Self, stage: n::Stage) -> bool {
+        match stage {
+            n::Stage::Vertex => self.inputs == other.inputs,
+            n::Stage::Fragment => self.colors == other.colors,
+            n::Stage::Geometry => self.geometry_input == other.geometry_input,
+            n::Stage::TessControl | n::Stage::TessEval => {
+                self.patch_vertices == other.patch_vertices && self.tess_eval == other.tess_eval
+            }
+            _ => true,
+        }
+    }
+
     pub fn color_formats(&mut self, formats: impl IntoIterator<Item = vk::Format>) {
         self.colors = formats.into_iter().map(scalar).collect();
     }
