@@ -2,6 +2,7 @@
 use super::*;
 use nvn::{TextureInput, TextureInputOrigin};
 use std::collections::{BTreeMap, BTreeSet};
+mod charge;
 mod footprint;
 
 const TIC_MASK: u32 = (1 << 20) - 1;

@@ -7,6 +7,7 @@ mod placement;
 pub(crate) use memory::allocate;
 use memory::{allocate_type, memory_type, system_buffer_type};
 pub(crate) struct Memory {
+    pub(crate) bytes: u64,
     pub raw: vk::DeviceMemory,
     host_cached: bool,
     _charge: Option<audit::Charge>,

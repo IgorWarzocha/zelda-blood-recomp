@@ -88,6 +88,7 @@ pub(super) fn allocate_type(
     }
     let raw = result?;
     Ok(Memory {
+        bytes: size,
         raw,
         host_cached: ctx.heaps.memory_types[index as usize]
             .property_flags

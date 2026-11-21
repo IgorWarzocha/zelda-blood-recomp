@@ -14,6 +14,9 @@ pub(in crate::graphics::guest_shaders::stages) struct Snapshot<'a> {
     pub(super) totals: &'a RetentionTotals,
     pub(super) entries: usize,
     pub(super) rows: usize,
+    pub(super) bytes: [usize; 3],
+    pub(super) storage_bytes: u64,
+    pub(super) evicted_storage_live_bytes: u64,
     pub(super) breakdown: [usize; 7],
     pub(super) footprint: crate::graphics::guest_shaders::footprint::Footprint,
     pub(super) history: &'a super::history::History,
@@ -33,6 +36,8 @@ impl fmt::Display for Snapshot<'_> {
             rows,
             history,
             footprint,
+            storage_bytes,
+            evicted_storage_live_bytes,
             ..
         } = self;
         let [
@@ -44,9 +49,10 @@ impl fmt::Display for Snapshot<'_> {
             shared,
             catalogues,
         ] = self.breakdown;
+        let [private_bytes, shared_bytes, index_bytes] = self.bytes;
         write!(
             f,
-            "material_key_misses={key_misses} material_slot_revoked={slot_revoked} material_directory_revoked={directory_revoked} material_oversized={oversized} material_evictions={evictions} material_entries={entries} material_retained_rows={rows} material_word_rows={words} material_direct_rows={direct} material_declaration_rows={declarations} material_sampler_rows={samplers} material_floor_rows={floor} material_shared_rows={shared} material_shared_catalogues={catalogues} {history} {footprint}"
+            "material_key_misses={key_misses} material_slot_revoked={slot_revoked} material_directory_revoked={directory_revoked} material_oversized={oversized} material_evictions={evictions} material_entries={entries} material_retained_rows={rows} material_word_rows={words} material_direct_rows={direct} material_declaration_rows={declarations} material_sampler_rows={samplers} material_floor_rows={floor} material_shared_rows={shared} material_shared_catalogues={catalogues} material_cache_private_bytes={private_bytes} material_cache_shared_bytes={shared_bytes} material_cache_index_bytes={index_bytes} material_cache_storage_bytes={storage_bytes} material_evicted_storage_live_bytes={evicted_storage_live_bytes} {history} {footprint}"
         )
     }
 }

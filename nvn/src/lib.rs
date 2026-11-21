@@ -27,6 +27,7 @@ mod map;
 mod null_slot;
 mod output;
 pub use null_slot::NullCheck;
+pub mod metadata;
 mod physical;
 mod texture_copy;
 pub use descriptor::{
@@ -39,7 +40,7 @@ mod preparation;
 pub use preparation::Preparation;
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};
-pub use physical::{PhysicalSlice, PhysicalUse};
+pub use physical::{AllocationWitness, PhysicalSlice, PhysicalUse};
 pub use pipeline::{BindingLayout, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler};
 pub mod graphics {
     pub use native_vk::graphics::{

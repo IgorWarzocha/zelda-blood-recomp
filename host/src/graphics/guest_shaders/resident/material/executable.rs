@@ -24,6 +24,7 @@ impl Material {
     ) -> Result<(Arc<n::Artifact>, Arc<StageLink>), BootFault> {
         let stage = source.info().map_err(fault)?.stage;
         let mut entries = self.executables.0.lock().unwrap();
+        let capacity = entries.capacity();
         let hit = entries.iter().enumerate().find_map(|(index, entry)| {
             let same = Arc::ptr_eq(&entry.source, source)
                 && match (&entry.graphics, graphics) {
@@ -63,10 +64,13 @@ impl Material {
         };
         let result = (artifact, entry.link.clone());
         entries.push_front(entry);
-        // Materials are already bounded by their descriptor-row charge. Keep
+        // Materials already have a metadata byte budget. Keep
         // a small set of IO variants within that owner, not draw-root variants.
         // Weak artifacts remain subject to the existing compiler byte budget.
         entries.truncate(8);
+        if entries.capacity() != capacity {
+            self.metadata_changed();
+        }
         Ok(result)
     }
 }

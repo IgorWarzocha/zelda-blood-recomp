@@ -191,3 +191,17 @@ impl SampledGroup {
         self.rows.visit_metadata(visit);
     }
 }
+
+impl SampledRows {
+    pub fn retained_metadata_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + 2 * std::mem::size_of::<usize>()
+            + std::mem::size_of_val(self.rows.as_ref())
+            + crate::metadata::arc(&self.surfaces)
+    }
+}
+impl SampledGroup {
+    pub(super) fn private_bytes(&self) -> usize {
+        std::mem::size_of_val(self.exceptions.as_ref())
+    }
+}

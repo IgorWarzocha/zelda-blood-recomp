@@ -1,0 +1,50 @@
+//! Byte charges follow the immutable row owner, not each group borrowing it.
+use super::*;
+use nvn::metadata::{arc, tree};
+use std::mem::size_of;
+const ARC: usize = 2 * size_of::<usize>();
+
+impl<V> CatalogueRows<V> {
+    pub(in crate::graphics::guest_shaders) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + ARC
+            + tree::<u32, (V, u32)>(self.entries.len())
+            + arc(&self.keys)
+            + self.packed.retained_bytes()
+            + self.native.get().map_or(0, |n| n.retained_metadata_bytes())
+    }
+}
+impl PackedRows {
+    fn retained_bytes(&self) -> usize {
+        let values = self.0.lock().unwrap();
+        values.capacity() * size_of::<(u32, Arc<[u8]>)>()
+            + values.iter().map(|(_, bytes)| arc(bytes)).sum::<usize>()
+    }
+}
+impl SamplerRows {
+    pub(in crate::graphics::guest_shaders) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + ARC
+            + tree::<u32, [u8; 44]>(self.entries.len())
+            + self.modes.capacity() * size_of::<[u8; 3]>()
+            + self.packed.as_ref().map_or(0, PackedRows::retained_bytes)
+            + self.native.get().map_or(0, arc)
+    }
+}
+impl Descriptors<CheckedView> {
+    pub(in crate::graphics::guest_shaders) fn private_bytes(&self) -> usize {
+        self.images.capacity() * size_of::<Group<CheckedView>>()
+            + self
+                .images
+                .iter()
+                .map(|g| {
+                    g.declaration.instructions.capacity() * size_of::<u32>()
+                        + if g.elements.catalogue_owner().is_none() {
+                            tree::<u32, (CheckedView, u32)>(g.elements.len())
+                        } else {
+                            0
+                        }
+                })
+                .sum::<usize>()
+    }
+}

@@ -238,6 +238,7 @@ impl Cache {
             let witnesses = directory.selection_witnesses(&analysis, words, &descriptors, &witnesses)?;
             Ok((resident::Material::new(descriptors, &analysis, words), witnesses))
         })?;
+        let cache_key = selected.cache_key;
         let material = selected.material;
         let (artifact, link) =
             material.executable(compilation, input.source, input.graphics, device.caps())?;
@@ -285,6 +286,11 @@ impl Cache {
             witnesses: selected.witnesses,
         });
         let packet = recipe.packet(stable, device, records);
+        self.selections.finish(
+            &cache_key,
+            &recipe.material,
+            directory.resources.descriptor_scope(),
+        );
         let witnesses = recipe.witnesses.clone();
         recipes.install(
             source,

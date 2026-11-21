@@ -2,6 +2,7 @@
 use super::super::descriptors::{Descriptors, Directories};
 use super::*;
 use std::sync::OnceLock;
+mod charge;
 mod executable;
 mod footprint;
 mod shared_sampled;
@@ -12,6 +13,7 @@ pub(in crate::graphics::guest_shaders) struct Material {
     native: [OnceLock<Native>; 2],
     directory: [OnceLock<Lookup>; 2],
     executables: executable::Executables,
+    metadata_revision: std::sync::atomic::AtomicUsize,
 }
 
 pub(super) struct Native {
@@ -38,6 +40,7 @@ impl Material {
             native: Default::default(),
             directory: Default::default(),
             executables: Default::default(),
+            metadata_revision: Default::default(),
         }
     }
 
@@ -78,7 +81,9 @@ impl Material {
                     guards,
                 }
             };
-            let _ = cell.set(lookup);
+            if cell.set(lookup).is_ok() {
+                self.metadata_changed();
+            }
         }
         let lookup = cell.get().unwrap();
         let slice = if let Some(slice) = &lookup.resident {
@@ -218,6 +223,8 @@ impl Material {
                 selector,
             }
         };
-        Ok(native.get_or_init(|| installed))
+        let installed = native.get_or_init(|| installed);
+        self.metadata_changed();
+        Ok(installed)
     }
 }

@@ -2,15 +2,14 @@
 use super::*;
 use std::collections::VecDeque;
 
+mod budget;
 mod diagnostics;
 mod footprint;
 mod history;
 mod retention;
 use retention::{Charge, Retention};
 
-// Charge private rows per material and common catalogue ownership once.
-// Directory uploads have their own byte budget; this bounds retained selections.
-const ROW_BUDGET: usize = 131_072;
+// Legacy row units remain diagnostic only; retention uses allocation bytes.
 const MIN_ROWS: usize = 32;
 
 #[derive(Eq, Hash, PartialEq)]
@@ -30,6 +29,7 @@ struct Entry {
 
 #[derive(Clone)]
 pub(super) struct Selected {
+    pub cache_key: Arc<Key>,
     pub material: Arc<resident::Material>,
     pub witnesses: Arc<[DescriptorWitness]>,
     exact: bool,
@@ -69,6 +69,8 @@ impl Selections {
                 let hit = entry
                     .material
                     .with_scope(scope, |material| material.clone());
+                self.retained
+                    .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
                 if hit.is_none() {
                     if entry.exact {
                         self.retention_totals.slot_revoked += 1;
@@ -100,6 +102,7 @@ impl Selections {
                     );
                 }
             }
+            self.trim(scope);
             return Ok(hit);
         }
         let (material, witnesses) = build(&key.words)?;
@@ -114,6 +117,10 @@ impl Selections {
         } else {
             self.directory_receipts += witnesses.len() as u64;
         }
+        let key = match self.entries.get_key_value(&key) {
+            Some((key, _)) => key.clone(),
+            None => Arc::new(key),
+        };
         let material = Arc::new(material);
         let descriptors = &material.descriptors;
         let rows = descriptors
@@ -129,49 +136,39 @@ impl Selections {
         self.built_rows += rows as u64;
         self.textured_builds += u64::from(!key.words.is_empty());
         let selected = Selected {
+            cache_key: key.clone(),
             material,
             witnesses: witnesses.into(),
             exact,
         };
-        let charge = Charge::new(&selected.material.descriptors, key.words.len());
-        if charge.standalone() > ROW_BUDGET {
+        let cached = DescriptorCached::new(selected.clone(), &*selected.witnesses, scope);
+        let charge = Charge::from_material(
+            &selected.material,
+            &key,
+            selected.witnesses.len(),
+            cached.retained_metadata_bytes(),
+        );
+        if charge.oversized() {
             // An oversized material still executes, without cache ownership.
             self.retention_totals.oversized += 1;
             return Ok(selected);
         }
         let entry = Entry {
-            material: DescriptorCached::new(selected.clone(), &*selected.witnesses, scope),
+            material: cached,
             charge,
             referenced: true,
             exact,
         };
-        if let Some(revoked) = self.entries.get_mut(&key) {
+        self.retained.retain(&entry.charge);
+        if let Some(revoked) = self.entries.insert(key.clone(), entry) {
+            // Release product ownership before observing whether backing
+            // storage remains live in another cache, allocator or pending job.
+            drop(revoked.material);
             self.retained.release(&revoked.charge);
-            self.retained.retain(&entry.charge);
-            *revoked = entry;
         } else {
-            self.retained.retain(&entry.charge);
-            let key = Arc::new(key);
-            self.entries.insert(key.clone(), entry);
             self.order.push_back(key);
         }
-        while self.retained.rows() > ROW_BUDGET {
-            let key = self.order.pop_front().expect("retained selection order");
-            let entry = self
-                .entries
-                .get_mut(&key)
-                .expect("retained selection index");
-            if std::mem::take(&mut entry.referenced)
-                && entry.material.with_scope(scope, |_| ()).is_some()
-            {
-                self.order.push_back(key);
-            } else {
-                self.retained.release(&entry.charge);
-                self.entries.remove(&key);
-                self.history.evicted(key, self.attempts);
-                self.retention_totals.evictions += 1;
-            }
-        }
+        self.trim(scope);
         Ok(selected)
     }
 
@@ -182,6 +179,9 @@ impl Selections {
             entries: self.entries.len(),
             rows: self.retained.rows(),
             breakdown: self.retained.breakdown(),
+            bytes: self.byte_totals(),
+            storage_bytes: self.retained.storage_bytes(),
+            evicted_storage_live_bytes: self.retained.evicted_storage_live_bytes(),
             history: &self.history,
             footprint,
         }

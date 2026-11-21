@@ -1,6 +1,8 @@
 //! Retained device addresses. A guest-derived address carries its original mapping incarnation.
 use crate::{Device, Error, Pool, Recorder, allocation::Span, map::Owners};
 use std::sync::Arc;
+mod allocation;
+pub use allocation::AllocationWitness;
 struct Origin {
     va: u64,
     offset: u64,
