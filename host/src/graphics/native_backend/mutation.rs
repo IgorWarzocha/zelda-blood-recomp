@@ -9,7 +9,17 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
     // accepted embedded fences, never an earlier fence while preparation has
     // only reserved their order. Their deferred physical waits run lease-free.
     // Queue fence/finish and queue, event and coherency progress stay free.
-    matches!(owner, Owner::Resource | Owner::DeviceObject)
+    // Mapped visibility operates under GuestDevice and its exact CPU/GPU
+    // ownership ledger. It changes no mapping or registered descriptor. A
+    // preparation lease must not delay the producer of a queued guest event.
+    let visibility = matches!(
+        name,
+        "nvnBufferFlushMappedRange"
+            | "nvnBufferInvalidateMappedRange"
+            | "nvnMemoryPoolFlushMappedRange"
+            | "nvnMemoryPoolInvalidateMappedRange"
+    );
+    (matches!(owner, Owner::Resource | Owner::DeviceObject) && !visibility)
         || matches!(
             name,
             "nvnSyncFinalize"
