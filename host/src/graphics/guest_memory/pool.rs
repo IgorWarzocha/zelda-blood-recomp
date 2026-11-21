@@ -46,6 +46,15 @@ pub(super) struct StorageSpan {
 }
 
 impl Pool {
+    pub(super) fn direct_publication(&self, single_page: bool) -> bool {
+        // A CPU fault needs one page now. Let the transfer engine bring
+        // bulk SDK observations into cacheable memory instead of reading
+        // an entire uncached Vulkan mapping under the publication lock.
+        self.native.as_ref().is_some_and(|p| {
+            p.has_raw_host_mapping() && (single_page || !p.raw_reads_prefer_dma())
+        })
+    }
+
     pub(super) fn has_mapped_raw(&self) -> bool {
         self.native
             .as_ref()

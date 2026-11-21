@@ -4,12 +4,17 @@ use std::sync::Arc;
 mod audit;
 pub(crate) struct Memory {
     pub raw: vk::DeviceMemory,
+    host_cached: bool,
     _charge: Option<audit::Charge>,
 }
 
 #[derive(Clone)]
 pub struct Pool(pub(crate) Arc<Buffer>);
 impl Pool {
+    pub fn raw_reads_prefer_dma(&self) -> bool {
+        !self.0.memory.host_cached
+    }
+
     pub fn has_raw_host_mapping(&self) -> bool {
         self.0.raw_host.is_some()
     }
@@ -106,6 +111,7 @@ fn allocate_type(
     let raw = result?;
     Ok(Memory {
         raw,
+        host_cached: ctx.heaps.memory_types[index as usize].property_flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
         _charge: audit::Charge::new(heap, site, size),
     })
 }

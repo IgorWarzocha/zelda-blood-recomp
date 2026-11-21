@@ -158,6 +158,7 @@ impl Resources {
         let mut buffers: Vec<CpuSpan> = Vec::new();
         let mut offset = 0usize;
         let mut direct = true;
+        let single_page = matches!(scopes.as_slice(), [r] if r.end - r.start == PAGE_SIZE);
         for (address, generation) in scopes
             .iter()
             .flat_map(|s| self.coherence.guards.overlaps(s.clone()))
@@ -180,7 +181,7 @@ impl Resources {
                 .get(&address)
                 .is_none_or(Vec::is_empty);
             for (range, owner) in self.coherence.raw.overlaps(address..address + PAGE_SIZE) {
-                if direct && owner.0.has_mapped_raw() {
+                if direct && owner.0.direct_publication(single_page) {
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     let base = span.address();
                     let end = base + span.size();
