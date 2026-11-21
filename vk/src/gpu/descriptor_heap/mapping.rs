@@ -126,6 +126,11 @@ impl Mapping {
         push_offset: u32,
         props: &Properties,
     ) -> Result<Self, Error> {
+        // This ABI lends one immutable offset per element. Combined image and
+        // sampler values require two independently owned index words.
+        if kind == vk::DescriptorType::COMBINED_IMAGE_SAMPLER {
+            return Err(Error::Unsupported);
+        }
         let mut mapping = Self::indirect_at(binding, kind, push_offset, 0, props)?;
         mapping.source = 3;
         mapping.data = MappingData {
