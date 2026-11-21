@@ -44,6 +44,7 @@ impl Publisher for Stream<'_> {
             space: &self.space,
             progress: &self.progress,
             wake: self.wake,
+            recording_pool: Some(owner.recording_pool),
             issued_programs: 0,
         };
         let result = gpu.advance(self.queue);

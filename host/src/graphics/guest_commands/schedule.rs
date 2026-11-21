@@ -136,7 +136,12 @@ impl Batch {
                         None
                     }
                     Point::Pipeline(recording) => {
-                        match recording.poll(gpu.device, |pso| gpu.render.demand_graphics(pso)) {
+                        let records = gpu
+                            .recording_pool
+                            .ok_or_else(|| fault("pending NVN program without a recording pool"))?;
+                        match recording
+                            .poll(gpu.device, records, |pso| gpu.render.demand_graphics(pso))
+                        {
                             Ok(Some(program)) => {
                                 native.to_mut().push(program);
                                 None
@@ -275,6 +280,7 @@ pub(super) struct Gpu<'a> {
     pub space: &'a SharedSpace,
     pub progress: &'a crate::graphics::Progress,
     pub wake: &'a crate::native_threads::Wake,
+    pub recording_pool: Option<&'a nvn::RecordingPool>,
     pub issued_programs: usize,
 }
 
@@ -324,6 +330,7 @@ pub(super) fn pump_one(
         pending,
         wake,
         render,
+        recording_pool,
         ..
     } = &mut guest.commands;
     let queue = queues
@@ -337,6 +344,7 @@ pub(super) fn pump_one(
         space,
         progress,
         wake,
+        recording_pool: recording_pool.as_ref(),
         issued_programs: 0,
     }
     .advance(queue)?;

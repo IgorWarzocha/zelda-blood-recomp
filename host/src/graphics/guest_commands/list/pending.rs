@@ -6,6 +6,7 @@ pub(in crate::graphics::guest_commands) struct Pending(Mutex<State>);
 
 enum State {
     Recording(Option<nvn::Recording>, Option<usize>),
+    Encoding(nvn::Program, Option<usize>),
     Finished(Result<nvn::Program, BootFault>),
 }
 
@@ -20,6 +21,7 @@ impl Pending {
             .map_err(|_| fault("poisoned pending NVN program"))?;
         Ok(match &*state {
             State::Recording(recording, _) => recording.as_ref().unwrap().refers_to(query),
+            State::Encoding(program, _) => program.refers_to(query),
             State::Finished(Ok(program)) => program.refers_to(query),
             State::Finished(Err(_)) => false,
         })
@@ -32,6 +34,7 @@ impl Pending {
     pub(in crate::graphics::guest_commands) fn poll(
         &self,
         device: &nvn::Device,
+        records: &nvn::RecordingPool,
         demand: impl FnOnce(usize),
     ) -> Result<Option<nvn::Program>, BootFault> {
         let mut state = self
@@ -53,28 +56,52 @@ impl Pending {
                     return Ok(None);
                 }
                 Ok(None) => {
-                    let program = device.finish(recording.take().unwrap()).map_err(fault);
+                    // Pipeline readiness admits the same detached recording
+                    // path as an immediately ready list. Physical encoding
+                    // must not return to the shared SDK owner on this edge.
+                    let program = device
+                        .finish_retained(recording.take().unwrap(), records)
+                        .map_err(fault);
                     if let (Some(pso), Ok(program)) = (*blocker, &program) {
                         platform::frame_trace::event(
                             "nvn_graphics_pso",
                             format_args!(
-                                "phase=issue_ready cut={cut} pso={pso} program={}",
+                                "phase=recording_admitted cut={cut} pso={pso} program={}",
                                 program.lifetime_key().0,
                             ),
                         );
                     }
-                    *state = State::Finished(program);
+                    *state = match program {
+                        Ok(program) => State::Encoding(program, *blocker),
+                        Err(error) => State::Finished(Err(error)),
+                    };
                 }
                 Err(error) => *state = State::Finished(Err(fault(error))),
             }
         }
+        if let State::Encoding(program, blocker) = &*state {
+            let result = match program.prepared().map_err(fault) {
+                Ok(None) => return Ok(None),
+                Ok(Some(ready)) => {
+                    if let Some(pso) = blocker {
+                        platform::frame_trace::event(
+                            "nvn_graphics_pso",
+                            format_args!(
+                                "phase=issue_ready cut={} pso={pso} program={}",
+                                self as *const Self as usize,
+                                ready.lifetime_key().0,
+                            ),
+                        );
+                    }
+                    Ok(ready)
+                }
+                Err(error) => Err(error),
+            };
+            *state = State::Finished(result);
+        }
         let State::Finished(result) = &*state else {
             unreachable!()
         };
-        result
-            .as_ref()
-            .map_err(Clone::clone)?
-            .prepared()
-            .map_err(fault)
+        result.as_ref().cloned().map(Some).map_err(Clone::clone)
     }
 }
