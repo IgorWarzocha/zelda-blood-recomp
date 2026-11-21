@@ -57,6 +57,10 @@ pub(super) struct Selections {
     retained: Retention,
     retirements: retired::Inbox,
     retired: Vec<retired::Product>,
+    last_footprint: Option<(
+        std::time::Instant,
+        crate::graphics::guest_shaders::footprint::Reading,
+    )>,
     hits: u64,
     builds: u64,
     built_rows: u64,

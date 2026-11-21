@@ -21,7 +21,7 @@ pub(in crate::graphics::guest_shaders::stages) struct Snapshot<'a> {
     pub(super) storage_bytes: u64,
     pub(super) evicted_storage_live_bytes: u64,
     pub(super) breakdown: [usize; 7],
-    pub(super) footprint: crate::graphics::guest_shaders::footprint::Footprint,
+    pub(super) footprint: crate::graphics::guest_shaders::footprint::Reading,
     pub(super) history: &'a super::history::History,
 }
 

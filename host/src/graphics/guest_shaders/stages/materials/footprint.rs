@@ -1,15 +1,22 @@
-//! Sample only on the existing trace cadence, without retaining any product.
+//! Full allocation inspection is bounded by time, not cache/request volume.
+//! Every totals event still reports the current constant-time retention ledger.
 use super::*;
-use crate::graphics::guest_shaders::footprint::Footprint;
+use crate::graphics::guest_shaders::footprint::{Footprint, Reading};
 use std::mem::{size_of, size_of_val};
 
 impl Selections {
-    pub(super) fn measure(&mut self) -> Footprint {
-        let mut out = Footprint::default();
+    pub(super) fn measure(&mut self) -> Reading {
         if !platform::frame_trace::event_enabled("nvn_stage_preparation") {
-            return out;
+            return Reading::default();
         }
         let started = std::time::Instant::now();
+        if let Some((at, reading)) = self.last_footprint {
+            let elapsed = started.duration_since(at);
+            if elapsed < std::time::Duration::from_secs(1) {
+                return reading.aged(elapsed);
+            }
+        }
+        let mut out = Footprint::default();
         // HashMap exposes usable element capacity, not allocated bucket bytes.
         out.opaque += self.entries.capacity() * size_of::<(Arc<Key>, Entry)>();
         out.private += self.order.capacity() * size_of::<Arc<Key>>();
@@ -27,7 +34,8 @@ impl Selections {
                 selected.material.measure(&mut out);
             });
         }
-        out.sample_ns = started.elapsed().as_nanos() as u64;
-        out
+        let reading = out.reading(started.elapsed().as_nanos() as u64);
+        self.last_footprint = Some((started, reading));
+        reading
     }
 }
