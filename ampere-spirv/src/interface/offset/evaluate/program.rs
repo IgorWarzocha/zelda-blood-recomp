@@ -11,7 +11,7 @@ pub struct ScalarProgram(Arc<Program>);
 struct Program {
     plan: Plan,
     introductions: Vec<Introduction>,
-    starts: retention::Starts,
+    activations: retention::Activations,
 }
 
 impl Deref for Program {
@@ -71,13 +71,18 @@ impl ScalarProgram {
         Self(Arc::new(Program {
             plan,
             introductions,
-            starts: Default::default(),
+            activations: Default::default(),
         }))
     }
 
     /// Cumulative immutable activation work; numeric facts are never counted as reuse.
     pub fn retention_totals() -> (u64, u64, u64, u64, u64, u64) {
         retention::totals()
+    }
+
+    /// Retained immutable continuations, separate from first-root products.
+    pub fn continuation_totals() -> impl std::fmt::Display {
+        retention::continuation_totals()
     }
 
     pub fn evaluator(&self, groups: [u32; 3], local: [u32; 3]) -> ScalarEvaluator {
@@ -107,7 +112,7 @@ struct Mapping {
 struct Activation {
     plan: Plan,
     mapping: Mapping,
-    dependencies: Option<usize>,
+    dependencies: Vec<usize>,
 }
 
 enum Active {
@@ -163,18 +168,42 @@ impl Owner {
     pub(super) fn compile(&mut self, expression: &ScalarExpr) -> usize {
         self.work.roots += u64::from(self.tracked);
         if let Some(source) = &self.shared {
+            let identity = expression.runtime_identity();
+            // These actual queried records retain their original expression
+            // owners. Their exact identity proves membership without hashing.
+            if let Some(&root) =
+                self.live.dependencies.iter().find(|&&root| {
+                    self.live.plan.nodes[root].expression.runtime_identity() == identity
+                })
+            {
+                return root;
+            }
+            let before = self.live.plan.nodes.len();
+            if let Some(hit) = source.activations.lookup(&self.live, identity) {
+                let root = hit.root;
+                self.work.source_nodes += (hit.activation.plan.nodes.len() - before) as u64;
+                self.live = Active::Retained(hit);
+                return root;
+            }
             if let Some(root) = source.existing(expression) {
                 let before = self.live.plan.nodes.len();
                 let root = if before == 0 {
-                    self.live = source.starts.activate(source, root);
+                    self.live = source.activations.start(source, root);
                     self.live.mapping.nodes[&root]
                 } else if let Some(&root) = self.live.mapping.nodes.get(&root) {
                     root
+                } else if let Active::Retained(previous) = &self.live {
+                    // A continuation belongs to this exact original prefix.
+                    // Earlier numeric arrays keep every original dense ID.
+                    let previous = previous.clone();
+                    self.live = source.activations.extend(source, &previous, root);
+                    self.live.mapping.nodes[&root]
                 } else {
-                    // A different query extends the exact prefix privately.
-                    // Earlier numeric arrays keep their original dense IDs.
                     let live = self.live.make_mut();
-                    Self::activate(&mut live.plan, source, &mut live.mapping, root)
+                    let before = live.plan.nodes.len();
+                    let root = Self::activate(&mut live.plan, source, &mut live.mapping, root);
+                    retention::private_growth(live.plan.nodes.len() - before);
+                    root
                 };
                 self.work.source_nodes += (self.live.plan.nodes.len() - before) as u64;
                 return root;
@@ -283,7 +312,7 @@ impl Owner {
 
     fn dependencies(&self, root: usize, variables: bool) -> Cow<'_, [usize]> {
         let node = &self.live.plan.nodes[root];
-        if self.live.dependencies == Some(root) {
+        if self.live.dependencies.binary_search(&root).is_ok() {
             return Cow::Borrowed(if variables {
                 &node.variables
             } else {
