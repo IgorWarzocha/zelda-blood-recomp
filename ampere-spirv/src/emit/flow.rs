@@ -1,10 +1,27 @@
 //! Structured guest regions and single-entry natural loops without a PC switch.
 use super::*;
+mod closed;
 mod loops;
 mod planner;
 mod reconvergence;
+mod scopes;
+pub(super) use closed::prove as closed_regions;
 pub(super) use planner::plan;
-pub(super) use reconvergence::{Island, prove as reconvergence_islands};
+pub(super) use reconvergence::prove as reconvergence_islands;
+pub(super) use scopes::prove as forward_scopes;
+
+#[derive(Clone, Copy)]
+pub(super) struct Island {
+    pub end: usize,
+    pub body: IslandBody,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum IslandBody {
+    Guarded { split: usize, straight: bool },
+    Closed,
+    Forward,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ExitTails {
@@ -18,6 +35,12 @@ pub(super) enum Node {
         start: usize,
         island: Island,
     },
+    Scope {
+        start: usize,
+        end: usize,
+        body: Vec<Node>,
+        falls: bool,
+    },
     Skip {
         index: usize,
         guard: BranchGuard,
@@ -27,7 +50,8 @@ pub(super) enum Node {
     Diamond {
         index: usize,
         guard: BranchGuard,
-        jump: usize,
+        jump: Option<usize>,
+        copied_tail_end: Option<usize>,
         left: Vec<Node>,
         left_falls: bool,
         right: Vec<Node>,
@@ -134,6 +158,16 @@ impl Gen {
                 Node::Island { start, island } => {
                     self.dispatch_island(guest, instructions, flow.dispatch, *start, island)?;
                 }
+                Node::Scope {
+                    start,
+                    end,
+                    body,
+                    falls,
+                } => {
+                    self.guest_span(guest, instructions, *start, *start + 1)?;
+                    self.single_pass_scope(flow, body, *falls)?;
+                    self.guest_span(guest, instructions, *end - 1, *end)?;
+                }
                 Node::Skip {
                     index,
                     guard,
@@ -180,6 +214,7 @@ impl Gen {
                     left_falls,
                     right,
                     right_falls,
+                    ..
                 } => {
                     if self.shared_branch_barrier.contains(index) {
                         self.subgroup_shared_barrier();
@@ -193,7 +228,7 @@ impl Gen {
                     self.module.label_id(left_label);
                     self.forward_nodes(flow, left, exits.as_deref_mut())?;
                     if *left_falls {
-                        if self.shared_branch_barrier.contains(jump) {
+                        if jump.is_some_and(|at| self.shared_branch_barrier.contains(&at)) {
                             self.subgroup_shared_barrier();
                         }
                         self.module.branch(merge);

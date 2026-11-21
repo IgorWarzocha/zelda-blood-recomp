@@ -1,10 +1,12 @@
 //! Single-entry natural intervals, screened against the reachable guest edges.
-use super::{ExitTails, Inst, Island, Node};
+use super::{ExitTails, Inst, Island, IslandBody, Node};
 use crate::blocks::{Call, edges::Edges};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 mod participation;
+mod shared_tail;
 mod tails;
+use shared_tail::ScalarTail;
 type Bodies = BTreeMap<(usize, usize), Arc<Vec<Node>>>;
 
 struct Control<'a> {
@@ -12,6 +14,7 @@ struct Control<'a> {
     instructions: &'a [Inst],
     calls: &'a BTreeMap<usize, Call>,
     islands: &'a BTreeMap<usize, Island>,
+    shared_tails: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -73,6 +76,7 @@ pub(in crate::emit) fn plan(
     instructions: &[Inst],
     calls: Option<&BTreeMap<usize, Call>>,
     islands: &BTreeMap<usize, Island>,
+    shared_tails: bool,
 ) -> Option<(Vec<Node>, bool)> {
     // Unreachable unknown indirect code must not prevent structuring a
     // reachable direct region. Failed call proofs leave their real edges.
@@ -82,8 +86,9 @@ pub(in crate::emit) fn plan(
         instructions,
         calls: calls.unwrap_or(&empty),
         islands,
+        shared_tails,
     };
-    plan_range(&control, &mut Bodies::new(), 0, instructions.len())
+    plan_range(&control, &mut Bodies::new(), 0, instructions.len(), None)
 }
 
 fn plan_range(
@@ -91,6 +96,7 @@ fn plan_range(
     bodies: &mut Bodies,
     start: usize,
     end: usize,
+    active: Option<Loop>,
 ) -> Option<(Vec<Node>, bool)> {
     let mut edges = BTreeMap::new();
     let mut pending = vec![start];
@@ -191,7 +197,9 @@ fn plan_range(
             _ => return None,
         }
     }
-    region(control, &edges, &index, &loops, bodies, start, end, None)
+    region(
+        control, &edges, &index, &loops, bodies, start, end, active, None,
+    )
 }
 
 fn region(
@@ -203,7 +211,11 @@ fn region(
     mut at: usize,
     end: usize,
     active: Option<Loop>,
+    fallback: Option<ScalarTail>,
 ) -> Option<(Vec<Node>, bool)> {
+    // A copied tail exits this complete arm. Never accept it inside a child
+    // interval whose caller would resume more of that arm afterward.
+    let fallback = fallback.filter(|tail| tail.jump == end);
     let instructions = control.instructions;
     let mut nodes = Vec::new();
     while at < end {
@@ -230,6 +242,7 @@ fn region(
                         interval.latch
                     },
                     Some(interval),
+                    None,
                 )?;
                 nodes.push(Node::Loop {
                     header: interval.header,
@@ -247,7 +260,23 @@ fn region(
             if island.end > end {
                 return None;
             }
-            nodes.push(Node::Island { start: at, island });
+            if matches!(island.body, IslandBody::Forward) {
+                let exit = Loop {
+                    header: at + 1,
+                    latch: island.end - 2,
+                    continues: false,
+                    tails: None,
+                };
+                let (body, falls) = plan_range(control, bodies, at + 1, exit.end(), Some(exit))?;
+                nodes.push(Node::Scope {
+                    start: at,
+                    end: island.end,
+                    body,
+                    falls,
+                });
+            } else {
+                nodes.push(Node::Island { start: at, island });
+            }
             at = island.end;
             continue;
         }
@@ -256,7 +285,7 @@ fn region(
             let body = if let Some(body) = bodies.get(&key) {
                 Arc::clone(body)
             } else {
-                let (body, falls) = plan_range(control, bodies, call.target, call.returned)?;
+                let (body, falls) = plan_range(control, bodies, call.target, call.returned, None)?;
                 if !falls {
                     return None;
                 }
@@ -274,6 +303,35 @@ fn region(
         }
         match instructions[at] {
             Inst::Branch { target, guard } => {
+                if let Some(tail) = fallback.filter(|tail| target == tail.start) {
+                    let right = (tail.start..tail.end).map(Node::Instruction).collect();
+                    if guard.is_always() {
+                        nodes.extend(right);
+                    } else {
+                        let (left, left_falls) = region(
+                            control,
+                            edges,
+                            index,
+                            loops,
+                            bodies,
+                            at + 1,
+                            end,
+                            active,
+                            fallback,
+                        )?;
+                        nodes.push(Node::Diamond {
+                            index: at,
+                            guard,
+                            jump: None,
+                            copied_tail_end: None,
+                            left,
+                            left_falls,
+                            right,
+                            right_falls: true,
+                        });
+                    }
+                    return Some((nodes, true));
+                }
                 if active.is_some_and(|interval| interval.continues && target == interval.header) {
                     nodes.push(Node::Continue { index: at, guard });
                     if guard.is_always() {
@@ -321,7 +379,8 @@ fn region(
                     && join <= end
                     && !index.incoming.query(at + 1..join).outside(at..join)
                 {
-                    let (left, left_falls) = region(
+                    let mut copied_tail_end = None;
+                    let left = region(
                         control,
                         edges,
                         index,
@@ -330,13 +389,37 @@ fn region(
                         at + 1,
                         target - 1,
                         active,
+                        None,
+                    );
+                    let (left, left_falls) = if let Some(left) = left {
+                        left
+                    } else {
+                        if !control.shared_tails {
+                            return None;
+                        }
+                        let tail = ScalarTail::prove(control, edges, index, at, target, join)?;
+                        let left = region(
+                            control,
+                            edges,
+                            index,
+                            loops,
+                            bodies,
+                            at + 1,
+                            target - 1,
+                            active,
+                            Some(tail),
+                        )?;
+                        copied_tail_end = Some(join);
+                        left
+                    };
+                    let (right, right_falls) = region(
+                        control, edges, index, loops, bodies, target, join, active, None,
                     )?;
-                    let (right, right_falls) =
-                        region(control, edges, index, loops, bodies, target, join, active)?;
                     nodes.push(Node::Diamond {
                         index: at,
                         guard,
-                        jump: target - 1,
+                        jump: Some(target - 1),
+                        copied_tail_end,
                         left,
                         left_falls,
                         right,
@@ -348,8 +431,17 @@ fn region(
                     at = join;
                     continue;
                 }
-                let (body, falls) =
-                    region(control, edges, index, loops, bodies, at + 1, target, active)?;
+                let (body, falls) = region(
+                    control,
+                    edges,
+                    index,
+                    loops,
+                    bodies,
+                    at + 1,
+                    target,
+                    active,
+                    fallback,
+                )?;
                 nodes.push(Node::Skip {
                     index: at,
                     guard,

@@ -131,7 +131,13 @@ impl Gen {
         start: usize,
         island: &flow::Island,
     ) -> Result<(), Error> {
-        let split = island.split;
+        let (split, straight) = match island.body {
+            flow::IslandBody::Guarded { split, straight } => (split, straight),
+            flow::IslandBody::Closed => {
+                return self.dispatch_interval(guest, instructions, plan, start, island.end);
+            }
+            flow::IslandBody::Forward => return Err(Error::Code),
+        };
         let sync = island.end - 1;
         let Inst::Branch { guard, .. } = instructions[split] else {
             return Err(Error::Code);
@@ -147,22 +153,35 @@ impl Gen {
         self.module.branch_cond(condition, merge, run);
         self.module.label_id(run);
         let first = split + 1;
-        if island.straight {
+        if straight {
             self.guest_span(guest, instructions, first, sync)?;
         } else {
-            let pc = self.uconst(first as u32);
-            self.store(self.pc, pc);
-            let body: Vec<_> = plan
-                .steps
-                .iter()
-                .filter(|step| (first..sync).contains(&step.index))
-                .map(|step| Region::step(step))
-                .collect();
-            self.pc_dispatch(guest, instructions, plan, &body, Some(sync))?;
+            self.dispatch_interval(guest, instructions, plan, first, sync)?;
         }
         self.module.branch(merge);
         self.module.label_id(merge);
         self.guest_span(guest, instructions, sync, island.end)
+    }
+
+    fn dispatch_interval(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        plan: &crate::blocks::Plan,
+        start: usize,
+        end: usize,
+    ) -> Result<(), Error> {
+        let pc = self.uconst(start as u32);
+        self.store(self.pc, pc);
+        // Keep every original block entry and the original case bodies. The
+        // sole change is that this PC loop rejoins at its proved successor.
+        let body: Vec<_> = plan
+            .steps
+            .iter()
+            .filter(|step| (start..end).contains(&step.index))
+            .map(Region::step)
+            .collect();
+        self.pc_dispatch(guest, instructions, plan, &body, Some(end))
     }
 
     fn dispatch_regions<'a>(
@@ -184,7 +203,9 @@ impl Gen {
             if step.index < island_end {
                 continue;
             }
-            if let Some(island) = islands.get(&step.index) {
+            if let Some(island) = islands.get(&step.index)
+                && !matches!(island.body, flow::IslandBody::Forward)
+            {
                 island_end = island.end;
                 regions.push(Region {
                     index: step.index,

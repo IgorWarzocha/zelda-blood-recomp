@@ -28,6 +28,10 @@ impl Bounds {
         self.min != usize::MAX
     }
 
+    pub(crate) fn minimum(self) -> Option<usize> {
+        self.any().then_some(self.min)
+    }
+
     pub(crate) fn maximum(self) -> Option<usize> {
         self.any().then_some(self.max)
     }

@@ -1,16 +1,9 @@
 //! Keep proven warp rendezvous inside a structured region, even when the
 //! surrounding shader needs block dispatch. A per-lane PC switch is not a
 //! rendezvous: a lane may reach the following shuffle before its source lane.
-use super::{Alu, Inst};
+use super::{Alu, Inst, Island, IslandBody};
 use crate::{blocks::ConstantTargets, instruction::Word};
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy)]
-pub(in crate::emit) struct Island {
-    pub(in crate::emit) end: usize,
-    pub(in crate::emit) split: usize,
-    pub(in crate::emit) straight: bool,
-}
 
 fn collective(inst: &Inst) -> bool {
     match inst {
@@ -28,12 +21,12 @@ fn collective(inst: &Inst) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Token {
-    slot: u32,
-    sync: usize,
+pub(super) struct Token {
+    pub(super) slot: u32,
+    pub(super) sync: usize,
 }
 
-fn token(words: &[Word], start: usize) -> Option<Token> {
+pub(super) fn token(words: &[Word], start: usize) -> Option<Token> {
     let open = words[start];
     if open.opcode() != 0x945 || open.predicate() != 7 || open.word(2) & !0x3_ffff != 0x0380_0000 {
         return None;
@@ -53,7 +46,7 @@ fn token(words: &[Word], start: usize) -> Option<Token> {
         })
 }
 
-fn barrier(inst: &Inst, word: Word) -> bool {
+pub(super) fn barrier(inst: &Inst, word: Word) -> bool {
     matches!(inst, Inst::Barrier)
         || matches!(word.opcode(), 0x948 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af)
 }
@@ -155,8 +148,10 @@ fn confined_body(
     }
     Some(Island {
         end: outer.sync + 1,
-        split: split?,
-        straight,
+        body: IslandBody::Guarded {
+            split: split?,
+            straight,
+        },
     })
 }
 
@@ -221,8 +216,11 @@ pub(in crate::emit) fn prove(
         };
         // A closed straight arm has no internal PC to dispatch. Its explicit
         // token supplies the join even when there is no following collective.
-        island.straight &= compute;
-        if island.straight || reaches_collective(instructions, &islands, end) {
+        let IslandBody::Guarded { straight, .. } = &mut island.body else {
+            unreachable!();
+        };
+        *straight &= compute;
+        if *straight || reaches_collective(instructions, &islands, end) {
             islands.insert(start, island);
         }
     }

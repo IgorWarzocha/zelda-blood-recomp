@@ -17,6 +17,38 @@ impl LoopExits {
 }
 
 impl Gen {
+    pub(super) fn single_pass_scope(
+        &mut self,
+        flow: &Flow<'_>,
+        body: &[Node],
+        falls: bool,
+    ) -> Result<(), Error> {
+        let header = self.module.id();
+        let run = self.module.id();
+        let continued = self.module.id();
+        let merge = self.module.id();
+        self.module.branch(header);
+        self.module.label_id(header);
+        self.module.loop_merge(merge, continued);
+        self.module.branch(run);
+        self.module.label_id(run);
+        let mut exits = LoopExits {
+            merge,
+            continued: None,
+            selection: None,
+        };
+        self.forward_nodes(flow, body, Some(&mut exits))?;
+        if falls {
+            self.module.branch(merge);
+        }
+        // This backedge is structurally required and dynamically unreachable.
+        // The matching guest token owns one pass and its real early exits.
+        self.module.label_id(continued);
+        self.module.branch(header);
+        self.module.label_id(merge);
+        Ok(())
+    }
+
     pub(super) fn natural_loop(
         &mut self,
         flow: &Flow<'_>,
