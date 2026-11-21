@@ -11,7 +11,11 @@ machine-routing skill before offloading builds or accessing another machine.
 ## Find the actual cost
 
 - Use official `perf` CPU samples before attributing high process CPU to native
-  guest execution. Source-analysis workers previously dominated that aggregate.
+  guest execution. Attribute each thread by its actual role and direct instruction
+  owner. Numeric guest-N threads, guest-page-mate publication workers and
+  guest-page-visi visibility workers share a name prefix but perform different
+  work. Keep translated instructions, runtime helpers, page service and waits
+  separate. Source-analysis workers previously dominated aggregate CPU.
   The NVN HUD uses the latest observed physical queue timeline point. This is
   a lower bound without extra polling, not GPU time or instantaneous backlog.
 - When displays are late despite low utilisation, follow one late frame. The HUD
@@ -128,28 +132,30 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   acquisition count or release between queues does not prove shorter ownership.
   The next cut must retain exact alias, registry and completion ownership while
   exposing independent work inside long transactions.
-- **GPU descriptor ownership.** Stable descriptor heaps and original scalar
-  owners now provide shared ordinal tables with sparse pages and adjacent-word
-  upload batching. Count successful selected-row reuse separately from owner
-  nominations. New table generations and descriptor-cell leases still require
-  construction even when upload calls collapse. Measure that construction and
-  retained metadata before extending retention. Close this boundary when the
-  actual original catalogue survives wrapper churn and selected descriptors
-  reuse immutable words with current resource and alias qualification intact.
-- **Query report amplification.** Samples reports already defer result work to
-  a real observation cut, but that flush expands each report into separate
-  timestamp copies, conversions, precise occlusion reductions and count writes.
-  Batch compatible work at the existing cut while retaining original query
-  leases, exact destinations, reset order and cumulative counts. Do not sweep
-  uninitialised query slots into a copy or move a promised writer past physical
-  completion. Count physical copies, helper dispatches and scope breaks, then
-  measure the completed programs and displays that contain them.
+- **GPU descriptor ownership.** Original sampler arrays and direct view/sampler
+  owners now lend completed immutable native tables through material selection
+  and execution. Sparse sampled selections retain their separate original
+  scalar owner's ordinal nomination and current selected-cell qualification.
+  Measure remaining mixed-supplier composition and selected-row construction,
+  retained metadata and actual successful loans. Do not rebuild unchanged dense
+  arrays merely because an image combination creates a new material wrapper.
+- **Query report amplification.** Bounded ReportBatch chunks now process ordered
+  timestamp conversion, precise-count reductions, resets and count writes at
+  the original observation/completion cuts. Query leases and immutable command
+  tables remain retained until physical retirement. Remaining query-copy calls
+  and rendering breaks need their actual dependency reason. Attribute them inside completed
+  GPU programs before changing those boundaries. Do not sweep unavailable slots
+  into copies, move a promised writer past completion or equate fewer helper
+  dispatches with removed observation cuts.
 - **Native rendering coverage.** Audit issued recipes and exact shader products
   against the actual device, including render/upscale extents, compression,
   shading-rate output values and arithmetic precision. Keep the requested
-  anisotropy quality policy. Declared selector alternatives can overstate a
-  shader's dynamic output, but only a changed executed native rate establishes
-  an opportunity. Read graphics/memory clocks and power during the same display
+  anisotropy quality policy. Scalar vertex outputs with a proven constant value
+  now carry their selector under the original StageLink. Unknown outputs retain
+  dynamic handling. Join the resulting native rates to issued draws and actual
+  palette occupancy before attributing pixel savings. Declared alternatives
+  alone cannot establish dynamic output or executed shading density. Read
+  graphics/memory clocks and power during the same display
   interval. Aggregate activity and program envelopes do not establish shader
   occupancy or the cost of one helper inside a mixed program.
 - **Executed shader path.** Join the exact optimized product to the issued

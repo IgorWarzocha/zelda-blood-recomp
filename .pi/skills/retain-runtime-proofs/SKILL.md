@@ -16,7 +16,7 @@ domain. Keep immutable identity, mutation history, current permission, CPU
 authority, GPU lineage and physical completion distinct. A new mutable admission
 should reuse immutable validation and check only the current authority it needs.
 
-Put invalidation at the authoritative mutation site. Invalidate before mutation when readers or partial failures could otherwise expose stale evidence. Include remapping, destruction and new members in cached-absence checks. Read-only release must not impersonate a store.
+Put invalidation at the authoritative mutation site. Invalidate before mutation when readers or partial failures could otherwise expose stale evidence. Include remapping, destruction and new members in cached-absence checks. Read-only release must not impersonate a store. Acquiring a read replica preserves the existing byte authority and records readiness on the original replica owner. Publish a new writer only for the actual written footprint. A representation copy does not by itself invalidate an unchanged CPU observation or justify rebuilding its authority intervals.
 
 Same-value and ABA writes can invalidate ownership without changing bytes. A content hash cannot prove no write occurred. Validate clipped reuse against the clipped ORIGINAL witness, not a freshly minted stamp. A matching coarse generation may avoid traversal. A changed summary calls for exact range evidence where available.
 

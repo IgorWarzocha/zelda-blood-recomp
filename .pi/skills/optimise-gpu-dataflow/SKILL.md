@@ -13,7 +13,9 @@ Follow the bytes and challenge each representation change. Try an existing resid
 
 GPU indexing does not by itself make descriptor storage persistent. Check whether draws still reconstruct snapshots or allocate descriptor-sized holes around a sparse selection. Let the original catalogue, view or sampler own stable storage where the native mapping permits it. Keep per-invocation indices and exact selected access effects separate. Publish real changes and retain every consumed cell and index-table version until physical completion. Preserve the current directory, null/fault guards, resource admission and alias authority; an earlier published cell grants none of these. Use actual capability limits and move the consumer to the resident product, without adding another handle directory or synchronous GPU-to-CPU request.
 
-Let an original scalar-layout owner nominate one current ordinal-table generation beyond short-lived wrappers. Qualify selected descriptor cells separately and retain consumed versions until completion. Keep sparse metadata local to changed pages and batch adjacent new words without rewriting published values or untouched holes. Count successful reuse separately from nomination loans, and compare actual CPU service and retained metadata with publication counts.
+Carry a complete immutable binding array from its original catalogue through material selection and native execution. Let that owner retain the completed table, preserving device, kind, count and ordinal origin. Lend the table directly instead of flattening, regrouping or republishing unchanged rows. Retain actual targets through command completion, and keep owner-local native products free of back-references that form cycles. Mixed suppliers and unsupported native mappings retain explicit composition.
+
+For a selected sparse binding, let its original scalar-layout owner nominate one current ordinal-table generation beyond short-lived wrappers. Qualify selected descriptor cells separately and retain consumed versions until completion. Keep sparse metadata local to changed pages and batch adjacent new words without rewriting published values or untouched holes. Count successful reuse separately from nomination loans, and compare actual CPU service and retained metadata with publication counts.
 
 When an operation is proven read-only and alias-free, consider binding its
 complete immutable captured input directly instead of seeding a mutable pool.
@@ -53,6 +55,8 @@ reset, recording, resolve, replacement and retirement, including repeated use of
 one source. Grouping must not make one body's local indices address another
 body's slots. Validate fewer physical recordings and lower recording service
 cost while preserving fault verdicts and physical ownership.
+
+Batch report conversions and reductions at the existing observation or physical completion cut. Each batch retains original timestamp and precise-count query leases, exact destinations, reset order and cumulative state. Bound its command payload and split without reordering semantic steps. Coalesce query copies only across consecutive issued slots and matching physical offsets. Count helper dispatches, query copies and rendering breaks separately. Fewer helpers do not establish fewer observation cuts or lower shader execution time.
 
 Separate logical eviction from actual physical retirement. A gap between logical and physical accounting does not prove pending destruction will free memory: live presentation or other owners may hold it. Recheck real headroom and track retirement through the last consumer before waiting for reclaimed capacity.
 
