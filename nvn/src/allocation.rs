@@ -2,6 +2,9 @@ use super::{Error, context::Context};
 use ash::vk;
 use std::sync::Arc;
 mod audit;
+mod guest;
+pub(crate) use guest::GuestOrigin;
+pub use guest::GuestRegistration;
 mod memory;
 mod placement;
 pub(crate) use memory::allocate;
@@ -32,6 +35,7 @@ impl Pool {
 
 pub(crate) struct Buffer {
     pub(crate) plans: crate::execute::plan::lifetime::Links,
+    pub(crate) guest_origin: std::sync::OnceLock<Arc<GuestOrigin>>,
     pub ctx: Arc<Context>,
     pub handle: vk::Buffer,
     pub(crate) memory: Memory,
@@ -77,7 +81,11 @@ impl Buffer {
         } else {
             Placement::Device
         };
-        Self::create(ctx, size, placement)
+        let buffer = Self::create(ctx, size, placement)?;
+        buffer
+            .guest_origin
+            .get_or_init(|| Arc::new(GuestOrigin::new(buffer.address, buffer.size)));
+        Ok(buffer)
     }
 
     #[track_caller]
@@ -228,6 +236,7 @@ impl Buffer {
         match allocate() {
             Ok((memory, host, raw_host)) => Ok(Arc::new(Self {
                 plans: Default::default(),
+                guest_origin: Default::default(),
                 ctx: ctx.clone(),
                 handle,
                 memory,

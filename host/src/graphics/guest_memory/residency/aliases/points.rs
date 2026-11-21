@@ -14,12 +14,7 @@ impl Registry {
         let mut entries = self.0.lock().map_err(fault)?;
         for point in program.access_points() {
             let mut writers_complete = true;
-            let raw: Vec<_> = point
-                .physical
-                .iter()
-                .copied()
-                .filter(|access| pools.guest_physical(access.address..access.address + access.size))
-                .collect();
+            let raw: Vec<_> = point.physical.guest_physical().collect();
             let mut images = Vec::new();
             for texture in point.images.iter() {
                 writers_complete &=

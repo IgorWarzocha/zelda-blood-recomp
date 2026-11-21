@@ -1,3 +1,5 @@
+mod accesses;
+pub use accesses::PhysicalAccesses;
 mod buffers;
 mod dependencies;
 mod encode;

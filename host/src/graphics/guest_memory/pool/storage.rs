@@ -13,13 +13,6 @@ impl Pool {
 }
 
 impl Index {
-    pub fn guest_physical(&self, range: Range<u64>) -> bool {
-        self.physical_ranges
-            .range(..=range.start)
-            .next_back()
-            .is_some_and(|(_, &end)| range.end <= end)
-    }
-
     /// Keep mapped physical pieces. An incomplete or non-affine
     /// texture can still collide with a raw consumer of any of these bytes.
     pub fn device_backings(&self, pool: &Arc<Pool>, start: u64, size: u64) -> Vec<StorageSpan> {

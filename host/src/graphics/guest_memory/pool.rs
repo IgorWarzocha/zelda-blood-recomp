@@ -39,6 +39,7 @@ pub(super) struct Pool {
     pub flags: u32,
     /// A GPU-only physical allocation retains no CPU alias.
     pub source: Option<u64>,
+    physical_registration: Option<nvn::GuestRegistration>,
     native: Option<nvn::Pool>,
     directly_mapped: bool,
     live: AtomicBool,
@@ -125,7 +126,6 @@ pub(super) struct Index {
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
     cpu_pages: BTreeSet<u64>,
     pub(super) serial: u64,
-    physical_ranges: BTreeMap<u64, u64>,
 }
 
 impl std::ops::Deref for Pools {
@@ -226,6 +226,11 @@ impl Pools {
             .then(|| device.pool(size, !gpu_only))
             .transpose()
             .map_err(fault)?;
+        let physical_registration = native
+            .as_ref()
+            .map(nvn::Pool::guest_registration)
+            .transpose()
+            .map_err(fault)?;
         let mut bytes = [0; 56];
         bytes[..4].copy_from_slice(b"POOL");
         put32(&mut bytes, 4, flags);
@@ -262,6 +267,7 @@ impl Pools {
             size,
             flags,
             source,
+            physical_registration,
             native,
             directly_mapped,
             live: AtomicBool::new(true),
@@ -278,8 +284,8 @@ impl Pools {
                 "nvn.pool_owner install serial={serial} address={address:x} bytes={size:x} flags={flags:x}"
             );
         }
-        if let Some(range) = pool.physical_range() {
-            self.physical_ranges.insert(range.start, range.end);
+        if let Some(registration) = &pool.physical_registration {
+            registration.publish();
         }
         self.entries.insert(object, pool);
         Ok(true)
@@ -326,8 +332,8 @@ impl Pools {
         if *TRACE_OWNERS {
             eprintln!("nvn.pool_owner retire serial={}", pool.serial);
         }
-        if let Some(range) = pool.physical_range() {
-            self.physical_ranges.remove(&range.start);
+        if let Some(registration) = &pool.physical_registration {
+            registration.retire();
         }
         self.closing.remove(&pool.serial);
         Ok(self.entries.remove(&object))

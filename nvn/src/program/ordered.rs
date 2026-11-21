@@ -1,7 +1,8 @@
 use super::fusion::{Fragment, Linked};
 use crate::{
-    DescriptorMaterial, Device, Error, MaterialBinding, PhysicalSlice, Program, Surface,
-    TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint, tiling,
+    DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
+    Surface, TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint,
+    tiling,
 };
 use std::{
     collections::{HashSet, VecDeque},
@@ -27,6 +28,7 @@ pub(crate) struct Positioned {
     pub index: usize,
     pub access: PhysicalAccess,
     allocation: u64,
+    pub(super) origin: Option<Arc<crate::allocation::GuestOrigin>>,
 }
 
 pub(crate) fn note(
@@ -50,6 +52,7 @@ pub(crate) fn note(
     out.push(Positioned {
         index,
         allocation: span.buffer.address,
+        origin: span.buffer.guest_origin.get().cloned(),
         access: PhysicalAccess {
             address,
             size: span.len,
@@ -62,7 +65,7 @@ pub(crate) fn note(
 
 pub struct AccessPoint {
     pub index: usize,
-    pub physical: Vec<PhysicalAccess>,
+    pub physical: PhysicalAccesses,
     pub images: Arc<[TextureAccess]>,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn crate::TextureQualifier>]>,
@@ -353,15 +356,16 @@ pub(super) fn collect(
             }
             _ => None,
         };
-        let mut physical = Vec::new();
+        let mut physical = PhysicalAccesses::default();
         while raw.peek().is_some_and(|p| p.index == index) {
-            let access = raw.next().unwrap().access;
+            let original = raw.next().unwrap();
+            let access = original.access;
             if access.write {
                 publication
                     .raw_writers
                     .insert(access.address, access.address + access.size);
             }
-            physical.push(access);
+            physical.push(original);
         }
         if physical.is_empty() && images.is_empty() && materials.is_none() {
             continue;
