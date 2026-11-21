@@ -9,7 +9,7 @@ impl Cache {
     ) -> Result<(), BootFault> {
         self.requests += 1;
         if self.requests % 1024 == 0 {
-            self.templates.report();
+            self.templates.report(self.requests - 1);
             let (selections, builds, rows) = self.selections.totals();
             let (slot_receipts, directory_receipts, exact_material_hits, directory_material_hits) =
                 self.selections.receipt_totals();

@@ -105,12 +105,12 @@ impl Registry {
         Ok(template)
     }
 
-    pub(in crate::graphics::guest_shaders::stages) fn report(&self) {
+    pub(in crate::graphics::guest_shaders::stages) fn report(&self, previous_requests: u64) {
         let c = &self.counts;
         platform::frame_trace::event(
             "nvn_stage_template",
             format_args!(
-                "template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} program_live_bytes={} program_peak_bytes={}",
+                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} program_live_bytes={} program_peak_bytes={}",
                 c.template_requests.load(Relaxed),
                 c.template_builds.load(Relaxed),
                 c.template_lends.load(Relaxed),
