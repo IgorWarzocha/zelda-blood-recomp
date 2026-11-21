@@ -123,16 +123,19 @@ correctness and benchmark wins are not game acceptance.
   Activate CPU/recompiler, kernel/scheduling, shader, NVN/resources and
   Vulkan/presentation owners for concrete work. Audio changes require a dedicated
   owner, not implementation by the integrating agent.
-- Do not overlap edits or builds against moving dependencies. Owners may build and
-  benchmark frozen modules. Keep implementation agents through build and real-game
+- Reserve the desktop slot for competing builds and timed runs, not the entire
+  investigation. Independent owners can trace captures or work on frozen
+  modules in parallel. Do not build against moving dependencies.
+  Keep implementation agents through build and real-game
   acceptance; return failures to the same owner and close only after acceptance.
 - Use `tools/AGENTS.md` for background execution and owner-specific reporting.
   Store validation beside its timestamped captures, with exact source, executable,
   compiler and input identities. Publish relevant bounded logs and metadata, not a
   parallel running evidence diary. Keep game inputs, binary caches, raw sampled
   stack bytes and private visibility data private.
-- Leave nested `AGENTS.md` alone at handoff unless the next agent would make a
-  specific mistake without the rule. Replace the nearest stale rule instead of
-  appending a feature summary. Keep run results with captures. Save a completion checkpoint and
+- Curate root and nested `AGENTS.md` as you work. When local evidence contradicts
+  guidance, replace or delete the rule at its source. Document the invariant,
+  not today's worker count or queue depth. Keep run results with captures.
+  Save a completion checkpoint and
   end naturally; completion delivery is automatic, not a parent message. If nothing
   changed, save one short note and stop without duplicate no-update reports.

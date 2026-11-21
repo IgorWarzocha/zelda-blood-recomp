@@ -1,5 +1,5 @@
 - Capture the original GPU camera and depth at their defining draw; reconstruct only at the proven HDR consumer. Guest uniforms may be GPU-written, so host snapshots are not authoritative.
-- Keep scene history on the renderer's logical device and ordered queue. Before reusing slot N, retire its exact N-8 sealed receipt, not merely a recording ordinal or frontend frame.
+- Keep scene history on the renderer's logical device and ordered queue. Before reusing a slot, retire the sealed receipt for its previous use; a recording ordinal or frontend frame does not prove physical completion.
 - Recorded bodies retain their extent-specific Context through physical completion, including resize and failed-submit teardown. Do not drop private views or mapped FSR constants at queue acceptance.
 - The full-canvas output is an ordinary native image. Preserve the original consumer's alpha-one sampling contract with a separate identity-swizzled storage view.
 - Camera validation is GPU-produced and copied into the normal immutable physical-completion verdict. Do not publish guest bytes, events or presentation before that verdict passes.
