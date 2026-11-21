@@ -43,6 +43,7 @@ pub(super) enum Node {
         guard: Guard,
     },
     Loop {
+        header: usize,
         latch: usize,
         continues: bool,
         body: Vec<Node>,
@@ -160,6 +161,7 @@ impl Gen {
                     body,
                     falls,
                     tails,
+                    ..
                 } => {
                     let selection = if *continues {
                         self.continue_loop(flow, body, *falls, tails.is_some())?

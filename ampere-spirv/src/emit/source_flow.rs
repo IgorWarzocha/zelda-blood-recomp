@@ -1,7 +1,7 @@
 //! Task- and specialization-independent structured emission plan.
 use super::flow::{self, Island, Node};
 use crate::{
-    blocks::{Call, ConstantTargets},
+    blocks::{BarrierSites, Call, ConstantTargets},
     decode::Inst,
     program::{Guest, Stage},
 };
@@ -46,6 +46,19 @@ impl SourceFlow {
         self.1.iter().flat_map(|(&at, island)| [at, island.end])
     }
 
+    pub(crate) fn constrain_shared_barriers(&mut self, barriers: &(BarrierSites, BarrierSites)) {
+        // A store outside a loop can make a later load inject a subgroup
+        // barrier inside it. Source-only independence does not cover that
+        // convergent operation, so retain dispatch for this recovered class.
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(nodes, _)| shared_continuation(nodes, barriers, &mut HashSet::new()))
+        {
+            self.0 = None;
+        }
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         let structured = self
             .0
@@ -53,6 +66,35 @@ impl SourceFlow {
             .map_or(0, |(nodes, _)| node_bytes(nodes, &mut HashSet::new()));
         structured.saturating_add(self.1.len().saturating_mul(size_of::<(usize, Island)>()))
     }
+}
+
+fn shared_continuation(
+    nodes: &[Node],
+    barriers: &(BarrierSites, BarrierSites),
+    seen: &mut HashSet<usize>,
+) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Loop {
+            header,
+            latch,
+            continues,
+            body,
+            ..
+        } => {
+            (*continues
+                && (barriers.0.intersects(*header, *latch)
+                    || barriers.1.intersects(*header, *latch)))
+                || shared_continuation(body, barriers, seen)
+        }
+        Node::Skip { body, .. } => shared_continuation(body, barriers, seen),
+        Node::Diamond { left, right, .. } => {
+            shared_continuation(left, barriers, seen) || shared_continuation(right, barriers, seen)
+        }
+        Node::Call { body, .. } => {
+            seen.insert(Arc::as_ptr(body) as usize) && shared_continuation(body, barriers, seen)
+        }
+        _ => false,
+    })
 }
 
 fn node_bytes(nodes: &Vec<Node>, seen: &mut HashSet<usize>) -> usize {

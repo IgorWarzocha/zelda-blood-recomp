@@ -232,6 +232,7 @@ fn region(
                     Some(interval),
                 )?;
                 nodes.push(Node::Loop {
+                    header: interval.header,
                     latch: interval.latch,
                     continues: interval.continues,
                     body,

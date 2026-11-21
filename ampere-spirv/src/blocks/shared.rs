@@ -18,6 +18,12 @@ impl BarrierSites {
         self.0.binary_search(index).is_ok()
     }
 
+    pub(crate) fn intersects(&self, first: usize, last: usize) -> bool {
+        self.0
+            .get(self.0.partition_point(|&site| site < first))
+            .is_some_and(|&site| site <= last)
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         (self.0.len() + 2).saturating_mul(std::mem::size_of::<usize>())
     }
