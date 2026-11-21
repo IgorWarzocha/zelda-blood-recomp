@@ -82,26 +82,31 @@ impl<T: Clone + PartialEq> Intervals<T> {
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
-        let split = self
-            .0
-            .range(..range.start)
-            .next_back()
-            .and_then(|(&start, (end, value))| {
-                (*end > range.start).then(|| (start, *end, value.clone()))
-            });
-        if let Some((start, end, value)) = split {
-            self.0.insert(start, (range.start, value.clone()));
-            if end > range.end {
-                self.0.insert(range.end, (end, value));
-                return;
-            }
+        if range.is_empty() {
+            return;
         }
-        while let Some((&start, _)) = self.0.range(range.clone()).next() {
-            let (end, value) = self.0.remove(&start).unwrap();
-            if end > range.end {
-                self.0.insert(range.end, (end, value));
-                return;
-            }
+        let tail = self
+            .0
+            .range_mut(..range.start)
+            .next_back()
+            .and_then(|(_, (end, value))| {
+                if *end <= range.start {
+                    return None;
+                }
+                let previous = *end;
+                *end = range.start;
+                (previous > range.end).then(|| (previous, value.clone()))
+            });
+        if let Some(tail) = tail {
+            self.0.insert(range.end, tail);
+            return;
+        }
+        // One ordered cursor erases the covered entries. Only the final
+        // entry can cross the right boundary and retain a surviving suffix.
+        if let Some((_, (end, value))) = self.0.extract_if(range.clone(), |_, _| true).last()
+            && end > range.end
+        {
+            self.0.insert(range.end, (end, value));
         }
     }
 
@@ -120,31 +125,27 @@ impl<T: Clone + PartialEq> Intervals<T> {
             .next_back()
             .filter(|(_, (last, _))| *last > first)
             .map_or(first, |(&start, _)| start);
-        let mut edits = Vec::new();
-        for (&start, (end, value)) in self.0.range(first..end) {
-            let mut writes = written.overlaps(start..*end).peekable();
-            if writes.peek().is_none() {
-                continue;
-            }
-            let mut at = start;
-            let mut survivors = Vec::new();
-            for (range, _) in writes {
-                if at < range.start {
-                    survivors.push(at..range.start);
+        let mut survivors = Vec::new();
+        self.0
+            .extract_if(first..end, |&start, (end, value)| {
+                let mut writes = written.overlaps(start..*end).peekable();
+                if writes.peek().is_none() {
+                    return false;
                 }
-                at = range.end;
-            }
-            if at < *end {
-                survivors.push(at..*end);
-            }
-            edits.push((start, value.clone(), survivors));
-        }
-        for (start, value, survivors) in edits {
-            self.0.remove(&start);
-            for range in survivors {
-                self.0.insert(range.start, (range.end, value.clone()));
-            }
-        }
+                let mut at = start;
+                for (range, _) in writes {
+                    if at < range.start {
+                        survivors.push((at, (range.start, value.clone())));
+                    }
+                    at = range.end;
+                }
+                if at < *end {
+                    survivors.push((at, (*end, value.clone())));
+                }
+                true
+            })
+            .for_each(drop);
+        self.0.extend(survivors);
     }
 
     pub fn commit(&mut self, overlay: Self) {
