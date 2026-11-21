@@ -2,7 +2,7 @@
 //! accepted native draws/clears produce texture content.
 use super::{
     BootFault, fault,
-    graphics::{Graphics, Targets},
+    graphics::{GraphicsRead, Targets},
 };
 use crate::graphics::guest_memory::{PreparedTextureView, TextureBinding, TextureUsage};
 use crate::graphics::native_backend::Preparation as Device;
@@ -85,19 +85,23 @@ impl Attachments {
         })
     }
 
-    pub fn area(&self, graphics: &Graphics, caps: &nvn::GpuCaps) -> Result<vk::Rect2D, BootFault> {
+    pub fn area(
+        &self,
+        graphics: &dyn GraphicsRead,
+        caps: &nvn::GpuCaps,
+    ) -> Result<vk::Rect2D, BootFault> {
         // Without attachments, dimensions belong to this draw's raster state,
         // not the retained target binding. Storage and vertex effects still run.
         let [width, height] = if let Some(extent) = self.extent {
             extent
         } else {
             let mut end = [1f64; 2];
-            if graphics.viewport.is_none() && graphics.scissor.is_none() {
+            if graphics.viewport().is_none() && graphics.scissor().is_none() {
                 return Err(fault(
                     "attachmentless NVN draw requires viewport or scissor",
                 ));
             }
-            if let Some([x, y, w, h]) = graphics.viewport {
+            if let Some([x, y, w, h]) = graphics.viewport() {
                 if ![x, y, w, h].into_iter().all(f32::is_finite) || w <= 0. || h <= 0. {
                     return Err(fault("invalid attachmentless NVN viewport"));
                 }
@@ -106,7 +110,7 @@ impl Attachments {
                     end[1].max((f64::from(y) + f64::from(h)).ceil()),
                 ];
             }
-            if let Some([x, y, w, h]) = graphics.scissor {
+            if let Some([x, y, w, h]) = graphics.scissor() {
                 if w < 0 || h < 0 {
                     return Err(fault("negative NVN scissor dimensions"));
                 }

@@ -5,6 +5,8 @@ use crate::graphics::guest_memory::{Resources, TextureBinding};
 use crate::graphics::guest_shaders::Range;
 use std::sync::{Arc, OnceLock};
 
+mod read;
+pub(super) use read::GraphicsRead;
 pub(super) mod shading_rate;
 use shading_rate::RateImage;
 

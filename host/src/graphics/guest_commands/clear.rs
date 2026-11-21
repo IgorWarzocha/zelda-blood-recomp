@@ -1,7 +1,7 @@
 //! Exact native attachment clears on the active NVN texture view.
 use super::{
     BootFault, Call, count, fault,
-    graphics::{Graphics, words},
+    graphics::{GraphicsRead, words},
     raster,
 };
 use crate::graphics::{
@@ -58,18 +58,17 @@ impl Clear {
 
     pub fn record(
         self,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         modes: DeviceModes,
         device: &mut Device,
         recording: &mut Recording,
     ) -> Result<(), BootFault> {
-        if graphics.render_enable == Some(false) {
+        if graphics.render_enable() == Some(false) {
             return Ok(());
         }
         let targets = || {
             graphics
-                .targets
-                .as_ref()
+                .targets()
                 .ok_or_else(|| fault("NVN clear has no attachments in its resolved queue state"))
         };
         let (binding, aspects, value) = match self {
@@ -135,7 +134,7 @@ fn record_target(
     binding: &TextureBinding,
     aspects: vk::ImageAspectFlags,
     value: vk::ClearValue,
-    graphics: &Graphics,
+    graphics: &dyn GraphicsRead,
     modes: DeviceModes,
     device: &mut Device,
     recording: &mut Recording,

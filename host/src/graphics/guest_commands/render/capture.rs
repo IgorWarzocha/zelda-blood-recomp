@@ -19,7 +19,7 @@ impl Cache {
     pub(in crate::graphics::guest_commands) fn capture(
         &mut self,
         next: Draw,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         register: &Registers,
         shaders: &mut guest_shaders::State,
         resources: &Resources,
@@ -27,7 +27,7 @@ impl Cache {
         records: &nvn::RecordingPool,
         mut plans: Option<&mut guest_shaders::Plans>,
     ) -> Result<Option<Captured>, BootFault> {
-        if next.empty() || graphics.render_enable == Some(false) {
+        if next.empty() || graphics.render_enable() == Some(false) {
             return Ok(None);
         }
         let mesh = next.topology.is_none();
@@ -44,8 +44,7 @@ impl Cache {
             ));
         }
         let targets = graphics
-            .targets
-            .as_ref()
+            .targets()
             .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
         let attachments = Attachments::get(device, targets)?;
         let area = attachments.area(graphics, device.caps())?;
@@ -54,13 +53,13 @@ impl Cache {
             attributes: if mesh {
                 [0; 16]
             } else {
-                graphics.attributes.unwrap_or_default()
+                graphics.attributes().unwrap_or_default()
             },
             streams: if mesh {
                 [[0; 2]; 16]
             } else {
                 graphics
-                    .streams
+                    .streams()
                     .unwrap_or_default()
                     .map(|stream| [stream.stride, stream.divisor])
             },
@@ -117,8 +116,8 @@ impl Cache {
                     textures: register.patch.texture_pool.as_ref(),
                     samplers: register.patch.sampler_pool.as_ref(),
                     words: RootWords {
-                        flags: (graphics.color.unwrap_or(COLOR) >> 12) & 15,
-                        alpha_reference: graphics.alpha_ref.unwrap_or_default().to_bits(),
+                        flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
+                        alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
                         first_mesh_group: input.first_mesh_group,
                     },
                 },

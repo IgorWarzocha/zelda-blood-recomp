@@ -1,6 +1,6 @@
 //! Vertex formats and stream layouts use the NVN vertex ABI, which differs
 //! from texture conversion for RGB and scaled integer formats.
-use super::{BootFault, fault, graphics::Graphics};
+use super::{BootFault, fault, graphics::GraphicsRead};
 use crate::graphics::guest_shaders::GraphicsInterface;
 use crate::graphics::native_backend::Preparation as Device;
 use nvn::{PhysicalSlice, abi as vk};
@@ -13,14 +13,17 @@ pub(super) struct Vertices {
 }
 
 impl Vertices {
-    pub fn new(graphics: &Graphics, interface: &mut GraphicsInterface) -> Result<Self, BootFault> {
+    pub fn new(
+        graphics: &dyn GraphicsRead,
+        interface: &mut GraphicsInterface,
+    ) -> Result<Self, BootFault> {
         let mut out = Self {
             bindings: Vec::new(),
             attributes: Vec::new(),
         };
         let mut bound = 0u16;
-        let attributes = graphics.attributes.unwrap_or_default();
-        let streams = graphics.streams.unwrap_or_default();
+        let attributes = graphics.attributes().unwrap_or_default();
+        let streams = graphics.streams().unwrap_or_default();
         for (location, packed) in attributes.into_iter().enumerate() {
             let format = packed & 255;
             if format == 0 {
@@ -63,14 +66,15 @@ impl Vertices {
 
     pub fn resolve(
         &self,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         device: &Device,
     ) -> Result<Arc<[(u32, PhysicalSlice)]>, BootFault> {
         self.bindings
             .iter()
             .map(|desc| {
                 let slot = desc.binding;
-                let range = graphics.vertices[slot as usize]
+                let range = graphics
+                    .vertex(slot as usize)
                     .filter(|range| range.size != 0)
                     .ok_or_else(|| fault(("missing NVN vertex input stream", slot)))?;
                 Ok((

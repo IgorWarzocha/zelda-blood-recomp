@@ -6,6 +6,12 @@ const FULL: u64 = 0x5555_5555_5555_5555;
 #[derive(Clone)]
 pub(crate) struct RateImage(Arc<TextureBinding>);
 
+impl RateImage {
+    pub(in crate::graphics::guest_commands) fn source(&self) -> &TextureBinding {
+        self.0.as_ref()
+    }
+}
+
 impl PartialEq for RateImage {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

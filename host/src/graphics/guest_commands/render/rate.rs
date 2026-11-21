@@ -40,7 +40,7 @@ impl Rates {
     pub(super) fn prepare(
         &mut self,
         device: &mut Device,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         assembly: &Assembly,
         samples: vk::SampleCountFlags,
         extent: [u32; 2],
@@ -50,8 +50,8 @@ impl Rates {
             return Ok((Default::default(), None));
         };
         let key = Key {
-            rows: graphics.palettes.map(|r| r.unwrap_or(0x5555555555555555)),
-            selector: if graphics.rate_viewport == Some(true) {
+            rows: std::array::from_fn(|i| graphics.palette(i).unwrap_or(0x5555555555555555)),
+            selector: if graphics.rate_viewport() == Some(true) {
                 Selector::DefaultZero
             } else {
                 assembly.selector

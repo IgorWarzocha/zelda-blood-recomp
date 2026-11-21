@@ -12,7 +12,7 @@ use super::{
     bindings::Registers,
     draw_args::{Command, Draw},
     fault,
-    graphics::Graphics,
+    graphics::GraphicsRead,
     raster,
     requirements::Requirements,
     state_objects::COLOR,
@@ -128,7 +128,7 @@ impl Cache {
     pub fn record(
         &mut self,
         next: Draw,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         register: &Registers,
         modes: DeviceModes,
         shaders: &mut guest_shaders::State,
@@ -171,7 +171,7 @@ impl Cache {
         &mut self,
         captured: Captured,
         stages: pipelines::StageSet<Arc<StagePacket>>,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         register: &Registers,
         modes: DeviceModes,
         resources: &Resources,
@@ -207,7 +207,7 @@ impl Cache {
             self.assembly = Some(Assembly::new(stages, device.caps()));
         }
         let assembly = self.assembly.as_ref().unwrap();
-        let restart = if let Some(index_value) = graphics.restart.flatten() {
+        let restart = if let Some(index_value) = graphics.restart().flatten() {
             let expected = match index.as_ref().map(|(_, format)| *format) {
                 Some(vk::IndexType::UINT8_EXT) => u8::MAX.into(),
                 Some(vk::IndexType::UINT16) => u16::MAX.into(),

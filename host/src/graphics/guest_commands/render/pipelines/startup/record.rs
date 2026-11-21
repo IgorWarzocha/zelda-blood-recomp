@@ -1,5 +1,6 @@
 //! Bounded decoder for existing complete and interface-pending draw recipes.
 use super::*;
+use crate::graphics::guest_commands::graphics::Graphics;
 use crate::graphics::guest_commands::graphics::Stream;
 use std::{io::Read, path::PathBuf};
 

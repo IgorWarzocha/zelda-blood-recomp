@@ -9,12 +9,12 @@ pub(super) struct Input {
 
 pub(super) fn inputs(
     next: Draw,
-    graphics: &Graphics,
+    graphics: &dyn GraphicsRead,
     register: &Registers,
     shaders: &mut guest_shaders::State,
 ) -> Vec<Result<Input, BootFault>> {
     let mesh = next.topology.is_none();
-    let task = (mesh && graphics.geometry_mode == Some(1))
+    let task = (mesh && graphics.geometry_mode() == Some(1))
         .then(|| register.stages[6].source.as_ref())
         .flatten();
     let mut driver = [0; 6];
@@ -74,7 +74,7 @@ pub(super) fn inputs(
 
 pub(in crate::graphics::guest_commands) fn planning_requests(
     next: Draw,
-    graphics: &Graphics,
+    graphics: &dyn GraphicsRead,
     register: &Registers,
     shaders: &mut guest_shaders::State,
 ) -> Vec<guest_shaders::PlanningRequest> {

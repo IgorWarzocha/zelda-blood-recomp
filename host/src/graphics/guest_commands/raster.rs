@@ -1,7 +1,7 @@
 //! Convert retained NVN state to Vulkan raster and attachment state.
 use super::{
     BootFault, fault,
-    graphics::Graphics,
+    graphics::GraphicsRead,
     state_objects::{BLEND, COLOR, DEPTH, POLYGON},
 };
 use nvn::abi as vk;
@@ -39,15 +39,15 @@ pub(super) fn index(kind: u64) -> Result<(vk::IndexType, u64), BootFault> {
 }
 
 pub(super) fn viewport_and_scissor(
-    graphics: &Graphics,
+    graphics: &dyn GraphicsRead,
     extent: [u32; 2],
     upper_left: bool,
 ) -> Result<(vk::Viewport, vk::Rect2D), BootFault> {
     let [x, y, width, height] =
         graphics
-            .viewport
+            .viewport()
             .unwrap_or([0., 0., extent[0] as f32, extent[1] as f32]);
-    let [near, far] = graphics.depth_range.unwrap_or([0., 1.]);
+    let [near, far] = graphics.depth_range().unwrap_or([0., 1.]);
     if ![x, y, width, height, near, far]
         .into_iter()
         .all(f32::is_finite)
@@ -72,13 +72,13 @@ pub(super) fn viewport_and_scissor(
 }
 
 pub(super) fn scissor(
-    graphics: &Graphics,
+    graphics: &dyn GraphicsRead,
     [width, height]: [u32; 2],
     upper_left: bool,
 ) -> Result<vk::Rect2D, BootFault> {
     let [max_x, max_y] = [i64::from(width), i64::from(height)];
     let [x, y, w, h] = graphics
-        .scissor
+        .scissor()
         .map(|r| r.map(i64::from))
         .unwrap_or([0, 0, max_x, max_y]);
     let y = if upper_left { y } else { max_y - y - h };
@@ -99,11 +99,11 @@ pub(super) fn scissor(
 }
 
 pub(super) fn raster(
-    state: &Graphics,
+    state: &dyn GraphicsRead,
     topology: vk::PrimitiveTopology,
     provoking_vertex_last: bool,
 ) -> Result<nvn::graphics::RasterState, BootFault> {
-    let polygon = state.polygon.unwrap_or(POLYGON);
+    let polygon = state.polygon().unwrap_or(POLYGON);
     let mode = (polygon >> 3) & 3;
     if mode > 2 {
         return Err(fault("invalid NVN polygon mode"));
@@ -124,24 +124,24 @@ pub(super) fn raster(
         } else {
             vk::FrontFace::CLOCKWISE
         },
-        depth_clamp: state.depth_clamp.unwrap_or(false),
-        discard: state.raster_discard.unwrap_or(false),
+        depth_clamp: state.depth_clamp().unwrap_or(false),
+        discard: state.raster_discard().unwrap_or(false),
         depth_bias: ((polygon >> 5) & bias_mode != 0)
-            .then_some(state.depth_bias.unwrap_or([0.; 3])),
-        line_width: state.line_width.unwrap_or(1.),
+            .then_some(state.depth_bias().unwrap_or([0.; 3])),
+        line_width: state.line_width().unwrap_or(1.),
         provoking_vertex_last,
     })
 }
 
 pub(super) fn depth(
-    state: &Graphics,
+    state: &dyn GraphicsRead,
     depth_format: vk::Format,
     stencil_format: vk::Format,
 ) -> Result<nvn::graphics::DepthState, BootFault> {
-    let depth = state.depth.unwrap_or(DEPTH);
+    let depth = state.depth().unwrap_or(DEPTH);
     let stencil = |face: usize| -> Result<vk::StencilOpState, BootFault> {
         let offset = 15 + face * 12;
-        let [compare_mask, write_mask, reference] = state.stencil[face];
+        let [compare_mask, write_mask, reference] = state.stencil(face);
         Ok(vk::StencilOpState::default()
             .compare_op(compare((depth >> (7 + face * 4)) & 15)?)
             .fail_op(stencil_op((depth >> offset) & 15)?)
@@ -162,16 +162,16 @@ pub(super) fn depth(
 }
 
 pub(super) fn output(
-    state: &Graphics,
+    state: &dyn GraphicsRead,
     formats: &[vk::Format],
     writes: &[u32],
 ) -> Result<(Vec<nvn::graphics::ColorState>, Option<vk::LogicOp>), BootFault> {
-    let color = state.color.unwrap_or(COLOR);
-    let mask = state.channel_mask.unwrap_or(u32::MAX);
+    let color = state.color().unwrap_or(COLOR);
+    let mask = state.channel_mask().unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(formats.len());
     for (i, &format) in formats.iter().enumerate() {
         let enabled = color & (1 << i) != 0;
-        let packed = blend_equation(enabled, state.blend[i].unwrap_or(BLEND));
+        let packed = blend_equation(enabled, state.blend(i).unwrap_or(BLEND));
         let write = if format == vk::Format::UNDEFINED {
             0
         } else {

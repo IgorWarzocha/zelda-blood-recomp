@@ -4,7 +4,7 @@ mod startup;
 pub(in crate::graphics::guest_commands) use live::Demand;
 
 use super::{
-    Assembly, Attachments, BootFault, DeviceModes, Graphics, InputLayout, fault, guest_shaders,
+    Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, InputLayout, fault, guest_shaders,
     raster,
 };
 use crate::graphics::native_scene::Effects;
@@ -96,7 +96,7 @@ struct Fixed {
 
 impl Fixed {
     fn key(
-        g: &Graphics,
+        g: &dyn GraphicsRead,
         topology: vk::PrimitiveTopology,
         restart: bool,
         samples: vk::SampleCountFlags,
@@ -113,25 +113,26 @@ impl Fixed {
             depth,
             stencil,
             negative,
-            blend: g.blend.map(|v| v.unwrap_or(BLEND) & !7),
-            color: g.color.unwrap_or(COLOR) & 0xfff,
-            channel_mask: g.channel_mask.unwrap_or(u32::MAX),
+            blend: std::array::from_fn(|i| g.blend(i).unwrap_or(BLEND) & !7),
+            color: g.color().unwrap_or(COLOR) & 0xfff,
+            channel_mask: g.channel_mask().unwrap_or(u32::MAX),
             // Only these bits reach raster::raster and raster::depth. The
             // guest objects also carry data outside their packed state fields.
-            polygon: g.polygon.unwrap_or(POLYGON) & 0xff,
-            depth_stencil: g.depth.unwrap_or(DEPTH) & ((1 << 39) - 1),
+            polygon: g.polygon().unwrap_or(POLYGON) & 0xff,
+            depth_stencil: g.depth().unwrap_or(DEPTH) & ((1 << 39) - 1),
             depth_bounds: g
-                .depth_bounds
+                .depth_bounds()
                 .flatten()
                 .filter(|_| depth != vk::Format::UNDEFINED),
-            mask: g.sample_mask.unwrap_or(u32::MAX),
-            line: g.line_width.unwrap_or(1.).to_bits(),
-            coverage: g.alpha_to_coverage.unwrap_or_default(),
-            clamp: g.depth_clamp.unwrap_or_default(),
-            discard: g.raster_discard.unwrap_or_default(),
-            blend_color: g.blend_color.unwrap_or_default().map(f32::to_bits),
-            bias: g.depth_bias.unwrap_or_default().map(f32::to_bits),
-            stencil_values: g.stencil.map(|[read, write, reference]| {
+            mask: g.sample_mask().unwrap_or(u32::MAX),
+            line: g.line_width().unwrap_or(1.).to_bits(),
+            coverage: g.alpha_to_coverage().unwrap_or_default(),
+            clamp: g.depth_clamp().unwrap_or_default(),
+            discard: g.raster_discard().unwrap_or_default(),
+            blend_color: g.blend_color().unwrap_or_default().map(f32::to_bits),
+            bias: g.depth_bias().unwrap_or_default().map(f32::to_bits),
+            stencil_values: std::array::from_fn(|face| {
+                let [read, write, reference] = g.stencil(face);
                 [
                     read.unwrap_or(u32::MAX),
                     write.unwrap_or(u32::MAX),
@@ -158,7 +159,7 @@ struct Executable<'a> {
     artifacts: StageSet<&'a Arc<n::Artifact>>,
     bindings: &'a [vk::VertexInputBindingDescription],
     attributes: &'a [vk::VertexInputAttributeDescription],
-    graphics: &'a Graphics,
+    graphics: &'a dyn GraphicsRead,
 }
 
 impl Key {
@@ -356,7 +357,7 @@ impl Cache {
     pub fn live(
         &mut self,
         device: &crate::graphics::native_backend::Preparation,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         modes: DeviceModes,
         topology: vk::PrimitiveTopology,
         restart: bool,
