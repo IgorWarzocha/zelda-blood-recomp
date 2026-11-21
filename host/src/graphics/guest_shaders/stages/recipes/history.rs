@@ -7,11 +7,17 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     mem::size_of,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 const MAX_KEYS: usize = 16_384;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+fn requested() -> bool {
+    static REQUESTED: OnceLock<bool> = OnceLock::new();
+    *REQUESTED
+        .get_or_init(|| std::env::var("ZELDA_RECIPE_REUSE_HISTORY").is_ok_and(|value| value == "1"))
+}
 
 struct Key {
     source: [u8; 32],
@@ -119,7 +125,7 @@ pub(in crate::graphics::guest_shaders::stages) struct History {
 
 impl History {
     pub(super) fn active(&mut self) -> bool {
-        if platform::frame_trace::event_enabled("nvn_stage_preparation") {
+        if requested() && platform::frame_trace::event_enabled("nvn_stage_preparation") {
             return true;
         }
         if !self.order.is_empty() {
@@ -181,9 +187,10 @@ impl fmt::Display for History {
             wall_ns,
             ..
         } = self;
+        let enabled = u8::from(requested());
         write!(
             f,
-            "recipe_evicted_key_revisits={revisits} recipe_revisit_gap_64={g64} recipe_revisit_gap_256={g256} recipe_revisit_gap_1024={g1024} recipe_revisit_gap_4096={g4096} recipe_revisit_gap_16384={g16384} recipe_revisit_gap_larger={larger} recipe_revisit_gap_max={max_gap} recipe_history_bound_bytes={bytes} recipe_history_evictions={evictions} recipe_history_oversized={oversized} recipe_history_ns={wall_ns}"
+            "recipe_history_enabled={enabled} recipe_evicted_key_revisits={revisits} recipe_revisit_gap_64={g64} recipe_revisit_gap_256={g256} recipe_revisit_gap_1024={g1024} recipe_revisit_gap_4096={g4096} recipe_revisit_gap_16384={g16384} recipe_revisit_gap_larger={larger} recipe_revisit_gap_max={max_gap} recipe_history_bound_bytes={bytes} recipe_history_evictions={evictions} recipe_history_oversized={oversized} recipe_history_ns={wall_ns}"
         )
     }
 }
