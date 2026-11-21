@@ -24,6 +24,7 @@ pub(in crate::graphics) struct GraphicsStartupWorker {
     compiler: n::Compiler,
     root: Arc<PathBuf>,
     caps: ShaderCaps,
+    background: bool,
 }
 
 impl GraphicsStartupWorker {
@@ -32,7 +33,13 @@ impl GraphicsStartupWorker {
             compiler: self.compiler.fork_worker(),
             root: Arc::clone(&self.root),
             caps: self.caps,
+            background: self.background,
         }
+    }
+
+    fn background(mut self) -> Self {
+        self.background = true;
+        self
     }
 
     pub(in crate::graphics) fn prepare(
@@ -62,6 +69,7 @@ impl GraphicsStartupWorker {
             &source,
             &spec,
             cancel,
+            !self.background,
         )?;
         Ok(Some(GraphicsStartupProduct {
             source: source.identity(),
@@ -82,6 +90,7 @@ impl State {
             compiler: self.compilation.compiler.fork_worker(),
             root: Arc::new(root.to_path_buf()),
             caps: caps.into(),
+            background: false,
         }
     }
 
@@ -116,7 +125,7 @@ impl State {
             .collect();
         let pending = keys.len();
         if pending != 0 {
-            let worker = self.fork_graphics_startup(root, device.caps());
+            let worker = self.fork_graphics_startup(root, device.caps()).background();
             let capacity =
                 RETAINED_GRAPHICS.saturating_sub(self.compilation.startup_graphics.len());
             self.compilation.startup_inventory = Some(startup_inventory::Inventory::start(

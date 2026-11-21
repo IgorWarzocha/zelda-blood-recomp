@@ -189,6 +189,7 @@ impl State {
                     source,
                     spec,
                     cancel,
+                    true,
                 )?;
                 graphics::qualify(&artifact, driver.caps())?;
                 let layout = stage_layout(artifact.stage, spec);
