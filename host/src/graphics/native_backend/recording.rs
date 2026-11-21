@@ -25,18 +25,30 @@ pub(super) fn invoke(
         drop(retired);
         return Ok(None);
     }
-    let recorder = with_owner_marked(
-        cpu,
-        &owners.recorders,
-        "NVN recorder registry",
-        |book, cpu, waited| book.recorder(cpu.x[0], waited),
-    )?;
+    let address = cpu.x[0];
+    let selected = guest_commands::cached_recorder(&owners.recorders, address);
+    let hit = selected.is_some();
+    let recorder = match selected {
+        Some(recorder) => recorder,
+        None => {
+            let recorder = with_owner_marked(
+                cpu,
+                &owners.recorders,
+                "NVN recorder registry",
+                |book, _, waited| book.recorder(address, waited),
+            )?;
+            guest_commands::retain_recorder(&owners.recorders, address, &recorder);
+            recorder
+        }
+    };
+    // No TLS borrow crosses a callback or owner wait. A racing Finalize remains
+    // authoritative through this original owner's locked tombstone.
     with_owner_marked(
         cpu,
-        &recorder,
+        recorder.state(),
         "NVN command buffer",
         |state, cpu, waited| {
-            state.note_local(waited);
+            state.note_local(waited, hit);
             let mut call = Call {
                 cpu,
                 deferred: None,

@@ -1,5 +1,5 @@
-//! These calls need only the SDK recorder book. In particular control-memory
-//! reuse retires handles here; an already submitted list keeps its own Arc.
+//! These calls use their original SDK recorder. Control-memory reuse also
+//! retires handles in the book; an already submitted list keeps its own Arc.
 use super::*;
 use crate::graphics::guest_commands::{Recorders, bindings};
 
@@ -36,7 +36,7 @@ impl Buffer {
 pub(in crate::graphics) fn record_local(
     recorder: &mut Recorder,
     book: &std::sync::Mutex<Recorders>,
-    expected: &Arc<std::sync::Mutex<Recorder>>,
+    expected: &Arc<RecorderOwner>,
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<(), BootFault> {

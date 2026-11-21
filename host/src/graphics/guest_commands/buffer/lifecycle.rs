@@ -1,5 +1,7 @@
 //! Short registry transactions publish or revoke original recorder incarnations.
-use super::{Buffer, CONTROL_RECORDING, Call, Counts, GuestDevice, Recorder, add, fault};
+use super::{
+    Buffer, CONTROL_RECORDING, Call, Counts, GuestDevice, Recorder, RecorderOwner, add, fault,
+};
 use crate::{fault::BootFault, graphics::guest_commands::Recorders};
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +25,7 @@ pub(super) fn initialize(
         call.write(address, &bytes)?;
         state
             .buffers
-            .insert(address, Arc::new(Mutex::new(Recorder::new(owner))));
+            .insert(address, Arc::new(RecorderOwner::new(owner)));
         call.cpu.x[0] = 1;
         Ok(true)
     })
@@ -32,7 +34,7 @@ pub(super) fn initialize(
 pub(super) fn local(
     recorder: &mut Recorder,
     book: &Mutex<Recorders>,
-    expected: &Arc<Mutex<Recorder>>,
+    expected: &Arc<RecorderOwner>,
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
@@ -46,15 +48,15 @@ pub(super) fn local(
             call.write(address, &[0; 4])?;
             let retired = call.with_owner(book, "NVN recorder registry", |state, _, waited| {
                 state.note_registry(waited);
-                if state
+                let current = state
                     .buffers
                     .get(&address)
-                    .is_none_or(|current| !Arc::ptr_eq(current, expected))
-                {
-                    return Err(fault(("retired NVN command buffer incarnation", address)));
-                }
-                // An earlier lookup can retain this Arc after the address is
-                // initialized again. Its private tombstone prevents resurrection.
+                    .filter(|current| Arc::ptr_eq(current, expected))
+                    .ok_or_else(|| fault(("retired NVN command buffer incarnation", address)))?;
+                // Revoke selection before replacing the address. A selection
+                // already admitted still locks this exact owner and observes
+                // its tombstone; it never retries against a newer incarnation.
+                current.retire();
                 let buffer = recorder.buffer.take();
                 state
                     .recording

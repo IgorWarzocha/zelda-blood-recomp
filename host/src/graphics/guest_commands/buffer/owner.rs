@@ -1,6 +1,38 @@
 //! One mutable recorder per original SDK command-buffer incarnation.
 use super::{Buffer, DeviceRef};
 use crate::{fault::BootFault, graphics::fault};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Original registration identity, live until its Finalize transaction revokes it.
+pub(in crate::graphics) struct RecorderOwner {
+    state: Mutex<Recorder>,
+    registered: AtomicBool,
+}
+
+impl RecorderOwner {
+    pub(super) fn new(device: DeviceRef) -> Self {
+        Self {
+            state: Mutex::new(Recorder::new(device)),
+            registered: AtomicBool::new(true),
+        }
+    }
+
+    pub(in crate::graphics) fn state(&self) -> &Mutex<Recorder> {
+        &self.state
+    }
+
+    pub(super) fn registered(&self) -> bool {
+        self.registered.load(Ordering::Acquire)
+    }
+
+    /// Called with this recorder and its original registry both locked.
+    pub(super) fn retire(&self) {
+        self.registered.store(false, Ordering::Release);
+    }
+}
 
 pub(crate) struct Recorder {
     pub(super) buffer: Option<Buffer>,
@@ -21,14 +53,16 @@ impl Recorder {
             .ok_or_else(|| fault(("retired NVN command buffer", address)))
     }
 
-    pub(in crate::graphics) fn note_local(&mut self, waited: bool) {
+    pub(in crate::graphics) fn note_local(&mut self, waited: bool, selected: bool) {
         self.counts.local_calls += 1;
         self.counts.local_waits += u64::from(waited);
+        self.counts.note_selection(selected);
     }
 
-    pub(super) fn note_native(&mut self, waited: bool) {
+    pub(super) fn note_native(&mut self, waited: bool, selected: bool) {
         self.counts.native_calls += 1;
         self.counts.native_waits += u64::from(waited);
+        self.counts.note_selection(selected);
     }
 }
 
@@ -38,14 +72,23 @@ pub(in crate::graphics::guest_commands) struct Counts {
     local_waits: u64,
     native_calls: u64,
     native_waits: u64,
+    selection_hits: u64,
+    selection_misses: u64,
 }
 
 impl Counts {
+    fn note_selection(&mut self, hit: bool) {
+        self.selection_hits += u64::from(hit);
+        self.selection_misses += u64::from(!hit);
+    }
+
     pub(in crate::graphics::guest_commands) fn include(&mut self, other: Self) {
         self.local_calls += other.local_calls;
         self.local_waits += other.local_waits;
         self.native_calls += other.native_calls;
         self.native_waits += other.native_waits;
+        self.selection_hits += other.selection_hits;
+        self.selection_misses += other.selection_misses;
     }
 }
 
@@ -53,8 +96,13 @@ impl std::fmt::Display for Counts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "local_calls={} local_waits={} native_buffer_calls={} native_buffer_waits={}",
-            self.local_calls, self.local_waits, self.native_calls, self.native_waits,
+            "local_calls={} local_waits={} native_buffer_calls={} native_buffer_waits={} selection_hits={} selection_misses={}",
+            self.local_calls,
+            self.local_waits,
+            self.native_calls,
+            self.native_waits,
+            self.selection_hits,
+            self.selection_misses,
         )
     }
 }

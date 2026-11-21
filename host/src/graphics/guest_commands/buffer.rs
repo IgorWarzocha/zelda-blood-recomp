@@ -13,9 +13,12 @@ use std::sync::Arc;
 mod lifecycle;
 mod local;
 mod owner;
+mod selection;
 pub(in crate::graphics) use local::record_local;
 pub(super) use owner::Counts;
 pub(crate) use owner::Recorder;
+pub(in crate::graphics) use owner::RecorderOwner;
+pub(in crate::graphics) use selection::{cached_recorder, retain_recorder};
 
 const COMMAND_MIN: u64 = 512;
 const CONTROL_MIN: u64 = 256;
@@ -143,26 +146,42 @@ pub(super) fn invoke(
     } else {
         None
     };
-    let recorder = call.with_owner(&book, "NVN recorder registry", |state, call, waited| {
-        match state.recorder(call.cpu.x[0], waited) {
-            Ok(recorder) => Ok(recorder),
-            Err(error) => {
-                // Preserve the prior child-handle error before an invalid
-                // target; live targets select children under their own owner.
-                if matches!(
-                    name,
-                    "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
-                ) {
-                    handles(state, call)?;
-                }
-                Err(error)
-            }
+    let address = call.cpu.x[0];
+    let selected = cached_recorder(&book, address);
+    let hit = selected.is_some();
+    let recorder = match selected {
+        Some(recorder) => recorder,
+        None => {
+            let recorder = call.with_owner(
+                &book,
+                "NVN recorder registry",
+                |state, call, waited| match state.recorder(address, waited) {
+                    Ok(recorder) => Ok(recorder),
+                    Err(error) => {
+                        // Preserve the prior child-handle error before an invalid
+                        // target; live targets select children under their owner.
+                        if matches!(
+                            name,
+                            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
+                        ) {
+                            handles(state, call)?;
+                        }
+                        Err(error)
+                    }
+                },
+            )?;
+            retain_recorder(&book, address, &recorder);
+            recorder
         }
-    })?;
-    call.with_owner(&recorder, "NVN command buffer", |recorder, call, waited| {
-        recorder.note_native(waited);
-        invoke_owned(guest, &book, recorder, call, name, event)
-    })
+    };
+    call.with_owner(
+        recorder.state(),
+        "NVN command buffer",
+        |recorder, call, waited| {
+            recorder.note_native(waited, hit);
+            invoke_owned(guest, &book, recorder, call, name, event)
+        },
+    )
 }
 
 fn invoke_owned(

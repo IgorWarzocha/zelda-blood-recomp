@@ -30,7 +30,7 @@ use super::{
     BootFault, fault,
     native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
-pub(crate) use buffer::Recorder;
+pub(in crate::graphics) use buffer::{RecorderOwner, cached_recorder, retain_recorder};
 use list::List;
 pub(super) use queue::{Accepted, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,7 +39,7 @@ pub(crate) use worker::Worker;
 
 #[derive(Default)]
 pub(crate) struct Recorders {
-    buffers: BTreeMap<u64, Arc<std::sync::Mutex<Recorder>>>,
+    buffers: BTreeMap<u64, Arc<RecorderOwner>>,
     registry_calls: u64,
     registry_waits: u64,
     recording: buffer::Counts,
@@ -120,7 +120,7 @@ impl Recorders {
         &mut self,
         address: u64,
         waited: bool,
-    ) -> Result<Arc<std::sync::Mutex<Recorder>>, BootFault> {
+    ) -> Result<Arc<RecorderOwner>, BootFault> {
         self.note_registry(waited);
         self.buffers
             .get(&address)
