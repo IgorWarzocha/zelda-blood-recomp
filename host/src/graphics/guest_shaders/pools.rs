@@ -10,6 +10,7 @@ use crate::graphics::guest_memory::{
 use nvn::abi as vk;
 use std::cell::OnceCell;
 mod catalogue;
+mod receipts;
 use catalogue::Catalogue;
 pub(super) use catalogue::{Catalogues, WideGroup};
 
@@ -88,6 +89,15 @@ impl<'a> Pools<'a> {
             pools[index]
                 .filter(|_| required[index])
                 .map(|pool| self.resources.descriptor_stamp(pool))
+        })
+    }
+
+    pub fn identities(&self, required: [bool; 2]) -> [u64; 2] {
+        let pools = [self.textures, self.samplers];
+        std::array::from_fn(|index| {
+            pools[index]
+                .filter(|_| required[index])
+                .map_or(0, DescriptorPool::identity)
         })
     }
     pub fn image(&self, id: u32, request: ViewRequest) -> Result<Candidate, BootFault> {
