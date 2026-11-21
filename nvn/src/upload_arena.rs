@@ -6,6 +6,7 @@ use crate::{
 use ash::vk;
 use std::mem::MaybeUninit;
 use std::{
+    collections::VecDeque,
     ptr::NonNull,
     sync::{Arc, Mutex, RwLock, Weak},
 };
@@ -13,6 +14,59 @@ use std::{
 struct Page {
     buffer: Arc<Buffer>,
     used: u64,
+}
+
+impl Page {
+    fn reset(&mut self) {
+        let mut epoch = self.buffer.arena.get().unwrap().epoch.write().unwrap();
+        *epoch = epoch.checked_add(1).expect("upload epoch exhausted");
+        self.used = 0;
+    }
+}
+
+#[derive(Default)]
+struct Pages {
+    current: Option<Page>,
+    retired: VecDeque<Arc<Buffer>>,
+    retired_bytes: u64,
+}
+
+impl Pages {
+    // This bounds only the allocator's extra ownership. Retained native
+    // programs keep their physical storage independently until completion.
+    const RETAINED_BYTES: u64 = 64 << 20;
+
+    fn take(&mut self, bytes: u64) -> Option<Page> {
+        let index = self
+            .retired
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.size >= bytes && Arc::strong_count(b) == 1)
+            .min_by_key(|(_, b)| b.size)
+            .map(|(i, _)| i)?;
+        let buffer = self.retired.remove(index).unwrap();
+        self.retired_bytes -= buffer.size;
+        let mut page = Page { buffer, used: 0 };
+        // Weak upload witnesses may still exist. Publish a new epoch under
+        // their read exclusion before exposing this page's storage again.
+        page.reset();
+        Some(page)
+    }
+
+    fn install(&mut self, page: Page) {
+        let Some(previous) = self.current.replace(page) else {
+            return;
+        };
+        if previous.buffer.size > Self::RETAINED_BYTES {
+            return;
+        }
+        while self.retired_bytes + previous.buffer.size > Self::RETAINED_BYTES {
+            let oldest = self.retired.pop_front().unwrap();
+            self.retired_bytes -= oldest.size;
+        }
+        self.retired_bytes += previous.buffer.size;
+        self.retired.push_back(previous.buffer);
+    }
 }
 
 pub(crate) struct Mapped {
@@ -113,7 +167,7 @@ impl Mapped {
 
 #[derive(Default)]
 pub(crate) struct Uploads {
-    page: Mutex<Option<Page>>,
+    pages: Mutex<Pages>,
     shader_data: bool,
 }
 impl Uploads {
@@ -160,25 +214,28 @@ impl Uploads {
             .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
             .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
         let mut slot = self
-            .page
+            .pages
             .lock()
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
-        if let Some(p) = slot.as_mut()
+        if let Some(p) = slot.current.as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
-            let mut epoch = p.buffer.arena.get().unwrap().epoch.write().unwrap();
-            *epoch = epoch.checked_add(1).expect("upload epoch exhausted");
-            p.used = 0;
+            p.reset();
         }
         let offset = slot
+            .current
             .as_ref()
             .and_then(|p| p.used.checked_next_multiple_of(align))
             .unwrap_or(0);
         let offset = if slot
+            .current
             .as_ref()
             .is_some_and(|p| offset <= p.buffer.size && n <= p.buffer.size - offset)
         {
             offset
+        } else if let Some(page) = slot.take(n) {
+            slot.install(page);
+            0
         } else {
             let size = n.max(1024 * 1024);
             let buffer = if self.shader_data {
@@ -204,10 +261,10 @@ impl Uploads {
                     })
                     .is_ok()
             );
-            *slot = Some(Page { buffer, used: 0 });
+            slot.install(Page { buffer, used: 0 });
             0
         };
-        let p = slot.as_mut().unwrap();
+        let p = slot.current.as_mut().unwrap();
         p.used = offset + n;
         Ok(Span {
             buffer: p.buffer.clone(),
