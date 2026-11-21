@@ -99,14 +99,21 @@ impl<V: Clone> Descriptors<V> {
                     .find(|producer| producer.instruction == usage.instruction)
                     .and_then(|producer| match &producer.value {
                         n::ImageHandleValue::Scalar(term) => {
-                            // The direct compute invocation domain is authoritative;
-                            // for varying graphics/indirect values retain the whole directory.
-                            if let Launch::Compute(groups) = launch {
-                                term.eval(&mut read_word, groups, analysis.program.local_size)
-                                    .and_then(|(min, max)| (min == max).then_some(min))
-                            } else {
-                                term.as_constant()
-                            }
+                            // Driver tables, source constants and pushed words
+                            // already belong to this exact queued operation.
+                            // Resolve their uniform expressions before expanding
+                            // a register-derived handle to the whole directory.
+                            term.eval_queued_uniform(&mut read_word).or_else(|| {
+                                // A varying value needs the actual direct
+                                // compute domain. Never invent one for graphics
+                                // or read GPU-patched indirect driver words.
+                                if let Launch::Compute(groups) = launch {
+                                    term.eval(&mut read_word, groups, analysis.program.local_size)
+                                        .and_then(|(min, max)| (min == max).then_some(min))
+                                } else {
+                                    None
+                                }
+                            })
                         }
                         n::ImageHandleValue::Loaded(_) => None,
                     }),
