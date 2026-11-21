@@ -53,7 +53,7 @@ impl std::fmt::Display for Counts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "local_calls={} local_waits={} native_calls={} native_waits={}",
+            "local_calls={} local_waits={} native_buffer_calls={} native_buffer_waits={}",
             self.local_calls, self.local_waits, self.native_calls, self.native_waits,
         )
     }
