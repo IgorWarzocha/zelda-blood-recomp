@@ -135,16 +135,6 @@ pub(super) fn invoke(
     if name == "nvnCommandBufferInitialize" {
         return lifecycle::initialize(guest, &book, call);
     }
-    let called =
-        match name {
-            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => Some(
-                call.with_owner(&book, "NVN recorder registry", |state, call, waited| {
-                    state.note_registry(waited);
-                    handles(state, call)
-                })?,
-            ),
-            _ => None,
-        };
     let event = if matches!(
         name,
         "nvnCommandBufferWaitEvent" | "nvnCommandBufferSignalEvent"
@@ -154,11 +144,24 @@ pub(super) fn invoke(
         None
     };
     let recorder = call.with_owner(&book, "NVN recorder registry", |state, call, waited| {
-        state.recorder(call.cpu.x[0], waited)
+        match state.recorder(call.cpu.x[0], waited) {
+            Ok(recorder) => Ok(recorder),
+            Err(error) => {
+                // Preserve the prior child-handle error before an invalid
+                // target; live targets select children under their own owner.
+                if matches!(
+                    name,
+                    "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
+                ) {
+                    handles(state, call)?;
+                }
+                Err(error)
+            }
+        }
     })?;
     call.with_owner(&recorder, "NVN command buffer", |recorder, call, waited| {
         recorder.note_native(waited);
-        invoke_owned(guest, &book, recorder, call, name, called, event)
+        invoke_owned(guest, &book, recorder, call, name, event)
     })
 }
 
@@ -168,11 +171,20 @@ fn invoke_owned(
     recorder: &mut Recorder,
     call: &mut Call<'_>,
     name: &str,
-    called: Option<Vec<Arc<super::List>>>,
     event: Option<events::Action>,
 ) -> Result<bool, BootFault> {
     let x = call.cpu.x;
     let address = x[0];
+    let called =
+        match name {
+            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => Some(
+                call.with_owner(book, "NVN recorder registry", |state, call, waited| {
+                    state.note_registry(waited);
+                    handles(state, call)
+                })?,
+            ),
+            _ => None,
+        };
     let Recorder { buffer, counts } = recorder;
     let buffer = buffer
         .as_mut()
