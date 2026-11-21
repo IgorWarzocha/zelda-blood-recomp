@@ -30,7 +30,10 @@ impl SamplerRows {
             + ARC
             + tree::<u32, [u8; 44]>(self.entries.len())
             + self.modes.capacity() * size_of::<[u8; 3]>()
-            + self.native.get().map_or(0, arc)
+            + self
+                .native
+                .get()
+                .map_or(0, nvn::SamplerArray::retained_metadata_bytes)
     }
 }
 impl Descriptors<CheckedView> {

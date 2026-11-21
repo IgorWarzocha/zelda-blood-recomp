@@ -8,8 +8,8 @@ pub(in crate::gpu::game) mod retained_heap;
 mod retained_present;
 pub use retained_device::{GpuCaps, RetainedDevice};
 pub use retained_heap::{
-    GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapPlan, GraphicsHeapSnapshot,
-    HeapDescriptor,
+    GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray, GraphicsHeapPlan,
+    GraphicsHeapSnapshot, HeapDescriptor,
 };
 mod astc;
 pub use astc::ASTC_TABLES;

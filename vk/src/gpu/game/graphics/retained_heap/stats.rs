@@ -24,6 +24,14 @@ static CELL_REFUSALS: AtomicU64 = AtomicU64::new(0);
 static RESIDENT_CELLS: AtomicU64 = AtomicU64::new(0);
 static BINDS: AtomicU64 = AtomicU64::new(0);
 static BIND_LENDS: AtomicU64 = AtomicU64::new(0);
+static BINDING_ARRAY_BUILDS: AtomicU64 = AtomicU64::new(0);
+static BINDING_ARRAY_LENDS: AtomicU64 = AtomicU64::new(0);
+static BINDING_ARRAY_ROWS_BUILT: AtomicU64 = AtomicU64::new(0);
+static BINDING_ARRAY_ROWS_LENT: AtomicU64 = AtomicU64::new(0);
+static SINGLETON_BUILDS: AtomicU64 = AtomicU64::new(0);
+static SINGLETON_LENDS: AtomicU64 = AtomicU64::new(0);
+static GENERIC_ARRAYS: AtomicU64 = AtomicU64::new(0);
+static GENERIC_ROWS: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub(super) struct Work {
     pub shared: u64,
@@ -33,6 +41,14 @@ pub(super) struct Work {
     pub write_batches: u64,
     pub conflicts: u64,
     pub fallback: bool,
+    pub binding_array_builds: u64,
+    pub binding_array_lends: u64,
+    pub binding_array_rows_built: u64,
+    pub binding_array_rows_lent: u64,
+    pub singleton_builds: u64,
+    pub singleton_lends: u64,
+    pub generic_arrays: u64,
+    pub generic_rows: u64,
 }
 pub(super) fn array_generation() {
     GENERATIONS.fetch_add(1, Ordering::Relaxed);
@@ -96,6 +112,15 @@ pub(super) fn bind(lent: bool) {
 pub(super) fn snapshot(work: Option<&Work>) {
     if let Some(w) = work {
         INDEXED.fetch_add(1, Ordering::Relaxed);
+        BINDING_ARRAY_BUILDS.fetch_add(w.binding_array_builds, Ordering::Relaxed);
+        BINDING_ARRAY_LENDS.fetch_add(w.binding_array_lends, Ordering::Relaxed);
+        BINDING_ARRAY_ROWS_BUILT.fetch_add(w.binding_array_rows_built, Ordering::Relaxed);
+        BINDING_ARRAY_ROWS_LENT.fetch_add(w.binding_array_rows_lent, Ordering::Relaxed);
+        SINGLETON_BUILDS.fetch_add(w.singleton_builds, Ordering::Relaxed);
+        SINGLETON_LENDS.fetch_add(w.singleton_lends, Ordering::Relaxed);
+        GENERIC_ARRAYS.fetch_add(w.generic_arrays, Ordering::Relaxed);
+        GENERIC_ROWS.fetch_add(w.generic_rows, Ordering::Relaxed);
+
         SHARED_ARRAYS.fetch_add(w.shared, Ordering::Relaxed);
         PRIVATE_ARRAYS.fetch_add(w.private, Ordering::Relaxed);
         ORDINALS.fetch_add(w.published, Ordering::Relaxed);
@@ -112,7 +137,7 @@ pub(super) fn snapshot(work: Option<&Work>) {
     platform::frame_trace::event(
         "nvn_resident_heap",
         format_args!(
-            "requests={requests} indexed={} shared_arrays={} private_arrays={} ordinal_publications={} ordinal_lends={} ordinal_conflicts={} private_heaps={} cell_publications={} live_cells={} array_bytes={} array_peak_bytes={} heap_binds={} heap_bind_lends={} array_metadata_bytes={} heap_storage_bytes={} resident_heap_storage_bytes={} array_budget_refusals={} cell_capacity_refusals={} resident_cell_publications={} array_generations={} array_generation_lends={} array_generation_forks={} ordinal_write_batches={}",
+            "requests={requests} indexed={} shared_arrays={} private_arrays={} ordinal_publications={} ordinal_lends={} ordinal_conflicts={} private_heaps={} cell_publications={} live_cells={} array_bytes={} array_peak_bytes={} heap_binds={} heap_bind_lends={} array_metadata_bytes={} heap_storage_bytes={} resident_heap_storage_bytes={} array_budget_refusals={} cell_capacity_refusals={} resident_cell_publications={} array_generations={} array_generation_lends={} array_generation_forks={} ordinal_write_batches={} binding_array_builds={} binding_array_lends={} binding_array_rows_built={} binding_array_rows_lent={} singleton_builds={} singleton_lends={} generic_arrays={} generic_rows={}",
             load(&INDEXED),
             load(&SHARED_ARRAYS),
             load(&PRIVATE_ARRAYS),
@@ -135,7 +160,15 @@ pub(super) fn snapshot(work: Option<&Work>) {
             load(&GENERATIONS),
             load(&GENERATION_LENDS),
             load(&GENERATION_FORKS),
-            load(&WRITE_BATCHES)
+            load(&WRITE_BATCHES),
+            load(&BINDING_ARRAY_BUILDS),
+            load(&BINDING_ARRAY_LENDS),
+            load(&BINDING_ARRAY_ROWS_BUILT),
+            load(&BINDING_ARRAY_ROWS_LENT),
+            load(&SINGLETON_BUILDS),
+            load(&SINGLETON_LENDS),
+            load(&GENERIC_ARRAYS),
+            load(&GENERIC_ROWS)
         ),
     );
 }

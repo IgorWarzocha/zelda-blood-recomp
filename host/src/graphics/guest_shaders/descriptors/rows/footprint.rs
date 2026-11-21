@@ -76,11 +76,7 @@ impl SamplerRows {
             packed.measure(out);
         }
         if let Some(native) = self.native.get() {
-            out.native(
-                native.as_ptr() as usize,
-                size_of_val(native.as_ref()) + ARC,
-                0,
-            );
+            native.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
         }
     }
 }

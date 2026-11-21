@@ -1,7 +1,7 @@
 //! GPU ordinal indirection consumes original resident descriptor cells.
 use super::{
-    GraphicsHeapArray, GraphicsHeapPlan, HeapDescriptor, NATIVE_HEAP_BASE, RetainedDevice,
-    resident::ResidentHeap, stats::Work,
+    GraphicsHeapArray, GraphicsHeapBindingArray, GraphicsHeapPlan, HeapDescriptor,
+    NATIVE_HEAP_BASE, RetainedDevice, resident::ResidentHeap, stats::Work,
 };
 use crate::Error;
 use ash::vk;
@@ -20,6 +20,7 @@ impl Indexed {
         extents: &[(u32, u32)],
         rows: &[(u32, u32, &HeapDescriptor)],
         owners: &[(u32, GraphicsHeapArray)],
+        complete: &[(u32, &GraphicsHeapBindingArray)],
     ) -> Result<Self, Error> {
         let mut groups = BTreeMap::<u32, (u32, Vec<(u32, &HeapDescriptor)>)>::new();
         for &(binding, end) in extents {
@@ -40,6 +41,16 @@ impl Indexed {
             }
             group.push((element, descriptor));
         }
+        let mut original = BTreeMap::new();
+        for &(binding, array) in complete {
+            let (end, selected) = groups.get(&binding).ok_or(Error::Missing)?;
+            if !selected.is_empty()
+                || !array.qualifies(device, plan.0.bindings[&binding].kind, *end)
+                || original.insert(binding, array).is_some()
+            {
+                return Err(Error::Pipeline);
+            }
+        }
         for (_, rows) in groups.values_mut() {
             rows.sort_unstable_by_key(|row| row.0);
             if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -48,16 +59,36 @@ impl Indexed {
         }
         let heap = plan.0.resident.as_ref().ok_or(Error::Phase)?.clone();
         let mut work = Work::default();
-        if let Some(snapshot) = Self::build(device, plan, heap, &groups, owners, &mut work)? {
+        if let Some(snapshot) =
+            Self::build(device, plan, heap, &groups, owners, &original, &mut work)?
+        {
             super::stats::snapshot(Some(&work));
             return Ok(snapshot);
         }
         // Capacity is host policy. Required work still uses a compact private
         // indexed heap, with the same shader mappings and exact selected rows.
         work.fallback = true;
-        let private = ResidentHeap::private(device, rows)?;
-        let snapshot =
-            Self::build(device, plan, private, &groups, &[], &mut work)?.ok_or(Error::Memory)?;
+        let mut fallback_rows = rows.to_vec();
+        for (&binding, array) in &original {
+            let selected = &mut groups.get_mut(&binding).unwrap().1;
+            selected.extend(array.fallback_rows());
+            fallback_rows.extend(
+                array
+                    .fallback_rows()
+                    .map(|(element, row)| (binding, element, row)),
+            );
+        }
+        let private = ResidentHeap::private(device, &fallback_rows)?;
+        let snapshot = Self::build(
+            device,
+            plan,
+            private,
+            &groups,
+            &[],
+            &BTreeMap::new(),
+            &mut work,
+        )?
+        .ok_or(Error::Memory)?;
         super::stats::snapshot(Some(&work));
         Ok(snapshot)
     }
@@ -67,6 +98,7 @@ impl Indexed {
         heap: Arc<ResidentHeap>,
         groups: &BTreeMap<u32, (u32, Vec<(u32, &HeapDescriptor)>)>,
         owners: &[(u32, GraphicsHeapArray)],
+        complete: &BTreeMap<u32, &GraphicsHeapBindingArray>,
         work: &mut Work,
     ) -> Result<Option<Self>, Error> {
         let mut snapshot = Self {
@@ -83,11 +115,23 @@ impl Indexed {
             root.copy_from_slice(&heap.empty_indices.to_ne_bytes());
         }
         for (&binding, (end, rows)) in groups {
+            if let Some(original) = complete.get(&binding) {
+                let Some(array) = original.lend(device, &heap, work)? else {
+                    return Ok(None);
+                };
+                work.shared += 1;
+                let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
+                snapshot.roots[at..at + 8].copy_from_slice(&array.address().to_ne_bytes());
+                snapshot._arrays.push(array);
+                continue;
+            }
             // Current ordered qualification proved an empty sparse binding
             // unconsumed. Do not materialize its virtual catalogue or a table.
             if rows.is_empty() {
                 continue;
             }
+            work.generic_arrays += 1;
+            work.generic_rows += rows.len() as u64;
             let shared = owners
                 .iter()
                 .find(|(b, a)| *b == binding && a.count() >= *end && Arc::ptr_eq(a.heap(), &heap))

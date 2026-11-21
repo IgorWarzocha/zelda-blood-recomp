@@ -64,7 +64,7 @@ pub(in crate::graphics::guest_shaders) struct SamplerRows {
     pub entries: BTreeMap<u32, [u8; 44]>,
     pub modes: Vec<[u8; 3]>,
     packed: Option<Arc<PackedRows>>,
-    pub native: std::sync::OnceLock<Arc<[nvn::Sampler]>>,
+    pub native: std::sync::OnceLock<nvn::SamplerArray>,
 }
 
 impl SamplerRows {

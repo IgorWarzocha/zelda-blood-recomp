@@ -231,39 +231,32 @@ impl Material {
             first += group.elements.len();
             cache.native_rows.expanded(group.elements.len());
         }
-        if let Some((binding, rows)) = &self.descriptors.samplers {
+        let mut samplers = Vec::new();
+        if let Some((binding, rows)) = &self.descriptors.samplers
+            && !rows.entries.is_empty()
+        {
             if rows.native.get().is_none() {
-                let samplers = rows
+                let values = rows
                     .entries
                     .values()
                     .map(|&params| cache.sampler(params, device))
                     .collect::<Result<Arc<[Sampler]>, _>>()?;
-                let _ = rows.native.set(samplers);
+                let array = nvn::SamplerArray::new(values).map_err(fault)?;
+                let _ = rows.native.set(array);
             }
-            for (element, sampler) in rows.native.get().unwrap().iter().enumerate() {
-                descriptors.push((
-                    first + element,
-                    Descriptor {
-                        write: false,
-                        binding: *binding,
-                        element: element as u32,
-                        value: DescriptorValue::Sampler(sampler.clone()),
-                    },
-                ));
-            }
-            cache.native_rows.expanded(rows.entries.len());
+            samplers.push(
+                nvn::SamplerGroup::new(*binding, first, rows.native.get().unwrap().clone())
+                    .map_err(fault)?,
+            );
         }
-        let installed = if descriptors.is_empty() && groups.is_empty() {
+        let installed = if descriptors.is_empty() && groups.is_empty() && samplers.is_empty() {
             Native {
                 materials: Arc::default(),
                 selector: None,
             }
         } else {
-            let material = if groups.is_empty() {
-                DescriptorMaterial::new(descriptors.into_iter().map(|(_, row)| row).collect())
-            } else {
-                DescriptorMaterial::with_sampled_groups(descriptors, groups).map_err(fault)?
-            };
+            let material = DescriptorMaterial::with_binding_arrays(descriptors, groups, samplers)
+                .map_err(fault)?;
             let selector = self
                 .qualify
                 .as_ref()

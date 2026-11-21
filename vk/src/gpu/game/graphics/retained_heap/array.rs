@@ -110,6 +110,9 @@ impl GraphicsHeapArray {
     pub fn metadata_bytes(&self) -> usize {
         self.0.metadata.load(Ordering::Relaxed) as usize
     }
+    pub(super) fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
+        visit(Arc::as_ptr(&self.0) as usize, self.metadata_bytes(), 0);
+    }
     /// Omitted ordinals must remain impossible for this invocation to consume.
     /// Their earlier published bytes grant neither target ownership nor admission.
     /// A changed selected descriptor is a conflict and needs another generation.

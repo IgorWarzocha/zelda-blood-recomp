@@ -50,12 +50,14 @@ impl RetainedDevice {
         extents: &[(u32, u32)],
         rows: &[(u32, u32, &super::HeapDescriptor)],
         arrays: &[(u32, super::GraphicsHeapArray)],
+        complete: &[(u32, &super::GraphicsHeapBindingArray)],
     ) -> Result<GraphicsHeapSnapshot, Error> {
         if !Arc::ptr_eq(&self.owner, &plan.0.owner) || self.owner.faulted.load(Ordering::Acquire) {
             return Err(Error::Device);
         }
         if plan.0.resident.is_some() {
-            let indexed = super::indexed::Indexed::new(self, plan, extents, rows, arrays)?;
+            let indexed =
+                super::indexed::Indexed::new(self, plan, extents, rows, arrays, complete)?;
             return Ok(GraphicsHeapSnapshot {
                 plan: plan.clone(),
                 buffer: None,
@@ -64,6 +66,9 @@ impl RetainedDevice {
                 root: 0,
                 indexed: Some(indexed),
             });
+        }
+        if !complete.is_empty() {
+            return Err(Error::Pipeline);
         }
         super::stats::snapshot(None);
         let props = &self.graphics_heap()?.properties;

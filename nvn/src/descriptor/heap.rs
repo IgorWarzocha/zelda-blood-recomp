@@ -1,5 +1,8 @@
 //! Retained heap schema and immutable, operation-local material snapshots.
 use super::*;
+mod original;
+pub(crate) use original::visit_singletons;
+mod snapshot;
 use crate::BindingLayout;
 use native_vk::graphics::{GraphicsHeapPlan, GraphicsHeapSnapshot, HeapDescriptor};
 use std::{
@@ -25,6 +28,7 @@ pub(crate) struct HeapPlan {
     pub vk: GraphicsHeapPlan,
     cache: Mutex<HashMap<Key, Weak<Bound>>>,
     null_sampled: OnceLock<Result<HeapDescriptor, Error>>,
+    null_array: OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
 }
 
 #[derive(Eq, PartialEq, Hash)]
@@ -74,6 +78,7 @@ impl HeapPlans {
             vk: ctx.renderer.graphics_heap_plan(&rows).map_err(error)?,
             cache: Default::default(),
             null_sampled: OnceLock::new(),
+            null_array: OnceLock::new(),
         });
         if cache.len() >= 256 && cache.len() % 64 == 0 {
             cache.retain(|_, p| p.strong_count() != 0);
@@ -120,108 +125,6 @@ impl HeapPlan {
         }
         cache.insert(key, Arc::downgrade(&bound));
         Ok(bound)
-    }
-
-    fn snapshot(
-        &self,
-        ctx: &Context,
-        schema: &BTreeMap<u32, BindingLayout>,
-        materials: &[DescriptorMaterial],
-        layouts: &[BindingLayout],
-    ) -> Result<GraphicsHeapSnapshot, Error> {
-        let mut capacities = BTreeMap::new();
-        for row in layouts {
-            let b = schema
-                .get(&row.binding)
-                .ok_or(Error::Invalid("heap layout has absent binding"))?;
-            if b.kind != row.kind
-                || b.stages != row.stages
-                || b.runtime != row.runtime
-                || row.count == 0
-                || (!b.runtime && b.count != row.count)
-                || capacities.insert(row.binding, row.count).is_some()
-            {
-                return Err(Error::Invalid("heap live layout does not match schema"));
-            }
-        }
-        if capacities.len() != schema.len() {
-            return Err(Error::Invalid("heap live layout omitted schema binding"));
-        }
-        let mut occupied = BTreeMap::<u32, (u32, u32, Option<usize>)>::new();
-        let mut bytes = Vec::new();
-        for (supplier, d) in materials
-            .iter()
-            .enumerate()
-            .flat_map(|(i, m)| m.descriptors().iter().map(move |d| (i, d)))
-        {
-            let b = schema
-                .get(&d.binding)
-                .ok_or(Error::Invalid("heap descriptor has absent binding"))?;
-            if d.element >= capacities[&d.binding] {
-                return Err(Error::Invalid(
-                    "descriptor exceeds live heap binding capacity",
-                ));
-            }
-            let (count, end, owner) = occupied.entry(d.binding).or_insert((0, 0, Some(supplier)));
-            if *owner != Some(supplier) {
-                *owner = None;
-            }
-            *count += 1;
-            *end = (*end).max(d.element + 1);
-            bytes.push((d.binding, d.element, self.encode(ctx, b.kind, d)?));
-        }
-        let mut extents = Vec::with_capacity(capacities.len());
-        for (binding, count) in &capacities {
-            let b = &schema[binding];
-            let sparse = materials.iter().any(|m| m.sparse(*binding));
-            if sparse && (!b.runtime || b.kind != vk::DescriptorType::SAMPLED_IMAGE) {
-                return Err(Error::Invalid(
-                    "heap sparse material requires sampled runtime array",
-                ));
-            }
-            let (written, end, _) = occupied.get(binding).copied().unwrap_or_default();
-            if !sparse && written != *count {
-                return Err(Error::Invalid(
-                    "heap descriptor packet missing required entries",
-                ));
-            }
-            // Ordered resolution proved the omitted ordinals unconsumed.
-            // Preserve every supplied index; only its unconsumed trailing
-            // capacity may be left outside this snapshot's physical span.
-            extents.push((*binding, if sparse { end.max(1) } else { *count }));
-        }
-        let rows: Vec<_> = bytes
-            .iter()
-            .map(|(b, e, data)| (*b, *e, data.get()))
-            .collect();
-        let mut arrays = Vec::new();
-        if self.vk.uses_resident_heap() {
-            for (&binding, (_, _, owner)) in &occupied {
-                // The same enumeration that admitted the descriptors records
-                // their actual supplier. Multiple material suppliers deliberately
-                // use a private combined table; no unrelated owner is nominated.
-                let Some(supplier) = owner else { continue };
-                if let Some(array) = materials[*supplier].heap_array(
-                    binding,
-                    capacities[&binding],
-                    &ctx.renderer,
-                    &self.vk,
-                )? {
-                    arrays.push((binding, array));
-                }
-            }
-        }
-        let snapshot = ctx
-            .renderer
-            .graphics_heap_snapshot(&self.vk, &extents, &rows, &arrays)
-            .map_err(error)?;
-        ctx.heap_plans.note_snapshot(
-            rows.len(),
-            capacities.values().map(|&n| u64::from(n)).sum(),
-            extents.iter().map(|r| u64::from(r.1)).sum(),
-            snapshot.allocation_bytes(),
-        );
-        Ok(snapshot)
     }
 
     fn encode<'a>(

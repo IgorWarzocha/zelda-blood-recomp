@@ -1,11 +1,13 @@
 //! The retained graphics ABI maps set-zero bindings to per-launch byte offsets.
 mod array;
+mod binding_array;
 mod encode;
 mod indexed;
 pub(in crate::gpu::game) mod resident;
 mod snapshot;
 mod stats;
 pub use array::{GraphicsHeapArray, GraphicsHeapArrayOwner};
+pub use binding_array::GraphicsHeapBindingArray;
 pub use encode::HeapDescriptor;
 pub use snapshot::GraphicsHeapSnapshot;
 

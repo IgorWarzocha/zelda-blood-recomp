@@ -12,6 +12,7 @@ pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
 pub use material::{
     MaterialBinding, SampledArrayOwner, SampledGroup, SampledImage, SampledRow, SampledRows,
+    SamplerArray, SamplerGroup,
 };
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ struct SampleState {
     ctx: Arc<Context>,
     handle: vk::Sampler,
     heap: Option<native_vk::graphics::HeapDescriptor>,
+    heap_singleton: std::sync::OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
 }
 impl Drop for SampleState {
     fn drop(&mut self) {
@@ -48,6 +50,7 @@ impl Preparation {
             ctx: ctx.clone(),
             handle,
             heap,
+            heap_singleton: Default::default(),
         })))
     }
 }
@@ -161,7 +164,7 @@ impl Pipeline {
         }
         let count = materials
             .iter()
-            .map(|stage| stage.descriptors().len())
+            .map(DescriptorMaterial::descriptor_count)
             .sum();
         if count == 0 && p.bindings.is_empty() {
             return Ok(None);
@@ -180,7 +183,11 @@ impl Pipeline {
         if let Some(b) = cache.live.get(&key).and_then(std::sync::Weak::upgrade) {
             return Ok(Some(b));
         }
-        let entries = || materials.iter().flat_map(|stage| stage.descriptors());
+        let entries = || {
+            materials
+                .iter()
+                .flat_map(DescriptorMaterial::fallback_descriptors)
+        };
         let mut counts = HashMap::<vk::DescriptorType, u32>::new();
         for b in p.bindings.values() {
             *counts.entry(b.kind).or_default() += b.count;

@@ -37,6 +37,7 @@ pub(crate) struct View {
     pub handle: vk::ImageView,
     pub info: TextureViewInfo,
     pub heap: [Option<native_vk::graphics::HeapDescriptor>; 2],
+    pub heap_singletons: [OnceLock<native_vk::graphics::GraphicsHeapBindingArray>; 2],
     effects: [OnceLock<Arc<TextureEffects>>; 2],
 }
 impl Drop for View {
@@ -168,6 +169,7 @@ impl Preparation {
             info,
             heap,
             effects: Default::default(),
+            heap_singletons: Default::default(),
         })))
     }
 }
