@@ -2,10 +2,8 @@
 //! Later queue calls can observe it; issue stops there until all accepted
 //! prefixes have been published and the submitting continuation closes it.
 use super::*;
-use crate::graphics::{
-    guest_shaders,
-    native_backend::{SharedDevice, lock_device},
-};
+pub(super) use crate::graphics::native_backend::lock_preparation_device;
+use crate::graphics::{guest_shaders, native_backend::SharedDevice};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in crate::graphics::guest_commands) struct Reservation {
@@ -68,7 +66,7 @@ impl Loan {
         let Some(caches) = self.caches.take() else {
             return Ok(());
         };
-        let restored = lock_device(&self.owner).map(|mut guest| {
+        let restored = lock_preparation_device(&self.owner, "prepare_restore").map(|mut guest| {
             guest.commands.render = caches.render;
             guest.shaders.restore_preparation(caches.shaders);
         });

@@ -31,7 +31,7 @@ struct Stream {
 
 impl Publisher for Stream {
     fn publish(&mut self, _: &mut Realize<'_>, native: Arc<Native>) -> Result<(), BootFault> {
-        let mut guest = lock_device(&self.owner)?;
+        let mut guest = super::admission::lock_preparation_device(&self.owner, "prepare_publish")?;
         Batch::check_new(std::slice::from_ref(&native), &guest.resources)?;
         let at = guest
             .commands
@@ -243,7 +243,7 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
     let (space, progress) =
         active::with_rest(|rest| (rest.space.clone(), rest.workers.graphics_progress().clone()));
     let (mut loan, mut context, samples, identity, scene_enabled, records, native) = {
-        let mut guest = lock_device(&shared)?;
+        let mut guest = super::admission::lock_preparation_device(&shared, "prepare_open")?;
         let scene_enabled = guest.scene.is_some();
         let native = guest.device.preparation();
         let state = &mut guest.commands;
@@ -315,7 +315,7 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
             if !output.syncs.is_empty() {
                 return Err(fault("NVN preparation omitted reserved sync actions"));
             }
-            let mut guest = lock_device(&shared)?;
+            let mut guest = super::admission::lock_preparation_device(&shared, "prepare_context")?;
             let queue = guest
                 .commands
                 .queues
