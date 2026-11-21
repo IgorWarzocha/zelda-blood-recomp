@@ -17,6 +17,11 @@ impl<V> CatalogueRows<V> {
             size_of_val(self.keys.as_ref()) + ARC,
             0,
         );
+        out.shared(
+            Arc::as_ptr(&self.native_publication) as usize,
+            size_of_val(self.native_publication.as_ref()) + ARC,
+            0,
+        );
         self.packed.measure(out);
         if let Some(native) = self.native.get() {
             native.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));

@@ -19,6 +19,7 @@ pub(super) const STORAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 enum SharedOwner {
     Catalogue(Weak<CatalogueRows<CheckedView>>),
+    Native(Weak<nvn::SampledRows>),
     Samplers(Weak<SamplerRows>),
     Packed(Weak<PackedRows>),
 }
@@ -31,6 +32,7 @@ impl Shared {
     fn identity(&self) -> usize {
         match &self.owner {
             SharedOwner::Catalogue(owner) => owner.as_ptr() as usize,
+            SharedOwner::Native(owner) => owner.as_ptr() as usize,
             SharedOwner::Samplers(owner) => owner.as_ptr() as usize,
             SharedOwner::Packed(owner) => owner.as_ptr() as usize,
         }
@@ -89,6 +91,16 @@ impl Charge {
                         bytes: owner.retained_bytes(),
                         rows: group.elements.len(),
                     });
+                }
+                if let Some(native) = owner.native.get() {
+                    let id = Arc::as_ptr(native) as usize;
+                    if !shared.iter().any(|old| old.identity() == id) {
+                        shared.push(Shared {
+                            owner: SharedOwner::Native(Arc::downgrade(native)),
+                            bytes: native.retained_metadata_bytes(),
+                            rows: 0,
+                        });
+                    }
                 }
                 Shared::packed(&mut shared, owner.packed_owner());
                 parts[2] += 1 + group.declaration.instructions.len();

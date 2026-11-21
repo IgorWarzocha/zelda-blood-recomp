@@ -68,10 +68,7 @@ pub(super) fn lend(
             rows.push(row);
         }
         stats.classified(rows.len());
-        catalogue
-            .native
-            .get_or_init(|| Arc::new(SampledRows::new(rows)))
-            .clone()
+        catalogue.publish_native(|| Arc::new(SampledRows::new(rows)))
     };
     stats.lent(keys.len() - fixed.len());
     stats.expanded(fixed.len());

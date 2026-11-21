@@ -39,6 +39,9 @@ impl Drop for View {
     }
 }
 impl TextureView {
+    pub fn same_view(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub fn info(&self) -> &TextureViewInfo {
         &self.0.info
     }

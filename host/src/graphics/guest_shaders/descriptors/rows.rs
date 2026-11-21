@@ -12,6 +12,7 @@ pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
     keys: Arc<[u32]>,
     packed: Arc<PackedRows>,
     pub native: std::sync::OnceLock<Arc<nvn::SampledRows>>,
+    pub native_publication: Arc<std::sync::OnceLock<std::sync::Weak<nvn::SampledRows>>>,
     pub admitted_inputs: std::sync::OnceLock<()>,
     pub native_build: std::sync::Mutex<()>,
 }
@@ -24,22 +25,27 @@ impl<V> CatalogueRows<V> {
             entries,
             packed,
             native: Default::default(),
+            native_publication: Default::default(),
             admitted_inputs: Default::default(),
             native_build: Default::default(),
         }
     }
 
-    pub(in crate::graphics::guest_shaders) fn same_rows(
+    pub(in crate::graphics::guest_shaders) fn values(
         &self,
-        rows: &[(u32, (V, u32))],
-        same: impl Fn(&V, &V) -> bool,
-    ) -> bool {
-        self.entries.len() == rows.len()
-            && self.entries.iter().zip(rows).all(
-                |((&id, (view, access)), (other_id, (other_view, other_access)))| {
-                    id == *other_id && access == other_access && same(view, other_view)
-                },
-            )
+    ) -> impl ExactSizeIterator<Item = &(V, u32)> {
+        self.entries.values()
+    }
+
+    pub(in crate::graphics::guest_shaders) fn publish_native(
+        &self,
+        make: impl FnOnce() -> Arc<nvn::SampledRows>,
+    ) -> Arc<nvn::SampledRows> {
+        let native = self.native.get_or_init(make);
+        // The index receives only a weak publication. Pending native materials
+        // may keep this product alive after the host catalogue has retired.
+        let _ = self.native_publication.set(Arc::downgrade(native));
+        native.clone()
     }
 
     fn packed(&self, binding: u32) -> super::directory_map::Block {

@@ -9,7 +9,8 @@ impl<V> CatalogueRows<V> {
         size_of::<Self>()
             + ARC
             + tree::<u32, (V, u32)>(self.entries.len())
-            + self.native.get().map_or(0, |n| n.retained_metadata_bytes())
+            + std::mem::size_of_val(self.native_publication.as_ref())
+            + ARC
     }
 }
 impl PackedRows {
