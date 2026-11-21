@@ -194,7 +194,14 @@ impl Registers {
                 self.stages[stage] = other.stages[stage].clone();
                 self.patch.writes[stage] = mask.clone();
             } else {
-                for slot in written.slots() {
+                let unresolved = written.unresolved(&self.stages[stage], &other.stages[stage]);
+                // Even an equal value can be a new explicit override of
+                // inherited state. Preserve write ownership independently.
+                let combined = have.union(written);
+                if &combined != have {
+                    self.patch.writes[stage] = Some(Arc::new(combined));
+                }
+                for slot in unresolved.slots() {
                     self.set(stage, slot, other.stages[stage].value(slot));
                 }
             }

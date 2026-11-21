@@ -64,7 +64,7 @@ impl Mask {
     pub(super) fn without(&self, other: &Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & !other.0[i]))
     }
-    fn union(&self, other: &Self) -> Self {
+    pub(super) fn union(&self, other: &Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
     }
     pub(super) fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
@@ -80,14 +80,46 @@ impl Mask {
             })
         })
     }
-    pub(super) fn equal_values(&self, a: &Stage, b: &Stage) -> bool {
-        if Arc::ptr_eq(&a.bindings, &b.bindings)
-            && a.deferred.as_ref().map(Arc::as_ptr) == b.deferred.as_ref().map(Arc::as_ptr)
-        {
-            return !self.contains(Slot::Program)
-                || a.source.as_ref().map(Arc::as_ptr) == b.source.as_ref().map(Arc::as_ptr);
+    // Identical owners prove equality for a whole group. Different owners
+    // prove nothing: consumers still compare or apply their actual values.
+    pub(super) fn unresolved(&self, a: &Stage, b: &Stage) -> Self {
+        let mut out = *self;
+        let (x, y) = (&a.bindings, &b.bindings);
+        if a.source.as_ref().map(Arc::as_ptr) == b.source.as_ref().map(Arc::as_ptr) {
+            out.0[0] &= !1;
         }
-        self.slots().all(|slot| a.value(slot) == b.value(slot))
+        if std::ptr::eq(&*x.ubo, &*y.ubo) {
+            out.0[0] &= !(((1 << 18) - 1) << 1);
+        }
+        if std::ptr::eq(&*x.ssbo, &*y.ssbo) {
+            out.0[0] &= !(((1 << 16) - 1) << 19);
+        }
+        if a.deferred.as_ref().map(Arc::as_ptr) == b.deferred.as_ref().map(Arc::as_ptr) {
+            if std::ptr::eq(&*x.images, &*y.images) {
+                out.0[1] = 0;
+            }
+            if std::ptr::eq(&*x.textures, &*y.textures) {
+                out.0[2..4].fill(0);
+            }
+            if std::ptr::eq(&*x.samplers, &*y.samplers) {
+                out.0[4..6].fill(0);
+            }
+        }
+        if std::ptr::eq(&*x.roots, &*y.roots) {
+            out.0[6..].fill(0);
+        } else {
+            for (bank, bits) in out.0[6..].iter_mut().enumerate() {
+                if *bits != 0 && std::ptr::eq(&*x.roots[bank], &*y.roots[bank]) {
+                    *bits = 0;
+                }
+            }
+        }
+        out
+    }
+    pub(super) fn equal_values(&self, a: &Stage, b: &Stage) -> bool {
+        self.unresolved(a, b)
+            .slots()
+            .all(|slot| a.value(slot) == b.value(slot))
     }
 }
 
