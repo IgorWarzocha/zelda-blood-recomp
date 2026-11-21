@@ -11,3 +11,5 @@
   an unavailable next prefix flushes immediately instead of waiting to batch.
   Incremental predicate proofs belong to that same unsubmitted prefix and SDK
   owner interval, and restart when the physical queue tail changes.
+
+- A called list whose sealed state-only proof has no engine transition consumes no pending draw inputs. Preserve the caller's draw-planning window across it; retain original outgoing symbolic-binding validation, and drain the earlier draws before propagating a later resolution failure. Real engine, native, event, observer and CPU-operand boundaries still drain normally.

@@ -76,22 +76,36 @@ impl List {
                         list.encode_parts(&context, owner, native, pending, output, cursor, draws)?;
                         continue;
                     }
-                    draws.drain(owner, native, pending, output, cursor)?;
-                    // A state-only call with no ordering transition does not end
-                    // its caller's Vulkan recording. The following launch already
-                    // carries the called list's outgoing graphics/register state.
+                    // A scalar state call with no engine transition does not
+                    // consume a pending draw's inputs. Each draw already owns its
+                    // resolved context; preserve both capture and recording windows.
                     let transition = !list
                         .state_only
                         .is_some_and(|engine| engine.is_none() || engine == native.engine);
                     if transition {
+                        draws.drain(owner, native, pending, output, cursor)?;
                         native.flush(owner, pending)?;
                         output.drain(native, cursor, owner)?;
                     }
-                    let context = resolve(prefix)?;
-                    let (child, _) = if transition {
-                        list.realize_to(&context, owner, output)?
+                    let context = match resolve(prefix) {
+                        Ok(context) => context,
+                        Err(error) => {
+                            draws.drain(owner, native, pending, output, cursor)?;
+                            return Err(error);
+                        }
+                    };
+                    let child = if transition {
+                        list.realize_to(&context, owner, output)
                     } else {
-                        list.realize_to(&context, owner, &mut Output::disabled())?
+                        // Keep the original outgoing symbolic-binding validation.
+                        list.realize_to(&context, owner, &mut Output::disabled())
+                    };
+                    let (child, _) = match child {
+                        Ok(child) => child,
+                        Err(error) => {
+                            draws.drain(owner, native, pending, output, cursor)?;
+                            return Err(error);
+                        }
                     };
                     native.append(&child)?;
                     if transition && output.enabled() {

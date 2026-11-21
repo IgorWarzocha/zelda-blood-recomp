@@ -108,6 +108,10 @@ pub(super) struct Counts {
     predicted_hits: u64,
     nominated: u64,
     duplicates: u64,
+    local_batches: u64,
+    local_jobs: u64,
+    parallel_batches: u64,
+    parallel_jobs: u64,
     pub used: u64,
     pub inline: u64,
 }
@@ -116,13 +120,17 @@ impl fmt::Display for Counts {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             out,
-            "source_plan_requests={} source_plan_predicted_hits={} source_plan_jobs={} source_plan_duplicates={} source_plan_used={} source_plan_inline={}",
+            "source_plan_requests={} source_plan_predicted_hits={} source_plan_jobs={} source_plan_duplicates={} source_plan_used={} source_plan_inline={} source_plan_local_batches={} source_plan_local_jobs={} source_plan_parallel_batches={} source_plan_parallel_jobs={}",
             self.requested,
             self.predicted_hits,
             self.nominated,
             self.duplicates,
             self.used,
-            self.inline
+            self.inline,
+            self.local_batches,
+            self.local_jobs,
+            self.parallel_batches,
+            self.parallel_jobs
         )
     }
 }
@@ -171,20 +179,35 @@ impl Cache {
             });
             jobs.push((key, request, inputs));
         }
-        let completed = records
-            .map_owned("source_planning", jobs, 4, move |(key, request, inputs)| {
-                let result =
-                    inputs.and_then(|(analysis, program)| Plan::new(&request, analysis, program));
-                (
-                    key,
-                    Owned {
-                        _request: request,
-                        remaining: nominated[&key],
-                        result,
-                    },
-                )
-            })
-            .map_err(fault)?;
+        let prepare = move |(key, request, inputs): (
+            Key,
+            Request,
+            Result<(Arc<n::Analysis>, n::ScalarProgram), BootFault>,
+        )| {
+            let result =
+                inputs.and_then(|(analysis, program)| Plan::new(&request, analysis, program));
+            (
+                key,
+                Owned {
+                    _request: request,
+                    remaining: nominated[&key],
+                    result,
+                },
+            )
+        };
+        let completed = if jobs.len() < 8 {
+            // One or a few source plans cannot amortise a worker handoff. Keep
+            // their exact owned results without channels or nested job scopes.
+            self.planning.local_batches += 1;
+            self.planning.local_jobs += jobs.len() as u64;
+            jobs.into_iter().map(prepare).collect()
+        } else {
+            self.planning.parallel_batches += 1;
+            self.planning.parallel_jobs += jobs.len() as u64;
+            records
+                .map_owned("source_planning", jobs, 4, prepare)
+                .map_err(fault)?
+        };
         drop(predictions);
         Ok(Plans {
             entries: completed.into_iter().collect(),
