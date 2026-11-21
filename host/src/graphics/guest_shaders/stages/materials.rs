@@ -3,6 +3,8 @@ use super::*;
 use std::collections::VecDeque;
 
 mod diagnostics;
+mod footprint;
+mod history;
 mod retention;
 use retention::{Charge, Retention};
 
@@ -48,6 +50,8 @@ pub(super) struct Selections {
     exact_hits: u64,
     directory_hits: u64,
     retention_totals: diagnostics::RetentionTotals,
+    history: history::History,
+    attempts: u64,
 }
 
 impl Selections {
@@ -58,6 +62,7 @@ impl Selections {
             &[Option<u32>],
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
     ) -> Result<Selected, BootFault> {
+        self.attempts += 1;
         let hit = match self.entries.get_mut(&key) {
             Some(entry) => {
                 let hit = entry.material.with_mut(|material| material.clone());
@@ -72,6 +77,7 @@ impl Selections {
             }
             None => {
                 self.retention_totals.key_misses += 1;
+                self.history.missing(&key, self.attempts);
                 None
             }
         };
@@ -157,17 +163,22 @@ impl Selections {
             } else {
                 self.retained.release(&entry.charge);
                 self.entries.remove(&key);
+                self.history.evicted(key, self.attempts);
                 self.retention_totals.evictions += 1;
             }
         }
         Ok(selected)
     }
 
-    pub fn retention_totals(&self) -> diagnostics::Snapshot<'_> {
+    pub fn retention_totals(&mut self) -> diagnostics::Snapshot<'_> {
+        let footprint = self.measure();
         diagnostics::Snapshot {
             totals: &self.retention_totals,
             entries: self.entries.len(),
             rows: self.retained.rows(),
+            breakdown: self.retained.breakdown(),
+            history: &self.history,
+            footprint,
         }
     }
 

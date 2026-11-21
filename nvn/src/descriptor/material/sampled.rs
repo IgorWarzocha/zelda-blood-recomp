@@ -159,3 +159,35 @@ impl SampledGroup {
             })
     }
 }
+
+impl SampledRows {
+    /// Metadata capacities only; sampled image storage remains separately owned.
+    pub fn visit_metadata(&self, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
+        use std::mem::{size_of, size_of_val};
+        let arc = 2 * size_of::<usize>();
+        if !visit(
+            self as *const Self as usize,
+            size_of::<Self>() + arc + size_of_val(self.rows.as_ref()),
+            0,
+        ) {
+            return;
+        }
+        visit(
+            self.surfaces.as_ptr() as usize,
+            size_of_val(self.surfaces.as_ref()) + arc,
+            0,
+        );
+    }
+}
+impl SampledGroup {
+    pub(super) fn visit_metadata(&self, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
+        if !self.exceptions.is_empty() {
+            visit(
+                self.exceptions.as_ptr() as usize,
+                std::mem::size_of_val(self.exceptions.as_ref()),
+                0,
+            );
+        }
+        self.rows.visit_metadata(visit);
+    }
+}

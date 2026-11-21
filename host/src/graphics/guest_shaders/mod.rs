@@ -3,6 +3,7 @@
 mod banks;
 mod cold_startup;
 mod descriptors;
+mod footprint;
 mod graphics;
 mod pools;
 mod program;

@@ -3,6 +3,7 @@ use super::super::descriptors::{Descriptors, Directories};
 use super::*;
 use std::sync::OnceLock;
 mod executable;
+mod footprint;
 mod shared_sampled;
 
 pub(in crate::graphics::guest_shaders) struct Material {

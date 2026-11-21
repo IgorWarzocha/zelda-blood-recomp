@@ -70,3 +70,9 @@ impl Material {
         Ok(result)
     }
 }
+
+impl Executables {
+    pub(super) fn capacity_bytes(&self) -> usize {
+        self.0.lock().unwrap().capacity() * std::mem::size_of::<Executable>()
+    }
+}

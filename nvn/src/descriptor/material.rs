@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex},
 };
+mod footprint;
 mod linked;
 mod sampled;
 pub use sampled::{SampledGroup, SampledRow, SampledRows};

@@ -1,6 +1,7 @@
 //! One versioned catalogue supplies a read-only group to multiple materials.
 use super::*;
 use std::{collections::VecDeque, sync::Mutex};
+mod footprint;
 
 pub(in crate::graphics::guest_shaders) type Entries<V> = BTreeMap<u32, (V, u32)>;
 

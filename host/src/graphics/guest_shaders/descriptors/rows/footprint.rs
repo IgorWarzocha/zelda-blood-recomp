@@ -1,0 +1,72 @@
+//! Borrow allocation identities only for the duration of one diagnostic sample.
+use super::*;
+use crate::graphics::guest_shaders::footprint::Footprint;
+use std::mem::{size_of, size_of_val};
+const ARC: usize = 2 * size_of::<usize>();
+impl<V> CatalogueRows<V> {
+    pub(in crate::graphics::guest_shaders) fn measure(&self, out: &mut Footprint) {
+        if !out.shared(
+            self as *const Self as usize,
+            size_of::<Self>() + ARC,
+            self.entries.len() * size_of::<(u32, (V, u32))>(),
+        ) {
+            return;
+        }
+        out.shared(
+            self.keys.as_ptr() as usize,
+            size_of_val(self.keys.as_ref()) + ARC,
+            0,
+        );
+        self.packed.measure(out);
+        if let Some(native) = self.native.get() {
+            native.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
+        }
+    }
+}
+impl PackedRows {
+    fn measure(&self, out: &mut Footprint) {
+        let values = self.0.lock().unwrap();
+        out.shared += values.capacity() * size_of::<(u32, Arc<[u8]>)>();
+        for (_, bytes) in values.iter() {
+            out.shared(bytes.as_ptr() as usize, bytes.len() + ARC, 0);
+        }
+    }
+}
+impl SamplerRows {
+    fn measure(&self, out: &mut Footprint) {
+        if !out.shared(
+            self as *const Self as usize,
+            size_of::<Self>() + ARC + self.modes.capacity() * size_of::<[u8; 3]>(),
+            self.entries.len() * size_of::<(u32, [u8; 44])>(),
+        ) {
+            return;
+        }
+        if let Some(packed) = &self.packed {
+            packed.measure(out);
+        }
+        if let Some(native) = self.native.get() {
+            out.native(
+                native.as_ptr() as usize,
+                size_of_val(native.as_ref()) + ARC,
+                0,
+            );
+        }
+    }
+}
+impl Descriptors<CheckedView> {
+    pub(in crate::graphics::guest_shaders) fn measure(&self, out: &mut Footprint) {
+        out.private += self.images.capacity() * size_of::<Group<CheckedView>>();
+        for group in &self.images {
+            out.private += group.declaration.instructions.capacity() * size_of::<u32>();
+            match &group.elements {
+                Rows::Direct(rows) => {
+                    out.opaque += rows.len() * size_of::<(u32, (CheckedView, u32))>()
+                }
+                Rows::Catalogue(rows) => rows.measure(out),
+            }
+        }
+        if let Some((_, rows)) = &self.samplers {
+            rows.measure(out);
+        }
+    }
+}

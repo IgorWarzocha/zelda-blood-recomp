@@ -138,3 +138,25 @@ fn charge(material: &Material) -> usize {
             .as_ref()
             .map_or(0, |values| size_of_val(values.as_ref()))
 }
+
+impl Selections {
+    pub(super) fn metadata_payload(&self) -> (usize, usize) {
+        let bytes = self
+            .entries
+            .keys()
+            .map(|key| key.capacity() * size_of::<usize>())
+            .sum();
+        (
+            bytes,
+            self.entries.capacity() * size_of::<(Vec<usize>, Entry)>(),
+        )
+    }
+
+    pub(super) fn visit_metadata(&self, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
+        for entry in self.entries.values() {
+            if let Some(retained) = &entry.retained {
+                super::footprint::material(&retained._material, visit);
+            }
+        }
+    }
+}
