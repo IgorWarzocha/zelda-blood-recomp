@@ -31,6 +31,12 @@ impl PreparedTextureView {
             if image.surface.is_some() || image.initial.is_some() {
                 return Ok(false);
             }
+            // capture_cpu returns true for this same retained seed without
+            // reading guest memory or renewing CPU authority. Its later
+            // realization consumes the original bytes under the issue owner.
+            if image.captured.is_some() {
+                return Ok(true);
+            }
             if owner.pool.source.is_none() {
                 return Ok(true);
             }
