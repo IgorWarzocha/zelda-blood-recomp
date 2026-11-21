@@ -44,7 +44,7 @@ impl Scope {
         state: &mut Stored<T>,
     ) -> bool {
         let key = self.key();
-        if state.scopes.contains_key(&key) {
+        if state.scopes.iter().any(|(at, _)| *at == key) {
             return true;
         }
         if !self.qualifies(&slot.qualifications) {
@@ -57,13 +57,17 @@ impl Scope {
             return false;
         };
         entries.insert(id, subscriber);
-        state.scopes.insert(
+        let capacity = state.scopes.capacity();
+        state.scopes.push((
             key,
             Subscription {
                 index: Arc::downgrade(&self.index),
                 id,
             },
-        );
+        ));
+        if state.scopes.capacity() != capacity {
+            slot.publish_metadata(state);
+        }
         true
     }
 }

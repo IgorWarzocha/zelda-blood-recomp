@@ -3,7 +3,10 @@
 use super::{DescriptorWitness, receipt::Qualification};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 mod scope;
 pub(in crate::graphics) use scope::Scope;
@@ -123,13 +126,41 @@ impl Drop for Subscription {
 
 struct Slot<T> {
     qualifications: Box<[Qualification]>,
+    metadata_bytes: AtomicUsize,
     state: Mutex<Stored<T>>,
 }
 
 struct Stored<T> {
     live: bool,
-    scopes: HashMap<usize, Subscription>,
+    scopes: Vec<(usize, Subscription)>,
+    binding_capacity: usize,
     product: Option<(T, Vec<Subscription>)>,
+}
+
+impl<T> Slot<T> {
+    fn publish_metadata(&self, state: &Stored<T>) {
+        use std::mem::{align_of, size_of};
+        let arc_header = (2 * size_of::<usize>()).next_multiple_of(align_of::<Self>());
+        let bytes = arc_header
+            .saturating_add(size_of::<Self>())
+            .saturating_add(
+                self.qualifications
+                    .len()
+                    .saturating_mul(size_of::<Qualification>()),
+            )
+            .saturating_add(
+                state
+                    .scopes
+                    .capacity()
+                    .saturating_mul(size_of::<(usize, Subscription)>()),
+            )
+            .saturating_add(
+                state
+                    .binding_capacity
+                    .saturating_mul(size_of::<Subscription>()),
+            );
+        self.metadata_bytes.store(bytes, Ordering::Relaxed);
+    }
 }
 
 impl<T: Send> Revoke for Slot<T> {
@@ -138,6 +169,8 @@ impl<T: Send> Revoke for Slot<T> {
             let mut state = self.state.lock().unwrap();
             state.live = false;
             if state.scopes.is_empty() {
+                state.binding_capacity = 0;
+                self.publish_metadata(&state);
                 state.product.take()
             } else {
                 None
@@ -149,8 +182,14 @@ impl<T: Send> Revoke for Slot<T> {
     fn close_scope(&self, key: usize) {
         let (retired, subscription) = {
             let mut state = self.state.lock().unwrap();
-            let subscription = state.scopes.remove(&key);
+            let subscription = state
+                .scopes
+                .iter()
+                .position(|(at, _)| *at == key)
+                .map(|at| state.scopes.swap_remove(at).1);
             let retired = if !state.live && state.scopes.is_empty() {
+                state.binding_capacity = 0;
+                self.publish_metadata(&state);
                 state.product.take()
             } else {
                 None
@@ -188,9 +227,11 @@ impl<T: Send + 'static> Cached<T> {
         }
         let slot = Arc::new(Slot {
             qualifications,
+            metadata_bytes: AtomicUsize::new(0),
             state: Mutex::new(Stored {
                 live: true,
-                scopes: HashMap::new(),
+                scopes: Vec::new(),
+                binding_capacity: 0,
                 product: None,
             }),
         });
@@ -226,9 +267,21 @@ impl<T: Send + 'static> Cached<T> {
                 });
             }
         }
+        publication.binding_capacity = links.capacity();
+        slot.publish_metadata(&publication);
         publication.product = Some((product, links));
         drop(publication);
         Self(Product::Tracked(slot))
+    }
+
+    /// Owned cache cell, qualification array and subscription capacities.
+    /// Excludes the product graph, shared revocation indices and allocator
+    /// size-class overhead. A hit reads the published size without locking.
+    pub fn retained_metadata_bytes(&self) -> usize {
+        match &self.0 {
+            Product::Tracked(slot) => slot.metadata_bytes.load(Ordering::Relaxed),
+            Product::Independent(_) | Product::Retired => 0,
+        }
     }
 
     /// Read-only accounting of retained storage, never execution permission.
