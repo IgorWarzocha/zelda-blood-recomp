@@ -3,6 +3,7 @@ mod encode;
 mod fusion;
 mod images;
 mod ordered;
+mod outputs;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
@@ -124,6 +125,8 @@ enum Product {
 pub(crate) struct Encoding {
     pub(crate) samples: crate::samples::Effects,
     pub(crate) rendering_work: [u64; 4],
+    pub(crate) rendering_cuts: [u64; 6],
+    pub(crate) query_work: [u64; 5],
     pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -315,6 +318,8 @@ impl Compiled {
             product: Product::Ready(Encoding {
                 samples: recorded.samples,
                 rendering_work: recorded.rendering_work,
+                rendering_cuts: recorded.rendering_cuts,
+                query_work: recorded.query_work,
                 buffer_work: recorded.buffer_work,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,

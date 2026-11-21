@@ -1,11 +1,7 @@
 //! Retain the stage and access meaning at the launch that owns each input.
 use super::{Action, Pipeline, ShaderPacket};
-use crate::{
-    DrawArgs, PhysicalSlice,
-    hazards::{Scope, Use, Uses},
-};
+use crate::{DrawArgs, PhysicalSlice, hazards::Scope};
 use ash::vk;
-use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P, ShaderStageFlags as S};
 
 pub(super) fn shader_stages(stages: S) -> P {
@@ -36,8 +32,12 @@ pub(super) fn shader_stages(stages: S) -> P {
     }
 }
 
-pub(super) fn collect(pipeline: &Pipeline, packet: &ShaderPacket, action: &Action) -> Arc<[Use]> {
-    let mut uses = Uses::default();
+pub(super) fn visit(
+    pipeline: &Pipeline,
+    packet: &ShaderPacket,
+    action: &Action,
+    mut visit: impl FnMut(&PhysicalSlice, Scope),
+) {
     let stages = shader_stages(pipeline.0.stages);
     let mut add = |range: &PhysicalSlice, scope: Scope| {
         // Private, non-writable leases are initialized once in coherent host
@@ -45,7 +45,7 @@ pub(super) fn collect(pipeline: &Pipeline, packet: &ShaderPacket, action: &Actio
         // retain the allocation through physical completion. No GPU writer
         // exists for these exact bytes, including across retained replays.
         if !(range.is_private_data() && !range.writable && !scope.write) {
-            uses.add(&range.span, scope);
+            visit(range, scope);
         }
     };
     for use_ in packet
@@ -90,5 +90,4 @@ pub(super) fn collect(pipeline: &Pipeline, packet: &ShaderPacket, action: &Actio
         }
         Action::Dispatch(_) => {}
     }
-    uses.finish().into()
 }

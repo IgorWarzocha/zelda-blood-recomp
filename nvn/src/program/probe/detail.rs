@@ -19,7 +19,9 @@ pub(super) fn eligible(
             return false;
         }
         match op {
-            Op::Timestamp(_) | Op::Scene(_) => return false,
+            Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) | Op::Scene(_) => {
+                return false;
+            }
             Op::TileTransfer(_) => tiles = true,
             Op::Launch(l) if l.kind() == "draw" => draws += 1,
             Op::Launch(l) if l.kind() == "dispatch" => dispatches += 1,

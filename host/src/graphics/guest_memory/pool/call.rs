@@ -38,6 +38,9 @@ impl Resources {
                 {
                     return Ok(true);
                 }
+                if let Some(pool) = self.pools.entries.get(&obj) {
+                    self.retire_launch_plans(pool)?;
+                }
                 if let Some(p) = self
                     .pools
                     .remove(device, call, obj, &mut self.descriptors)?

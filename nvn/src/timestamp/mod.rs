@@ -79,6 +79,16 @@ impl Device {
 
 impl Recorder<'_> {
     pub fn report_timestamp(&mut self, dst: &PhysicalSlice, top: bool) -> Result<(), Error> {
+        let report = self.timestamp_report(dst, top)?;
+        self.ops.push(Op::Timestamp(report));
+        Ok(())
+    }
+
+    pub(crate) fn timestamp_report(
+        &mut self,
+        dst: &PhysicalSlice,
+        top: bool,
+    ) -> Result<Report, Error> {
         if !self.timestamp_ready {
             return Err(Error::Invalid("NVN timestamp clock not installed"));
         }
@@ -91,12 +101,11 @@ impl Recorder<'_> {
         *self.timestamp_count = slot
             .checked_add(1)
             .ok_or(Error::Invalid("too many timestamps"))?;
-        self.ops.push(Op::Timestamp(Report {
+        Ok(Report {
             dst: dst.span,
             slot,
             top,
-        }));
-        Ok(())
+        })
     }
 }
 

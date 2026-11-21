@@ -70,6 +70,11 @@ impl PhysicalSlice {
             prepared,
         }
     }
+    pub(crate) fn same_range(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.span.buffer, &other.span.buffer)
+            && self.span.offset == other.span.offset
+            && self.span.len == other.span.len
+    }
     pub fn address(&self) -> u64 {
         self.span.buffer.address + self.span.offset
     }

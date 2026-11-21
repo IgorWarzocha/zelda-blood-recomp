@@ -111,7 +111,7 @@ impl Registry {
                 .filter(|access| pools.guest_physical(access.address..access.address + access.size))
                 .collect();
             let mut images = Vec::new();
-            for texture in &point.images {
+            for texture in point.images.iter() {
                 writers_complete &=
                     !texture.write || entries.owners.contains_key(&texture.surface.identity());
                 virtual_owner |= entries.collect_use(pools, texture, &mut images)?;

@@ -23,6 +23,7 @@ pub(crate) enum Op {
     ClearTexture(crate::clear::TextureClear),
     Launch(Arc<crate::execute::Launch>),
     SampleBoundary(crate::Samples, crate::samples::Boundary),
+    SampleReport(crate::Samples, crate::timestamp::Report),
     SampleReduce(Arc<crate::samples::Reduction>),
     Copy { src: Span, dst: Span },
     Fill { dst: Span, word: u32 },

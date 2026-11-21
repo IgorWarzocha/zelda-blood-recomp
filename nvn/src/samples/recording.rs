@@ -1,4 +1,5 @@
-//! Keep query lifetime and semantic counter observations with the encoding.
+//! A query brackets one guest draw inside its rendering instance. Resets
+//! precede rendering; reductions are semantic report outputs, not draw cuts.
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,26 +25,76 @@ impl Effects {
     }
 }
 
-pub(crate) struct Recording<'a> {
+pub(crate) struct Recording {
     active: Option<Query>,
+    next: usize,
     pending: BTreeMap<usize, (Samples, Vec<Query>)>,
     boundaries: HashMap<usize, Boundary>,
-    borrowed: Option<std::slice::Iter<'a, Query>>,
     effects: Effects,
 }
 
-impl<'a> Recording<'a> {
-    pub(crate) fn new(borrowed: Option<&'a [Query]>) -> Self {
-        Self {
+impl Recording {
+    pub(crate) fn new(owners: &[Samples], borrowed: Option<&[Query]>) -> Result<Self, Error> {
+        let slots = if let Some(slots) = borrowed {
+            if slots.len() != owners.len()
+                || slots
+                    .iter()
+                    .zip(owners)
+                    .any(|(q, owner)| !q.owner().same(owner))
+            {
+                return Err(Error::Invalid("diagnostic sample query mismatch"));
+            }
+            slots.to_vec()
+        } else {
+            owners
+                .iter()
+                .map(Query::new)
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(Self {
             active: None,
+            next: 0,
             pending: Default::default(),
             boundaries: Default::default(),
-            borrowed: borrowed.map(|slots| slots.iter()),
-            effects: Default::default(),
+            effects: Effects {
+                slots,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub(crate) fn reset(&self, cmd: vk::CommandBuffer) {
+        for query in &self.effects.slots {
+            query.reset(cmd);
         }
     }
 
-    fn close(&mut self, cmd: vk::CommandBuffer) {
+    // Called only after vkCmdBeginRendering and before the actual guest draw.
+    pub(crate) fn begin_draw(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        owner: Option<&Samples>,
+    ) -> Result<(), Error> {
+        if self.active.is_some() {
+            return Err(Error::Invalid("nested guest occlusion query"));
+        }
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        let query = self
+            .effects
+            .slots
+            .get(self.next)
+            .filter(|q| q.owner().same(owner))
+            .ok_or(Error::Invalid("guest sample query order"))?
+            .clone();
+        self.next += 1;
+        query.begin(cmd);
+        self.active = Some(query);
+        Ok(())
+    }
+
+    pub(crate) fn end_draw(&mut self, cmd: vk::CommandBuffer) {
         if let Some(query) = self.active.take() {
             query.end(cmd);
             self.pending
@@ -54,76 +105,32 @@ impl<'a> Recording<'a> {
         }
     }
 
-    pub(crate) fn needs_outside_rendering(&self, op: &Op) -> bool {
-        match op {
-            Op::Launch(launch) => match &launch.samples {
-                Some(owner) => self
-                    .active
-                    .as_ref()
-                    .is_none_or(|query| !query.owner().same(owner)),
-                None => launch.draw().is_some() && self.active.is_some(),
-            },
-            Op::SampleBoundary(..) => true,
-            Op::Scene(_) => self.active.is_some(),
-            _ => false,
+    pub(crate) fn observe(
+        &mut self,
+        owner: &Samples,
+        boundary: Boundary,
+    ) -> Result<Option<Arc<Reduction>>, Error> {
+        if self.active.is_some() {
+            return Err(Error::Invalid("sample observation inside guest draw"));
         }
+        if self.boundaries.insert(owner.identity(), boundary).is_none() {
+            self.effects.leading.push((owner.clone(), boundary));
+        }
+        let reduction = match self.pending.remove(&owner.identity()) {
+            Some((owner, queries)) if matches!(boundary, Boundary::Report) => {
+                Some(Reduction::new(owner, queries)?)
+            }
+            _ => None,
+        };
+        if let Some(reduction) = &reduction {
+            self.effects.reductions.push(reduction.clone());
+        }
+        Ok(reduction)
     }
 
-    pub(crate) fn before(&mut self, cmd: vk::CommandBuffer, op: &Op) -> Result<(), Error> {
-        match op {
-            Op::Launch(launch) => {
-                if let Some(owner) = &launch.samples {
-                    if self.active.as_ref().is_some_and(|q| q.owner().same(owner)) {
-                        return Ok(());
-                    }
-                    self.close(cmd);
-                    let query = match &mut self.borrowed {
-                        Some(slots) => slots
-                            .next()
-                            .filter(|q| q.owner().same(owner))
-                            .cloned()
-                            .ok_or(Error::Invalid("diagnostic sample query mismatch"))?,
-                        None => Query::new(owner)?,
-                    };
-                    query.begin(cmd);
-                    self.effects.slots.push(query.clone());
-                    self.active = Some(query);
-                } else if launch.draw().is_some() {
-                    self.close(cmd);
-                }
-            }
-            Op::SampleBoundary(owner, boundary) => {
-                self.close(cmd);
-                if self
-                    .boundaries
-                    .insert(owner.identity(), *boundary)
-                    .is_none()
-                {
-                    self.effects.leading.push((owner.clone(), *boundary));
-                }
-                if let Some((owner, queries)) = self.pending.remove(&owner.identity())
-                    && matches!(boundary, Boundary::Report)
-                {
-                    let reduction = Reduction::new(owner, queries)?;
-                    reduction.record(cmd);
-                    self.effects.reductions.push(reduction);
-                }
-            }
-            // Host-generated scene draws do not contribute to the guest count.
-            Op::Scene(_) => self.close(cmd),
-            _ => {}
-        }
-        Ok(())
-    }
-
-    pub(crate) fn finish(mut self, cmd: vk::CommandBuffer) -> Result<Effects, Error> {
-        self.close(cmd);
-        if self
-            .borrowed
-            .as_mut()
-            .is_some_and(|slots| slots.next().is_some())
-        {
-            return Err(Error::Invalid("unused diagnostic sample queries"));
+    pub(crate) fn finish(mut self) -> Result<Effects, Error> {
+        if self.active.is_some() || self.next != self.effects.slots.len() {
+            return Err(Error::Invalid("unfinished guest sample query sequence"));
         }
         self.effects
             .trailing

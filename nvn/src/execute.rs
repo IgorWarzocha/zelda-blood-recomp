@@ -6,6 +6,8 @@ use ash::vk;
 use std::sync::Arc;
 mod buffers;
 mod images;
+pub(crate) mod plan;
+pub use plan::LaunchPlan;
 mod window_trace;
 pub(crate) use images::ImageUse;
 #[derive(Clone)]
@@ -25,11 +27,10 @@ impl Action {
 pub(crate) struct Launch {
     pub samples: Option<crate::Samples>,
     pipeline: Pipeline,
-    bound: Option<Arc<Bound>>,
     packet: ShaderPacket,
     action: Action,
-    images: Arc<[ImageUse]>,
-    buffers: Arc<[crate::hazards::Use]>,
+    resources: plan::Invocation,
+    plan: Option<plan::WeakPlan>,
 }
 impl Launch {
     pub(crate) fn kind(&self) -> &'static str {
@@ -177,56 +178,44 @@ impl Launch {
             return Err(Error::Invalid("surplus ordered launch material"));
         }
         packet.qualifiers = Arc::default();
-        let bound = self
-            .pipeline
-            .bind(&packet.materials, self.action.binding_layouts())?;
-        let images = images::collect(&self.pipeline, &packet, &self.action);
-        let buffers = buffers::collect(&self.pipeline, &packet, &self.action);
+        let plan = self.plan.as_ref().and_then(plan::WeakPlan::upgrade);
+        let resources =
+            self.resources
+                .rebind(plan.as_ref(), &self.pipeline, &packet, &self.action)?;
         Ok(Arc::new(Self {
-            images,
-            buffers,
+            resources,
+            plan: self.plan.clone(),
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
-            bound,
             packet,
             action: self.action.clone(),
         }))
     }
+    pub(crate) fn local_accesses(&self) -> &Arc<[crate::TextureAccess]> {
+        self.resources.accesses()
+    }
     pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
-        if let Action::Draw(d) = &self.action
-            && let Some(rate) = &d.rate
-        {
-            f.view(
-                rate.source(),
-                None,
-                1,
-                vk::ImageAspectFlags::COLOR,
-                false,
-                false,
+        for access in self.resources.accesses().iter() {
+            f.add(
+                &access.surface,
+                access.region,
+                access.read,
+                access.write,
+                access.overwrite,
             );
-        }
-        if let Action::Draw(d) = &self.action {
-            self.pipeline
-                .0
-                .output
-                .as_ref()
-                .unwrap()
-                .attachments(d, |v, aspect, w| {
-                    f.view(v, Some(d.area), 1, aspect, w, false)
-                });
         }
     }
     pub(crate) fn buffer_uses(&self) -> &[crate::hazards::Use] {
-        &self.buffers
+        self.resources.buffers()
     }
     pub fn images(&self, mut visit: impl FnMut(&Surface, bool)) {
-        for image in self.images.iter() {
+        for image in self.resources.images().iter() {
             visit(&image.surface, image.guest_write);
         }
     }
 
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
-        &self.images
+        self.resources.images()
     }
 
     pub(crate) fn draw(&self) -> Option<&Draw> {
@@ -237,14 +226,29 @@ impl Launch {
     }
 
     pub(crate) fn physical_image_writes(&self, mut visit: impl FnMut(&Surface)) {
-        for image in self.images.iter().filter(|image| image.writes()) {
+        for image in self
+            .resources
+            .images()
+            .iter()
+            .filter(|image| image.writes())
+        {
             visit(&image.surface);
         }
     }
 
-    pub fn encode(&self, cmd: vk::CommandBuffer, continue_rendering: bool) -> Result<(), Error> {
+    pub fn encode(
+        &self,
+        cmd: vk::CommandBuffer,
+        continue_rendering: bool,
+        before_draw: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let p = &self.pipeline.0;
-        if p.heap.is_some() && !matches!(self.bound.as_deref(), Some(Bound::Heap(_))) {
+        if p.heap.is_some()
+            && !matches!(
+                self.resources.bound().map(Arc::as_ref),
+                Some(Bound::Heap(_))
+            )
+        {
             return Err(Error::Invalid(
                 "unresolved descriptor heap at native encoding",
             ));
@@ -262,7 +266,7 @@ impl Launch {
         unsafe {
             vk.cmd_bind_pipeline(cmd, p.point, handle);
             let roots = &*self.packet.roots.as_ptr().cast::<[u8; 64]>();
-            match self.bound.as_deref() {
+            match self.resources.bound().map(Arc::as_ref) {
                 Some(Bound::Heap(heap)) => heap.snapshot.bind(cmd, roots),
                 set => {
                     if let Some(Bound::Set(set)) = set {
@@ -280,6 +284,7 @@ impl Launch {
                     if !continue_rendering {
                         d.begin(&p.ctx, cmd);
                     }
+                    before_draw()?;
                     d.encode(&p.ctx, cmd, p.dynamic_vertex_input);
                 }
             }
@@ -294,6 +299,7 @@ impl Recorder<'_> {
         packet: &ShaderPacket,
         action: Action,
         samples: Option<&crate::Samples>,
+        plan: Option<&LaunchPlan>,
     ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.ctx, &p.0.ctx) || samples.is_some_and(|s| !s.valid_on(self.ctx)) {
             return Err(Error::WrongDevice);
@@ -302,11 +308,6 @@ impl Recorder<'_> {
         if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
-        let bound = if packet.materials.iter().any(|m| m.ordered_count() != 0) {
-            None
-        } else {
-            p.bind(&packet.materials, action.binding_layouts())?
-        };
         for check in packet.null_checks.iter() {
             check.record(self)?;
         }
@@ -339,14 +340,12 @@ impl Recorder<'_> {
             }
             _ => {}
         }
-        let images = images::collect(p, packet, &action);
-        let buffers = buffers::collect(p, packet, &action);
+        let resources = LaunchPlan::prepare(plan, p, packet, &action)?;
         self.ops.push(Op::Launch(Arc::new(Launch {
-            images,
-            buffers,
+            resources,
+            plan: plan.map(LaunchPlan::downgrade),
             samples: samples.cloned(),
             pipeline: p.clone(),
-            bound,
             packet: packet.clone(),
             action,
         })));
@@ -361,7 +360,7 @@ impl Recorder<'_> {
         Ok(())
     }
     pub fn draw(&mut self, p: &Pipeline, packet: &ShaderPacket, d: &Draw) -> Result<(), Error> {
-        self.launch(p, packet, Action::Draw(d.clone()), None)
+        self.launch(p, packet, Action::Draw(d.clone()), None, None)
     }
     pub fn guest_draw(
         &mut self,
@@ -370,8 +369,26 @@ impl Recorder<'_> {
         d: &Draw,
         samples: Option<&crate::Samples>,
     ) -> Result<(), Error> {
-        self.launch(p, packet, Action::Draw(d.clone()), samples)
+        self.launch(p, packet, Action::Draw(d.clone()), samples, None)
     }
+    /// Bind one invocation to the immutable native plan of its sealed draw site.
+    pub fn guest_draw_planned(
+        &mut self,
+        plan: &LaunchPlan,
+        pipeline: &Pipeline,
+        packet: &ShaderPacket,
+        draw: &Draw,
+        samples: Option<&crate::Samples>,
+    ) -> Result<(), Error> {
+        self.launch(
+            pipeline,
+            packet,
+            Action::Draw(draw.clone()),
+            samples,
+            Some(plan),
+        )
+    }
+
     pub fn dispatch(
         &mut self,
         p: &Pipeline,
@@ -385,7 +402,7 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("dispatch exceeds device limits"));
         }
-        self.launch(p, packet, Action::Dispatch(groups), None)
+        self.launch(p, packet, Action::Dispatch(groups), None, None)
     }
     pub fn dispatch_indirect(
         &mut self,
@@ -396,6 +413,6 @@ impl Recorder<'_> {
         if args.span.offset % 4 != 0 {
             return Err(Error::Invalid("unaligned indirect dispatch"));
         }
-        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?), None)
+        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?), None, None)
     }
 }

@@ -31,6 +31,7 @@ impl Pool {
 }
 
 pub(crate) struct Buffer {
+    pub(crate) plans: crate::execute::plan::lifetime::Links,
     pub ctx: Arc<Context>,
     pub handle: vk::Buffer,
     pub(crate) memory: Memory,
@@ -226,6 +227,7 @@ impl Buffer {
         };
         match allocate() {
             Ok((memory, host, raw_host)) => Ok(Arc::new(Self {
+                plans: Default::default(),
                 ctx: ctx.clone(),
                 handle,
                 memory,

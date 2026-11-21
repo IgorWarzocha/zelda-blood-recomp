@@ -327,7 +327,9 @@ fn label(p: &Compiled) -> String {
 
 fn kind(op: &Op) -> &'static str {
     match op {
-        Op::SampleBoundary(_, crate::samples::Boundary::Report) => "sample_report",
+        Op::SampleReport(..) | Op::SampleBoundary(_, crate::samples::Boundary::Report) => {
+            "sample_report"
+        }
         Op::SampleBoundary(_, crate::samples::Boundary::Reset) => "sample_reset",
         Op::SampleReduce(_) => "sample_reduce",
         Op::Timestamp(_) => "timestamp",

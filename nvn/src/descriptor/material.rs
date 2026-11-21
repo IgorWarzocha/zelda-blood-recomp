@@ -11,6 +11,7 @@ use std::{
 mod charge;
 mod footprint;
 mod linked;
+mod plan;
 mod sampled;
 pub use sampled::{SampledGroup, SampledRow, SampledRows};
 

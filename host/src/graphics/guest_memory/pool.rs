@@ -53,6 +53,12 @@ pub(super) struct StorageSpan {
 }
 
 impl Pool {
+    pub(super) fn retire_launch_plans(&self) {
+        if let Some(native) = &self.native {
+            native.retire_launch_plans();
+        }
+    }
+
     pub(super) fn direct_publication(&self, single_page: bool) -> bool {
         // A CPU fault needs one page now. Let the transfer engine bring
         // bulk SDK observations into cacheable memory instead of reading

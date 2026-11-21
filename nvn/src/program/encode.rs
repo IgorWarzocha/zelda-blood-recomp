@@ -1,8 +1,10 @@
 //! Encode ordered native Vulkan commands and their in-list dependencies.
-use super::{buffers, images::Images, rendering::Rendering};
-use crate::{
-    Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer, timestamp::Batch,
+use super::{
+    buffers,
+    images::Images,
+    rendering::{Cut, Rendering},
 };
+use crate::{Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer};
 use ash::vk;
 
 fn dependency(
@@ -35,29 +37,25 @@ pub(super) fn record_op<'a>(
     rendering: &mut Rendering<'a>,
     published_reads: &mut u64,
     buffer_work: &mut [u64; 4],
-    timestamps: Option<&Batch>,
+    samples: &mut crate::samples::Recording,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
-    if !matches!(op, Op::Launch(launch) if launch.draw().is_some()) {
-        rendering.end(ctx, cmd);
-    }
     let uses = buffers::uses(op);
-    if let Op::Timestamp(report) = op {
-        before_execute();
-        // Sample TOP before synchronization for the destination write.
-        let batch = timestamps.expect("retained timestamp batch");
-        batch.sample(cmd, report);
-        let dependencies = seen.dependencies(&uses);
-        synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-        seen.record(&uses);
-        batch.resolve(cmd, report);
-        return Ok(());
-    }
     let dependencies = seen.dependencies(&uses);
-    let continue_rendering = matches!(op, Op::Launch(launch)
-        if dependencies.is_empty() && rendering.continues(launch, images));
-    if !continue_rendering {
-        rendering.end(ctx, cmd);
+    let continuation = if let Op::Launch(launch) = op
+        && launch.draw().is_some()
+    {
+        if dependencies.is_empty() {
+            rendering.continuation(launch, images)
+        } else {
+            Err(Cut::BufferDependency)
+        }
+    } else {
+        Err(Cut::Command)
+    };
+    let continue_rendering = continuation.is_ok();
+    if let Err(cut) = continuation {
+        rendering.end(ctx, cmd, cut);
     }
     synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
     seen.record(&uses);
@@ -67,7 +65,10 @@ pub(super) fn record_op<'a>(
         rendering.work[2] += scoped;
         rendering.work[3] += removed;
         before_execute();
-        l.encode(cmd, continue_rendering)?;
+        l.encode(cmd, continue_rendering, || {
+            samples.begin_draw(cmd, l.samples.as_ref())
+        })?;
+        samples.end_draw(cmd);
         if let Some(draw) = l.draw() {
             rendering.accept(draw, continue_rendering);
         }
@@ -75,7 +76,9 @@ pub(super) fn record_op<'a>(
     }
     before_execute();
     match op {
-        Op::SampleBoundary(..) => {}
+        Op::SampleBoundary(..) | Op::SampleReport(..) => {
+            unreachable!("semantic output is scheduled")
+        }
         Op::SampleReduce(reduction) => reduction.record(cmd),
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
         Op::Launch(_) => unreachable!("launch already encoded"),
@@ -177,7 +180,7 @@ pub(super) fn record_op<'a>(
     Ok(())
 }
 
-fn synchronize_buffers(
+pub(super) fn synchronize_buffers(
     ctx: &Context,
     cmd: vk::CommandBuffer,
     dependencies: &[vk::BufferMemoryBarrier2<'_>],

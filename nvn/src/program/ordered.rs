@@ -63,7 +63,7 @@ pub(crate) fn note(
 pub struct AccessPoint {
     pub index: usize,
     pub physical: Vec<PhysicalAccess>,
-    pub images: Vec<TextureAccess>,
+    pub images: Arc<[TextureAccess]>,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn crate::TextureQualifier>]>,
 }
@@ -332,8 +332,12 @@ pub(super) fn collect(
     let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
         has_scene |= matches!(op, Op::Scene(_));
-        step.op(op);
-        let images = step.take();
+        let images = if let Op::Launch(launch) = op {
+            launch.local_accesses().clone()
+        } else {
+            step.op(op);
+            step.take().into()
+        };
         let materials = match op {
             Op::Launch(launch) => {
                 let late = launch.needs_materials();
@@ -384,7 +388,7 @@ pub(super) fn collect(
                 writes.add(&access.surface, access.region, false, true, false);
             }
         }
-        for access in &images {
+        for access in images.iter() {
             if local.insert(access.surface.identity()) {
                 publication.local.push(access.surface.clone());
             }

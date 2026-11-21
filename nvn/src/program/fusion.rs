@@ -273,10 +273,29 @@ impl LinkedBatch<'_> {
                         let [r, w] = program.0.encoding().unwrap().image_publication;
                         [reads + r, releases + w]
                     });
+            let mut rendering = [0u64; 4];
+            let mut cuts = [0u64; 6];
+            let mut query = [0u64; 5];
+            for program in self.programs.iter() {
+                let encoding = program.0.encoding().unwrap();
+                for (sum, value) in rendering.iter_mut().zip(encoding.rendering_work) {
+                    *sum += value;
+                }
+                for (sum, value) in cuts.iter_mut().zip(encoding.rendering_cuts) {
+                    *sum += value;
+                }
+                for (at, value) in encoding.query_work.into_iter().enumerate() {
+                    if at == 4 {
+                        query[at] = query[at].max(value);
+                    } else {
+                        query[at] += value;
+                    }
+                }
+            }
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -295,6 +314,21 @@ impl LinkedBatch<'_> {
                     self.stats.max_group_members,
                     self.stats.fused_timestamp_sources,
                     self.stats.record_wall_ns,
+                    rendering[0],
+                    rendering[1],
+                    rendering[2],
+                    rendering[3],
+                    cuts[0],
+                    cuts[1],
+                    cuts[2],
+                    cuts[3],
+                    cuts[4],
+                    cuts[5],
+                    query[0],
+                    query[1],
+                    query[2],
+                    query[3],
+                    query[4],
                 ),
             );
         }

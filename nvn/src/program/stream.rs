@@ -1,7 +1,12 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
 use super::{
-    Source, buffers, encode::record_op, images::Images, ordered, probe::Marks,
-    rendering::Rendering, window_trace,
+    Source, buffers,
+    encode::record_op,
+    images::Images,
+    ordered, outputs,
+    probe::Marks,
+    rendering::{Cut, Rendering},
+    window_trace,
 };
 use crate::{
     Error,
@@ -23,6 +28,8 @@ pub(super) struct Stream<'a> {
 pub(super) struct Recorded {
     pub samples: crate::samples::Effects,
     pub rendering_work: [u64; 4],
+    pub rendering_cuts: [u64; 6],
+    pub query_work: [u64; 5],
     pub buffer_work: [u64; 4],
     pub writes: Vec<Surface>,
     pub has_shaders: bool,
@@ -34,6 +41,7 @@ pub(super) struct Recorded {
 
 #[derive(Default)]
 struct Summary {
+    query_owners: Vec<crate::Samples>,
     buffer_work: [u64; 4],
     writes: HashMap<vk::Image, Surface>,
     published_reads: u64,
@@ -84,43 +92,68 @@ pub(super) fn record<'a>(
         }
     }
     let mut mark_index = 0;
-    let mut samples = crate::samples::Recording::new(query_slots);
+    let mut samples = crate::samples::Recording::new(&summary.query_owners, query_slots)?;
+    let mut outputs = outputs::Pending::default();
     let mut seen = Hazards::default();
     let mut images = Images::default();
     let mut rendering = Rendering::default();
     // Query resets must be outside rendering. Each source occurrence owns
     // disjoint query slots, so all resets precede the first operation safely.
     timestamps.begin(cmd);
+    samples.reset(cmd);
     for (source, stream) in streams.enumerate() {
         let timestamps = timestamps.for_source(source);
         for op in stream.ops() {
-            if samples.needs_outside_rendering(op) {
-                rendering.end(ctx, cmd);
-            }
-            samples.before(cmd, op)?;
-            record_op(
-                ctx,
-                cmd,
+            let semantic = matches!(
                 op,
-                &mut seen,
-                &mut images,
-                &mut rendering,
-                &mut summary.published_reads,
-                &mut summary.buffer_work,
-                timestamps,
-                || {
-                    if let Some(marks) = marks {
-                        marks.mark(ctx, cmd, mark_index + 1);
-                    }
-                },
-            )?;
+                Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..)
+            );
+            if semantic {
+                if let Some(marks) = marks {
+                    marks.mark(ctx, cmd, mark_index + 1);
+                }
+                outputs.queue(cmd, op, timestamps, &mut samples)?;
+            } else {
+                if outputs.before(op) {
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut seen,
+                        &mut rendering,
+                        &mut summary.buffer_work,
+                    );
+                }
+                record_op(
+                    ctx,
+                    cmd,
+                    op,
+                    &mut seen,
+                    &mut images,
+                    &mut rendering,
+                    &mut summary.published_reads,
+                    &mut summary.buffer_work,
+                    &mut samples,
+                    || {
+                        if let Some(marks) = marks {
+                            marks.mark(ctx, cmd, mark_index + 1);
+                        }
+                    },
+                )?;
+            }
             if let Some(marks) = marks {
                 mark_index += 2;
                 marks.mark(ctx, cmd, mark_index);
             }
         }
     }
-    rendering.end(ctx, cmd);
+    outputs.flush(
+        ctx,
+        cmd,
+        &mut seen,
+        &mut rendering,
+        &mut summary.buffer_work,
+    );
+    rendering.end(ctx, cmd, Cut::Finish);
     let releases = summary
         .writes
         .values()
@@ -135,11 +168,13 @@ pub(super) fn record<'a>(
         }
     }
     summary.reader_releases = releases.len() as u64;
-    let samples = samples.finish(cmd)?;
+    let samples = samples.finish()?;
     unsafe { ctx.vk.end_command_buffer(cmd) }?;
     Ok(Recorded {
         samples,
         rendering_work: rendering.work,
+        rendering_cuts: rendering.cuts,
+        query_work: outputs.work,
         buffer_work: summary.buffer_work,
         writes: summary.writes.into_values().collect(),
         has_shaders: summary.has_shaders,
@@ -166,7 +201,7 @@ impl Summary {
             }
             buffers::visit(op, |span, scope| buffer_uses.add(span, scope));
             match op {
-                Op::Timestamp(_) => {}
+                Op::Timestamp(_) | Op::SampleReport(..) => {}
                 Op::Scene(scene) => {
                     scene.images(|s, _, write| {
                         if write {
@@ -208,6 +243,9 @@ impl Summary {
                     writes.entry(s.0.handle).or_insert_with(|| s.clone());
                 }
                 Op::Launch(l) => {
+                    if let Some(owner) = &l.samples {
+                        self.query_owners.push(owner.clone());
+                    }
                     l.physical_image_writes(|s| {
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
                     });

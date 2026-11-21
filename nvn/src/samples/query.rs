@@ -82,13 +82,26 @@ impl Query {
         (self.0.page.pool, self.0.index)
     }
 
+    pub(super) fn reset(&self, cmd: vk::CommandBuffer) {
+        let (pool, index) = self.location();
+        unsafe {
+            self.owner()
+                .0
+                .ctx
+                .vk
+                .cmd_reset_query_pool(cmd, pool, index, 1)
+        };
+    }
+
     pub(super) fn begin(&self, cmd: vk::CommandBuffer) {
         let (pool, index) = self.location();
-        let device = &self.owner().0.ctx.vk;
         unsafe {
-            device.cmd_reset_query_pool(cmd, pool, index, 1);
-            device.cmd_begin_query(cmd, pool, index, vk::QueryControlFlags::PRECISE);
-        }
+            self.owner()
+                .0
+                .ctx
+                .vk
+                .cmd_begin_query(cmd, pool, index, vk::QueryControlFlags::PRECISE)
+        };
     }
 
     pub(super) fn end(&self, cmd: vk::CommandBuffer) {

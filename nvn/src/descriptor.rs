@@ -113,6 +113,14 @@ pub(crate) enum Bound {
     Set(SetBound),
     Heap(heap::HeapBound),
 }
+impl Bound {
+    pub(crate) fn retained_heap_bytes(&self) -> u64 {
+        match self {
+            Self::Heap(heap) => heap.snapshot.allocation_bytes(),
+            Self::Set(_) => 0,
+        }
+    }
+}
 pub(crate) struct SetBound {
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,

@@ -82,6 +82,10 @@ impl Drop for Inner {
 }
 
 impl Samples {
+    pub(crate) fn words(&self) -> &crate::allocation::Span {
+        &self.0.words.span
+    }
+
     pub(crate) fn identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
     }
@@ -100,16 +104,18 @@ impl Samples {
         }
         r.ops
             .push(Op::SampleBoundary(self.clone(), Boundary::Reset));
-        r.clear_physical(&self.0.words, 0)
+        Ok(())
     }
 
     pub fn report(&self, r: &mut Recorder<'_>, dst: &PhysicalSlice) -> Result<(), Error> {
         if !self.valid_on(r.ctx) {
             return Err(Error::WrongDevice);
         }
-        r.ops
-            .push(Op::SampleBoundary(self.clone(), Boundary::Report));
-        r.report_timestamp(dst, false)?;
-        r.copy_physical(&self.0.words, dst, 8)
+        let report = r.timestamp_report(dst, false)?;
+        if self.0.words.span.overlaps(&report.dst) {
+            return Err(Error::Invalid("overlapping sample report destination"));
+        }
+        r.ops.push(Op::SampleReport(self.clone(), report));
+        Ok(())
     }
 }

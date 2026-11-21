@@ -17,6 +17,27 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
                 add(&use_.span, use_.scope);
             }
         }
+        Op::SampleBoundary(owner, _) => {
+            add(owner.words(), Scope::new(P::CLEAR, A::TRANSFER_WRITE, true))
+        }
+        Op::SampleReport(owner, report) => {
+            add(
+                owner.words(),
+                Scope::new(
+                    P::COMPUTE_SHADER | P::COPY,
+                    A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE | A::TRANSFER_READ,
+                    true,
+                ),
+            );
+            add(
+                &report.dst,
+                Scope::new(
+                    P::COMPUTE_SHADER | P::COPY,
+                    A::SHADER_STORAGE_WRITE | A::TRANSFER_WRITE,
+                    true,
+                ),
+            );
+        }
         Op::Timestamp(report) => add(
             &report.dst,
             Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true),
@@ -66,7 +87,6 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         | Op::Barrier
         | Op::HostRead(_)
         | Op::HostRaw(_)
-        | Op::SampleBoundary(..)
         | Op::SampleReduce(_) => {}
     }
 }

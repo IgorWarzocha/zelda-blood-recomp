@@ -9,6 +9,7 @@ mod commands;
 mod context;
 mod descriptor;
 mod execute;
+pub use execute::LaunchPlan;
 mod fault;
 mod rate;
 mod region;
