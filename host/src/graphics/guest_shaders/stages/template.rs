@@ -76,12 +76,8 @@ impl State {
             device.caps(),
             Some(&program.qualification),
         )?;
-        let executable = template.executables.lock().map_err(fault)?.select(
-            template,
-            &selected.material,
-            &mut self.compilation,
-            device.caps(),
-        )?;
+        let executable =
+            template.executable(&selected.material, &mut self.compilation, device.caps())?;
         let pointer_witness = roots::indexed::append(
             tables,
             &banks,

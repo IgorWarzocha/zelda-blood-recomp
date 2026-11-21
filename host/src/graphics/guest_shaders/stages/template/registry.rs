@@ -12,6 +12,8 @@ pub(super) struct Counts {
     pub invocation_captures: AtomicU64,
     pub executable_hits: AtomicU64,
     pub executable_builds: AtomicU64,
+    pub executable_owner_hits: AtomicU64,
+    pub executable_type_checks: AtomicU64,
     program_live_bytes: AtomicUsize,
     program_peak_bytes: AtomicUsize,
 }
@@ -110,7 +112,7 @@ impl Registry {
         platform::frame_trace::event(
             "nvn_stage_template",
             format_args!(
-                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} program_live_bytes={} program_peak_bytes={}",
+                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} executable_owner_hits={} executable_type_checks={} program_live_bytes={} program_peak_bytes={}",
                 c.template_requests.load(Relaxed),
                 c.template_builds.load(Relaxed),
                 c.template_lends.load(Relaxed),
@@ -119,6 +121,8 @@ impl Registry {
                 c.invocation_captures.load(Relaxed),
                 c.executable_hits.load(Relaxed),
                 c.executable_builds.load(Relaxed),
+                c.executable_owner_hits.load(Relaxed),
+                c.executable_type_checks.load(Relaxed),
                 c.program_live_bytes.load(Relaxed),
                 c.program_peak_bytes.load(Relaxed),
             ),

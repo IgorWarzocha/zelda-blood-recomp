@@ -25,6 +25,40 @@ pub(super) struct Executables {
     bytes: usize,
 }
 
+impl StageTemplate {
+    pub(super) fn executable(
+        &self,
+        material: &resident::Material,
+        compilation: &mut Compilation,
+        caps: &nvn::GpuCaps,
+    ) -> Result<Executable, BootFault> {
+        if let Some((artifact, link)) =
+            material.cached_executable(compilation, &self.source, self.graphics.as_ref(), caps)?
+        {
+            compilation.material_link_hits += 1;
+            self.counts.executable_hits.fetch_add(1, Relaxed);
+            self.counts.executable_owner_hits.fetch_add(1, Relaxed);
+            return Ok(Executable { artifact, link });
+        }
+        // A new material must establish its type once. Release the procedure
+        // index before publishing the qualified result into the material owner.
+        let (result, receipt) =
+            self.executables
+                .lock()
+                .map_err(fault)?
+                .select(self, material, compilation, caps)?;
+        material.remember_executable(
+            &self.source,
+            self.graphics.as_ref(),
+            caps,
+            &result.artifact,
+            &result.link,
+            receipt,
+        )?;
+        Ok(result)
+    }
+}
+
 impl Executables {
     pub(super) fn select(
         &mut self,
@@ -32,10 +66,16 @@ impl Executables {
         material: &resident::Material,
         compilation: &mut Compilation,
         caps: &nvn::GpuCaps,
-    ) -> Result<Executable, BootFault> {
+    ) -> Result<(Executable, Option<n::ArtifactUse>), BootFault> {
         let device = startup::ShaderCaps::from(caps);
         let hit = self.entries.iter().enumerate().find_map(|(i, entry)| {
-            (entry.caps == device && entry.signature.matches(&material.descriptors))
+            if entry.caps != device {
+                return None;
+            }
+            template.counts.executable_type_checks.fetch_add(1, Relaxed);
+            entry
+                .signature
+                .matches(&material.descriptors)
                 .then(|| entry.artifact.upgrade().map(|artifact| (i, artifact)))
                 .flatten()
         });
@@ -45,10 +85,11 @@ impl Executables {
                 compilation.compiler.touch_artifact(receipt, &artifact);
             }
             let link = entry.link.clone();
+            let receipt = entry.artifact_use;
             self.entries.push_front(entry);
             compilation.material_link_hits += 1;
             template.counts.executable_hits.fetch_add(1, Relaxed);
-            return Ok(Executable { artifact, link });
+            return Ok((Executable { artifact, link }, receipt));
         }
         let mut spec = n::Specialization::default();
         if let Some(graphics) = &template.graphics {
@@ -88,7 +129,7 @@ impl Executables {
                 bytes,
             });
         }
-        Ok(Executable { artifact, link })
+        Ok((Executable { artifact, link }, artifact_use))
     }
 }
 
