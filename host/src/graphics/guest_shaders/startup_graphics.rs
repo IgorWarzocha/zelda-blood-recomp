@@ -39,6 +39,9 @@ impl GraphicsStartupWorker {
 
     fn background(mut self) -> Self {
         self.background = true;
+        // Many exact material requests share one canonical executable. Keep
+        // the checked product under the compiler's existing bounded policy.
+        self.compiler.retain_prepared_products();
         self
     }
 

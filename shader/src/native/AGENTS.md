@@ -1,6 +1,6 @@
 - Resolve `native-direct/*.origin` and paired task links with `load_native`, archive digests with `load_original`. Share decoded owners only for complete source identities, including paired tasks.
 - Persist exact address-free graphics requests before admission, including rejected attempts. Keep asset and image hypotheses out of observed inventories.
-- Use the ordinary checked artifact store. Preparation hands off weak references and complete records, not raw SPIR-V or live admission. `load_prepared` never emits or repairs.
+- Use the ordinary checked artifact store. Preparation hands off weak references and complete records, not raw SPIR-V or live admission. `load_prepared` never emits or repairs. A long-lived inventory worker may retain canonical products under the ordinary bounded compiler policy; retention never changes its non-live candidate role.
 - Canonicalise sampler counts and modes only through `SamplerBinding::runtime_array` with the actual `runtime_image_directory()` route. Keep persisted requests exact. Preserve raw modes for software wrap and fault payloads.
 - Keep preparation and scheduling outside `native_identity.rs`'s emission hash. Eligibility receipts key the source/frontend separately and certify analysis success only.
 - Use the complete specialisation codec. Device-derived F16 preservation and F32 denorm flush are independent of matrix support. Decode legacy requests explicitly rather than defaulting missing current fields.

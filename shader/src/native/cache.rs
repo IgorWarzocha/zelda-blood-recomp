@@ -95,6 +95,7 @@ pub(super) struct Artifacts {
     inserted_since_prune: usize,
     evicted: u64,
     transient: bool,
+    retain_products: bool,
 }
 
 impl Default for Artifacts {
@@ -106,6 +107,7 @@ impl Default for Artifacts {
             inserted_since_prune: 0,
             evicted: 0,
             transient: false,
+            retain_products: true,
         }
     }
 }
@@ -114,12 +116,17 @@ impl Artifacts {
     pub fn preparation() -> Self {
         Self {
             transient: true,
+            retain_products: false,
             ..Self::default()
         }
     }
 
     pub fn transient(&self) -> bool {
         self.transient
+    }
+
+    pub fn retain_prepared_products(&mut self) {
+        self.retain_products = true;
     }
 
     pub fn get(&mut self, key: &[u8; 32]) -> Option<Arc<Artifact>> {
@@ -181,7 +188,7 @@ impl Artifacts {
     }
 
     fn retain(&mut self, key: [u8; 32], artifact: &Arc<Artifact>) {
-        if self.transient {
+        if !self.retain_products {
             return;
         }
         let entry = self.entries.get_mut(&key).expect("indexed artifact");
