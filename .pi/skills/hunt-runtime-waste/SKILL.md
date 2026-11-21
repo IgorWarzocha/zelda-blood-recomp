@@ -11,7 +11,11 @@ guest frames.
 Find the first unexplained delay. Join request or frame identities across
 preparation, enqueue, execution and publication. Separate CPU service, waiting
 and runnable delay. Low GPU utilisation does not identify the missing producer.
-Nested wall spans cannot be added as CPU time. Resolve substantial unidentified
+Nested wall spans cannot be added as CPU time. Resolve guest-worker samples to
+generated guest instructions, ABI transitions, SDK work and scheduler machinery
+before treating them as game-computation cost. Thread names do not establish
+that distinction, and CPU summed across workers is not a serial latency floor.
+Resolve substantial unidentified
 sampled-instruction buckets against the exact executable and loaded-library
 mappings before choosing a transformation. Capture mapping and build identities
 after late libraries load. A stripped driver, allocator or destructor can
