@@ -19,7 +19,17 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
             | "nvnMemoryPoolFlushMappedRange"
             | "nvnMemoryPoolInvalidateMappedRange"
     );
-    (matches!(owner, Owner::Resource | Owner::DeviceObject) && !visibility)
+    // These SDK observations only borrow existing metadata under GuestDevice.
+    // In particular BufferMap returns the already mapped CPU address. Making
+    // it a metadata writer parks guest producers behind unrelated preparation.
+    let observation = matches!(name, "nvnBufferMap" | "nvnMemoryPoolMap")
+        || name.starts_with("nvnBufferGet")
+        || name.starts_with("nvnTextureGet")
+        || name.starts_with("nvnMemoryPoolGet")
+        || name.starts_with("nvnTexturePoolGet")
+        || name.starts_with("nvnSamplerPoolGet")
+        || name.starts_with("nvnDeviceGet");
+    (matches!(owner, Owner::Resource | Owner::DeviceObject) && !visibility && !observation)
         || matches!(
             name,
             "nvnSyncFinalize"
