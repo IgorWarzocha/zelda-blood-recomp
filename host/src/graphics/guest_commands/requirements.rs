@@ -10,6 +10,7 @@ pub(super) struct Requirements {
     pub modes: Option<DeviceModes>,
     pools: BTreeMap<DescriptorIdentity, DescriptorWitness>,
     holes: BTreeMap<usize, nvn::MapVacancy>,
+    mappings: BTreeMap<usize, nvn::MapWitness>,
     contextual: bool,
     pointers: BTreeMap<usize, std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
 }
@@ -68,8 +69,23 @@ impl Requirements {
         }
     }
 
+    pub fn mappings(&mut self, witnesses: impl IntoIterator<Item = nvn::MapWitness>) {
+        for witness in witnesses {
+            self.mappings.entry(witness.identity()).or_insert(witness);
+        }
+    }
+
+    pub fn mappings_current(&self) -> bool {
+        self.mappings.values().all(nvn::MapWitness::current)
+    }
+
+    pub fn mapping_count(&self) -> usize {
+        self.mappings.len()
+    }
+
     pub fn include(&mut self, child: &Self) -> Result<(), BootFault> {
         self.contextual |= child.contextual;
+        self.mappings(child.mappings.values().cloned());
         self.pointers
             .extend(child.pointers.iter().map(|(&id, v)| (id, v.clone())));
         self.holes

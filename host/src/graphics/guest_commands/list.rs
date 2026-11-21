@@ -122,24 +122,50 @@ struct Variant {
     incoming: Context,
     outgoing: Context,
     modes: Option<DeviceModes>,
-    mapping: u64,
+    mapping: Option<u64>,
     native: Arc<Native>,
 }
 
 impl Variant {
-    fn matches(&self, list: &List, incoming: &Context, owner: &Realize<'_>) -> bool {
+    fn matches(&mut self, list: &List, incoming: &Context, owner: &Realize<'_>) -> bool {
         let static_list = self.native.requirements.is_static();
-        (self.queue == owner.queue || static_list)
-            && self.modes.is_none_or(|mode| mode == owner.modes)
-            && list
+        if !(self.queue == owner.queue || static_list)
+            || !self.modes.is_none_or(|mode| mode == owner.modes)
+            || !list
                 .sources
                 .iter()
                 .zip(&self.values)
                 .all(|(address, value)| owner.values.get(address) == Some(value))
-            && (static_list
-                || (self.mapping == owner.device.mapping_revision()
-                    && list.inputs.equal(incoming, &self.incoming)))
-            && self.native.requirements.current(owner.resources)
+            || !(static_list || list.inputs.equal(incoming, &self.incoming))
+            || !self.native.requirements.current(owner.resources)
+        {
+            return false;
+        }
+        if !static_list {
+            let Some(previous) = self.mapping else {
+                return false;
+            };
+            let revision = owner.device.mapping_revision();
+            if previous != revision {
+                let current = self.native.requirements.mappings_current();
+                // Revoked mapping owners never become current again. Remember
+                // both outcomes, so unchanged epochs neither rescan nor relog.
+                self.mapping = current.then_some(revision);
+                platform::frame_trace::event(
+                    "nvn_list_mapping_revision",
+                    format_args!(
+                        "list={} previous={previous} revision={revision} current={current} owners={} programs={}",
+                        list as *const List as usize,
+                        self.native.requirements.mapping_count(),
+                        self.native.programs.len(),
+                    ),
+                );
+                if !current {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 

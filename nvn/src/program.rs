@@ -35,6 +35,13 @@ use stream::Stream;
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        std::iter::once(&*self.0.source)
+            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
+            .flat_map(|source| &source.mappings)
+            .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
+    }
+
     pub fn writes_raw(&self, start: u64, end: u64) -> bool {
         self.0
             .source

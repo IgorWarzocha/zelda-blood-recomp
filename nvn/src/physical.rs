@@ -16,6 +16,15 @@ pub struct PhysicalSlice {
     prepared: Option<Arc<crate::program::shader_data::Receipt>>,
 }
 impl PhysicalSlice {
+    /// All original mapping owners survive even when this slice narrows the
+    /// physical read footprint of a larger declared guest binding.
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        self.origin
+            .iter()
+            .flat_map(|origin| origin.owners.rows())
+            .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
+    }
+
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.physical(self.address(), self.size())
             || self.origin.as_ref().is_some_and(|origin| {

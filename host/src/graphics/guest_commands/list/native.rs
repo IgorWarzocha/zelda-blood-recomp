@@ -89,6 +89,11 @@ impl Native {
     }
 
     pub(super) fn point(&mut self, at: usize, point: &Point) {
+        if let Point::Scene(marker) = point
+            && let crate::graphics::native_scene::Marker::Origin(origin) = &**marker
+        {
+            self.requirements.mappings(origin.mapping_witnesses());
+        }
         if let Point::Engine(engine) = point {
             if self.engine == Some(*engine) {
                 return;
@@ -104,6 +109,7 @@ impl Native {
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
         if let Some(pending) = pending.take() {
+            self.requirements.mappings(pending.mapping_witnesses());
             if matches!(pending.pipelines_ready(), Ok(true)) {
                 let source = owner
                     .device

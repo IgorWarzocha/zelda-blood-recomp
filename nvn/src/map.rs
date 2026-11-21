@@ -52,6 +52,21 @@ impl Mapping {
     }
 }
 
+/// Read-only lifetime of one admitted guest mapping incarnation. Keeping the
+/// witness prevents allocation-identity reuse; it grants no address lookup.
+#[derive(Clone)]
+pub struct MapWitness(pub(crate) Arc<Mapping>);
+
+impl MapWitness {
+    pub fn current(&self) -> bool {
+        self.0.current()
+    }
+
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
 /// Observing a mapping generation grants no address lookup or mutation.
 /// Removed owners become dead before their new generation is published.
 #[derive(Clone, Default)]

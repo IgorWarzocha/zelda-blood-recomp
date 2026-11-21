@@ -49,6 +49,14 @@ pub struct Recording {
     pub(crate) uploads: Vec<Arc<crate::program::shader_data::Receipt>>,
 }
 impl Recording {
+    /// Exact guest mappings consumed before this recording is sealed or
+    /// parked on a pending executable. No live mapping-table loan is needed.
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        self.used
+            .values()
+            .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
+    }
+
     pub fn native_commands(&self) -> usize {
         self.ops.len()
     }

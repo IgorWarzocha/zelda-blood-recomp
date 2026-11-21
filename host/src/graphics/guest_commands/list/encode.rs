@@ -45,6 +45,7 @@ impl List {
                 }
                 Part::Native(program) => {
                     native.flush(owner, pending)?;
+                    native.requirements.mappings(program.mapping_witnesses());
                     native.programs.push(program.clone());
                 }
                 Part::Point(point) => {

@@ -38,7 +38,7 @@ mod pipeline;
 mod preparation;
 pub use preparation::Preparation;
 mod upload_arena;
-pub use map::MapVacancy;
+pub use map::{MapVacancy, MapWitness};
 pub use physical::{PhysicalSlice, PhysicalUse};
 pub use pipeline::{BindingLayout, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler};
 pub mod graphics {

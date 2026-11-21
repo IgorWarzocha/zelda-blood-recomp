@@ -89,7 +89,7 @@ impl List {
             values: self.sources.iter().map(|a| owner.values[a]).collect(),
             incoming: incoming.clone(),
             outgoing: outgoing.clone(),
-            mapping: owner.device.mapping_revision(),
+            mapping: Some(owner.device.mapping_revision()),
             modes,
             native: native.clone(),
         };
