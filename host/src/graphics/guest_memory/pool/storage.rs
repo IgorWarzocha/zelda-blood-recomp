@@ -2,11 +2,8 @@ use super::*;
 use std::ops::Range;
 
 impl Pool {
-    pub(super) fn change_buffers(&self) -> Result<(), BootFault> {
-        self.buffer_version
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
-            .map(|_| ())
-            .map_err(|_| fault("NVN buffer incarnation exhausted"))
+    pub(super) fn change_buffers(&self, range: Range<u64>) -> Result<(), BootFault> {
+        self.buffer_queries.invalidate(range)
     }
     pub fn physical_range(&self) -> Option<Range<u64>> {
         let span = self.native.as_ref()?.slice(0, self.size).ok()?;
@@ -27,7 +24,7 @@ impl Pools {
             if row.is_empty() {
                 self.buffer_starts.remove(&base);
             }
-            b.pool.change_buffers()?;
+            b.pool.change_buffers(base..base + b.size)?;
         }
         Ok(())
     }

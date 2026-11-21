@@ -72,7 +72,7 @@ impl Resources {
                 bytes[8..].copy_from_slice(&b[8..]);
                 call.write(obj, &bytes)?;
                 self.pools.drop_buffer(obj)?;
-                pool.change_buffers()?;
+                pool.change_buffers(pool.address + offset..pool.address + offset + size)?;
                 pool.largest_buffer.fetch_max(size, Ordering::Relaxed);
                 if *TRACE_OWNERS {
                     eprintln!(

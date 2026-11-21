@@ -64,24 +64,43 @@ impl PointerHistory {
     }
 }
 
+/// Buffer selection depends on the exact queried point. Byte captures depend
+/// on the pool incarnation and CPU source stamps, not the buffer directory.
 pub(in crate::graphics) struct PointerWitness {
-    directories: BTreeMap<u64, (Arc<AtomicU64>, u64)>,
-    absent_pool: Option<u64>,
+    pools: BTreeMap<u64, std::sync::Weak<pool::Pool>>,
+    selections: Arc<std::sync::atomic::AtomicBool>,
+    absent_pools: Option<AbsentPools>,
     reads: Vec<CpuSourceStamp>,
     retry: bool,
 }
+
+struct AbsentPools {
+    checked: AtomicU64,
+    ranges: Vec<(u64, u64)>,
+}
+
 impl PointerWitness {
     pub fn current(&self, r: &Resources) -> bool {
         if self.retry
-            || self
-                .absent_pool
-                .is_some_and(|serial| serial != r.pools.serial)
+            || !self.selections.load(Ordering::Acquire)
             || !self
-                .directories
+                .pools
                 .values()
-                .all(|(owner, revision)| owner.load(Ordering::Acquire) == *revision)
+                .all(|p| p.upgrade().is_some_and(|p| p.is_live()))
         {
             return false;
+        }
+        if let Some(absent) = &self.absent_pools
+            && absent.checked.load(Ordering::Acquire) != r.pools.serial
+        {
+            if absent
+                .ranges
+                .iter()
+                .any(|&(at, size)| r.pools.find(at, size).is_some())
+            {
+                return false;
+            }
+            absent.checked.store(r.pools.serial, Ordering::Release);
         }
         if self.reads.is_empty() {
             return true;
@@ -102,8 +121,9 @@ impl PointerWitness {
 impl Resources {
     pub(in crate::graphics) fn pointer_witness(&self) -> PointerWitness {
         PointerWitness {
-            directories: BTreeMap::new(),
-            absent_pool: None,
+            pools: BTreeMap::new(),
+            selections: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            absent_pools: None,
             reads: Vec::new(),
             retry: false,
         }
@@ -115,15 +135,20 @@ impl Resources {
         witness: &mut PointerWitness,
     ) -> Option<&Arc<pool::Pool>> {
         let Some(p) = self.pools.find(ptr, size) else {
-            witness.absent_pool = Some(self.pools.serial);
+            witness
+                .absent_pools
+                .get_or_insert_with(|| AbsentPools {
+                    checked: AtomicU64::new(self.pools.serial),
+                    ranges: Vec::new(),
+                })
+                .ranges
+                .push((ptr, size));
             return None;
         };
-        witness.directories.entry(p.serial).or_insert_with(|| {
-            (
-                p.buffer_version.clone(),
-                p.buffer_version.load(Ordering::Acquire),
-            )
-        });
+        witness
+            .pools
+            .entry(p.serial)
+            .or_insert_with(|| Arc::downgrade(p));
         Some(p)
     }
     pub(in crate::graphics) fn buffer_owner(
@@ -131,8 +156,11 @@ impl Resources {
         ptr: u64,
         witness: &mut PointerWitness,
     ) -> Option<(u64, u64)> {
-        self.pools
-            .buffer_owner(self.pointer_pool(ptr, 1, witness)?, ptr)
+        let pool = self.pointer_pool(ptr, 1, witness)?;
+        // A missing buffer is also a selection result. A later covering
+        // insertion must revoke it, including a more-specific overlapping one.
+        pool.buffer_queries.observe(ptr, &witness.selections);
+        self.pools.buffer_owner(pool, ptr)
     }
     fn pointer_readable(&self, mem: &memory::AddressSpace, at: u64, len: u64) -> bool {
         let Some(end) = at.checked_add(len) else {

@@ -1,5 +1,6 @@
 mod call;
 mod event;
+mod pointers;
 mod storage;
 pub(in crate::graphics) use event::EventWord;
 
@@ -35,7 +36,7 @@ pub(super) struct Pool {
     native: Option<nvn::Pool>,
     directly_mapped: bool,
     live: AtomicBool,
-    pub(super) buffer_version: Arc<AtomicU64>,
+    pub(super) buffer_queries: pointers::Observers,
     largest_buffer: AtomicU64,
 }
 
@@ -50,9 +51,9 @@ impl Pool {
         // A CPU fault needs one page now. Let the transfer engine bring
         // bulk SDK observations into cacheable memory instead of reading
         // an entire uncached Vulkan mapping under the publication lock.
-        self.native.as_ref().is_some_and(|p| {
-            p.has_raw_host_mapping() && (single_page || !p.raw_reads_prefer_dma())
-        })
+        self.native
+            .as_ref()
+            .is_some_and(|p| p.has_raw_host_mapping() && (single_page || !p.raw_reads_prefer_dma()))
     }
 
     pub(super) fn has_mapped_raw(&self) -> bool {
@@ -240,7 +241,7 @@ impl Pools {
             native,
             directly_mapped,
             live: AtomicBool::new(true),
-            buffer_version: Default::default(),
+            buffer_queries: Default::default(),
             largest_buffer: Default::default(),
         });
         self.serial = serial;
@@ -276,7 +277,7 @@ impl Pools {
         put64(&mut bytes, 8, reservation);
         put64(&mut bytes, 40, 0);
         call.write(object, &bytes)?;
-        pool.change_buffers()?;
+        pool.change_buffers(pool.address..pool.address + pool.size)?;
         pool.live.store(false, Ordering::Release);
         descriptors.retire(pool.serial)?;
         let aliases = self
