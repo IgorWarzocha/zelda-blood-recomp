@@ -43,7 +43,7 @@ class Capture:
         flags = m["flags"]
         if (m["display"] != "gamescope-headless" or m["mode"] != "performance"
                 or m["live_input"] != str(self.route.live) or m["input_pulses"] is not None
-                or m["frame_capture"] is not None or m["gpu_metadata_audit"]
+                or m.get("frame_capture") is not None or m["gpu_metadata_audit"]
                 or flags.get("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER") != "1"
                 or flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS") != "120"
                 or flags.get("ZELDA_GPU_OPERATION_PROFILE_CAUSAL") != "1"

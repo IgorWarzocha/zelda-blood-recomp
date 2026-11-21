@@ -144,7 +144,7 @@ def main():
     whole_at_load = (flags.get("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER") == "1"
                      and flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"))
     if load_mode and (manifest["mode"] != "performance" or manifest["input_pulses"] != 3
-                      or manifest["frame_capture"] is not None
+                      or manifest.get("frame_capture") is not None
                       or (flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS") and not whole_at_load)):
         parser.error("--after-load needs performance --input-pulses 3, manual capture and no frame dumps; whole captures must start on trigger")
     if args.whole_run and not flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"):
