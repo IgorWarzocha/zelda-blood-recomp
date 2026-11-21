@@ -81,7 +81,7 @@ impl Catalogue {
         request: ViewRequest,
         records: &nvn::RecordingPool,
     ) -> Result<(Arc<[WideGroup]>, usize), BootFault> {
-        use super::super::descriptors::{CatalogueRows, Entries};
+        use super::super::descriptors::CatalogueRows;
         let array = request == ViewRequest::SampledArray2D;
         let wide = &self.wide[usize::from(array)];
         if let Some(groups) = wide.get() {
@@ -90,7 +90,7 @@ impl Catalogue {
         preparation::prepare(&self.rows, request, records)?;
         // The first accepted row of each class fixes its relative group order
         // and the declared auxiliary format, just as the slot walk did.
-        let mut groups: Vec<(ImageClass, Entries<CheckedView>)> = Vec::new();
+        let mut groups: Vec<(ImageClass, Vec<(u32, (CheckedView, u32))>)> = Vec::new();
         let mut checked = 0;
         for (&id, row) in self.rows.iter() {
             let Some((class, view)) = row.view(request)? else {
@@ -105,17 +105,19 @@ impl Catalogue {
                     other.group(n::ImageKind::Sampled) == class.group(n::ImageKind::Sampled)
                 })
                 .unwrap_or_else(|| {
-                    groups.push((class, BTreeMap::new()));
+                    groups.push((class, Vec::new()));
                     groups.len() - 1
                 });
-            groups[index].1.insert(id, (view, n::ACCESS_READ));
+            groups[index].1.push((id, (view, n::ACCESS_READ)));
             checked += 1;
         }
         let groups = groups
             .into_iter()
             .map(|(class, rows)| WideGroup {
                 class,
-                rows: Arc::new(CatalogueRows::new(rows)),
+                // Each group receives unique ascending directory slots.
+                // Collection uses the immutable tree bulk constructor.
+                rows: Arc::new(CatalogueRows::new(rows.into_iter().collect())),
             })
             .collect();
         Ok((wide.get_or_init(|| groups).clone(), checked))
