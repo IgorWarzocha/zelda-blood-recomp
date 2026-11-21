@@ -111,12 +111,20 @@ impl Cut<'_> {
         for span in work.raw_ranges() {
             self.pending.words.invalidate(span.clone());
         }
-        for (image, spans) in work.groups() {
-            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
+        for (image, spans, to_raw) in work.groups() {
             let bounds = spans.first().unwrap().start..spans.last().unwrap().end;
             self.pending.replicas.mirrored(&bounds);
-            let splice = self.pending.current.set_disjoint(spans, mirror);
             self.mirror_ranges += spans.len();
+            if !to_raw {
+                // Reading current raw bytes into an image does not replace
+                // their authority. The image is admitted below after all copy
+                // directions are planned. Actual writes still revoke replicas.
+                self.image_replica_copies += 1;
+                self.image_replica_ranges += spans.len();
+                continue;
+            }
+            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
+            let splice = self.pending.current.set_disjoint(spans, mirror);
             self.mirror_splice_calls += usize::from(spans.len() > 1);
             self.mirror_splice_removed += splice.removed;
             self.mirror_splice_inserted += splice.inserted;

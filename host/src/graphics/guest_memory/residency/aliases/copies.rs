@@ -10,8 +10,9 @@ pub(super) struct Copies {
     to_image: Groups,
 }
 
-/// Sorted disjoint runs preserve the original group/direction order. An
-/// envelope may select replicas, but only these runs acquire Mirrored authority.
+/// Sorted disjoint runs preserve the original group/direction order. Only
+/// image-to-raw copies acquire Mirrored authority. Raw-to-image copies add a
+/// ready image replica without changing the bytes' existing raw authority.
 pub(super) struct SealedCopies {
     to_raw: Groups,
     to_image: Groups,
@@ -50,11 +51,15 @@ impl SealedCopies {
         self.to_raw.values().flat_map(|(_, ranges)| ranges)
     }
 
-    pub fn groups(&self) -> impl Iterator<Item = (&Image, &[Range<u64>])> {
+    pub fn groups(&self) -> impl Iterator<Item = (&Image, &[Range<u64>], bool)> {
         self.to_raw
             .values()
-            .chain(self.to_image.values())
-            .map(|(image, ranges)| (image, ranges.as_slice()))
+            .map(|(image, ranges)| (image, ranges.as_slice(), true))
+            .chain(
+                self.to_image
+                    .values()
+                    .map(|(image, ranges)| (image, ranges.as_slice(), false)),
+            )
     }
 
     pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
