@@ -26,6 +26,11 @@ impl GraphicsRequest {
         crate::sha256::sha256(&bytes)
     }
 
+    /// Complete native source identity from this checksum-validated request.
+    pub fn source_identity(&self) -> [u8; 32] {
+        self.source
+    }
+
     pub fn load_source(&self, root: &Path) -> Result<Source, String> {
         Source::load_native(root, &self.source)
     }

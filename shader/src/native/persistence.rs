@@ -62,6 +62,26 @@ pub(super) fn remember(root: &Path, source: &Source) -> Result<(), String> {
 }
 
 impl Source {
+    /// Share exact immutable inputs and scalar validation cells, with private
+    /// decoded analyses. A bounded input owner must not grow when its borrowers
+    /// compile or inspect a paired task's complete instruction graph.
+    pub fn fork_inputs(&self) -> Self {
+        Self {
+            control: std::sync::Arc::clone(&self.control),
+            code: std::sync::Arc::clone(&self.code),
+            task: self
+                .task
+                .as_ref()
+                .map(|task| std::sync::Arc::new(task.fork_inputs())),
+            task_identity: self.task_identity,
+            identity: self.identity.clone(),
+            original_identity: self.original_identity.clone(),
+            scene_stage: self.scene_stage.clone(),
+            decoded: std::sync::OnceLock::new(),
+            info: self.info.clone(),
+        }
+    }
+
     pub fn load_native(root: &Path, identity: &[u8; 32]) -> Result<Self, String> {
         let (original, task_identity) = read_link(root, identity)?;
         let mut source = Self::load_original(root, &original)?;
