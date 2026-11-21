@@ -13,7 +13,7 @@ use ash::{ext, vk};
 use std::sync::Arc;
 
 pub(crate) use epoch::Clock;
-pub(crate) use query::Batch;
+pub(crate) use query::{Batch, Read};
 
 pub(crate) struct Support {
     pub api: ext::calibrated_timestamps::Device,
@@ -115,6 +115,7 @@ pub(crate) struct Engine {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     epoch: Arc<Buffer>,
+    reports: crate::upload_arena::Uploads,
 }
 
 impl Engine {
@@ -135,8 +136,9 @@ impl Engine {
             pipeline: vk::Pipeline::null(),
             layout,
             epoch,
+            reports: crate::upload_arena::Uploads::shader_data(),
         };
-        let words = include_bytes!("resolve.comp.spv")
+        let words = include_bytes!("reports.comp.spv")
             .chunks_exact(4)
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
             .collect::<Vec<_>>();
@@ -150,6 +152,30 @@ impl Engine {
         result.pipeline =
             unsafe { native_vk::graphics::create_device_compute(&ctx.vk, layout, &shader) }?;
         Ok(result)
+    }
+}
+
+impl Engine {
+    pub(crate) fn report_data(&self, bytes: &[u8]) -> Result<Span, Error> {
+        self.reports.capture(&self.ctx, bytes)
+    }
+
+    pub(crate) fn report_commands(&self, cmd: vk::CommandBuffer, table: &Span, count: u32) {
+        let words = [table.buffer.address + table.offset, u64::from(count)];
+        let push: [u8; 16] = std::array::from_fn(|i| words[i / 8].to_ne_bytes()[i % 8]);
+        unsafe {
+            self.ctx
+                .vk
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipeline);
+            self.ctx.vk.cmd_push_constants(
+                cmd,
+                self.layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                &push,
+            );
+            self.ctx.vk.cmd_dispatch(cmd, 1, 1, 1);
+        }
     }
 }
 

@@ -37,6 +37,10 @@ impl Reduction {
         self.queries.len().div_ceil(BATCH_QUERIES)
     }
 
+    pub(crate) fn queries(&self) -> &[Query] {
+        &self.queries
+    }
+
     pub(crate) fn record(&self, cmd: vk::CommandBuffer) {
         let i = &self.owner.0;
         let d = &i.ctx.vk;

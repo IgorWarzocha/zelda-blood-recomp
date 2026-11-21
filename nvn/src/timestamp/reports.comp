@@ -1,0 +1,56 @@
+// Materialize the original ordered observations at their existing physical cut.
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Epoch {
+    uint64_t gpu;
+    uint64_t guest;
+    uint64_t mask;
+    double scale;
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
+    uint64_t words[];
+};
+// Different original operands can address the same physical word. Volatile
+// accesses and the per-step memory barrier preserve that original alias order.
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Value {
+    coherent volatile uint64_t word;
+};
+layout(push_constant) uniform Params {
+    Table table;
+    uint count;
+} p;
+
+void main() {
+    for (uint i = 0; i < p.count; ++i) {
+        uint at = i * 8;
+        uint kind = uint(p.table.words[at]);
+        uint64_t counter = p.table.words[at + 1];
+        if (kind == 0) {
+            Value(counter).word = 0ul;
+        } else {
+            uint64_t total = 0ul;
+            if (counter != 0ul) {
+                total = Value(counter).word;
+                uint first = uint(p.table.words[at + 5]);
+                uint count = uint(p.table.words[at + 6]);
+                for (uint q = 0; q < count; ++q)
+                    total += Value(p.table.words[first + q]).word;
+                if (count != 0) Value(counter).word = total;
+            }
+            if (kind >= 2) {
+                Epoch epoch = Epoch(p.table.words[at + 3]);
+                uint64_t tick = Value(p.table.words[at + 4]).word;
+                uint64_t ticks = (tick - epoch.gpu) & epoch.mask;
+                uint64_t guest = epoch.guest
+                    + uint64_t(floor(double(ticks) * epoch.scale + 0.5));
+                uint64_t dst = p.table.words[at + 2];
+                Value(dst).word = total;
+                Value(dst + 8ul).word = guest;
+            }
+        }
+        memoryBarrierBuffer();
+    }
+}

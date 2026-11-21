@@ -276,6 +276,7 @@ impl LinkedBatch<'_> {
             let mut rendering = [0u64; 6];
             let mut cuts = [0u64; 6];
             let mut query = [0u64; 5];
+            let mut reports = [0u64; 7];
             let mut dependencies = [0u64; 12];
             let mut copies = [0u64; 5];
             for program in self.programs.iter() {
@@ -292,6 +293,13 @@ impl LinkedBatch<'_> {
                 for (sum, value) in copies.iter_mut().zip(encoding.copy_work) {
                     *sum += value;
                 }
+                for (at, value) in encoding.report_work.into_iter().enumerate() {
+                    if at == 4 {
+                        reports[at] = reports[at].max(value);
+                    } else {
+                        reports[at] += value;
+                    }
+                }
                 for (at, value) in encoding.query_work.into_iter().enumerate() {
                     if at == 4 {
                         query[at] = query[at].max(value);
@@ -303,7 +311,7 @@ impl LinkedBatch<'_> {
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -339,6 +347,13 @@ impl LinkedBatch<'_> {
                     query[2],
                     query[3],
                     query[4],
+                    reports[0],
+                    reports[1],
+                    reports[2],
+                    reports[3],
+                    reports[4],
+                    reports[5],
+                    reports[6],
                     dependencies[0],
                     dependencies[1],
                     dependencies[2],

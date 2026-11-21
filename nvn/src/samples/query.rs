@@ -7,6 +7,7 @@ const PAGE_SLOTS: u32 = BATCH_QUERIES as u32;
 struct Page {
     ctx: Arc<Context>,
     pool: vk::QueryPool,
+    raw: Arc<crate::allocation::Buffer>,
 }
 
 impl Drop for Page {
@@ -45,6 +46,8 @@ impl Query {
     pub(super) fn new(owner: &Samples) -> Result<Self, Error> {
         let mut slots = owner.0.slots.lock().unwrap();
         if slots.free.is_empty() {
+            let raw =
+                crate::allocation::Buffer::new(&owner.0.ctx, u64::from(PAGE_SLOTS) * 8, false)?;
             let device = &owner.0.ctx.vk;
             let pool = unsafe {
                 device.create_query_pool(
@@ -57,6 +60,7 @@ impl Query {
             let page = Arc::new(Page {
                 ctx: owner.0.ctx.clone(),
                 pool,
+                raw,
             });
             slots
                 .free
@@ -80,6 +84,17 @@ impl Query {
 
     pub(super) fn location(&self) -> (vk::QueryPool, u32) {
         (self.0.page.pool, self.0.index)
+    }
+
+    /// The original query lease owns its exact result slot through every reader.
+    pub(crate) fn result(&self) -> (vk::QueryPool, u32, crate::allocation::Span) {
+        let (pool, index) = self.location();
+        let span = crate::allocation::Span {
+            buffer: self.0.page.raw.clone(),
+            offset: u64::from(index) * 8,
+            len: 8,
+        };
+        (pool, index, span)
     }
 
     pub(super) fn reset(&self, cmd: vk::CommandBuffer) {

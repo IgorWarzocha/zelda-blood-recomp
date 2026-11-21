@@ -30,6 +30,8 @@ pub(super) struct Recorded {
     pub rendering_work: [u64; 6],
     pub rendering_cuts: [u64; 6],
     pub query_work: [u64; 5],
+    pub report_work: [u64; 7],
+    pub reports: Vec<outputs::ReportBatch>,
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],
     pub buffer_work: [u64; 4],
@@ -120,7 +122,7 @@ pub(super) fn record<'a>(
                         &mut seen,
                         &mut rendering,
                         &mut summary.buffer_work,
-                    );
+                    )?;
                 }
                 if let Some(marks) = marks {
                     marks.mark(ctx, cmd, mark_index + 1);
@@ -139,7 +141,7 @@ pub(super) fn record<'a>(
                         &mut seen,
                         &mut rendering,
                         &mut summary.buffer_work,
-                    );
+                    )?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 record_op(
@@ -172,7 +174,7 @@ pub(super) fn record<'a>(
         &mut seen,
         &mut rendering,
         &mut summary.buffer_work,
-    );
+    )?;
     dependencies.finish(ctx, cmd, &mut rendering);
     rendering.end(ctx, cmd, Cut::Finish);
     let releases = summary
@@ -196,6 +198,8 @@ pub(super) fn record<'a>(
         rendering_work: rendering.work,
         rendering_cuts: rendering.cuts,
         query_work: outputs.work,
+        report_work: outputs.report_work,
+        reports: outputs.reports,
         dependency_work: dependencies.work,
         copy_work: summary.copy_work,
         buffer_work: summary.buffer_work,

@@ -3,6 +3,11 @@
 //! or opaque effect, or physical completion. Disjoint buffer transfers and known
 //! dependency domains do not observe them. Queue/host observations are physical
 //! cuts, so no unresolved guest output escapes a recording.
+mod batch;
+mod copies;
+mod step;
+pub(super) use batch::ReportBatch;
+
 use super::{
     buffers,
     encode::synchronize_buffers,
@@ -31,6 +36,9 @@ pub(super) struct Pending<'a, 'b> {
     writes: HashMap<vk::Buffer, Ranges>,
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
     pub work: [u64; 5],
+    // Dispatches, WAIT copies, query values, table bytes, peak steps, cap/large splits.
+    pub report_work: [u64; 7],
+    pub reports: Vec<ReportBatch>,
 }
 
 impl<'a, 'b> Pending<'a, 'b> {
@@ -121,87 +129,51 @@ impl<'a, 'b> Pending<'a, 'b> {
         seen: &mut Hazards,
         rendering: &mut Rendering<'_>,
         buffer_work: &mut [u64; 4],
-    ) {
+    ) -> Result<(), Error> {
         if self.items.is_empty() {
-            return;
+            return Ok(());
         }
         rendering.end(ctx, cmd, Cut::QueryOutput);
         self.work[3] += 1;
-        for item in self.items.drain(..) {
-            let uses = buffers::uses(item.op);
-            let dependencies = seen.dependencies(&uses);
-            synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-            if let Some(reduction) = &item.reduction {
-                reduction.record(cmd);
+        let engine = self
+            .items
+            .iter()
+            .find_map(|item| item.timestamp.map(|batch| batch.engine().clone()));
+        if let Some(engine) = engine {
+            let mut recorder = batch::Recorder::new(
+                ctx,
+                cmd,
+                engine,
+                seen,
+                buffer_work,
+                &mut self.report_work,
+                &mut self.reports,
+            );
+            for item in self.items.drain(..) {
+                recorder.append(item)?;
             }
-            match item.op {
-                Op::Timestamp(report) => item.timestamp.unwrap().resolve(cmd, report),
-                Op::SampleReport(owner, report) => {
-                    item.timestamp.unwrap().resolve(cmd, report);
-                    copy_count(ctx, cmd, owner.words(), &report.dst);
+            recorder.flush()?;
+        } else {
+            // Counter-only streams do not require a calibrated timestamp engine.
+            // The normal report path above always has its original engine.
+            for item in self.items.drain(..) {
+                let uses = buffers::uses(item.op);
+                let dependencies = seen.dependencies(&uses);
+                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+                if let Some(reduction) = &item.reduction {
+                    reduction.record(cmd);
                 }
-                Op::SampleBoundary(owner, Boundary::Reset) => {
+                if let Op::SampleBoundary(owner, Boundary::Reset) = item.op {
                     let span = owner.words();
                     unsafe {
                         ctx.vk
                             .cmd_fill_buffer(cmd, span.buffer.handle, span.offset, span.len, 0);
                     }
                 }
-                Op::SampleBoundary(_, Boundary::Report) => {}
-                _ => unreachable!("queued semantic output"),
+                seen.record(&uses);
             }
-            seen.record(&uses);
         }
         self.writes.clear();
-    }
-}
-
-fn copy_count(
-    ctx: &Context,
-    cmd: vk::CommandBuffer,
-    src: &crate::allocation::Span,
-    dst: &crate::allocation::Span,
-) {
-    use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
-    let barrier = |span: &crate::allocation::Span, src_stage, src_access, dst_access| {
-        vk::BufferMemoryBarrier2::default()
-            .buffer(span.buffer.handle)
-            .offset(span.offset)
-            .size(8)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .src_stage_mask(src_stage)
-            .src_access_mask(src_access)
-            .dst_stage_mask(P::COPY)
-            .dst_access_mask(dst_access)
-    };
-    // The timestamp converter writes the complete 16-byte record; the count
-    // then replaces its first eight bytes. These are real ordered writes.
-    let ready = [
-        barrier(
-            dst,
-            P::COMPUTE_SHADER,
-            A::SHADER_STORAGE_WRITE,
-            A::TRANSFER_WRITE,
-        ),
-        barrier(
-            src,
-            P::COMPUTE_SHADER | P::ALL_TRANSFER,
-            A::SHADER_STORAGE_WRITE | A::TRANSFER_WRITE,
-            A::TRANSFER_READ,
-        ),
-    ];
-    let region = [vk::BufferCopy {
-        src_offset: src.offset,
-        dst_offset: dst.offset,
-        size: 8,
-    }];
-    unsafe {
-        ctx.vk.cmd_pipeline_barrier2(
-            cmd,
-            &vk::DependencyInfo::default().buffer_memory_barriers(&ready),
-        );
-        ctx.vk
-            .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &region);
+        Ok(())
     }
 }
