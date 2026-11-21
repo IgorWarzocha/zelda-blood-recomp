@@ -5,18 +5,9 @@ use selection::{Bound, Rows};
 
 struct Resolved {
     source: Weak<dyn Send + Sync>,
-    accesses: Option<Weak<Rows>>,
+    accesses: Option<Arc<Rows>>,
     map: Option<u64>,
     missing_at: Option<u64>,
-}
-
-impl Resolved {
-    fn lend(&self) -> Option<Option<Arc<Rows>>> {
-        match &self.accesses {
-            None => Some(None),
-            Some(rows) => rows.upgrade().map(Some),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -25,6 +16,8 @@ pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
     installed: u64,
     lent: u64,
     saved_rows: u64,
+    requests: u64,
+    built_rows: u64,
 }
 
 impl Entries {
@@ -33,20 +26,34 @@ impl Entries {
         pools: &Pools,
         source: &nvn::DescriptorMaterial,
     ) -> Result<(Option<Arc<Rows>>, bool), BootFault> {
+        self.materials.requests += 1;
+        if self.materials.requests % 128 == 0 {
+            // Linked materials can survive many issue cuts. Their immutable
+            // geometry must survive with them, even when a cut has retired.
+            // The weak source keeps pointer identity unique without pinning
+            // the material itself or its expired descriptor alternatives.
+            self.materials
+                .entries
+                .retain(|_, known| known.source.strong_count() != 0);
+        }
         let id = source.identity();
         if let Some(known) = self.materials.entries.get(&id)
             && known
                 .map
                 .is_none_or(|r| r == pools.descriptor_map_revision())
             && known.missing_at.is_none_or(|n| n == self.installs)
-            && let Some(rows) = known.lend()
         {
+            let rows = known.accesses.clone();
             self.materials.lent += 1;
             self.materials.saved_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
             if self.materials.lent.is_power_of_two() {
                 eprintln!(
-                    "nvn: material alias plans lent={} prepared={} geometry_rows_reused={}",
-                    self.materials.lent, self.materials.installed, self.materials.saved_rows
+                    "nvn: material alias plans lent={} prepared={} geometry_rows_reused={} geometry_rows_built={} retained_materials={}",
+                    self.materials.lent,
+                    self.materials.installed,
+                    self.materials.saved_rows,
+                    self.materials.built_rows,
+                    self.materials.entries.len()
                 );
             }
             return Ok((rows, known.map.is_some()));
@@ -72,17 +79,12 @@ impl Entries {
         }
         let rows = (!rows.is_empty()).then(|| Arc::new(Rows::new(rows)));
         self.materials.installed += 1;
-        if self.materials.installed % 128 == 0 {
-            self.materials.entries.retain(|_, e| {
-                e.source.strong_count() != 0
-                    && e.accesses.as_ref().is_none_or(|r| r.strong_count() != 0)
-            });
-        }
+        self.materials.built_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
         self.materials.entries.insert(
             id,
             Resolved {
                 source: source.lifetime_key().1,
-                accesses: rows.as_ref().map(Arc::downgrade),
+                accesses: rows.clone(),
                 map: mapped.then(|| pools.descriptor_map_revision()),
                 missing_at: missing.then_some(self.installs),
             },
