@@ -33,10 +33,20 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
     // initialization/finalization changes no physical mapping or allocation;
     // point watches independently revoke reuse of affected pointer recipes.
     let buffer_wrapper = matches!(name, "nvnBufferInitialize" | "nvnBufferFinalize");
+    // These resource label handlers have no metadata or execution effects.
+    let label = matches!(
+        name,
+        "nvnBufferSetDebugLabel"
+            | "nvnMemoryPoolSetDebugLabel"
+            | "nvnTextureSetDebugLabel"
+            | "nvnTexturePoolSetDebugLabel"
+            | "nvnSamplerPoolSetDebugLabel"
+    );
     (matches!(owner, Owner::Resource | Owner::DeviceObject)
         && !visibility
         && !observation
-        && !buffer_wrapper)
+        && !buffer_wrapper
+        && !label)
         || matches!(
             name,
             "nvnSyncFinalize"
