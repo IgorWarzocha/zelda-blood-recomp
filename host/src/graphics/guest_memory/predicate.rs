@@ -5,6 +5,7 @@ use memory::GuestAddr;
 
 pub(in crate::graphics) enum Operand {
     Ready(u64),
+    Sampled(u64),
     Publish(u64),
     Wait(nvn::Submission),
     Device(nvn::Readback),
@@ -24,6 +25,9 @@ pub(in crate::graphics) struct PredicatePrefix {
     // queue tail starts a different unsubmitted prefix, even at equal length.
     key: Option<(u64, Option<u64>)>,
     words: Option<[CpuWord; 2]>,
+    // GPU samples remain immutable while this drive holds the device lock.
+    // Ordinary CPU words can change between predicates and are never cached.
+    sampled: [Option<u64>; 2],
     checked: usize,
     attempted: u64,
     cpu_backed: u64,
@@ -57,6 +61,7 @@ impl PredicatePrefix {
         self.attempted += 1;
         if self.key != Some((address, tail)) {
             self.checked = 0;
+            self.sampled = [None; 2];
             self.key = Some((address, tail));
             self.words = resources.cpu_pair(address);
         }
@@ -86,9 +91,15 @@ impl PredicatePrefix {
         self.independent += 1;
         let mem = space.lock().ok()?;
         let mut out = [0; 2];
-        for (word, dst) in words.into_iter().zip(&mut out) {
-            let Operand::Ready(value) = resources.read_cpu_word(&mem, word.at).ok()? else { return None };
-            *dst = value;
+        for ((word, dst), saved) in words.into_iter().zip(&mut out).zip(&mut self.sampled) {
+            *dst = match *saved {
+                Some(v) => v,
+                None => match resources.read_cpu_word(&mem, word.at).ok()? {
+                    Operand::Sampled(v) => { *saved = Some(v); v }
+                    Operand::Ready(v) => v,
+                    _ => return None,
+                },
+            };
         }
         self.joined += 1;
         Some(out)
@@ -127,7 +138,7 @@ impl Resources {
             mem.canonical_read(va, &mut word)
         } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
             return Ok(match self.sample_raw::<8>(mem, at)? {
-                Sample::Value(value) => Operand::Ready(u64::from_le_bytes(value)),
+                Sample::Value(value) => Operand::Sampled(u64::from_le_bytes(value)),
                 Sample::Wait(receipt) => Operand::Wait(receipt),
                 Sample::Unavailable => Operand::Publish(at),
             });

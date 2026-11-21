@@ -74,7 +74,7 @@ impl Cursor {
                     .resources
                     .predicate_operand(gpu.space, gpu.device, address)?
                 {
-                    Operand::Ready(word) => word,
+                    Operand::Ready(word) | Operand::Sampled(word) => word,
                     Operand::Publish(at) => return Ok(Err(Block::Publish(at))),
                     Operand::Wait(receipt) => return Ok(Err(Block::Physical(receipt))),
                     Operand::Device(read) => {
