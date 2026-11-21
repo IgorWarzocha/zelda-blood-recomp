@@ -1,1 +1,2 @@
 - Material retention charges private descriptor rows per selection and shared catalogue owners once. Keep catalogue allocation identities alive through revocation until their cache charge is released. Descriptor receipts, not cache ownership, authorise use.
+- Scalar programs retain immutable expression structure with the exact Source owner. Queued words, invocation geometry, evaluation order and per-attempt budgets stay private to each original evaluator scope. A program cache hit never supplies memory authority.

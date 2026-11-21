@@ -10,6 +10,7 @@ use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness};
 
 mod materials;
 mod recipes;
+mod scalars;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RootWords {
@@ -66,6 +67,7 @@ pub(super) struct Cache {
     selections: materials::Selections,
     catalogues: Catalogues,
     pointers: crate::graphics::guest_memory::PointerHistory,
+    scalar_programs: scalars::Programs,
     requests: u64,
     recipe_hits: u64,
 }
@@ -158,8 +160,14 @@ impl Cache {
             None => input.source.analysis().map_err(fault)?,
         };
         let banks = Banks::new(info, input.bindings, input.launch, &analysis.constants)?;
-        let words =
-            Descriptors::<CheckedView>::handle_words(input.source, &analysis, &banks, input.launch);
+        let scalar_program = self.scalar_programs.get(input.source, &analysis);
+        let words = Descriptors::<CheckedView>::handle_words(
+            input.source,
+            &analysis,
+            &banks,
+            input.launch,
+            &scalar_program,
+        );
         let key = materials::Key {
             source: input.source.identity(),
             directories: descriptor_pools,
@@ -205,12 +213,14 @@ impl Cache {
             &banks,
             input.source,
             input.launch,
+            &scalar_program,
         );
         let pointer_witness = roots::indexed::append(
             &analysis,
             &banks,
             input.source,
             input.launch,
+            &scalar_program,
             directory.resources,
             &mut self.pointers,
             &mut windows,

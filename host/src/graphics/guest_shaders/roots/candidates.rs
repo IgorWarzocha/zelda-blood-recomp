@@ -6,6 +6,7 @@ pub(super) fn append(
     banks: &Banks,
     source: &n::Source,
     launch: Launch,
+    program: &n::ScalarProgram,
     windows: &mut Vec<Window>,
 ) {
     // Only expand direct pointers when the immutable bank and full address
@@ -32,7 +33,11 @@ pub(super) fn append(
             continue;
         };
         let extent = if let Launch::Compute(groups) = launch {
-            displacement.evaluate(&mut word, groups, info.local_size)
+            displacement.evaluate_with(|term| {
+                program
+                    .evaluator(groups, info.local_size)
+                    .evaluate(term, &mut word)
+            })
         } else if displacement.terms.is_empty() {
             Some(n::OffsetRange {
                 min: displacement.constant,

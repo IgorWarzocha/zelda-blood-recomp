@@ -16,6 +16,7 @@ pub(in crate::graphics::guest_shaders) fn append(
     banks: &Banks,
     source: &n::Source,
     launch: Launch,
+    program: &n::ScalarProgram,
     resources: &Resources,
     history: &mut PointerHistory,
     windows: &mut Vec<Window>,
@@ -51,11 +52,13 @@ pub(in crate::graphics::guest_shaders) fn append(
             let (min, max) = if d.terms.is_empty() {
                 (d.constant, d.constant)
             } else if let Launch::Compute(groups) = launch {
-                let r = d.evaluate(
-                    &mut |bank, byte| banks.word(source, launch, bank, byte),
-                    groups,
-                    analysis.program.local_size,
-                )?;
+                let r = d.evaluate_with(|term| {
+                    program
+                        .evaluator(groups, analysis.program.local_size)
+                        .evaluate(term, &mut |bank, byte| {
+                            banks.word(source, launch, bank, byte)
+                        })
+                })?;
                 (r.min, r.max)
             } else {
                 return None;

@@ -86,6 +86,7 @@ impl<V: Clone> Descriptors<V> {
         analysis: &n::Analysis,
         banks: &Banks,
         launch: Launch,
+        program: &n::ScalarProgram,
     ) -> Vec<Option<u32>> {
         let mut read_word = |bank, byte| banks.word(source, launch, bank, byte);
         analysis
@@ -108,7 +109,9 @@ impl<V: Clone> Descriptors<V> {
                                 // compute domain. Never invent one for graphics
                                 // or read GPU-patched indirect driver words.
                                 if let Launch::Compute(groups) = launch {
-                                    term.eval(&mut read_word, groups, analysis.program.local_size)
+                                    program
+                                        .evaluator(groups, analysis.program.local_size)
+                                        .evaluate(term, &mut read_word)
                                         .and_then(|(min, max)| (min == max).then_some(min))
                                 } else {
                                     None

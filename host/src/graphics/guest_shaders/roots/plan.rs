@@ -40,6 +40,7 @@ pub(in crate::graphics::guest_shaders) fn windows(
     banks: &Banks,
     source: &n::Source,
     launch: Launch,
+    program: &n::ScalarProgram,
 ) -> Vec<Window> {
     let access = analysis.global_access & ACCESS;
     if access == 0 {
@@ -65,7 +66,7 @@ pub(in crate::graphics::guest_shaders) fn windows(
         Launch::Compute(groups) => (groups, info.local_size),
         _ => ([0; 3], [0; 3]),
     };
-    let mut evaluator = n::ScalarEvaluator::new(groups, local);
+    let mut evaluator = program.evaluator(groups, local);
     let mut windows = Vec::new();
     let mut counts = Counts::default();
     let mut represented = analysis.unresolved_global_access & ACCESS;
@@ -100,7 +101,7 @@ pub(in crate::graphics::guest_shaders) fn windows(
         let access = window.access & fallback;
         (access != 0).then_some(Window { access, ..*window })
     }));
-    candidates::append(analysis, banks, source, launch, &mut windows);
+    candidates::append(analysis, banks, source, launch, program, &mut windows);
     let windows = coalesce(windows);
     trace(source, source_unknown, fallback, &counts, &bound, &windows);
     windows
