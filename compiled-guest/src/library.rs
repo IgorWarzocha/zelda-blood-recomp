@@ -26,6 +26,7 @@ pub struct NativeGuest {
     pub(crate) handle: *mut c_void,
     enter: abi::Enter,
     enter_leased: Option<abi::EnterLeased>,
+    enter_recorded: Option<abi::EnterRecorded>,
     modules: Vec<Module>,
     hashes: Vec<FileHash>,
     patches: Vec<ImagePatch>,
@@ -69,6 +70,7 @@ impl NativeGuest {
         // This optional entry adds a capability argument without extending
         // Call or changing the protocol of an already accepted guest library.
         let leased = unsafe { libc::dlsym(handle, c"cg_enter_leased".as_ptr()) };
+        let recorded = unsafe { libc::dlsym(handle, c"cg_enter_recorded".as_ptr()) };
         let describe = unsafe { std::mem::transmute::<*mut c_void, abi::Describe>(describe) };
         let pointer = unsafe { describe() };
         if pointer.is_null() {
@@ -162,6 +164,9 @@ impl NativeGuest {
             enter: unsafe { std::mem::transmute::<*mut c_void, abi::Enter>(enter) },
             enter_leased: (!leased.is_null())
                 .then(|| unsafe { std::mem::transmute::<*mut c_void, abi::EnterLeased>(leased) }),
+            enter_recorded: (!recorded.is_null()).then(|| unsafe {
+                std::mem::transmute::<*mut c_void, abi::EnterRecorded>(recorded)
+            }),
             modules,
             hashes,
             patches,
@@ -235,9 +240,19 @@ impl NativeGuest {
             tick_hz: services.map(|s| s.tick_hz),
             pacga: services.map(|s| s.pacga),
         };
-        match (self.enter_leased, host.lease_service()) {
-            (Some(enter), Some(service)) => unsafe { enter(&mut call, Some(service.invoke)) },
-            _ => unsafe { (self.enter)(&mut call) },
+        if let (Some(enter), Some(recorder)) = (self.enter_recorded, host.recorder_service()) {
+            unsafe {
+                enter(
+                    &mut call,
+                    host.lease_service().map(|s| s.invoke),
+                    Some(recorder.invoke),
+                )
+            };
+        } else {
+            match (self.enter_leased, host.lease_service()) {
+                (Some(enter), Some(service)) => unsafe { enter(&mut call, Some(service.invoke)) },
+                _ => unsafe { (self.enter)(&mut call) },
+            }
         }
         match call.reply.kind {
             0 => Ok(call.reply.value),

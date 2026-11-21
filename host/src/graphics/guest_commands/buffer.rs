@@ -13,11 +13,14 @@ use std::sync::Arc;
 mod lifecycle;
 mod local;
 mod owner;
+mod scalar;
 mod selection;
 pub(in crate::graphics) use local::record_local;
 pub(super) use owner::Counts;
 pub(crate) use owner::Recorder;
 pub(in crate::graphics) use owner::RecorderOwner;
+pub(crate) use scalar::Decline;
+pub(in crate::graphics) use scalar::ScalarOperation;
 pub(in crate::graphics) use selection::{cached_recorder, retain_recorder};
 
 const COMMAND_MIN: u64 = 512;

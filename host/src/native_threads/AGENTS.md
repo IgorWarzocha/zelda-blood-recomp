@@ -9,6 +9,12 @@ can progress independently.
   scheduler drive plus its grant, cut short by the next timer. Consume the
   existing owner/waiter proof on a hit; a yield, timer read or non-driving call
   cannot extend it. Blocking returns and routed memory/IPC replies still drive.
+- A negotiated recorder mutation consumes the receiving worker's original
+  DispatchLease and stop/failure state before and after its bounded integer
+  work. Reuse one timestamp for the worker epoch and host horizon at each edge.
+  Return a shortened deadline without renewing either grant. If the proof
+  expires after completion, drive the original continuation without repeating
+  the SDK mutation; contention declines before effects to the normal core wait.
 - Preserve completed SVC registers if core retention fails and resume from that
   result. Start a child worker before the parent can park behind it. Host owner
   contention must preserve guest core/priority eligibility when releasing and

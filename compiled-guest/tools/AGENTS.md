@@ -21,7 +21,10 @@ repeat compilation whose source and ABI dependencies are unchanged.
   --execution-revision COMMIT`. Its source boundaries, tables, original link
   inventory and object hashes establish eligibility; keep those receipts intact.
   Rebuild when an execution compiler, Cpu, helper or generated-input dependency
-  changes. A bridge-only rebuild can retain eligible execution objects. When the
+  changes. AGENTS.md instructions are documentation, not execution inputs. Record
+  those excluded paths while retaining the true execution revision and exact
+  object hashes. Check deletions and new source paths as well as tracked edits.
+  A bridge-only rebuild can retain eligible execution objects. When the
   exact objects are unavailable, create a fresh candidate and distinguish its
   host-selected ISA/toolchain from the previous artifact.
 - Use the existing `run_resources`/`cpu_envelope` ownership for concurrent work.

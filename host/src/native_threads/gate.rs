@@ -251,7 +251,14 @@ impl Workers {
         Ok(())
     }
 
+    /// Reuse the integer service's pre/post observation for both clock domains.
+    pub(crate) fn now_at(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.epoch)
+            .as_nanos()
+            .min(u64::MAX as u128) as u64
+    }
+
     pub(crate) fn now(&self) -> u64 {
-        self.epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64
+        self.now_at(Instant::now())
     }
 }

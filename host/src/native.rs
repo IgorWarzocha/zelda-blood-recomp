@@ -10,6 +10,7 @@ use compiled_guest::{CallbackError, Event, Host, RunError};
 
 use crate::{active, fault::BootFault};
 mod lease;
+mod recorder;
 pub(crate) mod statistics;
 
 /// `compiled-guest` rejects a larger checkpoint grant than this.
@@ -64,17 +65,28 @@ struct Callbacks {
     registry: std::sync::Arc<host_cb::HostRegistry>,
     covered_until: Instant,
     lease_services: lease::Pending,
+    recorder: crate::graphics::native_backend::recorder_service::Service,
+    recorder_services: recorder::Pending,
 }
 
 impl Callbacks {
     fn new() -> Self {
-        let (workers, registry) =
-            active::with_boot(|boot| (boot.rest.workers.clone(), boot.registry.clone()));
+        let (workers, registry, owners) = active::with_boot(|boot| {
+            (
+                boot.rest.workers.clone(),
+                boot.registry.clone(),
+                boot.rest.native_graphics.clone(),
+            )
+        });
+        let recorder =
+            crate::graphics::native_backend::recorder_service::Service::new(owners, &registry);
         Self {
             workers,
             registry,
             covered_until: Instant::now(),
             lease_services: lease::Pending::default(),
+            recorder,
+            recorder_services: recorder::Pending::default(),
         }
     }
 
@@ -144,6 +156,10 @@ impl Host for Callbacks {
         Some(lease::service())
     }
 
+    fn recorder_service(&self) -> Option<compiled_guest::RecorderService> {
+        Some(recorder::service())
+    }
+
     fn integer_services(&self) -> Option<compiled_guest::IntegerServices> {
         extern "C" fn ticks() -> u64 {
             crate::ticks::now()
@@ -161,6 +177,8 @@ impl Host for Callbacks {
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
         self.lease_services.report();
+        let owner = std::ptr::from_ref(self) as usize;
+        self.recorder_services.report(owner);
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
@@ -241,6 +259,12 @@ impl Host for Callbacks {
                     self.drive(cpu)?;
                     Ok(GRANT_NS)
                 }
+                Event::RecorderCompleted => {
+                    // The setter committed once on the negotiated path. Its
+                    // expired post-call proof requires a drive, never replay.
+                    self.drive(cpu)?;
+                    Ok(GRANT_NS)
+                }
                 Event::FiberReturned { address, next } => {
                     self.drive_if_due(cpu)?;
                     crate::native_fibers::returned(address, next)?;
@@ -310,7 +334,9 @@ impl Callbacks {
         } else {
             false
         };
+        let recorder_address = cpu.x[0];
         let called = self.registry.dispatch(cpu).map_err(BootFault::Host);
+        self.recorder.refresh(&self.registry, recorder_address);
         let resumed = if away {
             active::with_kernel(|kernel| {
                 kernel

@@ -54,8 +54,8 @@ impl Recorder {
     }
 
     pub(in crate::graphics) fn note_local(&mut self, waited: bool, selected: bool) {
-        self.counts.local_calls += 1;
-        self.counts.local_waits += u64::from(waited);
+        self.counts.local_calls = self.counts.local_calls.saturating_add(1);
+        self.counts.local_waits = self.counts.local_waits.saturating_add(u64::from(waited));
         self.counts.note_selection(selected);
     }
 
@@ -78,8 +78,8 @@ pub(in crate::graphics::guest_commands) struct Counts {
 
 impl Counts {
     fn note_selection(&mut self, hit: bool) {
-        self.selection_hits += u64::from(hit);
-        self.selection_misses += u64::from(!hit);
+        self.selection_hits = self.selection_hits.saturating_add(u64::from(hit));
+        self.selection_misses = self.selection_misses.saturating_add(u64::from(!hit));
     }
 
     pub(in crate::graphics::guest_commands) fn include(&mut self, other: Self) {

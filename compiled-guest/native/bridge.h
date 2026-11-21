@@ -20,6 +20,11 @@ typedef void (*CgCallback)(void *, Cpu *, uint32_t, uint64_t, uint64_t, CgReply 
 typedef struct { uint64_t value, remaining_ns; } CgServiceLease;
 typedef CgServiceLease (*CgLeaseService)(void *, uint32_t, uint64_t, uint64_t);
 typedef struct {
+    uint64_t remaining_ns;
+    uint32_t result, reserved;
+} CgRecorderReceipt;
+typedef CgRecorderReceipt (*CgRecorderService)(void *, Cpu *, uint64_t);
+typedef struct {
     Cpu *cpu;
     uint64_t entry;
     const uint64_t *overrides;
@@ -79,6 +84,7 @@ typedef struct CgFrame {
     CgOverrideEntry override_cache[64];
     int fused_dispatch;
     CgLeaseService lease_service;
+    CgRecorderService recorder_service;
     int native_leaf_clock_failed;
 } CgFrame;
 
@@ -97,7 +103,10 @@ CG_EXPORT const CgDescriptor *cg_describe(void);
 CG_EXPORT void cg_enter(CgCall *);
 CG_EXPORT void cg_enter_fused(CgCall *);
 CG_EXPORT void cg_enter_leased(CgCall *, CgLeaseService);
+CG_EXPORT void cg_enter_recorded(CgCall *, CgLeaseService, CgRecorderService);
 
+_Static_assert(sizeof(CgRecorderReceipt) == 16, "recorder receipt ABI");
+_Static_assert(offsetof(CgRecorderReceipt, result) == 8, "recorder result ABI");
 _Static_assert(sizeof(CgReply) == 272, "reply ABI");
 _Static_assert(offsetof(CgCall, stop) == 32, "stop ABI");
 _Static_assert(offsetof(CgCall, reply) == 56, "call ABI");

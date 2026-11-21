@@ -7,6 +7,7 @@ use shader::native::Source;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 mod projection;
+pub(super) mod scalar;
 mod slots;
 pub(in crate::graphics) use projection::BindingProjection;
 pub(in crate::graphics::guest_commands) use projection::{BindingOwners, OutputBindings};
@@ -256,10 +257,14 @@ impl Registers {
 
     pub fn record_local(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {
         let x = call.cpu.x;
+        if let Some(kind) = scalar::Kind::named(name) {
+            kind.decode(&x)
+                .map_err(super::arguments::Invalid::fault)?
+                .apply(self);
+            return Ok(true);
+        }
         match name {
-            "nvnCommandBufferBindUniformBuffer"
-            | "nvnCommandBufferBindStorageBuffer"
-            | "nvnCommandBufferBindUniformBuffers"
+            "nvnCommandBufferBindUniformBuffers"
             | "nvnCommandBufferBindStorageBuffers"
             | "nvnCommandBufferBindUniformBuffersDeferred"
             | "nvnCommandBufferBindStorageBuffersDeferred" => {
@@ -267,70 +272,40 @@ impl Registers {
                 let uniform = name.contains("Uniform");
                 let limit = if uniform { 18 } else { 16 };
                 let first = super::count(x[2], limit)?;
-                let array = !name.ends_with("Buffer");
-                let count = if array {
-                    super::count(x[3], limit - first)?
-                } else {
-                    1
-                };
-                if first + count > limit {
-                    return Err(fault("invalid NVN buffer slot"));
-                }
+                let count = super::count(x[3], limit - first)?;
                 let slot = if uniform {
                     Slot::Uniform
                 } else {
                     Slot::Storage
                 };
-                if array {
-                    if count != 0 {
-                        for (index, row) in
-                            call.read(x[4], count * 16)?.chunks_exact(16).enumerate()
-                        {
-                            let address = u64::from_le_bytes(row[..8].try_into().unwrap());
-                            let size = u64::from_le_bytes(row[8..].try_into().unwrap());
-                            self.set(
-                                stage,
-                                slot(first + index),
-                                Value::Buffer(effective_buffer(address, size, uniform)?),
-                            );
-                        }
+                if count != 0 {
+                    for (index, row) in call.read(x[4], count * 16)?.chunks_exact(16).enumerate() {
+                        let address = u64::from_le_bytes(row[..8].try_into().unwrap());
+                        let size = u64::from_le_bytes(row[8..].try_into().unwrap());
+                        self.set(
+                            stage,
+                            slot(first + index),
+                            Value::Buffer(effective_buffer(address, size, uniform)?),
+                        );
                     }
-                } else {
-                    self.set(
-                        stage,
-                        slot(first),
-                        Value::Buffer(effective_buffer(x[3], x[4], uniform)?),
-                    );
                 }
             }
-            "nvnCommandBufferBindTexture"
-            | "nvnCommandBufferBindImage"
-            | "nvnCommandBufferBindSeparateTexture"
-            | "nvnCommandBufferBindSeparateSampler"
-            | "nvnCommandBufferBindTextures"
+            "nvnCommandBufferBindTextures"
             | "nvnCommandBufferBindImages"
             | "nvnCommandBufferBindSeparateTextures"
             | "nvnCommandBufferBindSeparateSamplers" => {
                 let stage = super::count(x[1], 7)?;
                 let (slot, limit) = descriptor_slots(name);
                 let first = super::count(x[2], limit)?;
-                if name.ends_with('s') {
-                    let count = super::count(x[3], limit - first)?;
-                    if count != 0 {
-                        for (index, row) in call.read(x[4], count * 8)?.chunks_exact(8).enumerate()
-                        {
-                            self.set(
-                                stage,
-                                slot(first + index),
-                                Value::Handle(u64::from_le_bytes(row.try_into().unwrap())),
-                            );
-                        }
+                let count = super::count(x[3], limit - first)?;
+                if count != 0 {
+                    for (index, row) in call.read(x[4], count * 8)?.chunks_exact(8).enumerate() {
+                        self.set(
+                            stage,
+                            slot(first + index),
+                            Value::Handle(u64::from_le_bytes(row.try_into().unwrap())),
+                        );
                     }
-                } else {
-                    if first == limit {
-                        return Err(fault("invalid NVN descriptor slot"));
-                    }
-                    self.set(stage, slot(first), Value::Handle(x[3]));
                 }
             }
             "nvnCommandBufferPushComputeConstants" | "nvnCommandBufferPushGraphicsConstants" => {
@@ -397,17 +372,5 @@ pub(super) fn owns(name: &str) -> bool {
 }
 
 fn effective_buffer(address: u64, size: u64, uniform: bool) -> Result<Range, BootFault> {
-    let size = if uniform {
-        let size = super::add(size, 255)? & !255;
-        if size > 65536 {
-            return Err(fault("NVN uniform buffer exceeds the 64 KiB limit"));
-        }
-        size
-    } else {
-        size
-    };
-    // Stage preparation needs the effective hardware extent, not the
-    // application's unrounded uniform size. Device mapping is a later proof.
-    super::add(address, size)?;
-    Ok(Range { address, size })
+    super::arguments::buffer(address, size, uniform).map_err(super::arguments::Invalid::fault)
 }

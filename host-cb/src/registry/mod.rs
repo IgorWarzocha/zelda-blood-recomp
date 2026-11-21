@@ -7,6 +7,8 @@ mod bind;
 mod bridge;
 mod dispatch;
 mod report;
+mod retained;
+pub use retained::RegisteredCall;
 mod sealed;
 mod tables;
 

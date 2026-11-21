@@ -33,7 +33,7 @@ pub use entry::{
     blocks_virtual_core,
 };
 pub use error::Error;
-pub use registry::{HostRegistry, RegistryPhase};
+pub use registry::{HostRegistry, RegisteredCall, RegistryPhase};
 pub use table::{HOST_CALL_CAP, HOST_CALL_LIMIT, HostCallTarget, host_hash};
 
 const _: () = {

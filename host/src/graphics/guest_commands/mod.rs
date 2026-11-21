@@ -1,5 +1,6 @@
 //! Guest command-buffer and queue lifetimes. Finished handles own native work;
 //! the queue never walks guest draw/state commands.
+mod arguments;
 mod attachments;
 mod bindings;
 mod buffer;
@@ -30,7 +31,10 @@ use super::{
     BootFault, fault,
     native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
-pub(in crate::graphics) use buffer::{RecorderOwner, cached_recorder, retain_recorder};
+pub(crate) use buffer::Decline as RecorderDecline;
+pub(in crate::graphics) use buffer::{
+    RecorderOwner, ScalarOperation, cached_recorder, retain_recorder,
+};
 use list::List;
 pub(super) use queue::{Accepted, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
@@ -168,10 +172,7 @@ impl Recorders {
 }
 
 fn count(raw: u64, max: usize) -> Result<usize, BootFault> {
-    usize::try_from(raw as i32)
-        .ok()
-        .filter(|&count| count <= max)
-        .ok_or_else(|| fault(("invalid NVN entry count", raw, max)))
+    arguments::count(raw, max).map_err(arguments::Invalid::fault)
 }
 
 fn handles(state: &Recorders, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
@@ -193,7 +194,5 @@ fn handles(state: &Recorders, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFau
 }
 
 fn add(address: u64, offset: u64) -> Result<u64, BootFault> {
-    address
-        .checked_add(offset)
-        .ok_or_else(|| fault("NVN address overflow"))
+    arguments::add(address, offset).map_err(arguments::Invalid::fault)
 }

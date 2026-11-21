@@ -10,6 +10,7 @@ mod submission;
 mod texture_initialization;
 pub(crate) use operand::try_zero_pair;
 pub(crate) use submission::Worker as SubmissionWorker;
+pub(crate) mod recorder_service;
 mod recording;
 mod route;
 
@@ -33,6 +34,7 @@ pub(crate) struct Owners {
     submissions: std::sync::OnceLock<std::sync::mpsc::SyncSender<Option<submission::Job>>>,
     metadata: Arc<metadata::Metadata>,
     admitting: Mutex<()>,
+    recorder_operations: std::sync::OnceLock<Arc<recorder_service::Operations>>,
 }
 
 impl Owners {
@@ -44,6 +46,7 @@ impl Owners {
             submissions: std::sync::OnceLock::new(),
             metadata: Arc::default(),
             admitting: Mutex::new(()),
+            recorder_operations: std::sync::OnceLock::new(),
         }))
     }
 }

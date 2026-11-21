@@ -87,6 +87,7 @@ static void rebind(CgFiber *fiber) {
         memset(fiber->root->override_cache, 0, sizeof fiber->root->override_cache);
         fiber->root->fused_dispatch = cg_base->fused_dispatch;
         fiber->root->lease_service = cg_base->lease_service;
+        fiber->root->recorder_service = cg_base->recorder_service;
     }
 }
 
@@ -150,7 +151,9 @@ static __attribute__((noinline)) _Noreturn void finish_fiber(CgFiber *fiber) {
 static _Noreturn void fiber_main(void *argument) {
     CgFiber *fiber = argument;
     resumed();
-    if (cg_base->lease_service) cg_enter_leased(&fiber->call, cg_base->lease_service);
+    if (cg_base->recorder_service)
+        cg_enter_recorded(&fiber->call, cg_base->lease_service, cg_base->recorder_service);
+    else if (cg_base->lease_service) cg_enter_leased(&fiber->call, cg_base->lease_service);
     else if (cg_base->fused_dispatch) cg_enter_fused(&fiber->call);
     else cg_enter(&fiber->call);
     finish_fiber(fiber);

@@ -119,6 +119,29 @@ static uint32_t prepare_host_call(CgDispatch *dispatch) {
 int cg_checkpoint_host_call(Cpu *cpu, uint64_t address) {
     uint64_t start;
     if (!checkpoint_due(cpu, &start)) {
+        CgRecorderService service = cg_frame->recorder_service;
+        CgRecorderReceipt recorded = service ?
+            service(cg_frame->call->context, cpu, address) : (CgRecorderReceipt){0};
+        if (recorded.result) {
+            if (recorded.result > 2 || recorded.reserved || recorded.remaining_ns > 250000)
+                cg_fault(cpu, "invalid recorder service result");
+            ++cg_frame->counters.host_calls;
+            if (recorded.result == 2 || !recorded.remaining_ns) {
+                // The setter already completed. Only the original post-call
+                // rendezvous remains; dispatching the SDK call would replay it.
+                ++cg_frame->counters.actual;
+                cg_frame->checkpoint_after_ns = 0;
+                uint64_t remaining = cg_callback(cpu, 11, 0, 0);
+                if (remaining > 250000)
+                    cg_fault(cpu, "invalid cooperative recorder grant");
+                cg_frame->checkpoint_after_ns = start + remaining;
+            } else {
+                uint64_t end = start + recorded.remaining_ns;
+                if (end < cg_frame->checkpoint_after_ns)
+                    cg_frame->checkpoint_after_ns = end;
+            }
+            return 1;
+        }
         cg_callback(cpu, 1, address, 0);
         return 1;
     }
