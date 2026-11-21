@@ -113,7 +113,7 @@ fn drive(
                     {
                         physical = Some(receipt);
                     }
-                    Some(Block::GuestWord) => guest_word = true,
+                    Some(Block::GuestWord(_)) => guest_word = true,
                     _ => {}
                 }
             }

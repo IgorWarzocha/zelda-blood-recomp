@@ -40,7 +40,7 @@ impl Publisher for Stream {
             .ok_or_else(|| fault("NVN preparation lost its queue"))?
             .work
             .iter()
-            .position(|work| {
+            .rposition(|work| {
                 matches!(work, Work::Preparing(reserved) if Arc::ptr_eq(reserved, &self.reservation))
             })
             .ok_or_else(|| fault("NVN preparation lost its reserved logical end"))?;
@@ -66,6 +66,7 @@ impl Publisher for Stream {
         self.fragments += 1;
         self.native_programs += programs;
         let reservation = self.reservation.end.trace_key();
+        let word_wait = queue.waiting_word;
         let head = queue
             .work
             .front()
@@ -75,10 +76,18 @@ impl Publisher for Stream {
         platform::frame_trace::event(
             "nvn_prefix_accepted",
             format_args!(
-                "queue={} reservation={reservation} fragment={fragment} ordinal={} head={head} programs={programs} points={points}",
-                self.address, self.fragments
+                "queue={} reservation={reservation} fragment={fragment} ordinal={} head={head} programs={programs} points={points} worker_wait={word_wait} after_reservation={}",
+                self.address,
+                self.fragments,
+                queue.work.len() - at - 2
             ),
         );
+        // A suffix cannot satisfy the guest word at the head. The queue
+        // worker already owns the signal wake and bounded native-store recheck.
+        // The first blocked observation and reservation close still wake it.
+        if word_wait {
+            return Ok(());
+        }
         let mut gpu = Gpu {
             demand: &state.render_demand,
             device,
@@ -95,7 +104,7 @@ impl Publisher for Stream {
             use super::super::schedule::Block;
             let (kind, dependency) = match block {
                 Block::Issue(kind, dependency) => (*kind, *dependency),
-                Block::GuestWord => ("guest-word", 0),
+                Block::GuestWord(word) => ("guest-word", *word),
                 Block::Physical(receipt) => ("physical", receipt.value()),
                 Block::Publish(word) => ("cpu-publication", *word),
             };

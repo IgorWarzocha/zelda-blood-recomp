@@ -12,7 +12,7 @@ pub(in crate::graphics) use retirement::PoolIssue;
 
 pub(super) enum Block {
     Issue(&'static str, u64),
-    GuestWord,
+    GuestWord(u64),
     Physical(nvn::Submission),
     Publish(u64),
 }
@@ -231,7 +231,7 @@ impl Batch {
                                     }
                                     None
                                 }
-                                Some(false) => Some(Block::GuestWord),
+                                Some(false) => Some(Block::GuestWord(action.word().address())),
                                 None => Some(Block::Publish(action.word().address())),
                             }
                         }
@@ -345,6 +345,7 @@ impl Gpu<'_> {
                 }
             };
             if blocked.is_some() {
+                queue.waiting_word = matches!(blocked, Some(Block::GuestWord(_)));
                 queue.work.push_front(work);
                 return Ok(blocked);
             }
@@ -353,6 +354,7 @@ impl Gpu<'_> {
                 self.device.release_issue_owners(programs, batch.lists);
             }
         }
+        queue.waiting_word = false;
         Ok(None)
     }
 }

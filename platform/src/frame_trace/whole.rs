@@ -152,6 +152,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_prefix_accepted"
             | "nvn_prefix_block"
             | "nvn_issue_receipt"
+            | "nvn_event"
+            | "nvn_cpu_signal"
             | "nvn_recording_ready"
             | "nvn_stage_data_ready"
             | "nvn_program_page"

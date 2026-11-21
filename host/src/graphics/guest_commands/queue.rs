@@ -20,6 +20,7 @@ pub(super) struct Queue {
     context: Context,
     pub(super) engine: u8,
     pub(super) work: VecDeque<Work>,
+    pub(super) waiting_word: bool,
 }
 
 impl State {
@@ -141,6 +142,7 @@ pub(super) fn invoke(
                     context: Context::default(),
                     engine: 0,
                     work: VecDeque::new(),
+                    waiting_word: false,
                 },
             );
             call.cpu.x[0] = 1;
