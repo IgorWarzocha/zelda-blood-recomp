@@ -18,6 +18,7 @@ pub(super) fn eligible(
 ) -> bool {
     let (mut dispatches, mut indirect, mut draws, mut tiles) = (0, 0, 0, false);
     let mut query_outputs = false;
+    let mut shared_readonly_draws = 0;
     let limit = if query_detail { MAX_QUERY_OPS } else { MAX_OPS };
     for (i, op) in p.ops().enumerate() {
         if i >= limit {
@@ -32,14 +33,35 @@ pub(super) fn eligible(
                 query_outputs = true;
             }
             Op::TileTransfer(_) => tiles = true,
-            Op::Launch(l) if l.kind() == "draw" => draws += 1,
+            Op::Launch(l) if l.kind() == "draw" => {
+                draws += 1;
+                // This opt-in sample follows retained physical roles, not a
+                // shader or scene identity. Physical STORE bits are deliberately
+                // irrelevant, so before/after store policies select the same class.
+                if query_detail
+                    && shared_readonly_draws < 8
+                    && l.image_uses().iter().any(|use_| {
+                        !use_.guest_write
+                            && use_.access.intersects(
+                                vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+                            )
+                            && use_.access.intersects(
+                                vk::AccessFlags2::SHADER_SAMPLED_READ
+                                    | vk::AccessFlags2::SHADER_STORAGE_READ,
+                            )
+                    })
+                {
+                    shared_readonly_draws += 1;
+                }
+            }
             Op::Launch(l) if l.kind() == "dispatch" => dispatches += 1,
             Op::Launch(l) if l.kind() == "dispatch_indirect" => indirect += 1,
             _ => {}
         }
     }
     if query_detail {
-        draws >= 32 && query_outputs
+        draws >= 32 && shared_readonly_draws >= 8 && query_outputs
     } else if draw_detail {
         draws != 0
     } else if compute_detail {
