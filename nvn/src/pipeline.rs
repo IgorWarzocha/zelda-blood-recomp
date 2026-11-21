@@ -45,7 +45,7 @@ pub(crate) struct Installed {
     pub stages: vk::ShaderStageFlags,
     pub dynamic_vertex_input: bool,
     pub(crate) compute_fingerprint: Option<[u8; 32]>,
-    shader_identities: OnceLock<Box<[(vk::ShaderStageFlags, [u8; 32])]>>,
+    shader_identities: OnceLock<Box<diagnostic::Identities>>,
 }
 impl Drop for Installed {
     fn drop(&mut self) {

@@ -10,6 +10,7 @@ const BOUNDED: &[u8; 8] = b"NVNGPS04";
 const MAX_BYTES: u64 = 16_384;
 
 pub(super) struct Record {
+    pub identity: [u8; 32],
     pub mesh: bool,
     pub requests: Vec<[u8; 32]>,
     pub graphics: Graphics,
@@ -208,6 +209,7 @@ impl Record {
         );
         fixed.rate = rate;
         let result = Self {
+            identity: header[8..].try_into().unwrap(),
             mesh,
             requests,
             graphics,
@@ -281,6 +283,7 @@ impl Record {
 }
 
 pub(in crate::graphics::guest_commands::render::pipelines) struct Observation {
+    pub identity: [u8; 32],
     pub name: String,
     pub existed: bool,
 }
@@ -376,7 +379,11 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         record.extend_from_slice(&payload);
         n::publish_preparation_record(&path, &record).map_err(fault)?;
     }
-    Ok(Some(Observation { name, existed }))
+    Ok(Some(Observation {
+        identity: digest,
+        name,
+        existed,
+    }))
 }
 
 struct Reader<'a>(&'a [u8]);

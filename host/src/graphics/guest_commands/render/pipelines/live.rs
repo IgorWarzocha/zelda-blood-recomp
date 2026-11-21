@@ -53,6 +53,9 @@ impl Compiler {
             .map_err(InstallError::boot)?;
         key.capture_shader_identities(&pipeline);
         let observation = remember()?;
+        if let Some(observation) = &observation {
+            pipeline.retain_graphics_recipe(observation.identity);
+        }
         let pso = pipeline.identity();
         if platform::frame_trace::event_enabled("nvn_graphics_pso") {
             platform::frame_trace::event(
