@@ -11,3 +11,12 @@
   sorted image runs from each observed interval once, retaining unwritten holes
   and boundary fragments. An image envelope selects candidates and never grants
   access to holes between texel runs.
+- A queue cut may retain Raw or CpuSeed authority only with positive complete
+  coverage in the accepted ledger and no pending overlay intersection. Physical
+  retirement removes that ledger authority. Every retained-plane write still
+  invalidates word producers and replicas, and belongs to the exact raw write
+  journal for CPU visibility and observed-result refresh. Seal that journal
+  before submission; owner-plane equality never proves unchanged content.
+- One accepted submission may bulk-publish its exact coalesced Raw host-release
+  spans and page guard scopes under the original authority owner. Keep the
+  original receipt, independent guard generations and every unmodified hole.

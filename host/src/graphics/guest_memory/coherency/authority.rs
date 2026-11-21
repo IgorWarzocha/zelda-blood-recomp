@@ -88,9 +88,11 @@ impl Authority {
         for (span, generation) in armed {
             state.guards.set(span, generation);
         }
-        for span in guards {
-            state.versions.set(span, WriteReceipt(receipt.clone()));
-        }
+        // These are the exact sorted guard scopes of one accepted submission.
+        // Publish its receipt in one splice, retaining all unguarded holes.
+        state
+            .versions
+            .set_disjoint(&guards, WriteReceipt(receipt.clone()));
         for write in writes {
             state.raw.set(write.range, Backing(write.pool));
         }

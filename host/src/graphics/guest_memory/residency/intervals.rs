@@ -48,13 +48,16 @@ impl<T: Clone + PartialEq> Intervals<T> {
             })
     }
 
-    pub fn set(&mut self, range: Range<u64>, value: T) {
-        if self
-            .0
+    /// Positive coverage of the entire half-open range by one retained owner.
+    pub fn covers(&self, range: &Range<u64>, value: &T) -> bool {
+        self.0
             .range(..=range.start)
             .next_back()
-            .is_some_and(|(_, (end, old))| *end >= range.end && *old == value)
-        {
+            .is_some_and(|(_, (end, old))| *end >= range.end && old == value)
+    }
+
+    pub fn set(&mut self, range: Range<u64>, value: T) {
+        if self.covers(&range, &value) {
             return;
         }
         self.remove(range.clone());

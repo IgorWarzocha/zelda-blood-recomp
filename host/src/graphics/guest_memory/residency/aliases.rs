@@ -41,14 +41,28 @@ pub(in crate::graphics::guest_memory) struct Aliases {
     host_visible: Intervals<HostVisible>,
     observed: observed::Observed,
     replicas: replicas::Replicas,
-    image_writes: writes::Journal,
     words: Words,
     reported: u8,
 }
 
+#[derive(Default)]
+pub(super) struct Pending {
+    current: Intervals<OwnerPlane>,
+    replicas: replicas::Replicas,
+    image_writes: writes::Journal,
+    raw_writes: writes::RawJournal,
+    words: Words,
+}
+
+impl Pending {
+    fn wrote(&self, range: &Range<u64>) -> bool {
+        self.raw_writes.overlaps(range) || self.current.overlaps(range.clone()).next().is_some()
+    }
+}
+
 pub(super) struct Cut<'a> {
     accepted: &'a Aliases,
-    pending: Aliases,
+    pending: Pending,
     saved_probes: usize,
     producer_hits: usize,
     producer_misses: usize,
@@ -59,6 +73,8 @@ pub(super) struct Cut<'a> {
     authority_splice_calls: usize,
     authority_splice_removed: usize,
     authority_splice_inserted: usize,
+    raw_plane_reuses: usize,
+    raw_plane_updates: usize,
 }
 
 pub(super) struct Access {
@@ -69,7 +85,7 @@ pub(super) struct Access {
 
 pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
     programs: nvn::LinkedBatch<'a>,
-    pending: Aliases,
+    pending: Pending,
     bridges: usize,
     bytes: u64,
 }
@@ -127,7 +143,7 @@ impl Aliases {
         let replicas = std::mem::take(&mut self.replicas);
         Cut {
             accepted: self,
-            pending: Self {
+            pending: Pending {
                 replicas,
                 ..Default::default()
             },
@@ -141,6 +157,8 @@ impl Aliases {
             authority_splice_calls: 0,
             authority_splice_removed: 0,
             authority_splice_inserted: 0,
+            raw_plane_reuses: 0,
+            raw_plane_updates: 0,
         }
     }
 
@@ -155,9 +173,12 @@ impl Aliases {
         }
     }
 
-    fn accept(&mut self, pending: Self) {
+    fn accept(&mut self, pending: Pending) {
         self.observed.invalidate(&pending.current);
         self.host_visible.remove_overlaps(&pending.current);
+        pending
+            .raw_writes
+            .invalidate(&mut self.observed, &mut self.host_visible);
         // The producer plane can stay the same while its contents change.
         // Invalidate those writes even when no byte-ledger update was needed.
         pending
@@ -216,7 +237,7 @@ impl Aliases {
             format_args!("programs={}", programs.len()),
         );
         let mut cut = self.cut();
-        cut.pending.apply_cpu_seeds(seeds);
+        cut.apply_cpu_seeds(seeds);
         let mut audit = preflight::Audit::begin();
         cut.project_words(points.clone().flatten(), &mut loan, audit.is_some());
         let mut selected = nvn::OrderedBatch::new(programs);
@@ -302,7 +323,7 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={}",
+                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={}",
                 programs.len(),
                 cut.saved_probes,
                 cut.producer_hits,
@@ -315,6 +336,9 @@ impl Aliases {
                 cut.authority_splice_calls,
                 cut.authority_splice_removed,
                 cut.authority_splice_inserted,
+                cut.raw_plane_reuses,
+                cut.raw_plane_updates,
+                cut.pending.raw_writes.len(),
             ),
         );
         Ok(AliasBatch {

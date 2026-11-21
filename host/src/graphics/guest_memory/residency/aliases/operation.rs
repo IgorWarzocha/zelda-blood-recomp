@@ -2,8 +2,43 @@
 use super::*;
 
 impl Cut<'_> {
-    pub fn finish(self) -> Aliases {
+    pub fn finish(mut self) -> Pending {
+        self.pending.raw_writes.seal();
         self.pending
+    }
+
+    pub(super) fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
+        for seed in seeds {
+            self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
+            self.pending.words.seed(seed);
+        }
+    }
+
+    fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
+        if range.is_empty() {
+            return;
+        }
+        // This is positive authority for every byte, not absence of a writer.
+        // The accepted ledger stays borrowed for the entire cut. Any pending
+        // overlap keeps the ordered overlay path, including Image producers.
+        let retained = self.accepted.current.covers(&range, &plane)
+            && self
+                .pending
+                .current
+                .overlaps(range.clone())
+                .next()
+                .is_none();
+        self.pending.words.invalidate(range.clone());
+        self.pending.replicas.invalidate(&range, None);
+        if retained {
+            // Equal ownership does not establish equal content. Keep the write
+            // for CPU visibility and observed-result refresh at submission.
+            self.pending.raw_writes.record(range);
+            self.raw_plane_reuses += 1;
+        } else {
+            self.pending.current.set(range, plane);
+            self.raw_plane_updates += 1;
+        }
     }
 
     pub(super) fn operation<'a, const AUDIT: bool>(
@@ -87,7 +122,7 @@ impl Cut<'_> {
         }
         for bytes in raw.iter().filter(|bytes| bytes.write) {
             let range = bytes.address..bytes.address + bytes.size;
-            self.pending.write_raw_plane(range, OwnerPlane::Raw);
+            self.write_raw_plane(range, OwnerPlane::Raw);
         }
         for access in images.filter(|a| a.write) {
             let retained = self.pending.replicas.owns(&access.image);
