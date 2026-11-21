@@ -81,20 +81,34 @@ def summarize(events, boundaries, display):
             sampled[kind].append((time, fields(detail)))
     totals = {key: sum(row[key] for row in rows) for key in PLAN_FIELDS}
     launches = totals["draws"] + totals["other_launches"]
+    samples_available = bool(rows) and all(
+        "sample_operations" in row and row["sample_operations"] <= row["other_launches"]
+        for row in rows
+    )
+    if samples_available:
+        totals["sample_operations"] = sum(row["sample_operations"] for row in rows)
+        totals["stateful_fallback_launches"] = totals["other_launches"] - totals["sample_operations"]
     return dict(
         window=window, available=bool(rows), valid_events=len(rows), invalid_events=invalid,
         display_issues=display["display_issues"], display_limits=display["display_limits"],
         totals=totals,
         per_display_interval={key: value/window["intervals"] for key, value in totals.items()},
         supported_draw_share_of_plan_launches=totals["draws"]/launches if launches else None,
+        sample_operations_available=samples_available,
+        typed_operation_share_of_plan_launches=(
+            (totals["draws"] + totals["sample_operations"]) / launches
+            if launches and samples_available else None
+        ),
         native=sampled_delta(sampled["nvn_launch_plan"], *COUNTERS["nvn_launch_plan"]),
         stages=sampled_delta(sampled["nvn_stage_template"], *COUNTERS["nvn_stage_template"]),
         scope=(
             "Event timestamps are clipped to [start_ns,end_ns) from original completed display "
             "timestamps. Draws are logical operations declared by admitted supported plans, including "
-            "empty/disabled/predicated draws; they are not issued GPU draws. Other launches and "
-            "boundary calls are explicit fallback occurrences inside those plans. Static native-only "
-            "lists are outside this denominator. Sampled deltas cover their own reported endpoints, "
+            "empty/disabled/predicated draws; they are not issued GPU draws. Other launches include "
+            "typed Samples operations when that field is present; the remaining launches use "
+            "stateful fallbacks. Missing sample instrumentation leaves that split unavailable. "
+            "Boundary calls retain opaque transactions. Static native-only lists are outside this "
+            "denominator. Sampled deltas cover their own reported endpoints, "
             "not the entire display interval; ordered native binding can lag preparation."
         ),
     )
@@ -114,11 +128,18 @@ def report(summary):
     else:
         totals = summary["totals"]
         per_frame = summary["per_display_interval"]
+        sample_split = (
+            f"typed_samples={totals['sample_operations']} "
+            f"stateful_fallback_launches={totals['stateful_fallback_launches']} "
+            f"(per display {per_frame['sample_operations']:.2f} / "
+            f"{per_frame['stateful_fallback_launches']:.2f}); "
+            if summary["sample_operations_available"] else "sample/fallback split unavailable; "
+        )
         print(
             f"Execution plans: runs={summary['valid_events']} supported_draw_operations={totals['draws']} "
             f"other_launches={totals['other_launches']} boundary_calls={totals['boundary_calls']}; "
             f"per display {per_frame['draws']:.2f} / {per_frame['other_launches']:.2f} / "
-            f"{per_frame['boundary_calls']:.2f}. Logical admissions, not GPU draw counts; "
+            f"{per_frame['boundary_calls']:.2f}; {sample_split}Logical admissions, not GPU draw counts; "
             "static native-only lists excluded."
         )
     if summary["invalid_events"] or summary["display_issues"] or summary["display_limits"]:

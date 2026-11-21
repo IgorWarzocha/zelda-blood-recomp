@@ -5,7 +5,9 @@
 - Execution-plan coverage uses the original completed guest-display timestamps
   and an explicitly named consecutive displayed interval. Logical draw admissions
   include empty or predicated operations and do not prove GPU execution. Keep
-  non-draw launch and real call-boundary fallbacks separate. Cumulative stage/native
+  typed sample operations, stateful launch fallbacks and real call boundaries
+  separate; older captures without the sample field cannot establish that split.
+  Cumulative stage/native
   samples cover their own first/last endpoints; join shared request ordinals
   where available and report phase lag and gauges. Missing instrumentation is
   unavailable evidence, not zero work. Separate direct generated guest entry
