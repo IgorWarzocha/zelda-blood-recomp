@@ -10,6 +10,7 @@ mod submission;
 mod texture_initialization;
 pub(crate) use operand::try_zero_pair;
 pub(crate) use submission::Worker as SubmissionWorker;
+mod recording;
 mod route;
 
 use super::{
@@ -266,16 +267,24 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     let device = active::with_rest(|rest| rest.native_graphics.clone());
     if name == "nvnQueueSubmitCommands" {
         let address = cpu.x[0];
-        let mut prepared = with_owner(cpu, &device.recorders, "NVN recorder book", |book, cpu| {
-            guest_commands::Prepared::capture(
-                book,
-                &Call {
-                    cpu,
-                    deferred: None,
-                    can_retry: false,
-                },
-            )
-        })?;
+        let mut prepared = with_owner_marked(
+            cpu,
+            &device.recorders,
+            "NVN recorder registry",
+            |book, cpu, waited| {
+                book.note_registry(waited);
+                let prepared = guest_commands::Prepared::capture(
+                    book,
+                    &Call {
+                        cpu,
+                        deferred: None,
+                        can_retry: false,
+                    },
+                )?;
+                book.trace();
+                Ok(prepared)
+            },
+        )?;
         // Resolving a GPU-guarded operand may require the device worker.
         // Retain the selected lists but hold neither SDK owner while reading.
         prepared.snapshot(&mut Call {
@@ -288,13 +297,7 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     let mut retry = false;
     loop {
         let deferred = if matches!(owner, Owner::Recorder) {
-            admit(
-                cpu,
-                &device.recorders,
-                "NVN recorder book",
-                !retry,
-                |book, call| guest_commands::record_local(book, call, name),
-            )?
+            recording::invoke(cpu, &device, name, !retry)?
         } else if name == "nvnTextureInitialize" {
             texture_initialization::invoke(cpu, &device, !retry)?
         } else if mutation::required(owner, name) {
@@ -431,9 +434,18 @@ fn with_owner<T, S>(
     what: &'static str,
     body: impl FnOnce(&mut S, &mut cpu::Cpu) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
+    with_owner_marked(cpu, device, what, |state, cpu, _| body(state, cpu))
+}
+
+fn with_owner_marked<T, S>(
+    cpu: &mut cpu::Cpu,
+    device: &Mutex<S>,
+    what: &'static str,
+    body: impl FnOnce(&mut S, &mut cpu::Cpu, bool) -> Result<T, BootFault>,
+) -> Result<T, BootFault> {
     let poisoned = BootFault::Poisoned { what };
     match device.try_lock() {
-        Ok(mut device) => return body(&mut device, cpu),
+        Ok(mut device) => return body(&mut device, cpu, false),
         Err(TryLockError::Poisoned(_)) => return Err(poisoned),
         Err(TryLockError::WouldBlock) => {}
     }
@@ -444,7 +456,7 @@ fn with_owner<T, S>(
     let workers = active::with_rest(|rest| rest.workers.clone());
     let result = workers.wait_host_once(cpu, || {
         let mut device = device.lock().map_err(|_| poisoned)?;
-        body(&mut device, &mut registers)
+        body(&mut device, &mut registers, true)
     });
     cpu.x = registers.x;
     cpu.v = registers.v;

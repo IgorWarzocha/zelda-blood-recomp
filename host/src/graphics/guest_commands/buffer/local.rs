@@ -34,19 +34,18 @@ impl Buffer {
 }
 
 pub(in crate::graphics) fn record_local(
-    state: &mut Recorders,
+    recorder: &mut Recorder,
+    book: &std::sync::Mutex<Recorders>,
+    expected: &Arc<std::sync::Mutex<Recorder>>,
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<(), BootFault> {
-    if name == "nvnDeviceFinalizeCommandHandle" {
-        return state.finalize_handle(call.cpu.x[1]);
+    if lifecycle::local(recorder, book, expected, call, name)? {
+        return Ok(());
     }
     let x = call.cpu.x;
     let address = x[0];
-    let buffer = state
-        .buffers
-        .get_mut(&address)
-        .ok_or_else(|| fault(("invalid NVN command buffer", address)))?;
+    let buffer = recorder.buffer(address)?;
     let result = match name {
         "nvnCommandBufferBindTexturesDeferred"
         | "nvnCommandBufferBindImagesDeferred"
@@ -94,14 +93,6 @@ pub(in crate::graphics) fn record_local(
             }
             None
         }
-        "nvnCommandBufferFinalize" => {
-            if buffer.open.is_some() {
-                return Err(fault(("finalizing an open NVN command buffer", address)));
-            }
-            call.write(address, &[0; 4])?;
-            state.buffers.remove(&address);
-            None
-        }
         "nvnCommandBufferSetMemoryCallback" => {
             call.write(add(address, 0x30)?, &x[1].to_le_bytes())?;
             buffer.callback = x[1];
@@ -135,25 +126,6 @@ pub(in crate::graphics) fn record_local(
         }
         "nvnCommandBufferSetControlMemoryCallbackEnabled" => {
             buffer.control_callback = x[1] as u8 != 0;
-            None
-        }
-        "nvnCommandBufferAddControlMemory" => {
-            let end = add(x[1], x[2])?;
-            // The guest owns handle lifetime through its control storage. A
-            // compiled caller retains the child program after the handle dies.
-            let keys: Vec<_> = state
-                .control_owners
-                .range(x[1]..end)
-                .map(|(&key, _)| key)
-                .collect();
-            for key in keys {
-                for handle in state.control_owners.remove(&key).unwrap() {
-                    state.lists.remove(&handle);
-                }
-            }
-            buffer.control_base = x[1];
-            buffer.control_size = x[2];
-            buffer.control_used = 0;
             None
         }
         "nvnCommandBufferGetCommandMemorySize" => Some(buffer.command_size),

@@ -192,8 +192,16 @@ pub(super) struct Realize<'a> {
     pub scene_enabled: bool,
 }
 
+pub(super) struct Summary {
+    syncs: syncs::Sequence,
+    inputs: Inputs,
+    state_only: Option<Option<u8>>,
+    inline_launches: bool,
+}
+
 impl Draft {
-    pub fn finish(self, device: DeviceRef, control: Option<u64>) -> List {
+    /// The owning recorder stays locked until this summary is consumed.
+    pub fn summary(&self) -> Summary {
         let syncs = syncs::Sequence::new(&self.parts);
         let mut inputs = Inputs::default();
         let mut state_only = Some(None);
@@ -247,6 +255,15 @@ impl Draft {
                 _ => {}
             }
         }
+        Summary {
+            syncs,
+            inputs,
+            state_only,
+            inline_launches: straight_line && has_launch,
+        }
+    }
+
+    pub fn finish(self, device: DeviceRef, control: Option<u64>, summary: Summary) -> List {
         List {
             sources: self.sources.into_iter().collect(),
             device,
@@ -254,10 +271,10 @@ impl Draft {
             command_bytes: self.command_bytes,
             patch: self.context,
             parts: self.parts.into_boxed_slice(),
-            syncs,
-            state_only,
-            inline_launches: straight_line && has_launch,
-            inputs,
+            syncs: summary.syncs,
+            state_only: summary.state_only,
+            inline_launches: summary.inline_launches,
+            inputs: summary.inputs,
             variants: Default::default(),
         }
     }

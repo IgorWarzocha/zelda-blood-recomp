@@ -30,6 +30,7 @@ use super::{
     BootFault, fault,
     native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
+pub(crate) use buffer::Recorder;
 use list::List;
 pub(super) use queue::{Accepted, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +39,12 @@ pub(crate) use worker::Worker;
 
 #[derive(Default)]
 pub(crate) struct Recorders {
-    buffers: BTreeMap<u64, buffer::Buffer>,
+    buffers: BTreeMap<u64, Arc<std::sync::Mutex<Recorder>>>,
+    registry_calls: u64,
+    registry_waits: u64,
+    recording: buffer::Counts,
+    sealed_handles: u64,
+    retired_handles: u64,
     lists: BTreeMap<u64, Arc<List>>,
     control_owners: BTreeMap<u64, BTreeSet<u64>>,
     next_handle: u64,
@@ -100,8 +106,48 @@ pub(super) use state_objects::invoke as invoke_state_object;
 
 pub(super) use buffer::record_local;
 
+pub(in crate::graphics) struct RetiredHandle {
+    _list: Arc<List>,
+}
+
 impl Recorders {
-    fn finalize_handle(&mut self, id: u64) -> Result<(), BootFault> {
+    pub(in crate::graphics) fn note_registry(&mut self, waited: bool) {
+        self.registry_calls += 1;
+        self.registry_waits += u64::from(waited);
+    }
+
+    pub(in crate::graphics) fn recorder(
+        &mut self,
+        address: u64,
+        waited: bool,
+    ) -> Result<Arc<std::sync::Mutex<Recorder>>, BootFault> {
+        self.note_registry(waited);
+        self.buffers
+            .get(&address)
+            .cloned()
+            .ok_or_else(|| fault(("invalid NVN command buffer", address)))
+    }
+
+    pub(in crate::graphics) fn trace(&self) {
+        platform::frame_trace::event(
+            "nvn_recording_owners",
+            format_args!(
+                "registry_calls={} registry_waits={} {} sealed_handles={} retired_handles={} buffers={} lists={}",
+                self.registry_calls,
+                self.registry_waits,
+                self.recording,
+                self.sealed_handles,
+                self.retired_handles,
+                self.buffers.len(),
+                self.lists.len(),
+            ),
+        );
+    }
+
+    pub(in crate::graphics) fn finalize_handle(
+        &mut self,
+        id: u64,
+    ) -> Result<RetiredHandle, BootFault> {
         let list = self
             .lists
             .remove(&id)
@@ -116,7 +162,8 @@ impl Recorders {
                 self.control_owners.remove(&control);
             }
         }
-        Ok(())
+        self.retired_handles += 1;
+        Ok(RetiredHandle { _list: list })
     }
 }
 
