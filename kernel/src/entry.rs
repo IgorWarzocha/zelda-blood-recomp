@@ -16,6 +16,7 @@ impl crate::Kernel {
         if let Some(code) = self.process_exit {
             return Ok(SvcStep::Stopped(Stop::Process(code)));
         }
+        self.revoke_native_return(caller);
         if self.thread(caller)?.ready.is_some() {
             return Err(KernelError::Fatal(Fault::Pending));
         }

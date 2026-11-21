@@ -28,6 +28,8 @@ mod lookup;
 mod native;
 mod object_id;
 mod phase;
+mod return_ticket;
+pub use return_ticket::NativeReturn;
 mod preempt;
 mod priorities;
 mod progress;

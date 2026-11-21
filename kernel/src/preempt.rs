@@ -110,6 +110,7 @@ impl crate::Kernel {
                 continue;
             }
             self.native_wake(waiter.0);
+            self.revoke_native_return(owner);
             self.thread_mut(owner)?.prefix.preempt = 1;
             owners[index] = Some((owner, prio, true));
         }

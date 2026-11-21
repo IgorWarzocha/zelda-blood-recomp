@@ -14,9 +14,19 @@ impl Workers {
     /// The caller must route the returned owner and copy registers back to Cpu.
     pub(crate) fn wait_gate(
         self: &Arc<Self>,
-        cpu: &mut Cpu,
+        cpu: &Cpu,
         regs: &mut Registers,
         imm: u32,
+    ) -> Result<(SvcHandled, bool), BootFault> {
+        self.resume_gate(cpu, regs, imm, None)
+    }
+
+    pub(super) fn resume_gate(
+        self: &Arc<Self>,
+        cpu: &Cpu,
+        regs: &mut Registers,
+        imm: u32,
+        mut ticket: Option<kernel::NativeReturn>,
     ) -> Result<(SvcHandled, bool), BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
         let _trace = platform::frame_trace::Interval::begin(
@@ -32,6 +42,11 @@ impl Workers {
         loop {
             let observed = wake.snapshot();
             self.check_stop(cpu.pc)?;
+            if let Some((handled, result)) = ticket.as_ref().and_then(kernel::NativeReturn::consume) {
+                *regs = result;
+                platform::frame_trace::event("guest_gate_handoff", format_args!("guest={} svc={imm}", thread.raw()));
+                return Ok((handled, true));
+            }
             let (step, retained, deadline) = active::with_kernel(|kernel| {
                 kernel
                     .advance_to(self.now())
@@ -62,6 +77,9 @@ impl Workers {
                     trace_wait_recorded = true;
                 }
                 let deadline = if matches!(step, SvcStep::Parked) {
+                    if !matches!(imm, 0x09 | 0x16 | 0x27) {
+                        ticket = kernel.arm_native_return(thread);
+                    }
                     kernel.next_wake_ns(thread)
                 } else {
                     None

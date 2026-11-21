@@ -84,7 +84,7 @@ impl crate::Kernel {
     }
 
     fn exit_process(&mut self) -> Result<Exec, KernelError> {
-        self.process_exit = Some(0);
+        self.stop_native_returns(0);
         Ok(Exec::Stop(Stop::Process(0)))
     }
 

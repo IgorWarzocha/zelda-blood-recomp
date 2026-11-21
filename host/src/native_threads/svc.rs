@@ -8,6 +8,15 @@ use kernel::{Kernel, Phase, Registers, Stop, SvcHandled, SvcStep, ThreadId};
 use super::Workers;
 use crate::{active, fault::BootFault};
 
+enum Admission {
+    NeedCore(Option<u64>),
+    WaitForReturn {
+        deadline: Option<u64>,
+        ticket: Option<kernel::NativeReturn>,
+    },
+    Complete(SvcStep, bool),
+}
+
 impl Workers {
     pub(crate) fn call_svc(
         self: &Arc<Self>,
@@ -36,20 +45,23 @@ impl Workers {
         loop {
             let observed = wake.snapshot();
             self.check_stop(cpu.pc)?;
-            let (step, deadline) = active::with_kernel(|kernel| {
+            let admission = active::with_kernel(|kernel| {
                 let failure = |detail| BootFault::Kernel { pc, detail };
                 kernel.advance_to(self.now()).map_err(failure)?;
                 if let Some(code) = kernel.process_exit_code() {
-                    return Ok((Some((SvcStep::Stopped(Stop::Process(code)), false)), None));
+                    return Ok(Admission::Complete(
+                        SvcStep::Stopped(Stop::Process(code)),
+                        false,
+                    ));
                 }
                 let Some(guest) = kernel.threads.get(thread) else {
-                    return Ok((Some((SvcStep::Stopped(Stop::Thread), false)), None));
+                    return Ok(Admission::Complete(SvcStep::Stopped(Stop::Thread), false));
                 };
                 if guest.phase == Phase::Exited {
-                    return Ok((Some((SvcStep::Stopped(Stop::Thread), false)), None));
+                    return Ok(Admission::Complete(SvcStep::Stopped(Stop::Thread), false));
                 }
                 if guest.phase != Phase::Running {
-                    return Ok((None, kernel.next_wake_ns(thread)));
+                    return Ok(Admission::NeedCore(kernel.next_wake_ns(thread)));
                 }
                 // call_svc checkpoints this live owner and retains a deferred
                 // SVC if it must yield. No unlock/relock admission race or
@@ -58,18 +70,41 @@ impl Workers {
                     && crate::quiet_yield::is_yield(regs.x[0]);
                 let step = kernel.call_svc(thread, imm, regs).map_err(failure)?;
                 let (step, retained) = retain_return(kernel, thread, imm, pc, step)?;
+                // Admit the wait under the same guard as the SVC. Queued event
+                // delivery after this observation advances the saved Wake.
+                if matches!(step, SvcStep::Parked)
+                    && kernel.threads.get(thread).is_some_and(|t| {
+                        matches!(t.phase, Phase::Sleeping | Phase::Blocked)
+                            || (t.phase == Phase::CoreWait && t.current_core.is_none())
+                    })
+                {
+                    let ticket = (!matches!(imm, 0x09 | 0x16 | 0x27))
+                        .then(|| kernel.arm_native_return(thread))
+                        .flatten();
+                    return Ok(Admission::WaitForReturn {
+                        deadline: kernel.next_wake_ns(thread),
+                        ticket,
+                    });
+                }
                 let kept = yielding
                     && retained
                     && matches!(step, SvcStep::Returned(_))
                     && kernel.yield_keeps(thread).map_err(failure)?;
                 crate::quiet_yield::stage(kept);
-                Ok((Some((step, retained)), None))
+                Ok(Admission::Complete(step, retained))
             })?;
-            if let Some(step) = step {
-                return Ok(step);
+            match admission {
+                Admission::Complete(step, retained) => return Ok((step, retained)),
+                Admission::WaitForReturn { deadline, ticket } => {
+                    self.wait_progress(&wake, observed, deadline, None);
+                    let (handled, retained) = self.resume_gate(cpu, regs, imm, ticket)?;
+                    return Ok((SvcStep::Returned(handled), retained));
+                }
+                Admission::NeedCore(deadline) => {
+                    crate::quiet_yield::disarm();
+                    self.wait_progress(&wake, observed, deadline, None);
+                }
             }
-            crate::quiet_yield::disarm();
-            self.wait_progress(&wake, observed, deadline, None);
         }
     }
 }

@@ -147,6 +147,8 @@ pub struct GuestThread {
     pub ctx: FiberRegs,
     pub(crate) after: After,
     pub(crate) ready: Option<Ready>,
+    pub(crate) native_return: Option<crate::NativeReturn>,
+    pub(crate) native_return_armed: bool,
     pub(crate) inflight: Option<crate::svc::Registers>,
     pub(crate) sync: Option<SyncWait>,
     pub(crate) deadline: Option<u64>,

@@ -15,6 +15,7 @@ impl crate::Kernel {
         self.acting = Some(id);
         self.settle()?;
         self.acting = previous;
+        self.revoke_native_return(id);
         self.observe(id, regs)
     }
 
@@ -132,7 +133,7 @@ impl crate::Kernel {
                     self.thread_mut(id)?.inflight = Some(regs);
                 }
             }
-            Exec::Stop(Stop::Process(code)) => self.process_exit = Some(code),
+            Exec::Stop(Stop::Process(code)) => self.stop_native_returns(code),
             Exec::Stop(Stop::Thread) => {}
         }
         Ok(())

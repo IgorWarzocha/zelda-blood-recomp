@@ -106,6 +106,9 @@ impl Workers {
             }
             kernel.process_exit_code().is_some()
         };
+        if result.is_ok() && delivered.is_ok() {
+            kernel.publish_native_returns(&wakes);
+        }
         drop(kernel);
         drop(pending);
         self.notify_guests(wakes, exited);
@@ -150,6 +153,9 @@ impl Workers {
         let result = drain(&mut pending, &mut kernel);
         let wakes = kernel.take_native_wakes();
         let exited = kernel.process_exit_code().is_some();
+        if result.is_ok() {
+            kernel.publish_native_returns(&wakes);
+        }
         drop(kernel);
         drop(pending);
         self.notify_guests(wakes, exited);
