@@ -31,11 +31,18 @@ When a native guest store faults on a page with pending GPU results, compare its
 
 Capture dependencies when work seals. Later unrelated submissions must not widen an earlier receipt. Batch host calls while preserving each producer's completion and failure boundary.
 
-Before fusing recordings, count first-use buffers, retained replays and late
-re-encodes separately at the issue cut. Few adjacent late misses does not mean
-the already-encoded inputs were cheap or reused. Move the recording boundary
-only for inputs that have not been encoded; preserve existing encodings, each
-original dependency and every guest observation.
+Before fusing recordings, count logical sources, sources still eligible for
+linking, physical programs and retained replays at the issue cut. Eager physical
+recording can remove most inputs from grouping. Retain sealed source bodies and
+their original owners until ordered issue can form useful groups. Preserve
+existing reusable encodings, actual observation cuts and completion boundaries.
+Moving the same small recordings to another thread does not remove their cost.
+
+Keep each timestamp-bearing source occurrence's local query allocation through
+reset, recording, resolve, replacement and retirement, including repeated use of
+one source. Grouping must not make one body's local indices address another
+body's slots. Validate fewer physical recordings and lower recording service
+cost while preserving fault verdicts and physical ownership.
 
 Separate logical eviction from actual physical retirement. A gap between logical and physical accounting does not prove pending destruction will free memory: live presentation or other owners may hold it. Recheck real headroom and track retirement through the last consumer before waiting for reclaimed capacity.
 

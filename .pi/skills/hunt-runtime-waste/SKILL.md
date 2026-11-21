@@ -19,6 +19,12 @@ dominate while named project functions show scattered small costs. Distinguish
 the sampled instruction from unreliable unwind tails, and qualify partial
 caller evidence.
 
+Classify busy polling and repeated successful yields as waiting work even when
+they consume CPU. Separate fixed-rate audio and background compiler children
+from work required per displayed frame. Use the exact same completed-frame
+interval for CPU and throughput. A compiler child originating in inventory
+does not rule out a foreground consumer waiting for that same product.
+
 At that delay, find the policy that makes the work mandatory. Ask what the
 consumer needs, who already established it, and what changed since then.
 Count preparations per logical operation. A command list seen only once can
@@ -63,3 +69,8 @@ scene, cache state and loaded product identity. Keep diagnostics separate
 from acceptance, especially when instrumentation changes the execution path.
 If work disappears but frame time does not change, follow the remaining delay.
 
+
+Keep unresolved findings that change the next investigation. State the proven
+mechanism, remaining uncertainty, next decisive check and condition for closure.
+Keep project-specific open work in its runtime skill and raw receipts beside
+captures. Rewrite or remove findings as evidence changes them.

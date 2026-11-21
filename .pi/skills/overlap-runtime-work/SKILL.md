@@ -19,7 +19,7 @@ Batch fixed costs without joining unrelated lifetimes. Preserve per-item complet
 
 Admit parallel jobs against their whole resource lifetime. Low current RSS does not establish a safe future peak. Keep transport framing owned, drain bounded child pipes concurrently with exit supervision, and reap cancelled owned processes before releasing their resources.
 
-Verify the whole consumer path as well as the changed edge. Removing one lookup from a broad owner can move the same wait to the next lookup. Separate the exact descriptor, mapping or source capability the consumer needs from execution ownership, preserving its original mutation and lifetime rules. Compare service time and waits per useful result over matched intervals, keeping overlapping actor envelopes separate. Worker count alone does not establish overlap.
+Verify the whole consumer path as well as the changed edge. Removing one lookup from a broad owner can move the same wait to the next lookup. Separate the exact descriptor, mapping or source capability the consumer needs from execution ownership, preserving its original mutation and lifetime rules. Compare service time and waits per useful result over matched intervals, keeping overlapping actor envelopes separate. Worker count alone does not establish overlap. Compare caller CPU before dispatch, CPU inside jobs, join delay and publication over the same interval. High peak concurrency can cover only a small fraction of serial preparation. Move the ownership boundary around the expensive independent work, or retain unchanged products, before adding workers.
 
 For an ordered queue gap, join the first accepted prefix to the actual head
 dependency and its releasing producer. Many prepared fragments can all be

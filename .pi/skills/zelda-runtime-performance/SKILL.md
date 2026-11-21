@@ -59,6 +59,40 @@ machine-routing skill before offloading builds or accessing another machine.
   completion distinct. A cheaper lookup or shared payload supplies none of the
   other proofs. Preserve fault and publication checks through every fast path.
 
+## Resolve the remaining architectural boundaries
+
+Use these findings to choose the next decisive check. Recheck the current source
+and latest accepted capture before implementing. Remove or rephrase an item
+when its mechanism is resolved. Keep run numbers and raw receipts with captures.
+
+- **Work before packet jobs.** Parallel native packet jobs exist, but their CPU
+  can cover only a small part of ordered stage preparation. Attribute capture,
+  material selection, descriptor construction and reporting outside those jobs.
+  Retain exact unchanged products or expose genuinely independent owned work.
+  Close this item when the serial phase loses the demonstrated work, not when
+  more worker threads appear.
+- **Recipe working set.** Small per-source and per-stage recipe limits can evict
+  products rapidly while uniform-buffer addresses change. Measure equivalent
+  key returns and retained physical backing before choosing a larger budget or
+  changing key projection. Misses alone do not prove reusable products. Preserve
+  pointer, descriptor and mapping qualification at every actual use.
+- **Physical recording too early.** Many logical programs can reach ordered
+  issue already encoded, leaving few available for grouping. Retain source and
+  owners to that cut and preserve each source occurrence's timestamp allocation.
+  Require lower physical-program count and recording cost per completed frame,
+  with the same observation, fault and completion behaviour.
+- **Yielding guest workers.** Repeated successful scheduler lease calls can
+  consume CPU while waiting for a late producer. Preserve the exact live
+  eligibility predicate, peer-driven horizon, virtual-core and priority rules.
+  Narrow callback state exchange only for the proven service path, preserving
+  the full fallback. Check native artifact provenance and real scheduling
+  behaviour before treating a source change as accepted.
+- **New mappings during preparation.** Positive mapping witnesses alone do not
+  protect an admitted view's holes when a later pool fills them. Lend the
+  original immutable mapping rows and distinguish the captured absence from a
+  currently reusable vacancy proof. Verify that new pool publication overlaps
+  preparation without changing old operands or retiring their physical owners.
+
 ## Integrate and measure
 
 Inspect the combined diff and dependencies, not just PR descriptions. Confirm
