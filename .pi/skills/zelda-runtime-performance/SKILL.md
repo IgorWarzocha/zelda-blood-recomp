@@ -41,10 +41,23 @@ machine-routing skill before offloading builds or accessing another machine.
   its caller. A separate live-map receipt repairs direct-IP attribution without
   repairing perf's internal module state. Bounded Load captures attach at the
   sampling edge and retain ping/enable acknowledgements before the causal trigger.
-  Validate recovered callers in that same real capture rather than assuming the
-  attachment change fixes an unwinder error. For unresolved copies, match the
+  Sampling-edge attachment can preserve named threads while overlapping-module
+  errors and empty caller chains remain. Check the actual recovered callers.
+  When generic instantiations share an instruction address, the printed type
+  name does not identify the caller's owner. For unresolved copies, match the
   exact ELF and libc, prove return slots from disassembly and check DWARF type
   sizes, not nearby symbols or arbitrary stack words.
+
+- Reidentify the late signal's producer after changing a dependency. If metadata
+  waits disappear, measure the queue worker's predecessor CPU and the suffix
+  after preparation completes. Do not keep optimising the former guest producer
+  merely because the logical event word is unchanged.
+- Use `present.counter` endpoints for normal displayed throughput outside a
+  detailed trace. They copy the existing genuine-present sequence and original
+  completion time. Report no-event tails separately for stalled intervals.
+  Identical probe flags do not imply identical coverage after command grouping.
+  Count eligible and instrumented bodies, preserving whole-program timing as
+  distinct from isolated operation time.
 
 ## Change the owning path
 
@@ -65,7 +78,7 @@ machine-routing skill before offloading builds or accessing another machine.
   completion distinct. A cheaper lookup or shared payload supplies none of the
   other proofs. Preserve fault and publication checks through every fast path.
 
-## Resolve the remaining architectural boundaries
+## Current boundaries to resolve
 
 Use these findings to choose the next decisive check. Recheck the current source
 and latest accepted capture before implementing. Remove or rephrase an item
@@ -82,22 +95,24 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   key returns and retained physical backing before choosing a larger budget or
   changing key projection. Misses alone do not prove reusable products. Preserve
   pointer, descriptor and mapping qualification at every actual use.
-- **Physical recording too early.** Many logical programs can reach ordered
-  issue already encoded, leaving few available for grouping. Retain source and
-  owners to that cut and preserve each source occurrence's timestamp allocation.
-  Require lower physical-program count and recording cost per completed frame,
-  with the same observation, fault and completion behaviour.
-- **Yielding guest workers.** Repeated successful scheduler lease calls can
-  consume CPU while waiting for a late producer. Preserve the exact live
-  eligibility predicate, peer-driven horizon, virtual-core and priority rules.
-  Narrow callback state exchange only for the proven service path, preserving
-  the full fallback. Check native artifact provenance and real scheduling
-  behaviour before treating a source change as accepted.
-- **New mappings during preparation.** Positive mapping witnesses alone do not
-  protect an admitted view's holes when a later pool fills them. Lend the
-  original immutable mapping rows and distinguish the captured absence from a
-  currently reusable vacancy proof. Verify that new pool publication overlaps
-  preparation without changing old operands or retiring their physical owners.
+- **Issue-side predecessor work.** Fewer physical programs can leave queue CPU
+  dominated by interval and ownership bookkeeping. Separate positive authority
+  queries, actual plane mutations, required word/replica invalidation and write
+  history. Seal exact transfer footprints once for publication and bridge
+  emission. Close the item when the releasing producer reaches its signal
+  sooner without omitting visibility, sparse holes or write history.
+- **Internal fragment boundaries.** Classify actual issue cuts. A Native prefix
+  ending is not necessarily a guest observation. Consider carrying a bounded
+  accumulator across immediately ready compatible prefixes, preserving every
+  original completion identity. Flush for genuine events, predicates, resource
+  retirement, faults and observers, or when the next prefix is unavailable.
+  Measure removed batch-end submissions and unchanged progress guarantees.
+- **Yielding guest workers.** Successful integer-only lease services still
+  consume CPU while waiting for a late producer. Keep busy waiting distinct
+  from required per-frame guest computation. Preserve the exact live eligibility
+  predicate, peer-driven horizon, virtual-core and priority rules. First
+  cumulative reports can include loading history, so use subsequent deltas to
+  establish continuing use inside a selected gameplay window.
 
 ## Integrate and measure
 

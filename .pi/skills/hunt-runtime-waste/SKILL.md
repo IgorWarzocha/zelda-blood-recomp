@@ -17,7 +17,8 @@ mappings before choosing a transformation. Capture mapping and build identities
 after late libraries load. A stripped driver, allocator or destructor can
 dominate while named project functions show scattered small costs. Distinguish
 the sampled instruction from unreliable unwind tails, and qualify partial
-caller evidence.
+caller evidence. If generic functions share an instruction address, the printed
+type name does not establish the calling owner.
 
 Classify busy polling and repeated successful yields as waiting work even when
 they consume CPU. Separate fixed-rate audio and background compiler children
@@ -68,6 +69,10 @@ Also check the next owner for equivalent work displaced by the change. Match
 scene, cache state and loaded product identity. Keep diagnostics separate
 from acceptance, especially when instrumentation changes the execution path.
 If work disappears but frame time does not change, follow the remaining delay.
+Reidentify the actual releasing producer and its CPU after each dependency
+change. Recheck detailed-probe eligibility when grouping changes what a probe
+can instrument, even with identical flags. Use independent genuine completion
+counters for normal throughput.
 
 
 Keep unresolved findings that change the next investigation. State the proven
