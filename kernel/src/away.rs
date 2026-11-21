@@ -12,20 +12,6 @@ use crate::thread::SchedState;
 const SPIN_GAP_NS: u64 = 20_000;
 
 impl crate::Kernel {
-    /// A synchronous host computation is not a guest wait. It may lend its
-    /// core only once guest inputs have been captured, and never while the
-    /// guest is inside a preemption-disabled per-core critical section.
-    pub fn host_work_away(&mut self, id: ThreadId) -> Result<bool, KernelError> {
-        let thread = self.thread(id)?;
-        if thread.current_core.is_none()
-            || thread.phase != Phase::Running
-            || self.preemption_disabled(id)?
-        {
-            return Ok(false);
-        }
-        self.core_away(id)
-    }
-
     pub fn core_away(&mut self, id: ThreadId) -> Result<bool, KernelError> {
         if self.thread(id)?.current_core.is_none() {
             return Ok(false);

@@ -270,12 +270,10 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
         })?;
         let lock =
             platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
-        let workers = active::with_rest(|rest| rest.workers.clone());
-        return workers.captured_host_work(cpu, || {
-            let mut gpu = lock_device(&device)?;
+        return with_owner(cpu, &device.gpu, "native NVN device", |gpu, _| {
             drop(lock);
             prepared
-                .issue(&mut gpu, address)
+                .issue(gpu, address)
                 .inspect_err(|_| gpu.resources.report_live_images())
         });
     }
