@@ -3,6 +3,8 @@
 //! every returned slice retains its full origin and holes retain vacancies.
 use super::*;
 use std::{cell::Cell, ops::Deref};
+mod wait;
+pub(in crate::graphics) use wait::lock_preparation_device;
 
 pub(in crate::graphics) struct Preparation {
     native: nvn::Preparation,
@@ -26,8 +28,8 @@ impl Preparation {
         admit: impl FnOnce(&mut nvn::Device) -> Result<T, nvn::Error>,
     ) -> Result<T, nvn::Error> {
         self.mappings.set(self.mappings.get() + 1);
-        let mut guest =
-            lock_device(&self.owner).map_err(|e| nvn::Error::Resource(format!("{e:?}")))?;
+        let mut guest = lock_preparation_device(&self.owner, "mapping")
+            .map_err(|e| nvn::Error::Resource(format!("{e:?}")))?;
         admit(&mut guest.device)
     }
 

@@ -1,7 +1,7 @@
 //! Capture owned facts under the live resource owner. The submission's metadata
 //! lease excludes registration, remapping and retirement until it closes.
 use super::*;
-use crate::graphics::native_backend::{SharedDevice, lock_device};
+use crate::graphics::native_backend::{SharedDevice, lock_preparation_device};
 use std::cell::Cell;
 
 pub(in crate::graphics) struct ReadResources {
@@ -35,7 +35,7 @@ impl ReadResources {
         read: impl FnOnce(&Resources) -> Result<T, BootFault>,
     ) -> Result<T, BootFault> {
         self.captures.set(self.captures.get() + 1);
-        let owner = lock_device(&self.owner)?;
+        let owner = lock_preparation_device(&self.owner, "resources")?;
         read(&owner.resources)
     }
 
