@@ -12,9 +12,13 @@
   Incremental predicate proofs belong to that same unsubmitted prefix and SDK
   owner interval, and restart when the physical queue tail changes.
 
-- The issue worker releases the SDK device owner after each complete queue
-  advance. Every Ready accumulator, alias delta, armed-guard transaction and
-  physical receipt must be committed before that release. Sweep selections retain
+- The issue worker releases the SDK device owner at an existing completed
+  physical cut, retaining the original queue/list/point/program continuation.
+  Runnable work immediately re-enters the qualified queue sweep; it never parks
+  or forces an extra flush just to release the owner. An unsubmitted Ready stays
+  inside its original SDK-owner interval because its grouping excludes new
+  fragment observers. Every alias delta, armed-guard transaction and physical
+  receipt must be committed before release. Sweep selections retain
   weak original queue context owners; recheck pending membership and that owner
   after reacquisition, so a reused guest address cannot inherit an old selection.
   A delayed CPU-publication request is requalified under the device owner. A

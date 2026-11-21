@@ -12,6 +12,14 @@ use issue::{Ready, flush, ready_prefix};
 mod retirement;
 pub(in crate::graphics) use retirement::PoolIssue;
 
+/// Runnable retains an owned queue cursor and requires an immediate resweep.
+/// Only Blocked denotes a dependency that can park the progress worker.
+pub(super) enum Advance {
+    Complete,
+    Runnable,
+    Blocked(Block),
+}
+
 pub(super) enum Block {
     Issue(&'static str, u64),
     GuestWord(u64),
@@ -91,13 +99,13 @@ impl Batch {
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
         native: &mut Ready,
-    ) -> Result<Option<Block>, BootFault> {
+    ) -> Result<Advance, BootFault> {
         while let Some(list) = self.lists.get(self.list) {
             while let Some((end, point)) = list.points.get(self.point) {
                 if let Some(block) =
                     ready_prefix(list, &mut self.program, *end, native, queue, gpu)?
                 {
-                    return Ok(Some(block));
+                    return Ok(Advance::Blocked(block));
                 }
                 self.retiring
                     .publish(self.list, self.point, queue, gpu, native)?;
@@ -273,11 +281,14 @@ impl Batch {
                         }
                     }
                 };
-                if pending.is_some() {
+                if let Some(block) = pending {
                     debug_assert!(native.is_empty());
-                    return Ok(pending);
+                    return Ok(Advance::Blocked(block));
                 }
                 self.point += 1;
+                if gpu.completed_cut(native) {
+                    return Ok(Advance::Runnable);
+                }
             }
             if let Some(block) = ready_prefix(
                 list,
@@ -287,15 +298,18 @@ impl Batch {
                 queue,
                 gpu,
             )? {
-                return Ok(Some(block));
+                return Ok(Advance::Blocked(block));
             }
             self.retiring
                 .publish(self.list, self.point, queue, gpu, native)?;
             self.list += 1;
             self.point = 0;
             self.program = 0;
+            if gpu.completed_cut(native) {
+                return Ok(Advance::Runnable);
+            }
         }
-        Ok(None)
+        Ok(Advance::Complete)
     }
 }
 
@@ -312,6 +326,13 @@ pub(super) struct Gpu<'a> {
 }
 
 impl Gpu<'_> {
+    fn completed_cut(&self, native: &Ready) -> bool {
+        // submit_on has committed alias/guard/receipt authority before the
+        // accumulator becomes empty. Never lend an unsubmitted Ready across
+        // SDK admission: its grouping proof excludes new fragment observers.
+        self.issued_programs != 0 && native.is_empty()
+    }
+
     fn publish(&self, issue: &Issue, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
         let value = receipt.as_ref().map(nvn::Submission::value);
         let observers = issue.publish(receipt)?;
@@ -326,18 +347,18 @@ impl Gpu<'_> {
         Ok(())
     }
 
-    pub fn advance(&mut self, queue: &mut Queue) -> Result<Option<Block>, BootFault> {
+    pub fn advance(&mut self, queue: &mut Queue) -> Result<Advance, BootFault> {
         let mut native = Ready::default();
         while let Some(mut work) = queue.work.pop_front() {
-            let blocked = match &mut work {
+            let advance = match &mut work {
                 Work::Batch(batch) => batch.drive(queue, self, &mut native)?,
                 Work::Wait { source, end } => {
                     flush(queue, self, &mut native, "queue-wait")?;
                     if queue_wait(queue, self.device, source)? {
                         self.publish(end, queue.tail.clone())?;
-                        None
+                        Advance::Complete
                     } else {
-                        Some(Block::Issue("queue-sync", source.trace_key() as u64))
+                        Advance::Blocked(Block::Issue("queue-sync", source.trace_key() as u64))
                     }
                 }
                 Work::Preparing(reservation) => match reservation.next()? {
@@ -351,30 +372,34 @@ impl Gpu<'_> {
                     super::queue::Fragment::Closed => {
                         flush(queue, self, &mut native, "reservation-end")?;
                         self.publish(&reservation.end, queue.tail.clone())?;
-                        None
+                        Advance::Complete
                     }
                     super::queue::Fragment::Waiting => {
                         flush(queue, self, &mut native, "prefix-unavailable")?;
-                        Some(Block::Issue(
+                        Advance::Blocked(Block::Issue(
                             "reservation",
                             reservation.end.trace_key() as u64,
                         ))
                     }
                 },
             };
-            if blocked.is_some() {
+            if !matches!(&advance, Advance::Complete) {
                 debug_assert!(native.is_empty());
-                queue.waiting_word = matches!(blocked, Some(Block::GuestWord(_)));
+                queue.waiting_word = matches!(&advance, Advance::Blocked(Block::GuestWord(_)));
                 queue.work.push_front(work);
-                return Ok(blocked);
+                return Ok(advance);
             }
             if let Work::Batch(batch) = work {
                 native.completed(batch, queue, self)?;
             }
+            if self.completed_cut(&native) && !queue.work.is_empty() {
+                queue.waiting_word = false;
+                return Ok(Advance::Runnable);
+            }
         }
         flush(queue, self, &mut native, "queue-idle")?;
         queue.waiting_word = false;
-        Ok(None)
+        Ok(Advance::Complete)
     }
 }
 
@@ -383,7 +408,7 @@ pub(super) fn pump_one(
     space: &SharedSpace,
     progress: &crate::graphics::Progress,
     address: u64,
-) -> Result<Option<Block>, BootFault> {
+) -> Result<Advance, BootFault> {
     let State {
         queues,
         pending,
@@ -395,7 +420,7 @@ pub(super) fn pump_one(
     let queue = queues
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN queue", address)))?;
-    let blocked = Gpu {
+    let advance = Gpu {
         demand: render_demand,
         device: &mut guest.device,
         resources: &mut guest.resources,
@@ -407,10 +432,10 @@ pub(super) fn pump_one(
         issued_programs: 0,
     }
     .advance(queue)?;
-    if blocked.is_none() {
+    if matches!(&advance, Advance::Complete) {
         pending.remove(&address);
     }
-    Ok(blocked)
+    Ok(advance)
 }
 
 fn queue_wait(

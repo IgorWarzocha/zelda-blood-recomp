@@ -2,7 +2,7 @@
 //! and never waits on the physical device while holding native SDK state.
 use super::{
     BootFault, fault,
-    schedule::{Block, pump_one},
+    schedule::{Advance, Block, pump_one},
 };
 use crate::{
     graphics::{
@@ -98,6 +98,7 @@ fn drive(
         }
         let mut physical: Option<nvn::Submission> = None;
         let mut guest_word = false;
+        let mut runnable = false;
         addresses.clear();
         {
             let guest = lock_device(owner)?;
@@ -112,7 +113,7 @@ fn drive(
         }
         let mut publish = None;
         for (index, (address, selected)) in addresses.iter().enumerate() {
-            let blocked = {
+            let advance = {
                 let mut guest = lock_device(owner)?;
                 if !guest.commands.pending.contains(address)
                     || guest
@@ -128,19 +129,20 @@ fn drive(
                 // preparation may use their owner before the next queue runs.
                 pump_one(&mut guest, space, progress, *address)?
             };
-            trace_block(*address, blocked.as_ref());
-            match blocked {
-                Some(Block::Publish(word)) => {
+            trace_advance(*address, &advance);
+            match advance {
+                Advance::Runnable => runnable = true,
+                Advance::Blocked(Block::Publish(word)) => {
                     publish.get_or_insert((index, word));
                 }
-                Some(Block::Physical(receipt))
+                Advance::Blocked(Block::Physical(receipt))
                     if physical
                         .as_ref()
                         .is_none_or(|prior| receipt.value() < prior.value()) =>
                 {
                     physical = Some(receipt);
                 }
-                Some(Block::GuestWord(_)) => guest_word = true,
+                Advance::Blocked(Block::GuestWord(_)) => guest_word = true,
                 _ => {}
             }
         }
@@ -185,6 +187,11 @@ fn drive(
             // sleeping on the pre-release queue snapshot.
             continue;
         }
+        if runnable {
+            // A completed physical cut released SDK ownership, not readiness.
+            // Requalify original queue owners immediately; no wait or sleep.
+            continue;
+        }
         // A native CPU store into an ordinary guest event word bypasses
         // SDK notification. Only that predicate needs a bounded recheck.
         let timeout = guest_word.then(|| Duration::from_millis(1));
@@ -215,15 +222,16 @@ fn drive(
     Ok(())
 }
 
-fn trace_block(queue: u64, block: Option<&Block>) {
-    let Some(block) = block else {
-        return;
-    };
-    let (kind, dependency) = match block {
-        Block::Issue(kind, dependency) => (*kind, *dependency),
-        Block::GuestWord(word) => ("guest-word", *word),
-        Block::Physical(receipt) => ("physical", receipt.value()),
-        Block::Publish(word) => ("cpu-publication", *word),
+fn trace_advance(queue: u64, advance: &Advance) {
+    let (kind, dependency) = match advance {
+        Advance::Complete => return,
+        Advance::Runnable => ("runnable", 0),
+        Advance::Blocked(block) => match block {
+            Block::Issue(kind, dependency) => (*kind, *dependency),
+            Block::GuestWord(word) => ("guest-word", *word),
+            Block::Physical(receipt) => ("physical", receipt.value()),
+            Block::Publish(word) => ("cpu-publication", *word),
+        },
     };
     platform::frame_trace::event(
         "nvn_prefix_block",
