@@ -81,12 +81,7 @@ impl Resources {
                         pool.address + offset
                     );
                 }
-                self.pools
-                    .buffer_starts
-                    .entry(pool.address + offset)
-                    .or_default()
-                    .insert(obj);
-                self.pools.buffers.insert(
+                BufferDirectory::write(&mut self.pools.buffers)?.insert(
                     obj,
                     Buffer {
                         incarnation: Arc::new(()),
@@ -118,6 +113,7 @@ impl Resources {
                     let b = self
                         .pools
                         .buffers
+                        .entries
                         .get(&obj)
                         .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
                     let live = self.pools.get(b.object)?;

@@ -29,7 +29,14 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
         || name.starts_with("nvnTexturePoolGet")
         || name.starts_with("nvnSamplerPoolGet")
         || name.starts_with("nvnDeviceGet");
-    (matches!(owner, Owner::Resource | Owner::DeviceObject) && !visibility && !observation)
+    // Admitted submissions retain their exact buffer directory. Wrapper
+    // initialization/finalization changes no physical mapping or allocation;
+    // point watches independently revoke reuse of affected pointer recipes.
+    let buffer_wrapper = matches!(name, "nvnBufferInitialize" | "nvnBufferFinalize");
+    (matches!(owner, Owner::Resource | Owner::DeviceObject)
+        && !visibility
+        && !observation
+        && !buffer_wrapper)
         || matches!(
             name,
             "nvnSyncFinalize"

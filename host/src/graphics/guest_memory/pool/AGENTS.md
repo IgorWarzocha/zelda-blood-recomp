@@ -1,0 +1,3 @@
+- SDK buffer wrappers have an immutable directory snapshot captured during queue admission, before guest return. Buffer initialization/finalization may proceed while that snapshot is prepared. Pool remapping and retirement retain their metadata protection.
+- Pointer history checks incarnation membership in the admission snapshot. A Weak incarnation staying alive through an older snapshot is not proof that it exists in another snapshot.
+- Reuse watches follow exact queried selection points, including absence and overlap precedence. Registering a historical selection must compare it with the current directory; reuse in a snapshot older than registration must compare the captured choices. A directory generation orders snapshots and does not revoke unrelated proofs.

@@ -10,16 +10,16 @@ use std::{
     },
 };
 
-type LiveBuffer = (std::sync::Weak<pool::Pool>, std::sync::Weak<()>);
+type LiveBuffer = (std::sync::Weak<pool::Pool>, std::sync::Weak<()>, u64);
 struct Nomination {
     value: u64,
     owners: [LiveBuffer; 2],
 }
 impl Nomination {
-    fn current(&self) -> bool {
-        self.owners
-            .iter()
-            .all(|(p, b)| b.strong_count() != 0 && p.upgrade().is_some_and(|p| p.is_live()))
+    fn current(&self, buffers: &BufferDirectory) -> bool {
+        self.owners.iter().all(|(pool, buffer, object)| {
+            buffers.contains(*object, buffer) && pool.upgrade().is_some_and(|pool| pool.is_live())
+        })
     }
 }
 #[derive(Default)]
@@ -31,14 +31,19 @@ impl PointerHistory {
     /// A previous observed pointer can nominate a read-only allocation when
     /// the producer is now GPU-owned. Neither the prior value nor its bytes
     /// are installed in the shader. Its executed address must still match.
-    pub fn select(&mut self, r: &Resources, at: u64, fresh: Option<u64>) -> Option<(u64, bool)> {
-        let old = self.words.get(&at).filter(|o| o.current());
+    pub fn select(
+        &mut self,
+        r: &Resources,
+        buffers: &BufferDirectory,
+        at: u64,
+        fresh: Option<u64>,
+    ) -> Option<(u64, bool)> {
+        let old = self.words.get(&at).filter(|o| o.current(buffers));
         if let Some(value) = fresh {
             if old.is_none_or(|o| o.value != value) {
-                let pair = r
-                    .pools
-                    .live_buffer(at, 8)
-                    .zip(r.pools.live_buffer(value, 1));
+                let pair = buffers
+                    .live_buffer(&r.pools, at, 8)
+                    .zip(buffers.live_buffer(&r.pools, value, 1));
                 if let Some((src, dst)) = pair {
                     if !self.words.contains_key(&at) {
                         if self.fifo.len() == 4096 {
@@ -69,6 +74,8 @@ impl PointerHistory {
 pub(in crate::graphics) struct PointerWitness {
     pools: BTreeMap<u64, std::sync::Weak<pool::Pool>>,
     selections: Arc<std::sync::atomic::AtomicBool>,
+    queries: BTreeMap<u64, Option<pool::BufferChoice>>,
+    registered: u64,
     absent_pools: Option<AbsentPools>,
     reads: Vec<CpuSourceStamp>,
     retry: bool,
@@ -80,13 +87,25 @@ struct AbsentPools {
 }
 
 impl PointerWitness {
-    pub fn current(&self, r: &Resources) -> bool {
+    pub fn current(&self, r: &Resources, buffers: &BufferDirectory) -> bool {
         if self.retry
             || !self.selections.load(Ordering::Acquire)
             || !self
                 .pools
                 .values()
                 .all(|p| p.upgrade().is_some_and(|p| p.is_live()))
+        {
+            return false;
+        }
+        // A pending submission can predate construction of this recipe. A
+        // live current-directory token alone does not prove that older view.
+        // Later snapshots inherit the exact point watches without rescanning.
+        if buffers.generation() < self.registered
+            && !self.queries.iter().all(|(&ptr, choice)| {
+                r.pools
+                    .find(ptr, 1)
+                    .is_some_and(|pool| buffers.matches(pool, ptr, choice))
+            })
         {
             return false;
         }
@@ -123,6 +142,8 @@ impl Resources {
         PointerWitness {
             pools: BTreeMap::new(),
             selections: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            queries: BTreeMap::new(),
+            registered: 0,
             absent_pools: None,
             reads: Vec::new(),
             retry: false,
@@ -153,14 +174,23 @@ impl Resources {
     }
     pub(in crate::graphics) fn buffer_owner(
         &self,
+        buffers: &BufferDirectory,
         ptr: u64,
         witness: &mut PointerWitness,
     ) -> Option<(u64, u64)> {
         let pool = self.pointer_pool(ptr, 1, witness)?;
-        // A missing buffer is also a selection result. A later covering
-        // insertion must revoke it, including a more-specific overlapping one.
+        let choice = buffers.choice(pool, ptr);
+        let current = self.pools.buffer_directory();
+        witness.registered = witness.registered.max(current.generation());
+        // Execution uses the admitted directory. Future recipe reuse may
+        // follow the live token only if that exact old choice still holds.
+        if current.generation() != buffers.generation() && !current.matches(pool, ptr, &choice) {
+            witness.selections.store(false, Ordering::Release);
+        }
         pool.buffer_queries.observe(ptr, &witness.selections);
-        self.pools.buffer_owner(pool, ptr)
+        let bounds = choice.as_ref().map(pool::BufferChoice::bounds);
+        witness.queries.entry(ptr).or_insert(choice);
+        bounds
     }
     fn pointer_readable(&self, mem: &memory::AddressSpace, at: u64, len: u64) -> bool {
         let Some(end) = at.checked_add(len) else {

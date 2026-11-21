@@ -37,6 +37,7 @@ pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,
     DescriptorWitness,
 };
+pub(in crate::graphics) use pool::BufferDirectory;
 pub(super) use pool::EventWord;
 pub(super) use residency::SceneImageKey;
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};

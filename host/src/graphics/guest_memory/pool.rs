@@ -1,7 +1,11 @@
+mod buffers;
 mod call;
 mod event;
 mod pointers;
 mod storage;
+use buffers::Buffer;
+pub(super) use buffers::Choice as BufferChoice;
+pub(in crate::graphics) use buffers::Directory as BufferDirectory;
 pub(in crate::graphics) use event::EventWord;
 
 use super::*;
@@ -95,21 +99,12 @@ impl Pool {
     }
 }
 
-pub(super) struct Buffer {
-    incarnation: Arc<()>,
-    pool: Arc<Pool>,
-    object: u64,
-    offset: u64,
-    size: u64,
-}
-
 #[derive(Default)]
 pub(super) struct Pools {
     entries: BTreeMap<u64, Arc<Pool>>,
     pub(super) closing: BTreeMap<u64, Arc<Pool>>,
     addresses: BTreeMap<u64, Arc<Pool>>,
-    buffers: BTreeMap<u64, Buffer>,
-    buffer_starts: BTreeMap<u64, BTreeSet<u64>>,
+    buffers: Arc<BufferDirectory>,
 
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
     cpu_pages: BTreeSet<u64>,

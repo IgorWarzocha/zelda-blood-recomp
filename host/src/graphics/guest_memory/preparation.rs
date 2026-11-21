@@ -1,11 +1,13 @@
 //! Capture owned facts under the live resource owner. The submission's metadata
-//! lease excludes registration, remapping and retirement until it closes.
+//! lease excludes pool/descriptor remapping and retirement until it closes.
+//! SDK buffer wrappers are read from the admission's immutable directory.
 use super::*;
 use crate::graphics::native_backend::{SharedDevice, lock_preparation_device};
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 pub(in crate::graphics) struct ReadResources {
     owner: SharedDevice,
+    buffers: Arc<BufferDirectory>,
     captures: Cell<usize>,
 }
 
@@ -19,9 +21,10 @@ pub(in crate::graphics) struct PointerRange {
 }
 
 impl ReadResources {
-    pub(in crate::graphics) fn new(owner: SharedDevice) -> Self {
+    pub(in crate::graphics) fn new(owner: SharedDevice, buffers: Arc<BufferDirectory>) -> Self {
         Self {
             owner,
+            buffers,
             captures: Cell::new(0),
         }
     }
@@ -98,7 +101,8 @@ impl ReadResources {
     }
 
     pub fn pointer_current(&self, witness: &PointerWitness) -> bool {
-        self.capture(|r| Ok(witness.current(r))).unwrap_or(false)
+        self.capture(|r| Ok(witness.current(r, &self.buffers)))
+            .unwrap_or(false)
     }
 
     pub fn pointer_capture(
@@ -115,7 +119,7 @@ impl ReadResources {
         ptr: u64,
         witness: &mut PointerWitness,
     ) -> Result<Option<(u64, u64)>, BootFault> {
-        self.capture(|r| Ok(r.buffer_owner(ptr, witness)))
+        self.capture(|r| Ok(r.buffer_owner(&self.buffers, ptr, witness)))
     }
 
     pub fn select_pointer(
@@ -124,7 +128,7 @@ impl ReadResources {
         at: u64,
         fresh: Option<u64>,
     ) -> Result<Option<(u64, bool)>, BootFault> {
-        self.capture(|r| Ok(history.select(r, at, fresh)))
+        self.capture(|r| Ok(history.select(r, &self.buffers, at, fresh)))
     }
 
     /// Only direct tables may batch selection: a chained consumer can update
@@ -147,7 +151,7 @@ impl ReadResources {
         self.capture(|r| {
             let mut admitted = Vec::with_capacity(rows.len());
             for &(at, fresh) in rows {
-                let Some((pointer, retained)) = history.select(r, at, fresh) else {
+                let Some((pointer, retained)) = history.select(r, &self.buffers, at, fresh) else {
                     continue;
                 };
                 if pointer == 0 {
@@ -155,7 +159,7 @@ impl ReadResources {
                 }
                 // Preserve original owner lookup and witness effects even for
                 // missing buffers. Window expansion happens after this visit.
-                let Some((base, size)) = r.buffer_owner(pointer, witness) else {
+                let Some((base, size)) = r.buffer_owner(&self.buffers, pointer, witness) else {
                     continue;
                 };
                 admitted.push(PointerRange {
