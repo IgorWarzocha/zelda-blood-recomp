@@ -320,7 +320,7 @@ pub(super) struct Publication {
 
 pub(super) fn collect(
     ops: &[Op],
-    raw: &[Positioned],
+    raw: &Arc<super::accesses::Rows>,
 ) -> (Vec<AccessPoint>, Publication, Vec<usize>, bool) {
     let mut publication = Publication::default();
     let mut writes = ImageFootprint::default();
@@ -331,7 +331,8 @@ pub(super) fn collect(
     let mut points = Vec::new();
     let mut late_launches = Vec::new();
     let mut has_scene = false;
-    let mut raw = raw.iter().peekable();
+    let mut cursor = 0;
+    let mut operation_views = 0;
     let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
         has_scene |= matches!(op, Op::Scene(_));
@@ -356,17 +357,18 @@ pub(super) fn collect(
             }
             _ => None,
         };
-        let mut physical = PhysicalAccesses::default();
-        while raw.peek().is_some_and(|p| p.index == index) {
-            let original = raw.next().unwrap();
-            let access = original.access;
+        let begin = cursor;
+        while raw.get(cursor).is_some_and(|row| row.index == index) {
+            let access = raw[cursor].access;
             if access.write {
                 publication
                     .raw_writers
                     .insert(access.address, access.address + access.size);
             }
-            physical.push(original);
+            cursor += 1;
         }
+        let physical = PhysicalAccesses::view(raw, begin..cursor);
+        operation_views += usize::from(!physical.is_empty());
         if physical.is_empty() && images.is_empty() && materials.is_none() {
             continue;
         }
@@ -417,7 +419,8 @@ pub(super) fn collect(
             },
         });
     }
-    debug_assert!(raw.next().is_none(), "footprint has no consuming operation");
+    debug_assert_eq!(cursor, raw.len(), "footprint has no consuming operation");
+    raw.sealed(operation_views);
     publication.writes = writes.finish();
     (points, publication, late_launches, has_scene)
 }
