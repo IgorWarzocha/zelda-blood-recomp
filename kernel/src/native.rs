@@ -49,6 +49,7 @@ impl Kernel {
     /// Yield a preempted core without consuming a parked SVC's return registers.
     pub fn native_checkpoint(&mut self, id: ThreadId) -> Result<bool, KernelError> {
         self.checkpoint(id)?;
+        self.confirm_native_owner(id);
         if self.thread(id)?.phase == Phase::Running {
             return Ok(true);
         }

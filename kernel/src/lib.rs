@@ -14,6 +14,8 @@ mod close;
 pub mod core;
 mod coresched;
 mod drive;
+mod dispatch_lease;
+pub use dispatch_lease::DispatchLease;
 mod entry;
 mod event;
 mod fiber;
@@ -79,6 +81,7 @@ pub struct Kernel {
     pub fibers: FiberTable,
     pub(crate) words: guestmem::GuestWords,
     pub(crate) now_ns: u64,
+    native_horizon: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) native_wakes: Vec<ThreadId>,
     pub(crate) timers: timers::Timers,
     pub(crate) address_waiters: address_queue::AddressQueue,
@@ -112,6 +115,7 @@ impl Kernel {
             fibers: FiberTable::new(),
             words: guestmem::GuestWords::new(space),
             now_ns: 0,
+            native_horizon: Default::default(),
             native_wakes: Vec::new(),
             timers: timers::Timers::default(),
             address_waiters: address_queue::AddressQueue::default(),

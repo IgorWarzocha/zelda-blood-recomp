@@ -49,6 +49,7 @@ pub(crate) struct Rest {
     pub native: Arc<compiled_guest::NativeGuest>,
     pub overrides: Arc<Vec<u64>>,
     pub workers: Arc<crate::native_threads::Workers>,
+    pub dispatch_lease: Option<kernel::DispatchLease>,
     pub failure: Arc<Mutex<Option<BootFault>>>,
 }
 
@@ -91,6 +92,7 @@ pub(crate) fn fork(thread: ThreadId) -> Boot {
     with_boot(|boot| {
         let mut rest = boot.rest.clone();
         rest.thread = thread;
+        rest.dispatch_lease = None;
         rest.error = None;
         Boot {
             registry: boot.registry.clone(),

@@ -12,7 +12,7 @@ use crate::{active, fault::BootFault};
 pub(crate) mod statistics;
 
 /// `compiled-guest` rejects a larger checkpoint grant than this.
-const GRANT_NS: u64 = 250_000;
+pub(crate) const GRANT_NS: u64 = 250_000;
 
 pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, BootFault> {
     statistics::guest_entry();
@@ -94,8 +94,27 @@ impl Callbacks {
         Ok(())
     }
 
+    fn current_grant(&mut self, pc: u64) -> Result<Option<u64>, BootFault> {
+        if let Some(ns) = self.grant_remaining() {
+            return Ok(Some(ns));
+        }
+        let start = Instant::now();
+        let remaining = active::with_rest(|r| {
+            r.dispatch_lease.as_ref().map_or(0, |lease| lease.remaining(self.workers.now()))
+        }).min(GRANT_NS);
+        if remaining == 0 {
+            return Ok(None);
+        }
+        self.workers.check_stop(pc)?;
+        self.covered_until = start + Duration::from_nanos(remaining);
+        if platform::frame_trace::event_enabled("guest_cpu_checkpoint") {
+            platform::frame_trace::event("guest_cpu_checkpoint", format_args!("peer_grant_ns={remaining}"));
+        }
+        Ok(Some(remaining))
+    }
+
     fn drive_if_due(&mut self, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-        if self.grant_remaining().is_none() {
+        if self.current_grant(cpu.pc)?.is_none() {
             self.drive(cpu)?;
         }
         Ok(())
@@ -144,7 +163,7 @@ impl Host for Callbacks {
             // The island anchors this remainder at its pre-callback timestamp.
             // Returning it skips another drive while that budget is still live.
             if let Event::Checkpoint = event {
-                if let Some(remaining) = self.grant_remaining() {
+                if let Some(remaining) = self.current_grant(cpu.pc)? {
                     return Ok(remaining);
                 }
             }

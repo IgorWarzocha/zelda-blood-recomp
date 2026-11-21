@@ -111,6 +111,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             native,
             overrides,
             workers: workers.clone(),
+            dispatch_lease: None,
             failure,
         },
     };

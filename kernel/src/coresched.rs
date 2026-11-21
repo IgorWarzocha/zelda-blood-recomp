@@ -75,6 +75,7 @@ impl crate::Kernel {
     }
 
     pub(crate) fn core_put(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        self.revoke_native_owner(id);
         self.revoke_native_return(id);
         let Some(core) = self.thread(id)?.current_core else {
             return Ok(());

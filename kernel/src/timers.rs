@@ -16,6 +16,10 @@ pub(crate) struct Timers {
 }
 
 impl Timers {
+    pub(crate) fn next_deadline(&self) -> u64 {
+        self.waits.first().into_iter().chain(self.sleeps.first()).map(|&(ns, _)| ns).min().unwrap_or(u64::MAX)
+    }
+
     pub(crate) fn arm(&mut self, id: ThreadId, kind: Kind, deadline: Option<u64>) {
         self.cancel(id);
         if let Some(deadline) = deadline {

@@ -114,6 +114,11 @@ impl Workers {
             let observed = wake.snapshot();
             self.check_stop(cpu.pc)?;
             let (running, deadline) = active::with_kernel(|kernel| {
+                active::with_rest(|rest| {
+                    if rest.dispatch_lease.is_none() {
+                        rest.dispatch_lease = kernel.dispatch_lease(thread);
+                    }
+                });
                 kernel
                     .advance_to(self.now())
                     .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })?;
@@ -241,7 +246,7 @@ impl Workers {
         Ok(())
     }
 
-    pub(super) fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         self.epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64
     }
 }

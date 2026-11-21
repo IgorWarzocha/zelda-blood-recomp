@@ -68,6 +68,7 @@ impl crate::Kernel {
             ready: None,
             native_return: None,
             native_return_armed: false,
+            native_owner: None,
             inflight: None,
             sync: None,
             deadline: None,

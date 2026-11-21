@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 pub(crate) struct ProgressQueue(BTreeSet<u64>);
 
 impl ProgressQueue {
+    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+
     pub(crate) fn remove(&mut self, id: ThreadId) {
         self.0.remove(&id.raw());
     }
