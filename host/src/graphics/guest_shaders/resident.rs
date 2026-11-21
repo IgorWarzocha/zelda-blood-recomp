@@ -13,6 +13,7 @@ use nvn::{
     PhysicalUse, Pipeline, Sampler,
 };
 use std::collections::VecDeque;
+mod constants;
 mod fade;
 mod mappings;
 mod material;
@@ -25,6 +26,7 @@ pub(super) use material::Material;
 pub(super) struct StableCache {
     pub directories: super::descriptors::Directories,
     pub native_rows: NativeRows,
+    constant_reads: constants::Counters,
     constants: VecDeque<([u8; 32], PhysicalSlice)>,
     samplers: VecDeque<([u8; 44], Sampler)>,
     compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
@@ -214,6 +216,7 @@ impl Recipe {
         let diagnostic_source = device
             .scene_window_trace_enabled()
             .then(|| self.source.identity());
+        let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
         let mut fade_operand = None;
         for (slot, bank) in self.banks.banks.iter().enumerate() {
             let slice = match bank {
@@ -221,31 +224,35 @@ impl Recipe {
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => continue,
                 Bank::Guest(range) => {
                     has_guest_mappings = true;
-                    let mut parts = resident_uses(
-                        device,
-                        &mut guest_ranges,
-                        &mut uses,
-                        *range,
-                        false,
-                        &mut holes,
-                    )?;
-                    let Some((part, position)) = parts.next() else {
+                    let Some(slice) = constants::binding(device, slot, *range, &mut holes)? else {
                         continue;
                     };
                     // A user uniform reads zero past its *declared* end.
-                    // Shortening it to a resident prefix would hide faults.
-                    if part != *range || parts.next().is_some() {
-                        return Err(fault(("fragmented NVN shader constant bank", slot, range)));
-                    }
-                    let slice = &uses[position].range;
+                    // Its ABI and mapping incarnation stay full even when only
+                    // a compiler-proven prefix needs visibility and alias order.
                     constants[slot] = constant(slice.address(), slice.size())?;
-                    if slot == 7 && diagnostic_source == Some(nvn::scene::FADE_FRAGMENT) {
+                    let fade_fragment =
+                        slot == 7 && diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
+                    if fade_fragment {
                         fade_operand =
                             slice.slice(0, 44).ok().map(|data| nvn::scene::FadeOperand {
                                 guest: range.address,
                                 data,
                             });
                     }
+                    let bytes = constants::read_prefix(
+                        &self.artifact.interface.constants,
+                        slot,
+                        slice.size(),
+                        scene_stage.is_some() || fade_fragment,
+                    );
+                    // Do not put a clipped bank in guest_ranges. Another bank
+                    // or global window can need its own larger original owner.
+                    uses.push(PhysicalUse {
+                        range: slice.slice(0, bytes).map_err(fault)?,
+                        write: false,
+                    });
+                    cache.constant_reads.record(slice.size(), bytes);
                     continue;
                 }
                 Bank::Bytes(bytes) if slot == 0 && self.driver_patch.is_some() => {
@@ -307,7 +314,6 @@ impl Recipe {
         has_guest_mappings |= !null_checks.is_empty();
         let stage = graphics::stage_flags(self.artifact.stage);
         let (fault_address, tagged) = device.fault_lane(&self.source.identity()).map_err(fault)?;
-        let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
         let layout = root_data::Roots::new(
             roots::state(constants, (0, 0), image, fault_address, self.words),
