@@ -20,6 +20,8 @@ impl Gen {
         }
         extents[1] = extents[1].max(source_bytes);
         let zero = self.native_u64(0);
+        let mask = self.native_u64(3);
+        let address_ty = self.native.as_ref().unwrap().uint64;
         let mut valid = self.true_id;
         for (bank, &bytes) in extents.iter().enumerate() {
             if bytes == 0 {
@@ -30,7 +32,10 @@ impl Gen {
             let present = self.module.with_id(171, self.bool_ty, &[physical, zero]);
             let bytes = self.uconst(bytes);
             let enough = self.module.with_id(174, self.bool_ty, &[size, bytes]);
+            let low = self.module.with_id(199, address_ty, &[physical, mask]);
+            let aligned = self.module.with_id(170, self.bool_ty, &[low, zero]);
             let admitted = self.module.with_id(167, self.bool_ty, &[present, enough]);
+            let admitted = self.module.with_id(167, self.bool_ty, &[admitted, aligned]);
             valid = self.module.with_id(167, self.bool_ty, &[valid, admitted]);
         }
         // Only descriptor snapshots are inspected. Failure neither reads guest
@@ -79,7 +84,7 @@ impl Gen {
         };
         let pointer = self.module.with_id(120, pointer, &[address]);
         // Keep the actual load at its original reached PC. The proof lends
-        // bounds and alignment only, never a previously read guest value.
+        // extent, aligned base and literal offset only, never a guest value.
         let word = self.native_global_load(ty, pointer, bytes, None);
         Some(if bytes < 4 {
             self.module.with_id(113, self.uint_ty, &[word])
