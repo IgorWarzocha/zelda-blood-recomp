@@ -105,6 +105,48 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
     }
 
+    /// Revoke only the existing receipts intersected by this cut. A tiled
+    /// image can contribute thousands of runs while the CPU has observed
+    /// only a handful of spans. Search from those observers and replace each
+    /// touched node once, retaining every exact hole in the write footprint.
+    pub fn remove_overlaps<U: Clone + PartialEq>(&mut self, written: &Intervals<U>) {
+        let Some((&first, _)) = written.0.first_key_value() else {
+            return;
+        };
+        let end = written.0.last_key_value().unwrap().1.0;
+        let first = self
+            .0
+            .range(..first)
+            .next_back()
+            .filter(|(_, (last, _))| *last > first)
+            .map_or(first, |(&start, _)| start);
+        let mut edits = Vec::new();
+        for (&start, (end, value)) in self.0.range(first..end) {
+            let mut writes = written.overlaps(start..*end).peekable();
+            if writes.peek().is_none() {
+                continue;
+            }
+            let mut at = start;
+            let mut survivors = Vec::new();
+            for (range, _) in writes {
+                if at < range.start {
+                    survivors.push(at..range.start);
+                }
+                at = range.end;
+            }
+            if at < *end {
+                survivors.push(at..*end);
+            }
+            edits.push((start, value.clone(), survivors));
+        }
+        for (start, value, survivors) in edits {
+            self.0.remove(&start);
+            for range in survivors {
+                self.0.insert(range.start, (range.end, value.clone()));
+            }
+        }
+    }
+
     pub fn commit(&mut self, overlay: Self) {
         for (start, (end, value)) in overlay.0 {
             self.set(start..end, value);

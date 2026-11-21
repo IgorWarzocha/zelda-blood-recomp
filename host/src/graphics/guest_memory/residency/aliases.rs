@@ -151,11 +151,7 @@ impl Aliases {
 
     fn accept(&mut self, pending: Self) {
         self.observed.invalidate(&pending.current);
-        if self.host_visible.any() {
-            for (range, _) in pending.current.ranges() {
-                self.host_visible.remove(range);
-            }
-        }
+        self.host_visible.remove_overlaps(&pending.current);
         // The producer plane can stay the same while its contents change.
         // Invalidate those writes even when no byte-ledger update was needed.
         pending
