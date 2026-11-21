@@ -91,6 +91,18 @@ impl Emitter<'_, '_> {
             }
             Op::Cond => {
                 let cc = k(1)?;
+                if matches!(args[0], super::a64::ir::Expr::Nzcv)
+                    && let Some(narrow) = self.cmp_narrow
+                    && let Some(code) = super::compare::condition(cc)
+                {
+                    let [mut a, mut b] = self.cmp.map(|v| self.b.use_var(v));
+                    if narrow {
+                        a = self.r32(a);
+                        b = self.r32(b);
+                    }
+                    let result = self.b.ins().icmp(code, a, b);
+                    return Some(self.bool64(result));
+                }
                 let nzcv = self.expr(&args[0], t);
                 let flag = |l: &mut Self, bit: i64| {
                     let s = l.b.ins().ushr_imm_u(nzcv, bit);

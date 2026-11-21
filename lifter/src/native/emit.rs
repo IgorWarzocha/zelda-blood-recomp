@@ -15,6 +15,8 @@ pub(super) struct Emitter<'a, 'b> {
     pub context: Value,
     pub suspended: Option<ir::StackSlot>,
     pub(super) registers: Registers,
+    pub(super) cmp: [cranelift_frontend::Variable; 2],
+    pub(super) cmp_narrow: Option<bool>,
 }
 
 pub(super) fn function(
@@ -32,6 +34,8 @@ pub(super) fn function(
     let context = b.block_params(head)[1];
     let registers = Registers::new(b, cpu, insns);
     let incoming = writeback::incoming(insns, leaves);
+    let compares = super::compare::incoming(insns);
+    let cmp = std::array::from_fn(|_| b.declare_var(types::I64));
     let blocks: BTreeMap<_, _> = insns.keys().map(|pc| (*pc, b.create_block())).collect();
     b.ins()
         .jump(blocks[insns.first_key_value().unwrap().0], &[]);
@@ -41,6 +45,8 @@ pub(super) fn function(
         context,
         suspended: None,
         registers,
+        cmp,
+        cmp_narrow: None,
     };
     let mut edges = blocks.clone();
     for insn in insns.values() {
@@ -58,6 +64,7 @@ pub(super) fn function(
     }
     for (pc, insn) in insns {
         e.b.switch_to_block(blocks[pc]);
+        e.cmp_narrow = compares.get(pc).copied().flatten();
         let mut temps = [None; 256];
         let mut dirty = incoming[pc].clone();
         for stmt in &insn.stmts {
@@ -76,6 +83,11 @@ pub(super) fn function(
                 }
                 Stmt::SetNzcv(expr) => {
                     let v = e.expr(expr, &temps);
+                    e.cmp_narrow = super::compare::definition(expr).map(|(width, a, b)| {
+                        e.b.def_var(e.cmp[0], temps[a as usize].unwrap());
+                        e.b.def_var(e.cmp[1], temps[b as usize].unwrap());
+                        width
+                    });
                     e.store_cpu(offset_of!(cpu::Cpu, nzcv), v);
                 }
                 Stmt::SetSysReg(reg, expr) => {

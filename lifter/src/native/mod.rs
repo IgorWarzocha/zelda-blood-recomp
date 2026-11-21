@@ -3,6 +3,7 @@
 mod a64;
 mod call_graph;
 mod calls;
+mod compare;
 mod coverage;
 mod discover;
 mod emit;
