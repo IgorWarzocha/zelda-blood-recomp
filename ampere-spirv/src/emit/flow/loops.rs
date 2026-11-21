@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct LoopExits {
     merge: u32,
+    continued: Option<u32>,
     // OpPhi pairs: which tail to run, and the actual predecessor label.
     selection: Option<Vec<u32>>,
 }
@@ -35,6 +36,7 @@ impl Gen {
         self.module.label_id(run);
         let mut exits = LoopExits {
             merge,
+            continued: None,
             selection: select_tail.then(Vec::new),
         };
         self.forward_nodes(flow, body, Some(&mut exits))?;
@@ -61,6 +63,72 @@ impl Gen {
         Ok(exits
             .selection
             .map(|pairs| self.module.with_id(245, self.bool_ty, &pairs)))
+    }
+
+    pub(super) fn continue_loop(
+        &mut self,
+        flow: &Flow<'_>,
+        body: &[Node],
+        falls: bool,
+        select_tail: bool,
+    ) -> Result<Option<u32>, Error> {
+        let header = self.module.id();
+        let run = self.module.id();
+        let continued = self.module.id();
+        let merge = self.module.id();
+        self.module.branch(header);
+        self.module.label_id(header);
+        self.module.loop_merge(merge, continued);
+        self.module.branch(run);
+        self.module.label_id(run);
+        let mut exits = LoopExits {
+            merge,
+            continued: Some(continued),
+            selection: select_tail.then(Vec::new),
+        };
+        // Each original backedge evaluates its own predicate and barrier in
+        // the body. An early continue must not execute the final guest latch.
+        self.forward_nodes(flow, body, Some(&mut exits))?;
+        if falls {
+            let fall = self.module.id();
+            self.module.branch(fall);
+            self.module.label_id(fall);
+            exits.record(self.false_id, fall);
+            self.module.branch(merge);
+        }
+        self.module.label_id(continued);
+        // One synthetic continuation owns the only SPIR-V backedge. No guest
+        // operation is hoisted here or duplicated across predecessor paths.
+        self.module.branch(header);
+        self.module.label_id(merge);
+        Ok(exits
+            .selection
+            .map(|pairs| self.module.with_id(245, self.bool_ty, &pairs)))
+    }
+
+    pub(super) fn natural_loop_continue(
+        &mut self,
+        index: usize,
+        guard: BranchGuard,
+        exits: &LoopExits,
+    ) -> Result<(), Error> {
+        let continued = exits.continued.ok_or(Error::Code)?;
+        if self.shared_branch_barrier.contains(&index) {
+            self.subgroup_shared_barrier();
+        }
+        if guard.is_always() {
+            self.module.branch(continued);
+        } else {
+            let condition = self.branch_guard(guard);
+            let run = self.module.id();
+            let keep = self.module.id();
+            self.module.selection_merge(keep);
+            self.module.branch_cond(condition, run, keep);
+            self.module.label_id(run);
+            self.module.branch(continued);
+            self.module.label_id(keep);
+        }
+        Ok(())
     }
 
     pub(super) fn loop_exit_tails(

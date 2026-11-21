@@ -1,6 +1,5 @@
 //! Two disjoint scalar exit tails that end at the same forward join.
 use super::*;
-use crate::decode::Alu;
 
 impl ExitTails {
     pub(super) fn prove(
@@ -47,7 +46,7 @@ impl ExitTails {
             || calls.range(interval.header..join).next().is_some()
             || !instructions[interval.header..join]
                 .iter()
-                .all(scalar_control)
+                .all(super::participation::scalar_tail)
             || (primary..jump).chain(alternate..join).any(|at| {
                 !edges
                     .get(&at)
@@ -61,32 +60,5 @@ impl ExitTails {
             return None;
         }
         Some(Self { alternate, join })
-    }
-}
-
-fn scalar_control(instruction: &Inst) -> bool {
-    match *instruction {
-        // There is no general mask equivalence proof across a changed loop
-        // join. Admit only operations with no inter-lane dependencies here.
-        Inst::Native { word, .. } => match word.opcode() {
-            0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 // IADD3
-            | 0x209 | 0x809 | 0xa09 | 0xc09 // FMNMX
-            | 0x81c | 0x89c // PLOP3
-            => true,
-            // Explicit level (not a quad derivative).
-            0xb60 | 0xf60 | 0x361 => matches!(word.bits(87, 3), 1 | 3 | 7),
-            _ => false,
-        },
-        Inst::Alu { op, .. } => !matches!(op, Alu::Redux),
-        Inst::Nop
-        | Inst::ZeroRegs { .. }
-        | Inst::SetPred { .. }
-        | Inst::Sel { .. }
-        | Inst::Plop { .. }
-        | Inst::Prmt { .. }
-        | Inst::P2r { .. }
-        | Inst::R2p { .. }
-        | Inst::Branch { .. } => true,
-        _ => false,
     }
 }
