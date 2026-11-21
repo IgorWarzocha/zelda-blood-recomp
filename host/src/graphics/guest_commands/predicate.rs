@@ -76,6 +76,7 @@ impl Cursor {
                 {
                     Operand::Ready(word) => word,
                     Operand::Publish(at) => return Ok(Err(Block::Publish(at))),
+                    Operand::Wait(receipt) => return Ok(Err(Block::Physical(receipt))),
                     Operand::Device(read) => {
                         self.read = Some(read);
                         continue;

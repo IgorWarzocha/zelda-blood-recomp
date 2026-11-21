@@ -1,4 +1,5 @@
 use super::*;
+use guest_memory::Sample;
 use memory::{AddressSpace, GuestAddr};
 
 fn ordinary<const N: usize>(
@@ -44,12 +45,22 @@ impl Call<'_> {
                     let GuestDevice {
                         resources, device, ..
                     } = &mut *gpu;
-                    if let Some(bytes) = resources.read_operand::<N>(&space, at)? {
-                        return Ok(bytes);
+                    match resources.read_operand::<N>(&space, at)? {
+                        Sample::Value(bytes) => return Ok(bytes),
+                        Sample::Wait(receipt) => Err(receipt),
+                        Sample::Unavailable => Ok(resources
+                            .begin_cpu_range(device, &space, address, N as u64)?
+                            .ok_or_else(|| fault("guarded NVN CPU operand has no producer"))?),
                     }
-                    resources
-                        .begin_cpu_range(device, &space, address, N as u64)?
-                        .ok_or_else(|| fault("guarded NVN CPU operand has no producer"))?
+                };
+                let work = match work {
+                    Ok(page) => page,
+                    Err(receipt) => {
+                        if !receipt.wait_timeout(u64::MAX).map_err(fault)? {
+                            return Err(fault("native operand producer did not complete"));
+                        }
+                        continue;
+                    }
                 };
                 platform::frame_trace::event("nvn_operand", format_args!("bytes={N} source=gpu"));
                 guest_memory::Resources::finish_cpu_publication(
@@ -96,7 +107,7 @@ impl guest_memory::Resources {
         &self,
         space: &crate::map::SharedSpace,
         address: GuestAddr,
-    ) -> Result<Option<[u8; N]>, BootFault> {
+    ) -> Result<Sample<N>, BootFault> {
         let memory = space
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "memory" })?;
@@ -106,8 +117,11 @@ impl guest_memory::Resources {
                 .canonical_read(address, &mut bytes)
                 .map_err(|detail| BootFault::Memory { detail })?;
             platform::frame_trace::event("nvn_operand", format_args!("bytes={N} source=canonical"));
-            return Ok(Some(bytes));
+            return Ok(Sample::Value(bytes));
         }
-        ordinary(&memory, address).map_err(|detail| BootFault::Memory { detail })
+        match ordinary(&memory, address).map_err(|detail| BootFault::Memory { detail })? {
+            Some(value) => Ok(Sample::Value(value)),
+            None => self.sample_raw::<N>(&memory, address.get()),
+        }
     }
 }

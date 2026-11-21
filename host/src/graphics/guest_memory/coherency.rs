@@ -2,6 +2,8 @@
 //! ownership of exact buffer bytes, protecting their enclosing native pages.
 mod capture;
 mod image_seed;
+mod operand;
+pub(in crate::graphics) use operand::Sample;
 mod plan;
 mod publication;
 mod seed;

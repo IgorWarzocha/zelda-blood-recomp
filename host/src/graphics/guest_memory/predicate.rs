@@ -6,6 +6,7 @@ use memory::GuestAddr;
 pub(in crate::graphics) enum Operand {
     Ready(u64),
     Publish(u64),
+    Wait(nvn::Submission),
     Device(nvn::Readback),
 }
 
@@ -86,7 +87,8 @@ impl PredicatePrefix {
         let mem = space.lock().ok()?;
         let mut out = [0; 2];
         for (word, dst) in words.into_iter().zip(&mut out) {
-            *dst = resources.read_cpu_word(&mem, word.at).ok()??;
+            let Operand::Ready(value) = resources.read_cpu_word(&mem, word.at).ok()? else { return None };
+            *dst = value;
         }
         self.joined += 1;
         Some(out)
@@ -113,7 +115,7 @@ impl Resources {
         Some([word(address)?, word(address.checked_add(16)?)?])
     }
 
-    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<Option<u64>, BootFault> {
+    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<Operand, BootFault> {
         let va = GuestAddr::new(at);
         let mut word = [0; 8];
         if !mem.readable(va, 8) {
@@ -124,12 +126,16 @@ impl Resources {
         if self.canonical_operand(at, 8) {
             mem.canonical_read(va, &mut word)
         } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
-            return Ok(None);
+            return Ok(match self.sample_raw::<8>(mem, at)? {
+                Sample::Value(value) => Operand::Ready(u64::from_le_bytes(value)),
+                Sample::Wait(receipt) => Operand::Wait(receipt),
+                Sample::Unavailable => Operand::Publish(at),
+            });
         } else {
             mem.read(va, &mut word)
         }
         .map_err(|detail| BootFault::Memory { detail })?;
-        Ok(Some(u64::from_le_bytes(word)))
+        Ok(Operand::Ready(u64::from_le_bytes(word)))
     }
 
     pub(in crate::graphics) fn predicate_operand(
@@ -149,9 +155,7 @@ impl Resources {
             let mem = space
                 .lock()
                 .map_err(|_| BootFault::Poisoned { what: "memory" })?;
-            return Ok(self
-                .read_cpu_word(&mem, at)?
-                .map_or(Operand::Publish(at), Operand::Ready));
+            return self.read_cpu_word(&mem, at);
         }
         let span = device.binding(address, 8).map_err(fault)?;
         self.prepare_texel_read(device, std::slice::from_ref(&span), None)?;
