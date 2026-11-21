@@ -123,7 +123,8 @@ pub(super) fn admit(
     platform::frame_trace::event(
         "nvn_submit_admitted",
         format_args!(
-            "queue={address} lists={} buffer_directory={} buffer_wrappers={}",
+            "queue={address} queue_identity={identity} reservation={} lists={} buffer_directory={} buffer_wrappers={}",
+            reservation.end.trace_key(),
             prepared.lists.len(),
             buffers.generation(),
             buffers.len(),

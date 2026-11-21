@@ -224,7 +224,12 @@ impl Batch {
                         {
                             Some(Block::Physical(tail.clone()))
                         } else {
-                            match action.observe(gpu.space, gpu.resources)? {
+                            match action.observe(
+                                queue.identity,
+                                queue.tail.as_ref().map(nvn::Submission::value),
+                                gpu.space,
+                                gpu.resources,
+                            )? {
                                 Some(true) => {
                                     if matches!(action, super::events::Action::Signal { .. }) {
                                         gpu.wake.notify();
@@ -476,7 +481,8 @@ fn flush(
         platform::frame_trace::event(
             "nvn_issue_cut",
             format_args!(
-                "cause={cause} batch={} programs={}",
+                "cause={cause} queue_identity={} batch={} programs={}",
+                queue.identity,
                 receipt.value(),
                 batch.len()
             ),
