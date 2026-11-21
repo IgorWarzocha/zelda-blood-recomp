@@ -176,7 +176,7 @@ impl Descriptors<CheckedView> {
                 Some(id) => std::slice::from_ref(id),
                 None => {
                     if ids[kind].is_none() {
-                        ids[kind] = Some(directory.image_ids(catalogues, texture_witness));
+                        ids[kind] = Some(directory.image_ids(catalogues, texture_witness)?);
                     }
                     ids[kind].as_deref().unwrap()
                 }

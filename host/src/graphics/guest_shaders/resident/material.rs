@@ -151,13 +151,15 @@ impl Material {
                             CheckedView::Image(image) => {
                                 if !write && deferred.as_ref().is_some_and(|eligible| eligible(key))
                                 {
-                                    if image.prepare_ordered_sampled(device)? {
+                                    if image.prepare_ordered_detached(device)? {
                                         DescriptorValue::DeferredSampled(image.clone())
                                     } else {
-                                        DescriptorValue::OrderedSampled(image.realize(device)?)
+                                        DescriptorValue::OrderedSampled(
+                                            image.realize_prepared(device)?,
+                                        )
                                     }
                                 } else {
-                                    DescriptorValue::Texture(image.realize(device)?)
+                                    DescriptorValue::Texture(image.realize_prepared(device)?)
                                 }
                             }
                             CheckedView::NullSlot(_) => DescriptorValue::NullSampledImage,

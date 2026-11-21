@@ -3,12 +3,14 @@ use super::*;
 use crate::native_threads::Wake;
 use nvn::{GraphicsJob, GraphicsStage};
 mod admission;
+pub(in crate::graphics::guest_commands) use admission::Demand;
 use admission::Pool;
 
 #[derive(Default)]
 pub(super) struct Compiler {
     wake: Option<Arc<Wake>>,
     pool: Option<Pool>,
+    demand: Demand,
     restored: usize,
     queued: usize,
 }
@@ -18,10 +20,8 @@ impl Compiler {
         self.wake = Some(wake);
     }
 
-    pub fn demand(&self, pso: usize) {
-        if let Some(pool) = &self.pool {
-            pool.demand(pso);
-        }
+    pub fn demand(&self) -> Demand {
+        self.demand.clone()
     }
 
     pub fn start(
@@ -88,7 +88,7 @@ impl Compiler {
                         .wake
                         .as_ref()
                         .ok_or_else(|| fault("missing graphics compiler wake"))?;
-                    self.pool = Some(Pool::start(wake)?);
+                    self.pool = Some(Pool::start(wake, &self.demand)?);
                 }
                 self.pool.as_ref().unwrap().enqueue(job)?;
                 self.queued += 1;

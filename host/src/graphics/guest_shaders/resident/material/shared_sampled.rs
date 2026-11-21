@@ -26,7 +26,18 @@ pub(super) fn lend(
     let native = if let Some(native) = catalogue.native.get() {
         for &i in &fixed {
             let row = native.get(i).expect("checked sampled catalogue ordinal");
-            let view = row.view(device).map_err(fault)?;
+            let view = match row {
+                SampledRow::Ready(view) => view.clone(),
+                SampledRow::Captured(_) => {
+                    // This shared row was admitted from the same retained
+                    // catalogue entry. Keep that original capture while its
+                    // warm view is materialised without the queue owner.
+                    let Some((CheckedView::Image(image), _)) = group.elements.get(&keys[i]) else {
+                        return Err(fault("captured sampled row lost its catalogue owner"));
+                    };
+                    image.realize_prepared(device)?
+                }
+            };
             descriptors.push((first + i, eager(binding, i, view)));
         }
         native.clone()
@@ -40,13 +51,13 @@ pub(super) fn lend(
             let row = if required.next_if_eq(&i).is_some() {
                 // Fixed or guarded alternatives establish the original eager
                 // import cut before publishing any shared readiness.
-                let view = image.realize(device)?;
+                let view = image.realize_prepared(device)?;
                 descriptors.push((first + i, eager(binding, i, view.clone())));
                 SampledRow::Ready(view)
-            } else if image.prepare_ordered_sampled(device)? {
+            } else if image.prepare_ordered_detached(device)? {
                 SampledRow::Captured(image.clone())
             } else {
-                SampledRow::Ready(image.realize(device)?)
+                SampledRow::Ready(image.realize_prepared(device)?)
             };
             rows.push(row);
         }

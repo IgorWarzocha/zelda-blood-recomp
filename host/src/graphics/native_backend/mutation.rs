@@ -1,0 +1,79 @@
+//! Metadata mutations and sync observations wait without a core or GPU owner.
+use super::*;
+
+pub(super) fn required(owner: Owner, name: &str) -> bool {
+    // Resource SDK calls own pool mappings, texture incarnations and descriptor
+    // registrations. Device identity/modes and retained sync/event objects must
+    // also survive the detached preparation cut. Queue accounting is committed
+    // at that cut, so a reset cannot race it. External sync waits must observe
+    // accepted embedded fences, never an earlier fence while preparation has
+    // only reserved their order. Their deferred physical waits run lease-free.
+    // Queue fence/finish and queue, event and coherency progress stay free.
+    matches!(owner, Owner::Resource | Owner::DeviceObject)
+        || matches!(
+            name,
+            "nvnSyncFinalize"
+                | "nvnSyncWait"
+                | "nvnQueueWaitSync"
+                | "nvnEventFinalize"
+                | "nvnQueueResetMemoryUsageCounts"
+        )
+}
+
+pub(super) fn invoke(
+    cpu: &mut cpu::Cpu,
+    device: &SharedDevice,
+    owner: Owner,
+    name: &str,
+    can_retry: bool,
+) -> Result<Option<Deferred>, BootFault> {
+    match device.metadata.try_write() {
+        Ok(metadata) => {
+            return admit(
+                cpu,
+                &device.gpu,
+                "native NVN device",
+                can_retry,
+                |gpu, call| {
+                    let result = gpu.dispatch(owner, name, call);
+                    // admit may relinquish the vCPU while acquiring gpu. Drop
+                    // the lease before its core-back/checkpoint, including on
+                    // dispatch error. Deferred work runs after admission ends.
+                    drop(metadata);
+                    result
+                },
+            );
+        }
+        Err(TryLockError::Poisoned(_)) => {
+            return Err(BootFault::Poisoned {
+                what: "native NVN metadata",
+            });
+        }
+        Err(TryLockError::WouldBlock) => {}
+    }
+    // Only the ABI register payload crosses the wait. Copying Cpu ownership
+    // links would alias the live thread/fiber state used by wait_host_once.
+    let mut registers = cpu::Cpu::new();
+    registers.x = cpu.x;
+    registers.v = cpu.v;
+    let workers = active::with_rest(|rest| rest.workers.clone());
+    let result = workers.wait_host_once(cpu, || {
+        let _metadata = device.metadata.write().map_err(|_| BootFault::Poisoned {
+            what: "native NVN metadata",
+        })?;
+        // This lock order is shared with preparation: no caller waits for
+        // metadata while holding GuestDevice. The GPU worker takes no lease.
+        let mut gpu = lock_device(device)?;
+        let mut call = Call {
+            cpu: &mut registers,
+            deferred: None,
+            can_retry,
+        };
+        gpu.dispatch(owner, name, &mut call)?;
+        Ok(call.deferred)
+    });
+    // A handler may have committed ABI results before reporting a fault.
+    cpu.x = registers.x;
+    cpu.v = registers.v;
+    result
+}

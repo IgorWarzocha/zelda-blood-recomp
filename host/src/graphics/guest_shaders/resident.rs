@@ -8,9 +8,10 @@ use super::{
     *,
 };
 use crate::graphics::guest_memory::DescriptorWitness;
+use crate::graphics::native_backend::Preparation as Device;
 use nvn::{
-    BindingLayout, Descriptor, DescriptorMaterial, DescriptorValue, Device, PhysicalSlice,
-    PhysicalUse, Pipeline, Sampler,
+    BindingLayout, Descriptor, DescriptorMaterial, DescriptorValue, PhysicalSlice, PhysicalUse,
+    Pipeline, Sampler,
 };
 use std::collections::VecDeque;
 mod constants;

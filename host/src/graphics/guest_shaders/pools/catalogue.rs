@@ -44,10 +44,10 @@ pub(super) struct Catalogue {
 }
 
 impl Catalogue {
-    fn new(resources: &Resources, pool: &DescriptorPool) -> Self {
-        Self {
+    fn new(resources: &Resources, pool: &DescriptorPool) -> Result<Self, BootFault> {
+        Ok(Self {
             rows: resources
-                .texture_descriptors(pool)
+                .texture_descriptors(pool)?
                 .into_iter()
                 .map(|(id, binding)| {
                     (
@@ -61,7 +61,7 @@ impl Catalogue {
                 })
                 .collect(),
             wide: Default::default(),
-        }
+        })
     }
 
     pub fn ids(&self) -> Vec<u32> {
@@ -127,7 +127,7 @@ impl Catalogues {
         resources: &Resources,
         pool: &DescriptorPool,
         witness: &DescriptorWitness,
-    ) -> Arc<Catalogue> {
+    ) -> Result<Arc<Catalogue>, BootFault> {
         let key = witness.key();
         if let Some((i, hit)) =
             self.entries
@@ -141,17 +141,17 @@ impl Catalogues {
         {
             let entry = self.entries.remove(i).unwrap();
             self.entries.push_front(entry);
-            return hit;
+            return Ok(hit);
         }
-        let catalogue = Arc::new(Catalogue::new(resources, pool));
+        let catalogue = Arc::new(Catalogue::new(resources, pool)?);
         if catalogue.rows.len() > 65_536 {
-            return catalogue;
+            return Ok(catalogue);
         }
         self.entries.retain(|(old, _)| old[0] != key[0]);
         self.entries
             .push_front((key, DescriptorCached::new(catalogue.clone(), [witness])));
         self.entries.truncate(4);
-        catalogue
+        Ok(catalogue)
     }
 
     pub(super) fn record(&mut self, checked: usize) {
@@ -173,7 +173,7 @@ impl Catalogues {
             }
         }
         let rows = Arc::new(SamplerRows::retained(
-            resources.sampler_descriptors(pool).into_iter().collect(),
+            resources.sampler_descriptors(pool)?.into_iter().collect(),
         )?);
         self.samplers.retain(|(old, _)| old[0] != key[0]);
         self.samplers

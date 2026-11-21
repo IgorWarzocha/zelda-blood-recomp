@@ -16,29 +16,24 @@ pub(in crate::graphics) struct DescriptorWitness {
     pub(super) indices: [Option<Weak<cache::Index>>; 3],
 }
 
-pub(in crate::graphics) struct DescriptorStamp<'a> {
-    pub(super) pool: &'a DescriptorPool,
-    pub(super) generations: [Option<&'a Generation>; 3],
-}
+pub(in crate::graphics) struct DescriptorStamp(DescriptorWitness);
 
-impl DescriptorStamp<'_> {
-    pub fn key(&self) -> [u64; 3] {
-        let [backing, virtual_slots, virtual_map] = self.generations;
-        [
-            self.pool.identity(),
-            virtual_slots.or(backing).map_or(0, Generation::number),
-            virtual_map.map_or(0, Generation::number),
-        ]
+impl DescriptorStamp {
+    pub(super) fn new(pool: &DescriptorPool, generations: [Option<&Generation>; 3]) -> Self {
+        let [backing, virtual_slots, virtual_map] = generations;
+        Self(DescriptorWitness {
+            identity: DescriptorIdentity::Directory(pool.identity()),
+            key: [
+                pool.identity(),
+                virtual_slots.or(backing).map_or(0, Generation::number),
+                virtual_map.map_or(0, Generation::number),
+            ],
+            indices: generations.map(|generation| generation.map(Generation::witness)),
+        })
     }
 
     pub fn witness(&self) -> DescriptorWitness {
-        DescriptorWitness {
-            identity: DescriptorIdentity::Directory(self.pool.identity()),
-            key: self.key(),
-            indices: self
-                .generations
-                .map(|generation| generation.map(Generation::witness)),
-        }
+        self.0.clone()
     }
 }
 

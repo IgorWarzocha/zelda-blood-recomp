@@ -5,7 +5,8 @@ use super::{
     graphics::{Graphics, Targets},
 };
 use crate::graphics::guest_memory::{PreparedTextureView, TextureBinding, TextureUsage};
-use nvn::{Device, TextureView, abi as vk};
+use crate::graphics::native_backend::Preparation as Device;
+use nvn::{TextureView, abi as vk};
 use std::sync::Arc;
 
 pub(super) struct Attachments {
@@ -25,7 +26,7 @@ impl Attachments {
             return Ok(hit.clone());
         }
         let result = Arc::new(Self::realize(device, targets)?);
-        // The host device owner serializes materialization.
+        // The retained preparation owner serializes this target product.
         let _ = targets.native.set(result.clone());
         Ok(result)
     }
@@ -41,7 +42,7 @@ impl Attachments {
                     return Err(fault("NVN color attachment is not a color image"));
                 }
                 formats.push(image.info().format);
-                colors.push(Some(image.realize(device)?));
+                colors.push(Some(image.realize_prepared(device)?));
             } else {
                 formats.push(vk::Format::UNDEFINED);
                 colors.push(None);
@@ -60,7 +61,7 @@ impl Attachments {
                     "NVN depth-stencil attachment has no depth/stencil aspect",
                 ));
             }
-            let view = image.realize(device)?;
+            let view = image.realize_prepared(device)?;
             if aspects.contains(vk::ImageAspectFlags::DEPTH) {
                 depth_format = format;
                 depth = Some(view.clone());

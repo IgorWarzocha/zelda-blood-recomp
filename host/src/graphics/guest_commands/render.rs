@@ -16,12 +16,13 @@ use super::{
     vertices::Vertices,
 };
 use crate::graphics::{
-    guest_memory::Resources,
+    guest_memory::ReadResources as Resources,
     guest_shaders::{self, GraphicsInterface, Launch, RootWords, StagePacket, StageRequest},
-    native_backend::DeviceModes,
+    native_backend::{DeviceModes, Preparation as Device},
     native_scene::Marker,
 };
-use nvn::{BindingLayout, Device, DrawArgs, Recording, ShaderPacket, abi as vk};
+use nvn::{BindingLayout, DrawArgs, Recording, ShaderPacket, abi as vk};
+pub(in crate::graphics::guest_commands) use pipelines::Demand;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
@@ -33,8 +34,8 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn demand_graphics(&self, pso: usize) {
-        self.pipelines.demand(pso);
+    pub(super) fn demand(&self) -> Demand {
+        self.pipelines.demand()
     }
 }
 
@@ -379,7 +380,7 @@ impl Cache {
         {
             let directory = register.patch.texture_pool.as_ref();
             if let Some(directory) = directory {
-                requirements.bind(&[resources.descriptor_witness(directory)])?;
+                requirements.bind(&[resources.descriptor_witness(directory)?])?;
             }
             Marker::origin(
                 device,

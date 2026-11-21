@@ -1,6 +1,7 @@
 //! Startup and live drawing install the same device-local graphics executable.
 mod live;
 mod startup;
+pub(in crate::graphics::guest_commands) use live::Demand;
 
 use super::{
     Assembly, Attachments, BootFault, DeviceModes, Graphics, InputLayout, fault, guest_shaders,
@@ -24,8 +25,8 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn demand(&self, pso: usize) {
-        self.live.demand(pso);
+    pub(super) fn demand(&self) -> Demand {
+        self.live.demand()
     }
 }
 
@@ -332,7 +333,7 @@ impl Cache {
     #[allow(clippy::too_many_arguments)]
     pub fn live(
         &mut self,
-        device: &Device,
+        device: &crate::graphics::native_backend::Preparation,
         graphics: &Graphics,
         modes: DeviceModes,
         topology: vk::PrimitiveTopology,

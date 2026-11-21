@@ -5,6 +5,7 @@ mod encode;
 mod native;
 mod pending;
 mod stream;
+mod syncs;
 mod variants;
 use super::{
     BootFault, DeviceModes, DeviceRef, Point, bindings::Registers, clear::Clear, compute::Dispatch,
@@ -12,7 +13,7 @@ use super::{
     requirements::Requirements, texture_copy,
 };
 use crate::graphics::{
-    guest_memory::{DescriptorCached, Resources},
+    guest_memory::{DescriptorCached, ReadResources},
     guest_shaders,
 };
 pub(super) use pending::Pending;
@@ -106,6 +107,7 @@ pub(super) struct List {
     pub control: Option<u64>,
     pub patch: Context,
     parts: Box<[Part]>,
+    syncs: syncs::Sequence,
     state_only: Option<Option<u8>>,
     single_launch: bool,
     inputs: Inputs,
@@ -154,8 +156,8 @@ pub(super) struct Realize<'a> {
     pub queue: u32,
     pub samples: Option<&'a nvn::Samples>,
     pub values: &'a BTreeMap<u64, u64>,
-    pub device: &'a mut nvn::Device,
-    pub resources: &'a mut Resources,
+    pub device: &'a mut crate::graphics::native_backend::Preparation,
+    pub resources: &'a ReadResources,
     pub shaders: &'a mut guest_shaders::State,
     pub render: &'a mut render::Cache,
     pub recording_pool: &'a nvn::RecordingPool,
@@ -165,6 +167,7 @@ pub(super) struct Realize<'a> {
 
 impl Draft {
     pub fn finish(self, device: DeviceRef, control: Option<u64>) -> List {
+        let syncs = syncs::Sequence::new(&self.parts);
         let mut inputs = Inputs::default();
         let mut state_only = Some(None);
         let mut launches = 0usize;
@@ -223,6 +226,7 @@ impl Draft {
             command_bytes: self.command_bytes,
             patch: self.context,
             parts: self.parts.into_boxed_slice(),
+            syncs,
             state_only,
             single_launch: straight_line && launches == 1,
             inputs,

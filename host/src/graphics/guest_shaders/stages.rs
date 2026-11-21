@@ -77,7 +77,7 @@ impl Cache {
         input: StageRequest<'_>,
         directory: &Pools<'_>,
         stable: &mut StableCache,
-        device: &mut nvn::Device,
+        device: &mut crate::graphics::native_backend::Preparation,
         records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
         self.requests += 1;
@@ -142,7 +142,7 @@ impl Cache {
                         recipe
                             .pointer_witness
                             .as_ref()
-                            .is_none_or(|w| w.current(directory.resources))
+                            .is_none_or(|w| directory.resources.pointer_current(w))
                             .then(|| (i, recipe.packet(stable, device, records)))
                     })
                     .flatten()
@@ -168,7 +168,7 @@ impl Cache {
         };
         let catalogues = &mut self.catalogues;
         let selected = self.selections.select(key, |words| {
-            let witnesses = directory.stamps(descriptor_usage)
+            let witnesses = directory.stamps(descriptor_usage)?
                 .map(|stamp| stamp.map(|stamp| stamp.witness()));
             let descriptors = Descriptors::select(
                 &analysis,

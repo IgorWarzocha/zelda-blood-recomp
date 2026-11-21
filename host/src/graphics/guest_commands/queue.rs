@@ -6,7 +6,9 @@ use super::{
 };
 use crate::active;
 use std::{collections::VecDeque, sync::Arc};
+mod admission;
 mod stream;
+pub(super) use admission::Reservation;
 
 pub(super) struct Queue {
     samples: Option<nvn::Samples>,
@@ -168,7 +170,8 @@ pub(super) fn invoke(
         }
         "nvnQueueFlush" => {
             state.queue(x[0])?;
-            // Submit accepts the actual command buffers before returning.
+            // Submission already reserved its logical order. Reap completed
+            // physical work without draining a pending preparation or event.
             device.retire().map_err(fault)?;
         }
         "nvnQueueFenceSync" => {
@@ -336,10 +339,10 @@ impl Prepared {
 
     pub(in crate::graphics) fn issue(
         self,
-        guest: &mut GuestDevice,
+        owner: crate::graphics::native_backend::SharedDevice,
         address: u64,
     ) -> Result<(), BootFault> {
-        stream::submit(self, guest, address)
+        stream::submit(self, owner, address)
     }
 }
 

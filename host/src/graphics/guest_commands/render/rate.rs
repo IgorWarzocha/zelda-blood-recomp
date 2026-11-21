@@ -69,7 +69,9 @@ impl Rates {
         if *image == [0; 16] && primitive.rates == [0; 16] {
             return Ok((Default::default(), None));
         }
-        let view = binding.prepare_view(TextureUsage::Rate)?.realize(device)?;
+        let view = binding
+            .prepare_view(TextureUsage::Rate)?
+            .realize_prepared(device)?;
         let rate = device
             .rate_binding(view, *image, extent, flip_y)
             .map_err(fault)?;

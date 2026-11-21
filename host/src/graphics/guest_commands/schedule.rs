@@ -20,6 +20,7 @@ pub(super) enum Block {
 pub(super) enum Work {
     Batch(Batch),
     Wait { source: Issue, end: Issue },
+    Preparing(Arc<super::queue::Reservation>),
 }
 
 pub(super) struct Batch {
@@ -43,21 +44,31 @@ impl Work {
         match self {
             Self::Batch(batch) => &batch.end,
             Self::Wait { end, .. } => end,
+            Self::Preparing(reservation) => &reservation.end,
         }
     }
 }
 
 impl Batch {
-    pub fn new(lists: Vec<Arc<Native>>) -> Result<Self, BootFault> {
+    pub fn new(
+        lists: Vec<Arc<Native>>,
+        plan: &mut super::sync::SyncPlan,
+    ) -> Result<Self, BootFault> {
+        // A rejected fragment must not leave its earlier fences published with
+        // no accepted producer. Later fragments keep their reservation order.
+        plan.check(
+            lists
+                .iter()
+                .flat_map(|list| list.points.iter().map(|(_, point)| point)),
+        )?;
         let mut syncs = VecDeque::new();
         for (_, point) in lists.iter().flat_map(|list| &list.points) {
             match point {
                 Point::Fence(sync) => {
-                    let issue = Issue::pending();
-                    sync.fence(issue.clone())?;
+                    let issue = plan.fence(sync)?;
                     syncs.push_back(SyncAction::Fence(issue));
                 }
-                Point::Wait(sync) => syncs.push_back(SyncAction::Wait(sync.issue()?)),
+                Point::Wait(sync) => syncs.push_back(SyncAction::Wait(plan.wait(sync)?)),
                 _ => {}
             }
         }
@@ -139,9 +150,7 @@ impl Batch {
                         let records = gpu
                             .recording_pool
                             .ok_or_else(|| fault("pending NVN program without a recording pool"))?;
-                        match recording
-                            .poll(gpu.device, records, |pso| gpu.render.demand_graphics(pso))
-                        {
+                        match recording.poll(gpu.device, records, |pso| gpu.demand.graphics(pso)) {
                             Ok(Some(program)) => {
                                 native.to_mut().push(program);
                                 None
@@ -273,7 +282,7 @@ impl Batch {
 }
 
 pub(super) struct Gpu<'a> {
-    pub(super) render: &'a super::render::Cache,
+    pub(super) demand: &'a super::render::Demand,
     pub device: &'a mut nvn::Device,
     pub resources: &'a mut Resources,
     pub scene: &'a mut Option<native_scene::State>,
@@ -305,6 +314,14 @@ impl Gpu<'_> {
                         Some(Block::Issue)
                     }
                 }
+                Work::Preparing(reservation) => {
+                    if reservation.ready() {
+                        self.publish(&reservation.end, queue.tail.clone())?;
+                        None
+                    } else {
+                        Some(Block::Issue)
+                    }
+                }
             };
             if blocked.is_some() {
                 queue.work.push_front(work);
@@ -329,7 +346,7 @@ pub(super) fn pump_one(
         queues,
         pending,
         wake,
-        render,
+        render_demand,
         recording_pool,
         ..
     } = &mut guest.commands;
@@ -337,14 +354,14 @@ pub(super) fn pump_one(
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN queue", address)))?;
     let blocked = Gpu {
-        render,
+        demand: render_demand,
         device: &mut guest.device,
         resources: &mut guest.resources,
         scene: &mut guest.scene,
         space,
         progress,
         wake,
-        recording_pool: recording_pool.as_ref(),
+        recording_pool: recording_pool.as_deref(),
         issued_programs: 0,
     }
     .advance(queue)?;

@@ -2,12 +2,12 @@
 //! slot-ten descriptor and GPU-visible UBO at that command's ordered position.
 use super::{BootFault, Marker, fault};
 use crate::graphics::{
-    guest_memory::{DescriptorPool, Resources, TextureUsage},
+    guest_memory::{DescriptorPool, ReadResources as Resources, TextureUsage},
     guest_shaders::Bindings,
-    native_backend::DeviceModes,
+    native_backend::{DeviceModes, Preparation as Device},
 };
 use nvn::{
-    Device, Draw,
+    Draw,
     scene::{CAMERA_BYTES, SceneHdr, SceneOrigin},
 };
 
@@ -32,7 +32,7 @@ impl Marker {
         };
         let sampled = texture
             .prepare_view(TextureUsage::Sampled)?
-            .realize(device)?;
+            .realize_prepared(device)?;
         let Some(hdr) = SceneHdr::qualify(sampled, color_zero).map_err(fault)? else {
             return Ok(None);
         };

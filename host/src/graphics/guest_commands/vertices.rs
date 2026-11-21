@@ -2,7 +2,8 @@
 //! from texture conversion for RGB and scaled integer formats.
 use super::{BootFault, fault, graphics::Graphics};
 use crate::graphics::guest_shaders::GraphicsInterface;
-use nvn::{Device, PhysicalSlice, abi as vk};
+use crate::graphics::native_backend::Preparation as Device;
+use nvn::{PhysicalSlice, abi as vk};
 use std::sync::Arc;
 
 #[derive(Default)]

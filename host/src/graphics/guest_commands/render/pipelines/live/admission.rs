@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -48,8 +48,20 @@ pub(super) struct Pool {
     threads: Vec<JoinHandle<()>>,
 }
 
+/// Issue priority is independent of the preparation cache owner.
+#[derive(Clone, Default)]
+pub(in crate::graphics::guest_commands) struct Demand(Arc<OnceLock<Weak<Inbox>>>);
+
+impl Demand {
+    pub(in crate::graphics::guest_commands) fn graphics(&self, pso: usize) {
+        if let Some(inbox) = self.0.get().and_then(Weak::upgrade) {
+            inbox.demand(pso);
+        }
+    }
+}
+
 impl Pool {
-    pub fn start(wake: &Arc<Wake>) -> Result<Self, BootFault> {
+    pub fn start(wake: &Arc<Wake>, demand: &Demand) -> Result<Self, BootFault> {
         let (send, recv) = mpsc::channel::<Admitted>();
         let recv = Arc::new(Mutex::new(recv));
         let mut pool = Self {
@@ -57,6 +69,7 @@ impl Pool {
             ceiling: guest_shaders::startup_workers(MAX_WORKERS).max(1),
             threads: Vec::new(),
         };
+        let _ = demand.0.set(Arc::downgrade(&pool.inbox));
         for i in 0..pool.ceiling {
             let recv = recv.clone();
             let wake = wake.clone();
@@ -109,9 +122,11 @@ impl Pool {
         self.inbox.ready.notify_one();
         Ok(())
     }
+}
 
-    pub fn demand(&self, pso: usize) {
-        let mut queue = self.inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+impl Inbox {
+    fn demand(&self, pso: usize) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, urgent)) = queue.selected.as_mut().filter(|(id, _)| *id == pso) {
             *urgent = true;
         } else if let Some(index) = queue.discovered.iter().position(|r| r.id() == pso) {
@@ -122,7 +137,7 @@ impl Pool {
         }
         drop(queue);
         event("issue_priority", pso);
-        self.inbox.ready.notify_one();
+        self.ready.notify_one();
         CompilationPermit::wake_waiters();
     }
 }

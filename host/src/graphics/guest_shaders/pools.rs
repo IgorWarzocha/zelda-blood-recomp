@@ -4,8 +4,8 @@ use super::{
     *,
 };
 use crate::graphics::guest_memory::{
-    DescriptorPool, DescriptorStamp, DescriptorWitness, PreparedTextureView, Resources,
-    TextureBinding, TextureUsage,
+    DescriptorPool, DescriptorStamp, DescriptorWitness, PreparedTextureView,
+    ReadResources as Resources, TextureBinding, TextureUsage,
 };
 use nvn::abi as vk;
 use std::cell::OnceCell;
@@ -83,13 +83,16 @@ impl<'a> Pools<'a> {
         }
     }
 
-    pub fn stamps(&self, required: [bool; 2]) -> [Option<DescriptorStamp<'_>>; 2] {
+    pub fn stamps(&self, required: [bool; 2]) -> Result<[Option<DescriptorStamp>; 2], BootFault> {
         let pools = [self.textures, self.samplers];
-        std::array::from_fn(|index| {
-            pools[index]
+        let mut stamps = [None, None];
+        for index in 0..2 {
+            stamps[index] = pools[index]
                 .filter(|_| required[index])
                 .map(|pool| self.resources.descriptor_stamp(pool))
-        })
+                .transpose()?;
+        }
+        Ok(stamps)
     }
 
     pub fn identities(&self, required: [bool; 2]) -> [u64; 2] {
@@ -160,12 +163,15 @@ impl<'a> Pools<'a> {
         &self,
         cache: &mut Catalogues,
         witness: Option<&DescriptorWitness>,
-    ) -> Option<&Catalogue> {
-        let (pool, witness) = self.textures.zip(witness)?;
-        Some(
-            self.opaque_images
-                .get_or_init(|| cache.get(self.resources, pool, witness)),
-        )
+    ) -> Result<Option<&Catalogue>, BootFault> {
+        let Some((pool, witness)) = self.textures.zip(witness) else {
+            return Ok(None);
+        };
+        if self.opaque_images.get().is_none() {
+            let catalogue = cache.get(self.resources, pool, witness)?;
+            let _ = self.opaque_images.set(catalogue);
+        }
+        Ok(self.opaque_images.get().map(Arc::as_ref))
     }
 
     pub fn wide_sampled(
@@ -174,7 +180,7 @@ impl<'a> Pools<'a> {
         witness: Option<&DescriptorWitness>,
         request: ViewRequest,
     ) -> Result<Arc<[WideGroup]>, BootFault> {
-        let Some(catalogue) = self.catalogue(cache, witness) else {
+        let Some(catalogue) = self.catalogue(cache, witness)? else {
             return Ok(Arc::default());
         };
         let (groups, checked) = catalogue.wide(request)?;
@@ -186,9 +192,10 @@ impl<'a> Pools<'a> {
         &self,
         cache: &mut Catalogues,
         witness: Option<&DescriptorWitness>,
-    ) -> Vec<u32> {
-        self.catalogue(cache, witness)
-            .map_or_else(Vec::new, Catalogue::ids)
+    ) -> Result<Vec<u32>, BootFault> {
+        Ok(self
+            .catalogue(cache, witness)?
+            .map_or_else(Vec::new, Catalogue::ids))
     }
 
     pub fn sampler(&self, id: u32) -> Result<Option<[u8; 44]>, BootFault> {

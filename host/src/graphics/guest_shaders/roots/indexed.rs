@@ -2,7 +2,7 @@
 //! live NVN buffers, never substitute for a GPU table load. Unknown selections
 //! stay guarded; an unresolved displacement stays inside its candidate object.
 use super::*;
-use crate::graphics::guest_memory::{PointerHistory, PointerWitness, Resources};
+use crate::graphics::guest_memory::{PointerHistory, PointerWitness, ReadResources as Resources};
 use crate::graphics::guest_shaders::banks::Bank;
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
 
@@ -66,7 +66,7 @@ pub(in crate::graphics::guest_shaders) fn append(
         return Ok(None);
     }
     let tag = trace.then(|| super::super::startup::hex(source.identity()));
-    let mut witness = resources.pointer_witness();
+    let mut witness = resources.pointer_witness()?;
     let mut reads = BTreeMap::<(u64, usize), Option<Vec<u8>>>::new();
     let mut word = |address: u64,
                     size: usize,
@@ -83,7 +83,7 @@ pub(in crate::graphics::guest_shaders) fn append(
             .as_deref()
             .and_then(|d| d.get(at..at + 8))
             .map(|p| u64::from_le_bytes(p.try_into().unwrap()));
-        Ok(history.select(resources, address + at as u64, fresh))
+        resources.select_pointer(history, address + at as u64, fresh)
     };
     let mut extra = BTreeSet::new();
     for ((bank, size, byte, stride), consumers) in tables {
@@ -107,7 +107,7 @@ pub(in crate::graphics::guest_shaders) fn append(
                 let mut ptr = first;
                 let mut opaque = retained;
                 for &hop in hops {
-                    let Some((base, size)) = resources.buffer_owner(ptr, &mut witness) else {
+                    let Some((base, size)) = resources.buffer_owner(ptr, &mut witness)? else {
                         if let Some(tag) = &tag {
                             eprintln!(
                                 "nvn.pointer_hop source={tag} bank={bank} byte={index:x} parent={ptr:x} hop={hop} no_sdk_buffer"
@@ -134,7 +134,7 @@ pub(in crate::graphics::guest_shaders) fn append(
                     opaque |= prior;
                     ptr = next;
                 }
-                let Some((base, size)) = resources.buffer_owner(ptr, &mut witness) else {
+                let Some((base, size)) = resources.buffer_owner(ptr, &mut witness)? else {
                     if !hops.is_empty()
                         && let Some(tag) = &tag
                     {

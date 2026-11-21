@@ -6,9 +6,9 @@ use super::{
 };
 use crate::graphics::{
     guest_memory::{TextureBinding, TextureUsage},
-    native_backend::DeviceModes,
+    native_backend::{DeviceModes, Preparation as Device},
 };
-use nvn::{Device, Recording, abi as vk};
+use nvn::{Recording, abi as vk};
 
 #[derive(Clone, Copy)]
 pub(super) enum Clear {
@@ -153,7 +153,7 @@ fn record_target(
     if area.extent.width == 0 || area.extent.height == 0 {
         return Ok(());
     }
-    let view = prepared.realize(device)?;
+    let view = prepared.realize_prepared(device)?;
     device
         .record(recording, |record| {
             record.clear_attachment(&view, area, layer_count, aspects, value)

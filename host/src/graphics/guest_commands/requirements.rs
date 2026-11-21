@@ -1,6 +1,8 @@
 //! Only live mutations of inputs consumed by this sealed list can revoke it.
 use super::{BootFault, DeviceModes, fault};
-use crate::graphics::guest_memory::{DescriptorIdentity, DescriptorWitness, Resources};
+use crate::graphics::guest_memory::{
+    DescriptorIdentity, DescriptorWitness, ReadResources as Resources,
+};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -83,7 +85,7 @@ impl Requirements {
 
     pub fn current(&self, resources: &Resources) -> bool {
         self.holes.values().all(nvn::MapVacancy::current)
-            && self.pointers.values().all(|w| w.current(resources))
+            && self.pointers.values().all(|w| resources.pointer_current(w))
     }
 
     pub fn descriptor_witnesses(&self) -> impl Iterator<Item = &DescriptorWitness> {

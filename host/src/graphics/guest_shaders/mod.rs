@@ -80,6 +80,18 @@ impl StageLink {
 }
 
 impl State {
+    pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
+        let programs = std::mem::take(&mut self.programs);
+        let preparation = std::mem::take(self);
+        self.programs = programs;
+        preparation
+    }
+
+    pub(in crate::graphics) fn restore_preparation(&mut self, mut preparation: Self) {
+        std::mem::swap(&mut self.programs, &mut preparation.programs);
+        *self = preparation;
+    }
+
     pub(crate) fn set_directory(&mut self, directory: &Path) {
         self.compilation.compiler.set_directory(directory);
     }
@@ -109,8 +121,8 @@ impl State {
 
     pub(super) fn prepare_packet(
         &mut self,
-        device: &mut nvn::Device,
-        resources: &super::guest_memory::Resources,
+        device: &mut super::native_backend::Preparation,
+        resources: &super::guest_memory::ReadResources,
         request: StageRequest<'_>,
         records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
@@ -127,7 +139,7 @@ impl State {
 
     pub(super) fn compute_pipeline(
         &mut self,
-        device: &nvn::Device,
+        device: &super::native_backend::Preparation,
         stage: &StagePacket,
     ) -> Result<nvn::Pipeline, BootFault> {
         self.stable

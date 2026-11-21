@@ -1,8 +1,9 @@
 //! Typed image clear; attachment position and ambient raster state do not apply.
 use super::{BootFault, Call, fault, graphics::words};
 use crate::graphics::guest_memory::{ClearRegion, Resources, TextureBinding, TextureUsage};
+use crate::graphics::native_backend::Preparation as Device;
 use nvn::{
-    Device, Recording, TextureViewInfo, abi as vk,
+    Recording, TextureViewInfo, abi as vk,
     guest_layout::{FormatInfo, format_info},
 };
 
@@ -54,7 +55,7 @@ impl ClearTexture {
         let Some(value) = self.value else {
             return Ok(());
         };
-        let surface = self.texture.surface(device)?;
+        let surface = self.texture.surface_prepared(device)?;
         let r = self.rectangle.native;
         let layers = self.rectangle.layers.clone();
         let volume = self.texture.desc.target == 2;

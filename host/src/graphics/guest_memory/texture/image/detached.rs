@@ -1,0 +1,82 @@
+//! Warm image/view work needs only retained owners. Cold source acquisition
+//! remains under the live device so it keeps the original coherency cut.
+use super::*;
+use crate::graphics::native_backend::Preparation;
+
+impl PreparedTextureView {
+    pub(in crate::graphics) fn realize_prepared(
+        &self,
+        device: &Preparation,
+    ) -> Result<nvn::TextureView, BootFault> {
+        if let Some(view) = self.realized.get() {
+            return Ok(view.clone());
+        }
+        let view = self.binding.view_prepared(device, self.usage, &self.info)?;
+        Ok(self.realized.get_or_init(|| view).clone())
+    }
+
+    pub(in crate::graphics) fn prepare_ordered_detached(
+        &self,
+        device: &Preparation,
+    ) -> Result<bool, BootFault> {
+        let owner = &self.binding.owner;
+        if !owner.pool.is_live() {
+            return Err(fault("NVN sampled image backing has retired"));
+        }
+        if self.usage != TextureUsage::Sampled || self.realized.get().is_some() {
+            return Ok(false);
+        }
+        {
+            let image = owner.image.lock().map_err(fault)?;
+            if image.surface.is_some() || image.initial.is_some() {
+                return Ok(false);
+            }
+            if owner.pool.source.is_none() {
+                return Ok(true);
+            }
+        }
+        device.cold_image(|native| self.prepare_ordered_sampled(native))
+    }
+}
+
+impl TextureBinding {
+    pub(in crate::graphics) fn surface_prepared(
+        &self,
+        device: &Preparation,
+    ) -> Result<nvn::Surface, BootFault> {
+        if !self.owner.pool.is_live() {
+            return Err(fault("NVN texture backing has retired"));
+        }
+        if let Some(surface) = self.owner.image.lock().map_err(fault)?.surface.clone() {
+            return Ok(surface);
+        }
+        device.cold_image(|native| self.surface(native))
+    }
+
+    fn view_prepared(
+        &self,
+        device: &Preparation,
+        usage: TextureUsage,
+        info: &nvn::TextureViewInfo,
+    ) -> Result<nvn::TextureView, BootFault> {
+        if !self.owner.pool.is_live() {
+            return Err(fault("NVN texture backing has retired"));
+        }
+        let key = (self.view, usage, info.kind);
+        let surface = {
+            let image = self.owner.image.lock().map_err(fault)?;
+            if let Some(view) = image.views.get(&key) {
+                return Ok(view.clone());
+            }
+            image.surface.clone()
+        };
+        let Some(surface) = surface else {
+            // Never acquire Device while retaining an image-state lock: issue
+            // holds Device before visiting the same image incarnation.
+            return device.cold_image(|native| self.realize_view(native, usage, info));
+        };
+        let view = device.texture_view(&surface, info.clone()).map_err(fault)?;
+        let mut image = self.owner.image.lock().map_err(fault)?;
+        Ok(image.views.entry(key).or_insert(view).clone())
+    }
+}

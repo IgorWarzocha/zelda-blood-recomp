@@ -127,10 +127,7 @@ impl Resources {
         self.descriptor_stamp(pool).witness()
     }
 
-    pub(in crate::graphics) fn descriptor_stamp<'a>(
-        &'a self,
-        pool: &'a DescriptorPool,
-    ) -> DescriptorStamp<'a> {
+    pub(in crate::graphics) fn descriptor_stamp(&self, pool: &DescriptorPool) -> DescriptorStamp {
         let backing = self.descriptors.physical.get(&pool.0.pool.serial);
         let virtual_slots = pool
             .0
@@ -142,10 +139,7 @@ impl Resources {
             .pool
             .is_virtual()
             .then_some(&self.pools.descriptor_map);
-        DescriptorStamp {
-            pool,
-            generations: [backing, virtual_slots, virtual_map],
-        }
+        DescriptorStamp::new(pool, [backing, virtual_slots, virtual_map])
     }
 
     pub(in crate::graphics) fn descriptor_pool(

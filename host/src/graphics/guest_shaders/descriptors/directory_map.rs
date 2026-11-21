@@ -61,7 +61,7 @@ impl Directories {
     pub fn upload(
         &mut self,
         map: DirectoryMap,
-        device: &nvn::Device,
+        device: &nvn::Preparation,
     ) -> Result<Option<nvn::PhysicalSlice>, BootFault> {
         const RETAINED_BYTES: usize = 8 * 1024 * 1024;
         const MIN_BYTES: usize = 16 * 1024;
