@@ -11,6 +11,8 @@ pub(super) struct Recipes {
     sources: HashMap<usize, VecDeque<Entry>>,
     order: VecDeque<usize>,
     entries: usize,
+    source_evictions: u64,
+    stage_evictions: u64,
 }
 
 impl Recipes {
@@ -29,6 +31,10 @@ impl Recipes {
         self.sources.get_mut(&id)
     }
 
+    pub(super) fn retention_totals(&self) -> (usize, u64, u64) {
+        (self.entries, self.source_evictions, self.stage_evictions)
+    }
+
     pub(super) fn install(&mut self, id: usize, recipe: Entry) {
         // The exact Source Arc retained in every entry makes the source ID
         // non-recyclable for the life of a bucket.
@@ -36,11 +42,14 @@ impl Recipes {
         let entries = self.sources.entry(id).or_default();
         self.entries -= entries.len();
         entries.push_front(recipe);
+        self.source_evictions += entries.len().saturating_sub(RECIPES_PER_SOURCE) as u64;
         entries.truncate(RECIPES_PER_SOURCE);
         self.entries += entries.len();
         while self.entries > RECIPES_PER_STAGE {
             let coldest = self.order.pop_front().expect("recipe retention order");
-            self.entries -= self.sources.remove(&coldest).unwrap().len();
+            let retired = self.sources.remove(&coldest).unwrap().len();
+            self.entries -= retired;
+            self.stage_evictions += retired as u64;
         }
     }
 }

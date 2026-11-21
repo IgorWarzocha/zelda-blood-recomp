@@ -8,6 +8,7 @@ use super::{
 };
 use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness};
 
+mod diagnostics;
 mod materials;
 mod recipes;
 mod scalars;
@@ -70,6 +71,7 @@ pub(super) struct Cache {
     scalar_programs: scalars::Programs,
     requests: u64,
     recipe_hits: u64,
+    misses: diagnostics::Misses,
 }
 
 impl Cache {
@@ -94,10 +96,17 @@ impl Cache {
                 lent: native_lent,
                 expanded: native_expanded,
             } = &stable.native_rows;
+            let misses = &self.misses;
+            let material_retention = self.selections.retention_totals();
+            let (recipe_entries, recipe_source_evictions, recipe_stage_evictions) = self
+                .entries
+                .iter()
+                .map(recipes::Recipes::retention_totals)
+                .fold((0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits}",
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits} {misses} {material_retention} recipe_entries={recipe_entries} recipe_source_evictions={recipe_source_evictions} recipe_stage_evictions={recipe_stage_evictions}",
                     self.requests - 1,
                     self.recipe_hits,
                     compilation.material_link_hits,
@@ -127,25 +136,26 @@ impl Cache {
             usage
         };
         let descriptor_pools = directory.identities(descriptor_usage);
+        let mut miss = diagnostics::Miss::Source;
         if let Some(entries) = entries
             && let Some((hit, packet)) = entries.iter_mut().enumerate().find_map(|(i, entry)| {
-                let matches = entry.launch == input.launch
-                    && entry.words == input.words
-                    && entry.descriptor_pools == descriptor_pools
-                    && (Arc::ptr_eq(&entry.bindings, input.bindings)
-                        || &entry.bindings == input.bindings)
-                    && entry.graphics.as_ref() == input.graphics;
-                if !matches {
+                if let Some(reason) = entry.key_miss(&input, descriptor_pools) {
+                    miss = miss.max(reason);
                     return None;
                 }
+                miss = miss.max(diagnostics::Miss::Descriptors);
                 entry
                     .recipe
                     .with_mut(|recipe| {
-                        recipe
+                        if recipe
                             .pointer_witness
                             .as_ref()
-                            .is_none_or(|w| directory.resources.pointer_current(w))
-                            .then(|| (i, recipe.packet(stable, device, records)))
+                            .is_some_and(|w| !directory.resources.pointer_current(w))
+                        {
+                            miss = diagnostics::Miss::Pointers;
+                            return None;
+                        }
+                        Some((i, recipe.packet(stable, device, records)))
                     })
                     .flatten()
             })
@@ -155,6 +165,7 @@ impl Cache {
             entries.push_front(entry);
             return packet;
         }
+        self.misses.record(miss);
         let analysis = match analyzed {
             Some(analysis) => analysis,
             None => input.source.analysis().map_err(fault)?,

@@ -2,6 +2,7 @@
 use super::*;
 use std::collections::VecDeque;
 
+mod diagnostics;
 mod retention;
 use retention::{Charge, Retention};
 
@@ -22,6 +23,7 @@ struct Entry {
     material: DescriptorCached<Selected>,
     charge: Charge,
     referenced: bool,
+    exact: bool,
 }
 
 #[derive(Clone)]
@@ -45,6 +47,7 @@ pub(super) struct Selections {
     directory_receipts: u64,
     exact_hits: u64,
     directory_hits: u64,
+    retention_totals: diagnostics::RetentionTotals,
 }
 
 impl Selections {
@@ -55,9 +58,24 @@ impl Selections {
             &[Option<u32>],
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
     ) -> Result<Selected, BootFault> {
-        if let Some(entry) = self.entries.get_mut(&key)
-            && let Some(hit) = entry.material.with_mut(|material| material.clone())
-        {
+        let hit = match self.entries.get_mut(&key) {
+            Some(entry) => {
+                let hit = entry.material.with_mut(|material| material.clone());
+                if hit.is_none() {
+                    if entry.exact {
+                        self.retention_totals.slot_revoked += 1;
+                    } else {
+                        self.retention_totals.directory_revoked += 1;
+                    }
+                }
+                hit.map(|hit| (entry, hit))
+            }
+            None => {
+                self.retention_totals.key_misses += 1;
+                None
+            }
+        };
+        if let Some((entry, hit)) = hit {
             entry.referenced = true;
             self.hits += 1;
             if !hit.witnesses.is_empty() {
@@ -109,12 +127,14 @@ impl Selections {
         let charge = Charge::new(&selected.material.descriptors, key.words.len());
         if charge.standalone() > ROW_BUDGET {
             // An oversized material still executes, without cache ownership.
+            self.retention_totals.oversized += 1;
             return Ok(selected);
         }
         let entry = Entry {
             material: DescriptorCached::new(selected.clone(), &*selected.witnesses),
             charge,
             referenced: true,
+            exact,
         };
         if let Some(revoked) = self.entries.get_mut(&key) {
             self.retained.release(&revoked.charge);
@@ -137,9 +157,18 @@ impl Selections {
             } else {
                 self.retained.release(&entry.charge);
                 self.entries.remove(&key);
+                self.retention_totals.evictions += 1;
             }
         }
         Ok(selected)
+    }
+
+    pub fn retention_totals(&self) -> diagnostics::Snapshot<'_> {
+        diagnostics::Snapshot {
+            totals: &self.retention_totals,
+            entries: self.entries.len(),
+            rows: self.retained.rows(),
+        }
     }
 
     pub fn totals(&self) -> (u64, u64, u64) {
