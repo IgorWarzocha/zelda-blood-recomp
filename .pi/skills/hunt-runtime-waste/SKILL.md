@@ -8,7 +8,16 @@ trace to the class of operations that share it. Name the real completion
 event. Submitted work, decoded pictures and host redraws are not displayed
 guest frames.
 
-Find the first unexplained delay. Join request or frame identities across preparation, enqueue, execution and publication. Separate CPU service, waiting and runnable delay. Low GPU utilisation does not identify the missing producer. Nested wall spans cannot be added as CPU time.
+Find the first unexplained delay. Join request or frame identities across
+preparation, enqueue, execution and publication. Separate CPU service, waiting
+and runnable delay. Low GPU utilisation does not identify the missing producer.
+Nested wall spans cannot be added as CPU time. Resolve substantial unidentified
+sampled-instruction buckets against the exact executable and loaded-library
+mappings before choosing a transformation. Capture mapping and build identities
+after late libraries load. A stripped driver, allocator or destructor can
+dominate while named project functions show scattered small costs. Distinguish
+the sampled instruction from unreliable unwind tails, and qualify partial
+caller evidence.
 
 At that delay, find the policy that makes the work mandatory. Ask what the
 consumer needs, who already established it, and what changed since then.
