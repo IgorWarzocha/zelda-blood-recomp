@@ -9,9 +9,9 @@ use crate::graphics::guest_shaders::banks::Bank;
 mod captures;
 mod plan;
 use captures::Captures;
-pub(in crate::graphics::guest_shaders) use plan::{Tables, plan};
+pub(in crate::graphics::guest_shaders) use plan::{Program, Tables, plan};
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
-type Consumers = BTreeSet<(Vec<i32>, u32, Extent)>;
+type Consumers = Vec<(Arc<[i32]>, u32, Extent)>;
 
 pub(in crate::graphics::guest_shaders) fn append(
     tables: Tables,
@@ -95,7 +95,7 @@ pub(in crate::graphics::guest_shaders) fn append(
             'consumer: for (hops, access, extent) in &consumers {
                 let mut ptr = first;
                 let mut opaque = retained;
-                for &hop in hops {
+                for &hop in hops.iter() {
                     let Some((base, size)) = resources.buffer_owner(ptr, &mut witness)? else {
                         if let Some(tag) = &tag {
                             eprintln!(

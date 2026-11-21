@@ -36,7 +36,15 @@ impl Material {
         analysis: &n::Analysis,
         words: &[Option<u32>],
     ) -> Self {
-        let qualify = qualification::Plan::compile(&descriptors, analysis, words).map(Arc::new);
+        Self::new_prepared(descriptors, &qualification::Program::new(analysis), words)
+    }
+
+    pub(in crate::graphics::guest_shaders) fn new_prepared(
+        descriptors: Descriptors<CheckedView>,
+        program: &qualification::Program,
+        words: &[Option<u32>],
+    ) -> Self {
+        let qualify = program.bind(&descriptors, words).map(Arc::new);
         Self {
             descriptors,
             qualify,

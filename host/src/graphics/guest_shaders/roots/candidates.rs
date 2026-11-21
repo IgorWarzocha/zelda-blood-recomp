@@ -9,6 +9,26 @@ pub(super) fn append(
     program: &n::ScalarProgram,
     windows: &mut Vec<Window>,
 ) {
+    append_origins(
+        analysis,
+        direct_candidates(analysis, banks),
+        banks,
+        source,
+        launch,
+        program,
+        windows,
+    )
+}
+
+fn append_origins<'a>(
+    analysis: &n::Analysis,
+    origins: impl Iterator<Item = (u8, u32, u32, n::PointerPath, &'a n::GlobalExtent)>,
+    banks: &Banks,
+    source: &n::Source,
+    launch: Launch,
+    program: &n::ScalarProgram,
+    windows: &mut Vec<Window>,
+) {
     // Only expand direct pointers when the immutable bank and full address
     // window are known. A pointer loaded from guest memory is never read here:
     // its producer can still be in this command buffer.
@@ -16,7 +36,7 @@ pub(super) fn append(
     let access = analysis.global_access & (n::ACCESS_READ | n::ACCESS_WRITE);
     let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let mut extra = Vec::new();
-    for (bank, byte, permission, path, shape) in direct_candidates(analysis, banks) {
+    for (bank, byte, permission, path, shape) in origins {
         if path.depth != 0 {
             continue;
         }
@@ -102,4 +122,66 @@ fn direct_candidates<'a>(
             (end <= len && end + u64::from(r.stride) > len)
                 .then_some((r.bank, r.byte, r.access, r.path, &r.extent))
         }))
+}
+
+enum Origin {
+    Direct(usize),
+    Indexed(usize),
+}
+pub(super) struct Program(Box<[Origin]>);
+impl Program {
+    pub(super) fn new(
+        analysis: &n::Analysis,
+        banks: &[banks::program::Shape; n::CBUF_COUNT],
+    ) -> Self {
+        let direct = analysis
+            .global_roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| root.path.depth == 0)
+            .map(|(i, _)| Origin::Direct(i));
+        let indexed = analysis
+            .indexed_global_roots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, root)| {
+                if root.path.depth != 0 || !root.extent.displacement.as_ref()?.terms.is_empty() {
+                    return None;
+                }
+                let banks::program::Shape::Immutable(len) = banks.get(usize::from(root.bank))?
+                else {
+                    return None;
+                };
+                let end = u64::from(root.byte) + 8;
+                (end <= *len as u64 && end + u64::from(root.stride) > *len as u64)
+                    .then_some(Origin::Indexed(i))
+            });
+        Self(direct.chain(indexed).collect())
+    }
+
+    pub(super) fn append(
+        &self,
+        analysis: &n::Analysis,
+        banks: &Banks,
+        source: &n::Source,
+        launch: Launch,
+        program: &n::ScalarProgram,
+        windows: &mut Vec<Window>,
+    ) {
+        let origins = self.0.iter().map(|origin| match *origin {
+            Origin::Direct(i) => {
+                let root = &analysis.global_roots[i];
+                (root.bank, root.byte, root.access, root.path, &root.extent)
+            }
+            Origin::Indexed(i) => {
+                let root = &analysis.indexed_global_roots[i];
+                (root.bank, root.byte, root.access, root.path, &root.extent)
+            }
+        });
+        append_origins(analysis, origins, banks, source, launch, program, windows);
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + std::mem::size_of_val(self.0.as_ref())
+    }
 }

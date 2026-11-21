@@ -1,6 +1,9 @@
 //! Queue binding state and the native compiler's NVN2 constant banks.
 use super::*;
 mod dependencies;
+pub(super) mod program;
+mod read;
+pub(in crate::graphics) use read::BindingRead;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {

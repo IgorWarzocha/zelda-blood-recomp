@@ -15,10 +15,13 @@ use nvn::{
 };
 use std::collections::VecDeque;
 mod constants;
+mod inputs;
+pub(super) use inputs::PacketInputs;
 mod fade;
 mod mappings;
 mod material;
 mod qualification;
+pub(super) use qualification::Program as QualificationProgram;
 mod root_data;
 use mappings::resident_uses;
 pub(super) use material::Material;
@@ -113,12 +116,14 @@ impl Recipe {
                 return Ok(Arc::clone(packet));
             }
         }
-        let packet = Arc::new(self.materialize(cache, device, records)?);
+        let packet = Arc::new(PacketInputs::from(self).materialize(cache, device, records)?);
         *resident = Some((revision, Arc::clone(&packet)));
         Ok(packet)
     }
+}
 
-    fn materialize(
+impl PacketInputs<'_> {
+    pub(in crate::graphics::guest_shaders) fn materialize(
         &self,
         cache: &NativeCache,
         device: &mut Device,
@@ -186,7 +191,7 @@ impl Recipe {
                     continue;
                 }
                 Bank::Source { offset, len } => {
-                    cache.constant(&self.source, *offset, *len, device)?
+                    cache.constant(self.source, *offset, *len, device)?
                 }
             };
             constants[slot] = constant(slice.address(), slice.size())?;
@@ -196,7 +201,7 @@ impl Recipe {
             });
         }
         let mut windows = Vec::with_capacity(self.windows.len());
-        for window in &self.windows {
+        for window in self.windows {
             for (range, index) in resident_uses(
                 device,
                 &mut guest_ranges,
@@ -227,7 +232,7 @@ impl Recipe {
             roots::state(constants, (0, 0), image, fault_address, self.words),
             embedded,
             windows,
-            self.hint_pointers.clone(),
+            self.hint_pointers.to_vec(),
         );
         let capacity = layout.capacity();
         let async_work = scene_stage.is_none()
@@ -329,18 +334,18 @@ impl Recipe {
         Ok(StagePacket {
             null_checks: null_checks.into(),
             holes,
-            artifact: Arc::clone(&self.artifact),
+            artifact: Arc::clone(self.artifact),
             graphics_request: self.graphics_request,
             root: address,
             uses: uses.into(),
-            layout: self.layout.clone(),
+            layout: Arc::clone(self.layout),
             materials,
             qualifiers,
             indirect_driver,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),
             mappings: mappings.into_boxed_slice(),
-            witnesses: Arc::clone(&self.witnesses),
+            witnesses: Arc::clone(self.witnesses),
             pointers: self.pointer_witness.clone(),
             scene,
             scene_origin_reader,

@@ -4,6 +4,8 @@ use nvn::{TextureInput, TextureInputOrigin};
 use std::collections::{BTreeMap, BTreeSet};
 mod charge;
 mod footprint;
+mod program;
+pub(in crate::graphics::guest_shaders) use program::Program;
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 type BankWord = (u8, u32);
@@ -31,64 +33,6 @@ impl Plan {
 
     pub(super) fn fixed_keys(&self, group: usize) -> impl Iterator<Item = u32> + '_ {
         self.fixed.get(&group).into_iter().flatten().copied()
-    }
-
-    pub(super) fn compile(
-        descriptors: &super::super::descriptors::Descriptors<CheckedView>,
-        analysis: &n::Analysis,
-        words: &[Option<u32>],
-    ) -> Option<Self> {
-        if analysis.images.len() != words.len() {
-            return None;
-        }
-        let mut plan = Self {
-            fixed: BTreeMap::new(),
-            whole: BTreeSet::new(),
-            picks: Vec::new(),
-            dependencies: BTreeSet::new(),
-        };
-        for (index, group) in descriptors.images.iter().enumerate() {
-            // Never narrow storage accesses: their read/write authority is a
-            // separate fact from the sampled handle selected at this cut.
-            if group.declaration.kind != n::ImageKind::Sampled {
-                plan.whole.insert(index);
-            }
-        }
-        for (usage, word) in analysis.images.iter().zip(words) {
-            if usage.kind != n::ImageKind::Sampled {
-                continue;
-            }
-            let groups: Vec<_> = descriptors
-                .images
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| g.declaration.instructions.contains(&usage.instruction))
-                .map(|(index, _)| index)
-                .collect();
-            if groups.is_empty() {
-                continue;
-            }
-            if let Some(word) = word {
-                for index in groups {
-                    plan.fixed.entry(index).or_default().insert(word & TIC_MASK);
-                }
-                continue;
-            }
-            if let Some((source, word_offset, words)) = uniform_origin(*usage, analysis) {
-                let pick = Pick {
-                    groups,
-                    source,
-                    word_offset,
-                };
-                if !plan.picks.contains(&pick) {
-                    plan.dependencies.extend(words);
-                    plan.picks.push(pick);
-                }
-            } else {
-                plan.whole.extend(groups);
-            }
-        }
-        (!plan.picks.is_empty()).then_some(plan)
     }
 
     pub(super) fn realize(
@@ -216,7 +160,7 @@ struct BoundSelector {
 impl Selector {
     pub(super) fn bind(
         self: &Arc<Self>,
-        recipe: &Recipe,
+        recipe: &PacketInputs<'_>,
         constants: &[n::ConstantBank; n::CBUF_COUNT],
         spans: super::root_data::Spans,
     ) -> Option<Arc<dyn nvn::TextureQualifier>> {

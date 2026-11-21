@@ -2,6 +2,8 @@
 //! Unknown source alternatives and failed queued resolution retain their own
 //! access classes. Candidate discovery never establishes completeness.
 use super::*;
+mod program;
+pub(in crate::graphics::guest_shaders) use program::Program;
 
 const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
 
@@ -131,6 +133,28 @@ fn admit(
     if root.stride == 0 || !byte.is_multiple_of(4) || len < 8 || byte > len - 8 {
         return Err(Failure::Boundary);
     }
+    admit_range(
+        root,
+        (byte, len),
+        banks,
+        source,
+        launch,
+        bound,
+        evaluator,
+        windows,
+    )
+}
+
+fn admit_range(
+    root: &n::IndexedGlobalRoot,
+    (byte, len): (usize, usize),
+    banks: &Banks,
+    source: &n::Source,
+    launch: Launch,
+    bound: &[Window],
+    evaluator: &mut n::ScalarEvaluator,
+    windows: &mut Vec<Window>,
+) -> Result<(), Failure> {
     let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let shape = &root.extent;
     let extent = shape
