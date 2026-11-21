@@ -1,12 +1,13 @@
-//! Metadata mutations and sync observations wait without a core or GPU owner.
+//! Metadata mutations wait without a core or GPU owner.
 use super::*;
 
 pub(super) fn required(owner: Owner, name: &str) -> bool {
     // Pool mappings and retirement, device identity/modes and sync/event objects must
     // also survive the detached preparation cut. Queue accounting is committed
-    // at that cut, so a reset cannot race it. External sync waits must observe
-    // accepted embedded fences, never an earlier fence while preparation has
-    // only reserved their order. Their deferred physical waits run lease-free.
+    // at that cut, so a reset cannot race it. Queue admission already publishes
+    // each embedded fence's exact pending Issue. Sync observations retain that
+    // Issue without waiting for unrelated preparation; physical receipt binding
+    // and deferred completion waits remain at their original queue points.
     // Queue fence/finish and queue, event and coherency progress stay free.
     // Mapped visibility operates under GuestDevice and its exact CPU/GPU
     // ownership ledger. It changes no mapping or registered descriptor. A
@@ -64,11 +65,7 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
         && !label)
         || matches!(
             name,
-            "nvnSyncFinalize"
-                | "nvnSyncWait"
-                | "nvnQueueWaitSync"
-                | "nvnEventFinalize"
-                | "nvnQueueResetMemoryUsageCounts"
+            "nvnSyncFinalize" | "nvnEventFinalize" | "nvnQueueResetMemoryUsageCounts"
         )
 }
 

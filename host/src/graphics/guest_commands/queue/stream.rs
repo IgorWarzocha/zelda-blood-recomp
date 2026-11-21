@@ -110,11 +110,14 @@ pub(super) fn admit(
         bytes = add(bytes, list.command_bytes)?;
     }
     let control = add(queue.control_bytes, prepared.lists.len() as u64 * 64)?;
-    let syncs = SyncPlan::capture(&prepared.lists)?;
+    let mut syncs = SyncPlan::capture(&prepared.lists)?;
     let reservation = Reservation::new(wake);
     queue.command_bytes = bytes;
     queue.control_bytes = control;
     queue.work.push_back(Work::Preparing(reservation.clone()));
+    // External waits can now retain this accepted producer's exact Issues.
+    // Their physical receipts remain unset until the original fence points.
+    syncs.accept();
     let context = queue.context.clone();
     let samples = queue.samples.clone();
     let identity = queue.identity;

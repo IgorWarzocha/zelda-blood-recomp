@@ -1,5 +1,6 @@
 //! One admission cut owns each logical sync occurrence, including repeated
-//! calls of a cached list. Preparing or dropping a suffix never publishes it.
+//! calls of a cached list. Accepted fences expose pending Issues immediately;
+//! only their original queue points bind physical completion.
 use super::{BootFault, Issue, Kind, SyncPoint, fault, point::Reservation};
 use crate::graphics::guest_commands::{Point, list::List};
 use std::{
@@ -64,9 +65,26 @@ impl SyncPlan {
         Ok(Self { pending })
     }
 
-    /// Qualify a whole native fragment before publishing any of its fences.
-    /// The guest owner and metadata lease keep finalization out of the
-    /// interval between this check and acceptance of the checked fragment.
+    /// Called only after the producer reservation is in its queue, while the
+    /// authoritative guest owner still excludes SDK observers. Publication
+    /// exposes the exact pending Issue, never a physical completion receipt.
+    pub fn accept(&mut self) {
+        for entry in &mut self.pending {
+            let error = match &entry.action {
+                Ok(Action::Fence(reservation)) => reservation.publish().err(),
+                _ => None,
+            };
+            // Keep a failed occurrence at its original point. Its accepted
+            // producer reports through the shared preparation failure owner.
+            if let Some(error) = error {
+                entry.action = Err(error);
+            }
+        }
+    }
+
+    /// Qualify the entire native fragment before consuming sync occurrences.
+    /// The metadata lease keeps finalization out of this admitted producer;
+    /// pending logical Issues do not imply any physical work has completed.
     pub fn check<'a>(&self, points: impl Iterator<Item = &'a Point>) -> Result<(), BootFault> {
         let mut pending = self.pending.iter();
         for point in points {
@@ -86,8 +104,8 @@ impl SyncPlan {
         Ok(())
     }
 
-    /// Consume this only when the owning native prefix has passed admission.
-    /// Publication cannot overwrite a later external fence's reserved order.
+    /// Consume only after the owning native prefix passes admission. Its
+    /// idempotent publication cannot overwrite a later external fence order.
     pub fn fence(&mut self, point: &SyncPoint) -> Result<Issue, BootFault> {
         let Action::Fence(reservation) = self.next(point, Kind::Fence)? else {
             unreachable!()

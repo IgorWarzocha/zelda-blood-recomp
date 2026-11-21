@@ -54,8 +54,8 @@ impl Batch {
         lists: Vec<Arc<Native>>,
         plan: &mut super::sync::SyncPlan,
     ) -> Result<Self, BootFault> {
-        // A rejected fragment must not leave its earlier fences published with
-        // no accepted producer. Later fragments keep their reservation order.
+        // Logical fence Issues already belong to this accepted producer.
+        // Qualify the whole fragment before consuming its ordered occurrences.
         plan.check(
             lists
                 .iter()
