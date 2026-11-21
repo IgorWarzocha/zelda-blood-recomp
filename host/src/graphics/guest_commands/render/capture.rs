@@ -25,6 +25,7 @@ impl Cache {
         resources: &Resources,
         device: &mut Device,
         records: &nvn::RecordingPool,
+        mut plans: Option<&mut guest_shaders::Plans>,
     ) -> Result<Option<Captured>, BootFault> {
         if next.empty() || graphics.render_enable == Some(false) {
             return Ok(None);
@@ -99,72 +100,32 @@ impl Cache {
             self.interfaces.insert(input_key.clone(), inputs.clone());
             inputs
         };
-        let mut driver = [0; 6];
-        driver[0] = match next.command {
-            Command::Direct { first_instance, .. } | Command::Indexed { first_instance, .. } => {
-                first_instance
-            }
-            _ => 0,
-        };
         let mut mesh_words = None;
         let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;
-        let task = (mesh && graphics.geometry_mode == Some(1))
-            .then(|| register.stages[6].source.as_ref())
-            .flatten();
-        let first = if let Command::Mesh { first, groups } = next.command {
-            driver[2..5].copy_from_slice(&groups);
-            first
-        } else {
-            0
-        };
-        let initial = if task.is_some() { 6 } else { 7 };
         let mut stages: pipelines::StageSet<guest_shaders::Captured> = Default::default();
-        for (output, slot) in [(0, 0), (1, 1), (2, 6), (3, 7)] {
-            if (slot == 0 && mesh) || (slot == 6 && task.is_none()) || (slot == 7 && !mesh) {
-                continue;
-            }
-            let stage = &register.stages[slot];
-            let Some(source) = &stage.source else {
-                if slot == 0 || slot == 7 {
-                    return Err(fault(("NVN draw missing required shader slot", slot)));
-                }
-                continue;
-            };
-            let paired;
-            let source = if slot == 7 {
-                paired = shaders.pair_mesh(source, task);
-                &paired
-            } else {
-                source
-            };
-            driver[5] = if slot == initial { first } else { 0 };
-            let launch = match &args {
-                DrawArgs::Indirect { .. } => Launch::GraphicsIndirect(driver),
-                DrawArgs::MeshIndirect { .. } => Launch::MeshIndirect {
-                    first_in_driver: mesh_words.is_some() && slot == initial,
-                    first_in_root: mesh_words.is_some() && slot >= 6,
-                },
-                _ => Launch::Graphics(driver),
-            };
-            let packet = shaders.capture_packet(
+        for input in stages::inputs(next, graphics, register, shaders) {
+            let input = input?;
+            let request = &input.request;
+            let packet = shaders.capture_planned_packet(
                 device,
                 resources,
                 StageRequest {
-                    source,
-                    bindings: &stage.bindings,
-                    launch,
+                    source: &request.source,
+                    bindings: &request.bindings,
+                    launch: request.launch,
                     graphics: Some(&inputs.interface),
                     textures: register.patch.texture_pool.as_ref(),
                     samplers: register.patch.sampler_pool.as_ref(),
                     words: RootWords {
                         flags: (graphics.color.unwrap_or(COLOR) >> 12) & 15,
                         alpha_reference: graphics.alpha_ref.unwrap_or_default().to_bits(),
-                        first_mesh_group: if slot >= 6 { first } else { 0 },
+                        first_mesh_group: input.first_mesh_group,
                     },
                 },
                 records,
+                plans.as_deref_mut(),
             )?;
-            stages[output] = Some(packet);
+            stages[input.output] = Some(packet);
         }
         Ok(Some(Captured {
             next,

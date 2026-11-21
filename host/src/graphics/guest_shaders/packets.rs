@@ -10,9 +10,34 @@ impl State {
         request: StageRequest<'_>,
         records: &nvn::RecordingPool,
     ) -> Result<Captured, BootFault> {
+        self.capture_planned_packet(device, resources, request, records, None)
+    }
+
+    pub(in crate::graphics) fn plan_sources(
+        &mut self,
+        requests: Vec<PlanningRequest>,
+        records: &nvn::RecordingPool,
+    ) -> Result<Plans, BootFault> {
+        self.recipes.plan_sources(requests, records)
+    }
+
+    pub(in crate::graphics) fn capture_planned_packet(
+        &mut self,
+        device: &mut Preparation,
+        resources: &ReadResources,
+        request: StageRequest<'_>,
+        records: &nvn::RecordingPool,
+        plans: Option<&mut Plans>,
+    ) -> Result<Captured, BootFault> {
         let pools = pools::Pools::new(resources, request.textures, request.samplers, records);
-        self.recipes
-            .capture(&mut self.compilation, request, &pools, &self.stable, device)
+        self.recipes.capture(
+            &mut self.compilation,
+            request,
+            &pools,
+            &self.stable,
+            device,
+            plans,
+        )
     }
 
     pub(in crate::graphics) fn prepare_packet(

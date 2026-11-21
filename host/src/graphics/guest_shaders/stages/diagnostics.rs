@@ -69,35 +69,46 @@ impl Entry {
         if self.descriptor_pools != descriptor_pools {
             return Some(Miss::Directories);
         }
+        if let Some(miss) = self.bindings_miss(input.bindings, ignored_ubo) {
+            return Some(miss);
+        }
+        (self.graphics.as_ref() != input.graphics).then_some(Miss::Graphics)
+    }
+
+    pub(super) fn bindings_miss(
+        &self,
+        bindings: &Arc<super::Bindings>,
+        ignored_ubo: &mut u64,
+    ) -> Option<Miss> {
         // Keep field order and identity shortcuts. UBO ranges outside the
         // produced Banks/global-bound footprint cannot affect this recipe.
-        if !Arc::ptr_eq(&self.bindings, input.bindings) {
-            if self.bindings.ubo != input.bindings.ubo {
+        if !Arc::ptr_eq(&self.bindings, bindings) {
+            if self.bindings.ubo != bindings.ubo {
                 if !self
                     .bindings
                     .ubo
-                    .selected_equal(&input.bindings.ubo, self.ubo_inputs)
+                    .selected_equal(&bindings.ubo, self.ubo_inputs)
                 {
                     return Some(Miss::Ubo);
                 }
                 *ignored_ubo += 1;
             }
-            if self.bindings.ssbo != input.bindings.ssbo {
+            if self.bindings.ssbo != bindings.ssbo {
                 return Some(Miss::Ssbo);
             }
-            if self.bindings.textures != input.bindings.textures {
+            if self.bindings.textures != bindings.textures {
                 return Some(Miss::Textures);
             }
-            if self.bindings.samplers != input.bindings.samplers {
+            if self.bindings.samplers != bindings.samplers {
                 return Some(Miss::Samplers);
             }
-            if self.bindings.images != input.bindings.images {
+            if self.bindings.images != bindings.images {
                 return Some(Miss::Images);
             }
-            if self.bindings.roots != input.bindings.roots {
+            if self.bindings.roots != bindings.roots {
                 return Some(Miss::Roots);
             }
         }
-        (self.graphics.as_ref() != input.graphics).then_some(Miss::Graphics)
+        None
     }
 }

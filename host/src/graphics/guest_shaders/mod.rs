@@ -31,7 +31,7 @@ pub(super) use program::Program;
 pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
 pub(super) use scene::{SceneImage, ScenePatch, SceneSpan};
-pub(super) use stages::{Captured, RootWords, StageRequest};
+pub(super) use stages::{Captured, PlanningRequest, Plans, RootWords, StageRequest};
 pub(super) use startup::{device_stage, stage_layout};
 pub(super) use startup_graphics::GraphicsStartupProduct;
 pub(super) use startup_work::startup_workers;

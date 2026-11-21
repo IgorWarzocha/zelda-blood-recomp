@@ -90,6 +90,7 @@ impl Launch {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Bank {
     Empty,
     Bytes(Arc<[u8]>),
@@ -101,6 +102,7 @@ pub(crate) enum Bank {
     Guest(Range),
 }
 
+#[derive(Clone)]
 pub(crate) struct Banks {
     pub banks: [Bank; n::CBUF_COUNT],
 }

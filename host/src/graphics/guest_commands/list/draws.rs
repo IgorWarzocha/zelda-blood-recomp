@@ -1,5 +1,5 @@
-//! Bound the ordered capture window, then fan out owned stage packets and
-//! replay completed draws at their original native recording positions.
+//! Plan immutable sources across a bounded draw window, acquire resource inputs
+//! in guest order, then return native products to their original positions.
 use super::*;
 
 const WINDOW: usize = 32;
@@ -11,6 +11,11 @@ pub(super) struct Draws {
 }
 
 enum Entry {
+    Draw { draw: Draw, context: Context },
+    Barrier { standalone: bool },
+}
+
+enum Captured {
     Draw {
         draw: render::Captured,
         context: Context,
@@ -34,32 +39,12 @@ impl Draws {
     ) -> Result<(), BootFault> {
         native.requirements.contextual();
         native.requirements.modes(owner.modes)?;
-        let captured = owner.render.capture(
-            draw,
-            &context.graphics,
-            &context.registers,
-            owner.shaders,
-            owner.resources,
-            owner.device,
-            owner.recording_pool,
-        );
-        match captured {
-            Ok(Some(draw)) => {
-                let stages = draw.stages.each_ref().map(Option::is_some);
-                self.entries.push(Entry::Draw {
-                    draw,
-                    context: context.clone(),
-                    stages,
-                });
-                self.draws += 1;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                // Earlier packet failures retain precedence over a later
-                // capture failure, and completed prefixes keep their place.
-                self.drain(owner, native, pending, output, cursor)?;
-                return Err(error);
-            }
+        if !draw.empty() && context.graphics.render_enable != Some(false) {
+            self.entries.push(Entry::Draw {
+                draw,
+                context: context.clone(),
+            });
+            self.draws += 1;
         }
         if self.draws >= WINDOW {
             self.drain(owner, native, pending, output, cursor)?;
@@ -101,11 +86,57 @@ impl Draws {
         }
         let mut entries = std::mem::take(&mut self.entries);
         self.draws = 0;
-        let requests = entries
+        let mut planning = Vec::new();
+        for entry in &entries {
+            if let Entry::Draw { draw, context } = entry {
+                planning.extend(render::planning_requests(
+                    *draw,
+                    &context.graphics,
+                    &context.registers,
+                    owner.shaders,
+                ));
+            }
+        }
+        let mut plans = owner.shaders.plan_sources(planning, owner.recording_pool)?;
+        let mut captured = Vec::with_capacity(entries.len());
+        let mut failure = None;
+        for entry in entries.drain(..) {
+            match entry {
+                Entry::Barrier { standalone } => captured.push(Captured::Barrier { standalone }),
+                Entry::Draw { draw, context } => match owner.render.capture(
+                    draw,
+                    &context.graphics,
+                    &context.registers,
+                    owner.shaders,
+                    owner.resources,
+                    owner.device,
+                    owner.recording_pool,
+                    Some(&mut plans),
+                ) {
+                    Ok(Some(draw)) => {
+                        let stages = draw.stages.each_ref().map(Option::is_some);
+                        captured.push(Captured::Draw {
+                            draw,
+                            context,
+                            stages,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                },
+            }
+        }
+        drop(plans);
+        // Earlier packet failures retain precedence over a later capture
+        // failure. Only this already captured prefix can be published.
+        let requests = captured
             .iter_mut()
             .filter_map(|entry| match entry {
-                Entry::Draw { draw, .. } => Some(draw),
-                Entry::Barrier { .. } => None,
+                Captured::Draw { draw, .. } => Some(draw),
+                Captured::Barrier { .. } => None,
             })
             .flat_map(|draw| draw.stages.iter_mut().filter_map(Option::take))
             .collect();
@@ -118,13 +149,13 @@ impl Draws {
                 owner.recording_pool,
             )?
             .into_iter();
-        for entry in entries.drain(..) {
+        for entry in captured {
             if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
                 native.flush(owner, pending)?;
                 output.ready(native, cursor, owner)?;
             }
             match entry {
-                Entry::Barrier { standalone } => {
+                Captured::Barrier { standalone } => {
                     if pending.is_none() && standalone {
                         native
                             .programs
@@ -135,7 +166,7 @@ impl Draws {
                             .barrier();
                     }
                 }
-                Entry::Draw {
+                Captured::Draw {
                     draw,
                     context,
                     stages: required,
@@ -167,6 +198,6 @@ impl Draws {
             output.ready(native, cursor, owner)?;
         }
         self.entries = entries;
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 }

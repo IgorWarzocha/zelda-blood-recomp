@@ -25,6 +25,10 @@ impl Recipes {
         self.order.push_back(id);
     }
 
+    pub(super) fn peek(&self, id: usize) -> Option<&VecDeque<Entry>> {
+        self.sources.get(&id)
+    }
+
     pub(super) fn source(&mut self, id: usize) -> Option<&mut VecDeque<Entry>> {
         if !self.sources.contains_key(&id) {
             return None;

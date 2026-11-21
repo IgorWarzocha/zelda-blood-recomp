@@ -5,6 +5,7 @@ pub(super) use capture::Captured;
 mod fade;
 mod pipelines;
 mod rate;
+mod stages;
 use super::{
     BootFault,
     attachments::Attachments,
@@ -25,6 +26,7 @@ use crate::graphics::{
 };
 use nvn::{BindingLayout, DrawArgs, Recording, ShaderPacket, abi as vk};
 pub(in crate::graphics::guest_commands) use pipelines::Demand;
+pub(super) use stages::planning_requests;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
@@ -139,7 +141,7 @@ impl Cache {
         records: &nvn::RecordingPool,
     ) -> Result<Option<SceneDraw>, BootFault> {
         let Some(mut captured) = self.capture(
-            next, graphics, register, shaders, resources, device, records,
+            next, graphics, register, shaders, resources, device, records, None,
         )?
         else {
             return Ok(None);

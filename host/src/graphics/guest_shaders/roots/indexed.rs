@@ -7,77 +7,30 @@ use crate::graphics::guest_memory::{
 };
 use crate::graphics::guest_shaders::banks::Bank;
 mod captures;
+mod plan;
 use captures::Captures;
+pub(in crate::graphics::guest_shaders) use plan::{Tables, plan};
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
 type Consumers = BTreeSet<(Vec<i32>, u32, Extent)>;
 
 pub(in crate::graphics::guest_shaders) fn append(
-    analysis: &n::Analysis,
+    tables: Tables,
     banks: &Banks,
     source: &n::Source,
     launch: Launch,
-    program: &n::ScalarProgram,
     resources: &Resources,
     history: &mut PointerHistory,
     windows: &mut Vec<Window>,
     trace: bool,
 ) -> Result<Option<Arc<PointerWitness>>, BootFault> {
-    let mut tables = BTreeMap::<(u8, u64, u32, u32), Consumers>::new();
-    let origins = analysis
-        .global_roots
-        .iter()
-        .map(|r| (r.bank, r.byte, u32::MAX, r.access, r.path, &r.extent))
-        .chain(
-            analysis
-                .indexed_global_roots
-                .iter()
-                .map(|r| (r.bank, r.byte, r.stride, r.access, r.path, &r.extent)),
-        );
-    for (bank, byte, stride, access, path, shape) in origins {
-        let size = match &banks.banks[usize::from(bank)] {
-            Bank::Guest(r) if r.address != 0 && r.size <= 65536 => r.size,
-            Bank::Bytes(b) if path.depth > 0 => b.len() as u64,
-            Bank::Source { len, .. } if path.depth > 0 => *len as u64,
-            _ => continue,
-        };
-        if u64::from(byte) + 8 > size || stride == 0 {
-            continue;
-        }
-        let access = access & (n::ACCESS_READ | n::ACCESS_WRITE);
-        if access == 0 {
-            continue;
-        }
-        let hop = &path.offsets[..usize::from(path.depth)];
-        let extent = shape.displacement.as_ref().and_then(|d| {
-            let (min, max) = if d.terms.is_empty() {
-                (d.constant, d.constant)
-            } else if let Launch::Compute(groups) = launch {
-                let r = d.evaluate_with(|term| {
-                    program
-                        .evaluator(groups, analysis.program.local_size)
-                        .evaluate(term, &mut |bank, byte| {
-                            banks.word(source, launch, bank, byte)
-                        })
-                })?;
-                (r.min, r.max)
-            } else {
-                return None;
-            };
-            Some((min, max.checked_add(i64::from(shape.bytes))?))
-        });
-        tables
-            .entry((bank, size, byte, stride))
-            .or_default()
-            .insert((hop.to_vec(), access, extent));
-    }
-    if tables.is_empty() {
+    if tables.0.is_empty() {
         return Ok(None);
     }
     let tag = trace.then(|| super::super::startup::hex(source.identity()));
     let mut witness = resources.pointer_witness()?;
     let mut reads = Captures::default();
     let mut extra = BTreeSet::new();
-    for ((bank, size, byte, stride), consumers) in tables {
+    for ((bank, size, byte, stride), consumers) in tables.0 {
         if consumers.iter().all(|(hops, _, _)| hops.is_empty())
             && let Bank::Guest(range) = banks.banks[usize::from(bank)]
         {

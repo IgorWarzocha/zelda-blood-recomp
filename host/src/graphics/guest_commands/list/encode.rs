@@ -66,15 +66,14 @@ impl List {
                     // boundary. Its own points and the recording limit still drain
                     // at their original positions.
                     if list.inline_launches {
-                        list.encode_parts(
-                            &resolve(prefix)?,
-                            owner,
-                            native,
-                            pending,
-                            output,
-                            cursor,
-                            draws,
-                        )?;
+                        let context = match resolve(prefix) {
+                            Ok(context) => context,
+                            Err(error) => {
+                                draws.drain(owner, native, pending, output, cursor)?;
+                                return Err(error);
+                            }
+                        };
+                        list.encode_parts(&context, owner, native, pending, output, cursor, draws)?;
                         continue;
                     }
                     draws.drain(owner, native, pending, output, cursor)?;
@@ -100,7 +99,14 @@ impl List {
                     }
                 }
                 Part::Launch { operation, prefix } => {
-                    let context = &resolve(prefix)?;
+                    let context = match resolve(prefix) {
+                        Ok(context) => context,
+                        Err(error) => {
+                            draws.drain(owner, native, pending, output, cursor)?;
+                            return Err(error);
+                        }
+                    };
+                    let context = &context;
                     let scene_window_reference = owner.device.scene_window_trace_enabled()
                         && matches!(operation, Launch::Draw(_))
                         && reference_window_stages(context);
