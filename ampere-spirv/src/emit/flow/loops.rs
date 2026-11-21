@@ -9,6 +9,10 @@ pub(super) struct LoopExits {
 }
 
 impl LoopExits {
+    pub(super) fn merge(&self) -> u32 {
+        self.merge
+    }
+
     fn record(&mut self, value: u32, predecessor: u32) {
         if let Some(selection) = &mut self.selection {
             selection.extend([value, predecessor]);

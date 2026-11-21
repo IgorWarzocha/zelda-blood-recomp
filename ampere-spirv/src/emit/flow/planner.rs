@@ -3,6 +3,7 @@ use super::{ExitTails, Inst, Island, IslandBody, Node};
 use crate::blocks::{Call, edges::Edges};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+mod indirect;
 mod participation;
 mod shared_tail;
 mod tails;
@@ -15,6 +16,7 @@ struct Control<'a> {
     calls: &'a BTreeMap<usize, Call>,
     islands: &'a BTreeMap<usize, Island>,
     shared_tails: bool,
+    targets: Option<&'a crate::blocks::QualifiedTargets>,
 }
 
 #[derive(Clone, Copy)]
@@ -23,6 +25,7 @@ struct Loop {
     latch: usize,
     continues: bool,
     tails: Option<ExitTails>,
+    scope: bool,
 }
 
 impl Loop {
@@ -41,7 +44,7 @@ fn successors(control: &Control<'_>, index: usize) -> Option<Vec<usize>> {
     }
     let instructions = control.instructions;
     let edges = match instructions[index] {
-        Inst::Indirect { .. } => return None,
+        Inst::Indirect { .. } => return control.targets?.at(index).map(<[usize]>::to_vec),
         Inst::Branch { target, guard } => {
             if target >= instructions.len() {
                 return None;
@@ -87,9 +90,12 @@ pub(in crate::emit) fn plan(
         calls: calls.unwrap_or(&empty),
         islands,
         shared_tails,
+        targets: None,
     };
     plan_range(&control, &mut Bodies::new(), 0, instructions.len(), None)
 }
+
+pub(in crate::emit) use indirect::qualified;
 
 fn plan_range(
     control: &Control<'_>,
@@ -128,6 +134,7 @@ fn plan_range(
                     latch,
                     continues: false,
                     tails: None,
+                    scope: false,
                 });
         }
     }
@@ -266,6 +273,7 @@ fn region(
                     latch: island.end - 2,
                     continues: false,
                     tails: None,
+                    scope: true,
                 };
                 let (body, falls) = plan_range(control, bodies, at + 1, exit.end(), Some(exit))?;
                 nodes.push(Node::Scope {
@@ -450,7 +458,15 @@ fn region(
                 });
                 at = target;
             }
-            Inst::Indirect { .. } => return None,
+            Inst::Indirect { reg, .. } => {
+                let cases = indirect::cases(control, edges, index, loops, bodies, at, end, active)?;
+                nodes.push(Node::Switch {
+                    index: at,
+                    reg,
+                    cases,
+                });
+                return Some((nodes, false));
+            }
             Inst::Exit { guard, .. } | Inst::Kill { guard } => {
                 let condition = if let Inst::Exit { condition, .. } = instructions[at] {
                     condition

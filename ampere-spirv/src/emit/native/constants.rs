@@ -7,6 +7,16 @@ mod vector;
 pub(super) use outlined::Load;
 
 impl Gen {
+    pub(in crate::emit) fn native_source_extent(&mut self, bytes: u32) -> u32 {
+        let bank = self.uconst(1);
+        let (physical, size) = self.native_cbuf_descriptor(bank);
+        let zero = self.native_u64(0);
+        let present = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+        let bytes = self.uconst(bytes);
+        let enough = self.module.with_id(174, self.bool_ty, &[size, bytes]);
+        self.module.with_id(167, self.bool_ty, &[present, enough])
+    }
+
     pub(in crate::emit) fn native_cbuf(&mut self, bank: u32, byte: u32, site: u32) -> u32 {
         self.native_cbuf_typed(bank, byte, site, 4)
     }

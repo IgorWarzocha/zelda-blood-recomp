@@ -5,7 +5,7 @@ use super::{Alu, Inst, Island, IslandBody};
 use crate::{blocks::ConstantTargets, instruction::Word};
 use std::collections::BTreeMap;
 
-fn collective(inst: &Inst) -> bool {
+pub(super) fn collective(inst: &Inst) -> bool {
     match inst {
         Inst::Shuffle { .. }
         | Inst::Vote { .. }
@@ -51,7 +51,7 @@ pub(super) fn barrier(inst: &Inst, word: Word) -> bool {
         || matches!(word.opcode(), 0x948 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af)
 }
 
-fn observes_lane_order(inst: &Inst, word: Word) -> bool {
+pub(super) fn observes_lane_order(inst: &Inst, word: Word) -> bool {
     matches!(
         inst,
         Inst::Mem { store: true, .. } | Inst::Atom { .. } | Inst::AttrStore { .. }

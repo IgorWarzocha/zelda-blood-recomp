@@ -2,7 +2,7 @@ use crate::decode::{BranchGuard, Guard, Inst};
 mod chains;
 pub(crate) use chains::Chains;
 mod constant_targets;
-pub(crate) use constant_targets::ConstantTargets;
+pub(crate) use constant_targets::{ConstantTargets, Qualified as QualifiedTargets};
 mod returns;
 pub(crate) use returns::{Call, calls};
 pub(crate) mod edges;

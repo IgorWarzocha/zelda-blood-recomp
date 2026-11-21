@@ -3,11 +3,15 @@ use super::returns::preserves;
 use crate::{decode::Inst, instruction::Word, program::Guest};
 use std::collections::BTreeSet;
 
+mod bounded;
+pub(crate) use bounded::Qualified;
+
 const MAX_SUCCESSORS: usize = 16384;
 
 pub(crate) struct ConstantTargets {
     sites: Vec<usize>,
     targets: Vec<usize>,
+    qualified: Option<Qualified>,
 }
 
 impl ConstantTargets {
@@ -83,7 +87,9 @@ impl ConstantTargets {
         if sites.is_empty() || sites.len().checked_mul(targets.len())? > MAX_SUCCESSORS {
             return None;
         }
+        let qualified = Qualified::prove(guest, insts, constants, &sites, &entries);
         Some(Self {
+            qualified,
             sites,
             targets: targets.into_iter().collect(),
         })
@@ -97,8 +103,13 @@ impl ConstantTargets {
         self.sites.binary_search(&site).ok().map(|_| self.entries())
     }
 
+    pub(crate) fn qualified(&self) -> Option<&Qualified> {
+        self.qualified.as_ref()
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
-        (self.sites.capacity() + self.targets.capacity()) * std::mem::size_of::<usize>()
+        ((self.sites.capacity() + self.targets.capacity()) * std::mem::size_of::<usize>())
+            .saturating_add(self.qualified.as_ref().map_or(0, Qualified::retained_bytes))
     }
 }
 

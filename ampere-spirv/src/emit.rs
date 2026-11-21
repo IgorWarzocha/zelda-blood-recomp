@@ -152,6 +152,8 @@ fn module_inner(
             code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
             code.module.ret();
         }
+    } else if let Some(qualified) = &prepared.flow.2 {
+        code.qualified_source_flow(guest, insts, dispatch, qualified, &prepared.flow.1)?;
     } else {
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
     }

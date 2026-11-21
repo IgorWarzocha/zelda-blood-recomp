@@ -3,10 +3,13 @@ use super::*;
 mod closed;
 mod loops;
 mod planner;
+mod qualified;
 mod reconvergence;
 mod scopes;
+mod table;
 pub(super) use closed::prove as closed_regions;
-pub(super) use planner::plan;
+pub(super) use planner::{plan, qualified as qualified_plan};
+pub(super) use qualified::scopes as qualified_scopes;
 pub(super) use reconvergence::prove as reconvergence_islands;
 pub(super) use scopes::prove as forward_scopes;
 
@@ -29,7 +32,18 @@ pub(super) struct ExitTails {
     join: usize,
 }
 
+pub(super) struct Case {
+    pub entry: usize,
+    pub body: Vec<Node>,
+    pub falls: bool,
+}
+
 pub(super) enum Node {
+    Switch {
+        index: usize,
+        reg: u8,
+        cases: Vec<Case>,
+    },
     Instruction(usize),
     Island {
         start: usize,
@@ -151,6 +165,15 @@ impl Gen {
             let node = &nodes[cursor];
             cursor += 1;
             match node {
+                Node::Switch { index, reg, cases } => {
+                    self.source_table_switch(
+                        &flow,
+                        *index,
+                        *reg,
+                        cases,
+                        exits.as_deref_mut().ok_or(Error::Code)?,
+                    )?;
+                }
                 Node::Instruction(index) => {
                     let available = instruction_ends[cursor - 1] - index;
                     cursor += self.guest_sequence(guest, instructions, *index, available)? - 1;
