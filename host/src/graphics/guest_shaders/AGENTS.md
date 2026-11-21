@@ -1,0 +1,1 @@
+- Material retention charges private descriptor rows per selection and shared catalogue owners once. Keep catalogue allocation identities alive through revocation until their cache charge is released. Descriptor receipts, not cache ownership, authorise use.

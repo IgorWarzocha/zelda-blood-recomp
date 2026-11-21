@@ -128,6 +128,10 @@ impl<V> std::ops::Deref for Rows<V> {
 
 impl<V: Clone> Rows<V> {
     pub fn catalogue(&self) -> Option<&CatalogueRows<V>> {
+        self.catalogue_owner().map(Arc::as_ref)
+    }
+
+    pub fn catalogue_owner(&self) -> Option<&Arc<CatalogueRows<V>>> {
         match self {
             Self::Catalogue(rows) => Some(rows),
             Self::Direct(_) => None,

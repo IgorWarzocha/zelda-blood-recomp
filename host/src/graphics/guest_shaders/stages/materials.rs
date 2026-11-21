@@ -2,9 +2,11 @@
 use super::*;
 use std::collections::VecDeque;
 
-// Charge retained rows (including room for the lookup and native descriptor
-// owners) rather than counting a singleton and a whole directory equally.
-// A minimum charge bounds the key/index overhead for tiny or empty selections.
+mod retention;
+use retention::{Charge, Retention};
+
+// Charge private rows per material and common catalogue ownership once.
+// Directory uploads have their own byte budget; this bounds retained selections.
 const ROW_BUDGET: usize = 131_072;
 const MIN_ROWS: usize = 32;
 
@@ -18,7 +20,7 @@ pub(super) struct Key {
 
 struct Entry {
     material: DescriptorCached<Selected>,
-    rows: usize,
+    charge: Charge,
     referenced: bool,
 }
 
@@ -33,7 +35,7 @@ pub(super) struct Selected {
 pub(super) struct Selections {
     entries: HashMap<Arc<Key>, Entry>,
     order: VecDeque<Arc<Key>>,
-    rows: usize,
+    retained: Retention,
     hits: u64,
     builds: u64,
     built_rows: u64,
@@ -104,26 +106,27 @@ impl Selections {
             witnesses: witnesses.into(),
             exact,
         };
-        let rows = rows.max(MIN_ROWS).saturating_add(key.words.len());
-        if rows > ROW_BUDGET {
+        let charge = Charge::new(&selected.material.descriptors, key.words.len());
+        if charge.standalone() > ROW_BUDGET {
             // An oversized material still executes, without cache ownership.
             return Ok(selected);
         }
         let entry = Entry {
             material: DescriptorCached::new(selected.clone(), &*selected.witnesses),
-            rows,
+            charge,
             referenced: true,
         };
         if let Some(revoked) = self.entries.get_mut(&key) {
-            self.rows -= revoked.rows;
+            self.retained.release(&revoked.charge);
+            self.retained.retain(&entry.charge);
             *revoked = entry;
         } else {
+            self.retained.retain(&entry.charge);
             let key = Arc::new(key);
             self.entries.insert(key.clone(), entry);
             self.order.push_back(key);
         }
-        self.rows += rows;
-        while self.rows > ROW_BUDGET {
+        while self.retained.rows() > ROW_BUDGET {
             let key = self.order.pop_front().expect("retained selection order");
             let entry = self
                 .entries
@@ -132,7 +135,7 @@ impl Selections {
             if std::mem::take(&mut entry.referenced) && entry.material.with_mut(|_| ()).is_some() {
                 self.order.push_back(key);
             } else {
-                self.rows -= entry.rows;
+                self.retained.release(&entry.charge);
                 self.entries.remove(&key);
             }
         }
