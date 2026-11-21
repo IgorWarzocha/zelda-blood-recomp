@@ -44,6 +44,7 @@ pub(super) enum Node {
     },
     Loop {
         latch: usize,
+        continues: bool,
         body: Vec<Node>,
         falls: bool,
         tails: Option<ExitTails>,
@@ -52,6 +53,10 @@ pub(super) enum Node {
         index: usize,
         guard: BranchGuard,
         alternate: bool,
+    },
+    Continue {
+        index: usize,
+        guard: BranchGuard,
     },
     Call {
         index: usize,
@@ -151,12 +156,16 @@ impl Gen {
                 }
                 Node::Loop {
                     latch,
+                    continues,
                     body,
                     falls,
                     tails,
                 } => {
-                    let selection =
-                        self.natural_loop(flow, *latch, body, *falls, tails.is_some())?;
+                    let selection = if *continues {
+                        self.continue_loop(flow, body, *falls, tails.is_some())?
+                    } else {
+                        self.natural_loop(flow, *latch, body, *falls, tails.is_some())?
+                    };
                     if let Some(tails) = tails {
                         self.loop_exit_tails(guest, instructions, *latch + 1, selection, *tails)?;
                     }
@@ -204,6 +213,10 @@ impl Gen {
                 } => {
                     let target = exits.as_deref_mut().ok_or(Error::Code)?;
                     self.natural_loop_break(*index, *guard, *alternate, target);
+                }
+                Node::Continue { index, guard } => {
+                    let target = exits.as_deref_mut().ok_or(Error::Code)?;
+                    self.natural_loop_continue(*index, *guard, target)?;
                 }
                 Node::Call {
                     index,

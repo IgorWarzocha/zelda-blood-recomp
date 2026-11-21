@@ -3,10 +3,12 @@ use super::{ExitTails, Inst, Island, Node};
 use crate::blocks::{Call, edges::Edges};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+mod participation;
 mod tails;
 type Bodies = BTreeMap<(usize, usize), Arc<Vec<Node>>>;
 
 struct Control<'a> {
+    words: &'a [crate::instruction::Word],
     instructions: &'a [Inst],
     calls: &'a BTreeMap<usize, Call>,
     islands: &'a BTreeMap<usize, Island>,
@@ -16,6 +18,7 @@ struct Control<'a> {
 struct Loop {
     header: usize,
     latch: usize,
+    continues: bool,
     tails: Option<ExitTails>,
 }
 
@@ -66,6 +69,7 @@ fn successors(control: &Control<'_>, index: usize) -> Option<Vec<usize>> {
 }
 
 pub(in crate::emit) fn plan(
+    words: &[crate::instruction::Word],
     instructions: &[Inst],
     calls: Option<&BTreeMap<usize, Call>>,
     islands: &BTreeMap<usize, Island>,
@@ -74,6 +78,7 @@ pub(in crate::emit) fn plan(
     // reachable direct region. Failed call proofs leave their real edges.
     let empty = BTreeMap::new();
     let control = Control {
+        words,
         instructions,
         calls: calls.unwrap_or(&empty),
         islands,
@@ -100,23 +105,24 @@ fn plan_range(
         pending.extend(next.iter().copied());
         edges.insert(index, next);
     }
-    let mut loops = BTreeMap::new();
+    let mut loops = BTreeMap::<usize, Loop>::new();
     for (&latch, next) in &edges {
         for &header in next.iter().filter(|&&target| target <= latch) {
-            if !matches!(control.instructions[latch], Inst::Branch { .. })
-                || loops
-                    .insert(
-                        header,
-                        Loop {
-                            header,
-                            latch,
-                            tails: None,
-                        },
-                    )
-                    .is_some()
-            {
+            if !matches!(control.instructions[latch], Inst::Branch { .. }) {
                 return None;
             }
+            loops
+                .entry(header)
+                .and_modify(|interval| {
+                    interval.latch = interval.latch.max(latch);
+                    interval.continues = true;
+                })
+                .or_insert(Loop {
+                    header,
+                    latch,
+                    continues: false,
+                    tails: None,
+                });
         }
     }
     let index = Edges::new(
@@ -126,6 +132,25 @@ fn plan_range(
     );
     let mut enclosing = Vec::<Loop>::new();
     for interval in loops.values_mut() {
+        // Combining several backedges changes which lanes meet at the next
+        // iteration. Recover it only for lane-independent source operations.
+        // Check original words too: decode erases reconvergence-token Nops.
+        if interval.continues
+            && ((interval.header..interval.end()).any(|at| {
+                !participation::independent_iteration(&control.instructions[at], control.words[at])
+            }) || control
+                .calls
+                .range(interval.header..interval.end())
+                .next()
+                .is_some()
+                || control
+                    .islands
+                    .range(interval.header..interval.end())
+                    .next()
+                    .is_some())
+        {
+            return None;
+        }
         while enclosing
             .last()
             .is_some_and(|outer| outer.latch < interval.header)
@@ -199,11 +224,16 @@ fn region(
                     loops,
                     bodies,
                     at,
-                    interval.latch,
+                    if interval.continues {
+                        interval.end()
+                    } else {
+                        interval.latch
+                    },
                     Some(interval),
                 )?;
                 nodes.push(Node::Loop {
                     latch: interval.latch,
+                    continues: interval.continues,
                     body,
                     falls,
                     tails: interval.tails,
@@ -243,6 +273,14 @@ fn region(
         }
         match instructions[at] {
             Inst::Branch { target, guard } => {
+                if active.is_some_and(|interval| interval.continues && target == interval.header) {
+                    nodes.push(Node::Continue { index: at, guard });
+                    if guard.is_always() {
+                        return Some((nodes, false));
+                    }
+                    at += 1;
+                    continue;
+                }
                 if let Some(interval) = active
                     && (target == interval.end()
                         || interval

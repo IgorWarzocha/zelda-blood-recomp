@@ -23,7 +23,7 @@ impl SourceFlow {
         calls: Option<&BTreeMap<usize, Call>>,
         targets: Option<&ConstantTargets>,
     ) -> Self {
-        let mut structured = flow::plan(instructions, calls, &BTreeMap::new());
+        let mut structured = flow::plan(&guest.words, instructions, calls, &BTreeMap::new());
         let islands = if structured.is_none() && (calls.is_some() || targets.is_some()) {
             flow::reconvergence_islands(
                 &guest.words,
@@ -37,7 +37,7 @@ impl SourceFlow {
         if guest.stage == Stage::Compute && !islands.is_empty() {
             // A closed scope exposes only one successor. Keep its dispatcher
             // local so an enclosing guest loop retains its real join and backedge.
-            structured = flow::plan(instructions, calls, &islands);
+            structured = flow::plan(&guest.words, instructions, calls, &islands);
         }
         Self(structured, islands)
     }
