@@ -21,6 +21,15 @@ pub(super) enum SeedResidency {
 }
 
 impl CpuSeed {
+    /// An installed product already owns its upload and registry publication.
+    /// Lending it consumes this seed's original cut, never fresh CPU authority.
+    pub(super) fn installed_surface(&self) -> Result<Option<nvn::Surface>, BootFault> {
+        Ok(match &*self.state.lock().map_err(fault)? {
+            SeedState::Image(surface) => Some(surface.clone()),
+            SeedState::Packed(_) => None,
+        })
+    }
+
     pub(super) fn residency(&self) -> Result<SeedResidency, BootFault> {
         Ok(match &*self.state.lock().map_err(fault)? {
             SeedState::Packed(bytes) => SeedResidency::Packed(bytes.len() as u64),

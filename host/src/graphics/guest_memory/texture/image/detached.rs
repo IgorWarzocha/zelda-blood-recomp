@@ -2,6 +2,10 @@
 //! remains under the live device so it keeps the original coherency cut.
 use super::*;
 use crate::graphics::native_backend::Preparation;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SEED_SURFACE_LENDS: AtomicU64 = AtomicU64::new(0);
+static DEVICE_SURFACE_LENDS: AtomicU64 = AtomicU64::new(0);
 
 impl PreparedTextureView {
     /// Freeze CPU input on the ordered actor. Native view creation may move
@@ -79,6 +83,42 @@ impl PreparedTextureView {
 }
 
 impl TextureBinding {
+    pub(in crate::graphics) fn preparation_lends() -> (u64, u64) {
+        (
+            SEED_SURFACE_LENDS.load(Ordering::Relaxed),
+            DEVICE_SURFACE_LENDS.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Reuse the original installed image before borrowing the queue's Device.
+    /// A miss still takes the exact existing acquisition/import path.
+    fn retained_surface(&self, image: &mut State) -> Result<Option<nvn::Surface>, BootFault> {
+        if let Some(surface) = &image.surface {
+            return Ok(Some(surface.clone()));
+        }
+        if image.initial.is_some() {
+            return Ok(None);
+        }
+        if let Some(seed) = &image.captured {
+            let Some(surface) = seed.installed_surface()? else {
+                return Ok(None);
+            };
+            image.captured = None;
+            image.surface = Some(surface.clone());
+            SEED_SURFACE_LENDS.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(surface));
+        }
+        if let Some(key) = self.resident_device_key()
+            && let Some(sharing::Shared::Surface(surface)) =
+                self.owner.shared.lock().map_err(fault)?.reuse(key, None)?
+        {
+            image.surface = Some(surface.clone());
+            DEVICE_SURFACE_LENDS.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(surface));
+        }
+        Ok(None)
+    }
+
     pub(in crate::graphics) fn surface_prepared(
         &self,
         device: &Preparation,
@@ -86,7 +126,11 @@ impl TextureBinding {
         if !self.owner.pool.is_live() {
             return Err(fault("NVN texture backing has retired"));
         }
-        if let Some(surface) = self.owner.image.lock().map_err(fault)?.surface.clone() {
+        let surface = {
+            let mut image = self.owner.image.lock().map_err(fault)?;
+            self.retained_surface(&mut image)?
+        };
+        if let Some(surface) = surface {
             return Ok(surface);
         }
         device.cold_image("image_surface", |native| self.surface(native))
@@ -103,11 +147,11 @@ impl TextureBinding {
         }
         let key = (self.view, usage, info.kind);
         let surface = {
-            let image = self.owner.image.lock().map_err(fault)?;
+            let mut image = self.owner.image.lock().map_err(fault)?;
             if let Some(view) = image.views.get(&key) {
                 return Ok(view.clone());
             }
-            image.surface.clone()
+            self.retained_surface(&mut image)?
         };
         let Some(surface) = surface else {
             // Never acquire Device while retaining an image-state lock: issue

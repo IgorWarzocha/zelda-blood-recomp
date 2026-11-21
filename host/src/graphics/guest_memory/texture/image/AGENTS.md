@@ -2,6 +2,7 @@
 
 - Keep texture geometry, successful view metadata and physical surface creation with the original texture incarnation. Reuse those owned products across catalogues, stage invocations and native plans; changing a wrapper or consumer does not create a new image identity.
 - Separate immutable image preparation from mutable byte authority. A captured CPU seed owns its original acquisition cut. Admit that seed under the image-state lock without borrowing Device or reading guest bytes again. Existing surfaces and eager initial data keep their original selection.
+- Lend already installed surfaces from their original captured seed or canonical nonvirtual GPU storage before acquiring the queue Device. A seed lend retains its original acquisition cut; a canonical storage lend retains its exact pool/layout key and external-initialization qualification. New CPU observations, virtual-map admission, packaged initialization and genuinely new surfaces keep their ordered acquisition/import path.
 - Pass the exact admission receipt to detached packet jobs. They may create views after ordered admission has established a retained seed, eager initial data, an installed surface or GPU-only storage. The receipt follows the resource-bearing image/catalogue owner, never a resource-free scalar directory recipe.
 
 # Byte timing and lifetime

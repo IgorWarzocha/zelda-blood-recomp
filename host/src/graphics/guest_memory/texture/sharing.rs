@@ -24,12 +24,23 @@ impl TextureBinding {
         } else {
             0
         };
-        Ok(Some(Key {
-            pool: pool.serial,
+        Ok(Some(self.share_key_at(mapping)))
+    }
+
+    /// Canonical GPU-only storage has no CPU byte or virtual-map observation.
+    /// Its original cache still qualifies external initialization and liveness.
+    pub(super) fn resident_device_key(&self) -> Option<Key> {
+        (self.owner.pool.source.is_none() && !self.owner.pool.is_virtual())
+            .then(|| self.share_key_at(0))
+    }
+
+    fn share_key_at(&self, mapping: u64) -> Key {
+        Key {
+            pool: self.owner.pool.serial,
             storage: self.storage,
             desc: self.desc,
             mapping,
-        }))
+        }
     }
 }
 
