@@ -1,0 +1,4 @@
+   Compiling ampere-spirv v0.0.0 (/workspace/scratch/4c0bb853740a/zelda-realtime-integration/ampere-spirv)
+   Compiling shader v0.0.0 (/workspace/scratch/4c0bb853740a/zelda-realtime-integration/shader)
+   Compiling host v0.0.0 (/workspace/scratch/4c0bb853740a/zelda-realtime-integration/host)
+    Finished `release` profile [optimized] target(s) in 1m 14s
