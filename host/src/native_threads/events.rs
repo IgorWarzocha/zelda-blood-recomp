@@ -35,14 +35,9 @@ impl EventNotifier {
 
 impl Workers {
     /// Recheck after all notifier producers have joined, not just guest workers.
-    pub(crate) fn event_result(&self) -> Result<(), BootFault> {
-        match self
-            .event_failure
-            .lock()
-            .map_err(|_| fault("guest event failure lock poisoned"))?
-            .clone()
-        {
-            Some(error) => Err(error),
+    pub(crate) fn failure_result(&self) -> Result<(), BootFault> {
+        match self.failure.get() {
+            Some(error) => Err(error.clone()),
             None => Ok(()),
         }
     }
@@ -165,11 +160,7 @@ impl Workers {
     }
 
     fn retain_event_failure(&self, error: BootFault) {
-        let mut failure = self.event_failure.lock().unwrap_or_else(|e| e.into_inner());
-        if failure.is_none() {
-            *failure = Some(error);
-        }
-        drop(failure);
+        let _ = self.failure.set(error);
         self.shutdown();
     }
 }

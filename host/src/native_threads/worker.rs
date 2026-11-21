@@ -47,7 +47,6 @@ impl Start {
 }
 
 pub(super) fn run(workers: Arc<Workers>, mut boot: Boot, start: Start) {
-    let failure = boot.rest.failure.clone();
     let result = catch_unwind(AssertUnwindSafe(|| {
         let _guard = active::install(&mut boot);
         let mut cpu = start.cpu();
@@ -87,11 +86,7 @@ pub(super) fn run(workers: Arc<Workers>, mut boot: Boot, start: Start) {
         }
         Err(error) => {
             // A racing normal stop must not hide an actual worker failure.
-            if let Ok(mut failure) = failure.lock() {
-                if failure.is_none() {
-                    *failure = Some(error);
-                }
-            }
+            let _ = workers.failure.set(error);
             workers.shutdown();
         }
     }

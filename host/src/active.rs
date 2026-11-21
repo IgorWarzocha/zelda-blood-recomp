@@ -50,7 +50,6 @@ pub(crate) struct Rest {
     pub overrides: Arc<Vec<u64>>,
     pub workers: Arc<crate::native_threads::Workers>,
     pub dispatch_lease: Option<kernel::DispatchLease>,
-    pub failure: Arc<Mutex<Option<BootFault>>>,
 }
 
 pub(crate) struct Guard;

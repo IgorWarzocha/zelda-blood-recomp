@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use cpu::Cpu;
 use kernel::{Phase, Registers, Stop, SvcHandled, SvcStep};
 
-use super::{Wake, Workers, fault};
+use super::{Wake, Workers};
 use crate::active;
 use crate::fault::BootFault;
 
@@ -222,15 +222,7 @@ impl Workers {
                 stop: Stop::Process(0),
             });
         }
-        let failure = active::with_rest(|rest| rest.failure.clone());
-        if let Some(error) = failure
-            .lock()
-            .map_err(|_| fault("guest failure lock poisoned"))?
-            .clone()
-        {
-            return Err(error);
-        }
-        self.event_result()?;
+        self.failure_result()?;
         if self.stopping.load(Ordering::Acquire) {
             return Err(BootFault::Stopped {
                 pc,

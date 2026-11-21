@@ -78,13 +78,12 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         .map_err(|detail| BootFault::Ipc { detail })?;
     ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
         .map_err(|detail| BootFault::Ipc { detail })?;
-    let failure = Arc::new(Mutex::new(None));
     let page_broker =
         crate::graphics::native_guard::start_native(space.clone(), native_graphics.clone())?;
     let native_queue = crate::graphics::NativeQueueWorker::start(
         native_graphics.clone(),
         space.clone(),
-        failure.clone(),
+        workers.failure.clone(),
         workers.graphics_progress().clone(),
     )?;
     let mut boot = Boot {
@@ -112,7 +111,6 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             overrides,
             workers: workers.clone(),
             dispatch_lease: None,
-            failure,
         },
     };
     let start = boot.rest.start;
@@ -137,18 +135,8 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         (std::mem::take(&mut *ipc), poisoned)
     };
     drop(services);
-    let delivery = workers.event_result();
-    let failure = boot
-        .rest
-        .failure
-        .lock()
-        .map_err(|_| BootFault::Poisoned {
-            what: "guest failure",
-        })?
-        .clone();
-    let result = match failure
+    let result = match workers.failure_result().err()
         .or_else(|| joined.err())
-        .or_else(|| delivery.err())
         .or_else(|| ipc_poisoned.then_some(BootFault::Poisoned { what: "IPC" }))
         .or_else(|| call.err())
     {

@@ -15,7 +15,7 @@ use crate::{
 };
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
@@ -26,14 +26,14 @@ pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     wake: Arc<Wake>,
     join: Option<JoinHandle<()>>,
-    failure: Arc<Mutex<Option<BootFault>>>,
+    failure: Arc<OnceLock<BootFault>>,
 }
 
 impl Worker {
     pub(crate) fn start(
         device: SharedDevice,
         space: SharedSpace,
-        failure: Arc<Mutex<Option<BootFault>>>,
+        failure: Arc<OnceLock<BootFault>>,
         progress: Arc<Progress>,
     ) -> Result<Self, BootFault> {
         let wake = lock_device(&device)?.commands.wake.clone();
@@ -49,7 +49,7 @@ impl Worker {
                 }))
                 .unwrap_or_else(|_| Err(fault("native NVN queue worker panicked")));
                 if let Err(error) = result {
-                    retain_failure(&thread_failure, error);
+                    let _ = thread_failure.set(error);
                     progress.stop_guests();
                 }
             })
@@ -66,7 +66,7 @@ impl Worker {
         self.stop.store(true, Ordering::Release);
         self.wake.notify();
         if self.join.take().is_some_and(|join| join.join().is_err()) {
-            retain_failure(&self.failure, fault("native NVN queue worker join failed"));
+            let _ = self.failure.set(fault("native NVN queue worker join failed"));
         }
     }
 }
@@ -164,11 +164,4 @@ fn drive(
         "nvn: queue progress interruptible GPU waits={physical_waits} native word recheck arms={word_rechecks}"
     );
     Ok(())
-}
-
-fn retain_failure(failure: &Mutex<Option<BootFault>>, error: BootFault) {
-    let mut first = failure.lock().unwrap_or_else(|poison| poison.into_inner());
-    if first.is_none() {
-        *first = Some(error);
-    }
 }

@@ -41,7 +41,7 @@ pub(crate) struct Workers {
     graphics: Arc<crate::graphics::Progress>,
     guest_wakes: Mutex<HashMap<ThreadId, Arc<Wake>>>,
     events: Mutex<VecDeque<events::EventWork>>,
-    event_failure: Mutex<Option<BootFault>>,
+    pub(crate) failure: Arc<OnceLock<BootFault>>,
     process_exit_seen: AtomicBool,
     incidents: Mutex<Vec<incident::Snapshot>>,
     run_limit_ms: Option<u64>,
@@ -58,7 +58,7 @@ impl Default for Workers {
             graphics: Arc::default(),
             guest_wakes: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
-            event_failure: Mutex::new(None),
+            failure: Default::default(),
             process_exit_seen: AtomicBool::new(false),
             incidents: Mutex::new(Vec::new()),
             run_limit_ms: None,
@@ -221,7 +221,7 @@ impl Workers {
         }
         // A producer may fail after the last guest callback. Joining must not
         // turn that retained delivery failure into a successful process exit.
-        self.event_result()
+        self.failure_result()
     }
 }
 
