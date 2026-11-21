@@ -11,6 +11,12 @@ use std::{
     sync::{Arc, Mutex, RwLock, Weak},
 };
 
+#[derive(Clone, Copy)]
+enum Lifetime {
+    Transient,
+    Retained,
+}
+
 struct Page {
     buffer: Arc<Buffer>,
     used: u64,
@@ -26,7 +32,9 @@ impl Page {
 
 #[derive(Default)]
 struct Pages {
-    current: Option<Page>,
+    // Keep stable directory bytes out of pages filled by changing draw roots.
+    // Both current lanes share the same bounded retired-page recycler.
+    current: [Option<Page>; 2],
     retired: VecDeque<Arc<Buffer>>,
     retired_bytes: u64,
 }
@@ -53,8 +61,8 @@ impl Pages {
         Some(page)
     }
 
-    fn install(&mut self, page: Page) {
-        let Some(previous) = self.current.replace(page) else {
+    fn install(&mut self, lifetime: Lifetime, page: Page) {
+        let Some(previous) = self.current[lifetime as usize].replace(page) else {
             return;
         };
         if previous.buffer.size > Self::RETAINED_BYTES {
@@ -186,6 +194,14 @@ impl Uploads {
         )
     }
 
+    /// Retained immutable products use their own current page, but reuse the
+    /// same retired pages only after every external slice owner has gone.
+    pub(crate) fn capture_retained(&self, ctx: &Arc<Context>, bytes: &[u8]) -> Result<Span, Error> {
+        let span = self.reserve_class(ctx, bytes.len(), Lifetime::Retained)?;
+        Mapped::initialize(&span, bytes)?;
+        Ok(span)
+    }
+
     pub(crate) fn fill<E>(
         &self,
         ctx: &Arc<Context>,
@@ -206,6 +222,16 @@ impl Uploads {
     }
 
     pub(crate) fn reserve(&self, ctx: &Arc<Context>, len: usize) -> Result<Span, Error> {
+        self.reserve_class(ctx, len, Lifetime::Transient)
+    }
+
+    fn reserve_class(
+        &self,
+        ctx: &Arc<Context>,
+        len: usize,
+        lifetime: Lifetime,
+    ) -> Result<Span, Error> {
+        let current = lifetime as usize;
         let n = len as u64;
         if n == 0 {
             return Err(Error::Invalid("empty native data"));
@@ -217,24 +243,22 @@ impl Uploads {
             .pages
             .lock()
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
-        if let Some(p) = slot.current.as_mut()
+        if let Some(p) = slot.current[current].as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
             p.reset();
         }
-        let offset = slot
-            .current
+        let offset = slot.current[current]
             .as_ref()
             .and_then(|p| p.used.checked_next_multiple_of(align))
             .unwrap_or(0);
-        let offset = if slot
-            .current
+        let offset = if slot.current[current]
             .as_ref()
             .is_some_and(|p| offset <= p.buffer.size && n <= p.buffer.size - offset)
         {
             offset
         } else if let Some(page) = slot.take(n) {
-            slot.install(page);
+            slot.install(lifetime, page);
             0
         } else {
             let size = n.max(1024 * 1024);
@@ -261,10 +285,10 @@ impl Uploads {
                     })
                     .is_ok()
             );
-            slot.install(Page { buffer, used: 0 });
+            slot.install(lifetime, Page { buffer, used: 0 });
             0
         };
-        let p = slot.current.as_mut().unwrap();
+        let p = slot.current[current].as_mut().unwrap();
         p.used = offset + n;
         Ok(Span {
             buffer: p.buffer.clone(),

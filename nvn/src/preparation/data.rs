@@ -13,6 +13,15 @@ impl Preparation {
         ))
     }
 
+    /// Immutable cached directories must not pin transient draw-root pages.
+    /// The returned slice still owns its allocation through physical use.
+    pub fn retained_constant(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
+        Ok(PhysicalSlice::private(
+            self.0.shader_data.capture_retained(self.context(), bytes)?,
+            false,
+        ))
+    }
+
     pub fn prepare_shader_data(
         &self,
         len: usize,

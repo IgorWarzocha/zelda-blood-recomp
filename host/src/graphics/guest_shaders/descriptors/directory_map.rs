@@ -76,7 +76,7 @@ impl Directories {
             self.reused += 1;
             return Ok(Some(hit));
         }
-        let slice = device.constant(&map.bytes()).map_err(fault)?;
+        let slice = device.retained_constant(&map.bytes()).map_err(fault)?;
         self.uploaded_bytes += map.bytes as u64;
         let charge = map.bytes.max(MIN_BYTES);
         if charge <= RETAINED_BYTES {
