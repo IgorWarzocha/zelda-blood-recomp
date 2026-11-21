@@ -5,8 +5,13 @@ use super::{
     sync::{self, Issue, SyncPoint},
 };
 use crate::active;
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+mod actor;
 mod admission;
+pub(in crate::graphics) use actor::PreparationActor;
 mod fragments;
 mod stream;
 pub(super) use fragments::{Fragment, Reservation};
@@ -19,7 +24,7 @@ pub(super) struct Queue {
     device: DeviceRef,
     command_bytes: u64,
     control_bytes: u64,
-    context: Context,
+    context: Arc<Mutex<Context>>,
     pub(super) engine: u8,
     pub(super) work: VecDeque<Work>,
     pub(super) waiting_word: bool,
@@ -141,7 +146,7 @@ pub(super) fn invoke(
                     tail: None,
                     command_bytes: 0,
                     control_bytes: 0,
-                    context: Context::default(),
+                    context: Arc::default(),
                     engine: 0,
                     work: VecDeque::new(),
                     waiting_word: false,

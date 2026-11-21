@@ -84,26 +84,30 @@ impl StageLink {
 }
 
 impl State {
-    pub(in crate::graphics) fn take_preparation(&mut self) -> Result<Self, BootFault> {
-        // Optional inventory must yield during live packet/material work as
-        // well as cold compilation. The existing cache loan owns this demand.
-        let priority = self
+    pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
+        // SDK source installation keeps its original book. Only the serial
+        // preparation actor consumes and mutates these compiled products.
+        let programs = std::mem::take(&mut self.programs);
+        let preparation = std::mem::take(self);
+        self.programs = programs;
+        preparation
+    }
+
+    pub(in crate::graphics) fn begin_preparation(&mut self) -> Result<(), BootFault> {
+        if self.preparation_priority.is_some() {
+            return Err(fault("overlapping preparation actor demand"));
+        }
+        self.preparation_priority = self
             .compilation
             .startup_inventory
             .as_ref()
             .map(|inventory| inventory.demand(None).map(|(priority, _)| priority))
             .transpose()?;
-        let programs = std::mem::take(&mut self.programs);
-        let mut preparation = std::mem::take(self);
-        preparation.preparation_priority = priority;
-        self.programs = programs;
-        Ok(preparation)
+        Ok(())
     }
 
-    pub(in crate::graphics) fn restore_preparation(&mut self, mut preparation: Self) {
-        drop(preparation.preparation_priority.take());
-        std::mem::swap(&mut self.programs, &mut preparation.programs);
-        *self = preparation;
+    pub(in crate::graphics) fn end_preparation(&mut self) {
+        drop(self.preparation_priority.take());
     }
 
     pub(crate) fn set_directory(&mut self, directory: &Path) {

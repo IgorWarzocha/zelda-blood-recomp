@@ -66,7 +66,9 @@ impl Worker {
         self.stop.store(true, Ordering::Release);
         self.wake.notify();
         if self.join.take().is_some_and(|join| join.join().is_err()) {
-            let _ = self.failure.set(fault("native NVN queue worker join failed"));
+            let _ = self
+                .failure
+                .set(fault("native NVN queue worker join failed"));
         }
     }
 }
@@ -102,7 +104,9 @@ fn drive(
             addresses.extend(guest.commands.pending.iter().copied());
             let mut publish = None;
             for &address in &addresses {
-                match pump_one(&mut guest, space, progress, address)? {
+                let blocked = pump_one(&mut guest, space, progress, address)?;
+                trace_block(address, blocked.as_ref());
+                match blocked {
                     Some(Block::Publish(word)) => {
                         publish.get_or_insert(word);
                     }
@@ -164,4 +168,20 @@ fn drive(
         "nvn: queue progress interruptible GPU waits={physical_waits} native word recheck arms={word_rechecks}"
     );
     Ok(())
+}
+
+fn trace_block(queue: u64, block: Option<&Block>) {
+    let Some(block) = block else {
+        return;
+    };
+    let (kind, dependency) = match block {
+        Block::Issue(kind, dependency) => (*kind, *dependency),
+        Block::GuestWord(word) => ("guest-word", *word),
+        Block::Physical(receipt) => ("physical", receipt.value()),
+        Block::Publish(word) => ("cpu-publication", *word),
+    };
+    platform::frame_trace::event(
+        "nvn_prefix_block",
+        format_args!("queue={queue} kind={kind} dependency={dependency} source=issue-worker"),
+    );
 }

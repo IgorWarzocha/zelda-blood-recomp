@@ -116,6 +116,7 @@ fn drive(
     receiver: Receiver<Option<Job>>,
 ) -> Result<(), BootFault> {
     let _active = active::install(&mut boot);
+    let mut actor = guest_commands::PreparationActor::new(&device)?;
     while let Ok(Some(job)) = receiver.recv() {
         let Job {
             accepted,
@@ -123,7 +124,7 @@ fn drive(
         } = job;
         // The owned lease was acquired before reservation and guest return.
         // Its drop permits metadata mutation only after all retained readers.
-        accepted.issue(device.clone())?;
+        accepted.issue(device.clone(), &mut actor)?;
     }
     Ok(())
 }

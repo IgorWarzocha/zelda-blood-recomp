@@ -77,6 +77,9 @@ pub(in crate::graphics) struct Accepted {
     syncs: SyncPlan,
     modes: crate::graphics::native_backend::DeviceModes,
     check_closing: bool,
+    context: Arc<Mutex<Context>>,
+    samples: Option<nvn::Samples>,
+    identity: u32,
 }
 
 pub(super) fn admit(
@@ -112,6 +115,9 @@ pub(super) fn admit(
     queue.command_bytes = bytes;
     queue.control_bytes = control;
     queue.work.push_back(Work::Preparing(reservation.clone()));
+    let context = queue.context.clone();
+    let samples = queue.samples.clone();
+    let identity = queue.identity;
     guest.commands.pending.insert(address);
     guest.commands.wake.notify();
     platform::frame_trace::event(
@@ -132,16 +138,27 @@ pub(super) fn admit(
         syncs,
         modes,
         check_closing,
+        context,
+        samples,
+        identity,
     })
 }
 
 impl Accepted {
-    pub(in crate::graphics) fn issue(self, shared: SharedDevice) -> Result<(), BootFault> {
-        submit(self, shared)
+    pub(in crate::graphics) fn issue(
+        self,
+        shared: SharedDevice,
+        actor: &mut PreparationActor,
+    ) -> Result<(), BootFault> {
+        submit(self, shared, actor)
     }
 }
 
-fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
+fn submit(
+    accepted: Accepted,
+    shared: SharedDevice,
+    actor: &mut PreparationActor,
+) -> Result<(), BootFault> {
     let Accepted {
         prepared,
         buffers,
@@ -151,43 +168,24 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
         syncs,
         modes,
         check_closing,
+        context: context_owner,
+        samples,
+        identity,
     } = accepted;
     let _realize = platform::frame_trace::Span::begin(
         "nvn_submit_realize",
         format_args!("queue={address} lists={}", prepared.lists.len()),
     );
-    let (mut loan, mut context, samples, identity, scene_enabled, records, native) = {
-        let mut guest = super::admission::lock_preparation_device(&shared, "prepare_open")?;
-        let scene_enabled = guest.scene.is_some();
-        let native = guest.device.preparation();
-        let state = &mut guest.commands;
-        if state.recording_pool.is_none() {
-            let wake = state.wake.clone();
-            state.recording_pool = Some(Arc::new(
-                nvn::RecordingPool::start(move || wake.notify()).map_err(fault)?,
-            ));
-        }
-        let records = state.recording_pool.as_ref().unwrap().clone();
-        let queue = state
-            .queues
-            .get(&address)
-            .ok_or_else(|| fault("accepted NVN queue retired before preparation"))?;
-        // The worker processes accepted submissions in admission order. The
-        // incoming context is the previous submission's completed context,
-        // never a stale snapshot taken while that predecessor was preparing.
-        let (context, samples, identity) =
-            (queue.context.clone(), queue.samples.clone(), queue.identity);
-        let loan = admission::Loan::new(shared.clone(), &mut guest, reservation.clone())?;
-        (
-            loan,
-            context,
-            samples,
-            identity,
-            scene_enabled,
-            records,
-            native,
-        )
-    };
+    // This cell belongs to the queue incarnation. Only this serial actor
+    // mutates it; accepting a later submission never snapshots stale context.
+    let mut committed_context = context_owner
+        .lock()
+        .map_err(|_| fault("NVN preparation context poisoned"))?;
+    let mut context = committed_context.clone();
+    let native = actor.native.clone();
+    let records = actor.records.clone();
+    let scene_enabled = actor.scene_enabled;
+    let mut loan = admission::Loan::new(&mut actor.caches, reservation.clone())?;
     let mut device = Preparation::new(shared.clone(), native);
     let resources = ReadResources::new(resources, buffers);
     let mut output = Stream {
@@ -228,13 +226,7 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
             if !output.syncs.is_empty() {
                 return Err(fault("NVN preparation omitted reserved sync actions"));
             }
-            let mut guest = super::admission::lock_preparation_device(&shared, "prepare_context")?;
-            let queue = guest
-                .commands
-                .queues
-                .get_mut(&address)
-                .ok_or_else(|| fault("NVN preparation queue retired before completion"))?;
-            queue.context = context;
+            *committed_context = context;
             output.complete = true;
             Ok(())
         })()
@@ -251,9 +243,9 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
             output.complete,
         ),
     );
-    // Restore cache ownership before closing the reservation. Later submits
-    // are serialised outside Device and may then consume the resulting context.
-    loan.restore()?;
+    // Publish the completed context before closing this exact reservation.
+    // Cache ownership never leaves the preparation actor.
+    loan.finish()?;
     if result.is_err() {
         lock_device(&shared)?.resources.report_live_images();
     }
