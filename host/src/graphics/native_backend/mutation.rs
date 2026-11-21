@@ -33,6 +33,10 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
     // initialization/finalization changes no physical mapping or allocation;
     // point watches independently revoke reuse of affected pointer recipes.
     let buffer_wrapper = matches!(name, "nvnBufferInitialize" | "nvnBufferFinalize");
+    // A new pool cannot overlap any live address range. Admitted pool geometry
+    // and native mapping rows retain their original owners, including holes;
+    // installation publishes a new index without revoking those incarnations.
+    let new_pool = name == "nvnMemoryPoolInitialize";
     // Recorded commands and registered descriptors own their exact texture
     // incarnation. Removing its SDK lookup changes neither those bindings nor
     // physical pool lifetime. Initialization separately qualifies its package.
@@ -60,6 +64,7 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
         && !visibility
         && !observation
         && !buffer_wrapper
+        && !new_pool
         && !texture_wrapper
         && !descriptor_registration
         && !label)

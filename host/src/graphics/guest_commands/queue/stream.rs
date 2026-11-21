@@ -72,6 +72,7 @@ pub(in crate::graphics) struct Accepted {
     prepared: Prepared,
     buffers: Arc<BufferDirectory>,
     resources: ReadOwners,
+    native: nvn::Preparation,
     address: u64,
     reservation: Arc<Reservation>,
     syncs: SyncPlan,
@@ -92,6 +93,7 @@ pub(super) fn admit(
     let mut guest = lock_device(shared)?;
     let buffers = guest.resources.buffer_snapshot()?;
     let resources = guest.resources.read_owners()?;
+    let native = guest.device.preparation().admit_mappings().map_err(fault)?;
     let check_closing = guest.resources.has_closing_pools();
     let wake = guest.commands.wake.clone();
     let queue = guest
@@ -137,6 +139,7 @@ pub(super) fn admit(
         prepared,
         buffers,
         resources,
+        native,
         address,
         reservation,
         syncs,
@@ -167,6 +170,7 @@ fn submit(
         prepared,
         buffers,
         resources,
+        native,
         address,
         reservation,
         syncs,
@@ -186,7 +190,6 @@ fn submit(
         .lock()
         .map_err(|_| fault("NVN preparation context poisoned"))?;
     let mut context = committed_context.clone();
-    let native = actor.native.clone();
     let records = actor.records.clone();
     let scene_enabled = actor.scene_enabled;
     let mut loan = admission::Loan::new(&mut actor.caches, reservation.clone())?;

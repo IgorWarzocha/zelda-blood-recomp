@@ -111,8 +111,8 @@ pub(super) struct Pools {
     pub(super) descriptor_map: super::descriptor::Generation,
 }
 
-/// Original pool address metadata. Admission lends this owner unchanged;
-/// pool mutations retain the metadata write lease. Buffer wrappers are separate.
+/// Original pool address metadata is lent unchanged at admission. New pools
+/// publish a new index; remapping and retirement retain the metadata write lease.
 #[derive(Clone, Default)]
 pub(super) struct Index {
     addresses: BTreeMap<u64, Arc<Pool>>,

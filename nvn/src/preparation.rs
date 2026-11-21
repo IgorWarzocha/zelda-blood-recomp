@@ -18,12 +18,11 @@ mod recording;
 /// Cloneable preparation capability. Every clone uses the same arenas and
 /// helper caches. Only `Device` can change mappings or accept GPU work.
 #[derive(Clone)]
-pub struct Preparation(pub(crate) Arc<Shared>);
+pub struct Preparation(pub(crate) Arc<Shared>, pub(crate) Maps);
 
 pub(crate) struct Shared {
     pub ctx: Arc<Context>,
     pub mappings: Epoch,
-    pub maps: Maps,
     pub barrier: Mutex<Option<crate::Program>>,
     pub uploads: crate::upload_arena::Uploads,
     pub shader_data: crate::upload_arena::Uploads,
@@ -39,21 +38,28 @@ pub(crate) struct Shared {
 impl Preparation {
     pub(crate) fn new(ctx: Arc<Context>, maps: Maps) -> Result<Self, Error> {
         let fault = Bank::new(&ctx)?;
-        Ok(Self(Arc::new(Shared {
-            ctx,
-            mappings: maps.epoch.clone(),
+        Ok(Self(
+            Arc::new(Shared {
+                ctx,
+                mappings: maps.epoch.clone(),
+                barrier: Default::default(),
+                fault,
+                uploads: Default::default(),
+                shader_data: crate::upload_arena::Uploads::shader_data(),
+                null_pipeline: Default::default(),
+                rates: Default::default(),
+                tiling: Default::default(),
+                astc: Default::default(),
+                clock: Default::default(),
+                window_extent: Default::default(),
+            }),
             maps,
-            barrier: Default::default(),
-            fault,
-            uploads: Default::default(),
-            shader_data: crate::upload_arena::Uploads::shader_data(),
-            null_pipeline: Default::default(),
-            rates: Default::default(),
-            tiling: Default::default(),
-            astc: Default::default(),
-            clock: Default::default(),
-            window_extent: Default::default(),
-        })))
+        ))
+    }
+
+    /// Capture the mapping row owner without copying it or its witnesses.
+    pub fn admit_mappings(&self) -> Result<Self, Error> {
+        Ok(Self(self.0.clone(), self.1.admit()?))
     }
 
     pub fn caps(&self) -> &crate::GpuCaps {

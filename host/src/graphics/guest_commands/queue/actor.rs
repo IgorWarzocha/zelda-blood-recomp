@@ -6,14 +6,12 @@ use crate::graphics::native_backend::{SharedDevice, lock_preparation_device};
 pub(in crate::graphics) struct PreparationActor {
     pub(super) caches: admission::Caches,
     pub(super) records: Arc<nvn::RecordingPool>,
-    pub(super) native: nvn::Preparation,
     pub(super) scene_enabled: bool,
 }
 
 impl PreparationActor {
     pub(in crate::graphics) fn new(owner: &SharedDevice) -> Result<Self, BootFault> {
         let mut guest = lock_preparation_device(owner, "prepare_start")?;
-        let native = guest.device.preparation();
         let scene_enabled = guest.scene.is_some();
         let state = &mut guest.commands;
         if state.recording_pool.is_none() {
@@ -29,7 +27,6 @@ impl PreparationActor {
         Ok(Self {
             caches: admission::Caches { render, shaders },
             records,
-            native,
             scene_enabled,
         })
     }
