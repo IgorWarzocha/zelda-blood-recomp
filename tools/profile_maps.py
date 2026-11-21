@@ -131,6 +131,42 @@ def executable_owners(maps, proc):
     return owners
 
 
+def capture_threads(proc):
+    # Disabled perf does not promise COMM updates for already existing workers.
+    # Retain names and CPU eligibility at the same bounded edge as the mappings.
+    result = dict(before_ns=time.monotonic_ns(), threads=[])
+    tasks = proc / "task"
+    try:
+        tids = sorted(int(path.name) for path in tasks.iterdir() if path.name.isdecimal())
+        for tid in tids:
+            task = tasks / str(tid)
+            row = dict(tid=tid, before_ns=time.monotonic_ns())
+            try:
+                before = (task / "stat").read_text().rsplit(")", 1)[1].split()
+                status = dict(line.split(":", 1) for line in
+                              (task / "status").read_text().splitlines() if ":" in line)
+                row.update(name=(task / "comm").read_text().rstrip("\n"),
+                           process_id=int(status["Tgid"]), parent_process_id=int(status["PPid"]),
+                           start_ticks=int(before[19]), state=before[0],
+                           user_ticks=int(before[11]), system_ticks=int(before[12]),
+                           last_processor=int(before[36]),
+                           allowed_cpus=status["Cpus_allowed_list"].strip())
+                after = (task / "stat").read_text().rsplit(")", 1)[1].split()
+                if before[19] != after[19]:
+                    raise ValueError("thread incarnation changed during identity capture")
+                row["status"] = "captured"
+            except (OSError, ValueError, IndexError, KeyError) as error:
+                row.update(status="unavailable", error=str(error))
+            row["after_ns"] = time.monotonic_ns()
+            result["threads"].append(row)
+        remaining = sorted(int(path.name) for path in tasks.iterdir() if path.name.isdecimal())
+        result.update(status="captured", threads_changed_during_capture=tids != remaining)
+    except OSError as error:
+        result.update(status="unavailable", error=str(error))
+    result["after_ns"] = time.monotonic_ns()
+    return result
+
+
 def capture(pid, output):
     record = dict(pid=pid, clock="CLOCK_MONOTONIC", before_ns=time.monotonic_ns())
     proc = Path("/proc") / str(pid)
@@ -138,7 +174,8 @@ def capture(pid, output):
         before = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
         maps = (proc / "maps").read_text()
         record.update(process_start_ticks=int(before), maps=maps,
-                      executable_owners=executable_owners(maps, proc))
+                      executable_owners=executable_owners(maps, proc),
+                      thread_snapshot=capture_threads(proc))
         after = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
         if before != after:
             raise ValueError("process incarnation changed during map capture")
