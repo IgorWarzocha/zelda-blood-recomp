@@ -1,4 +1,4 @@
-- Bound retained scheduler drives to the 250 µs island grant. Blocking returns and routed memory/IPC replies still drive. SVC return retains the core because the body already advanced time.
+- Retain execution only within the live owner's published scheduler horizon: the last actual drive plus its grant, cut short by the next timer. A non-driving call cannot extend it. Blocking returns and routed memory/IPC replies still drive.
 - Preserve completed SVC registers if core retention fails. Never repeat the call. Start a child worker before the parent can park behind it.
 - Sample Wake generation before checking the producer. Register and recheck under the waiter mutex, retaining registration through retries. Publish even with no sleepers. Forward subscribers outside the source lock.
 - Suppress a redundant handoff only for the physical caller of that native kernel body, not `Kernel::acting` or later service-event wakes.

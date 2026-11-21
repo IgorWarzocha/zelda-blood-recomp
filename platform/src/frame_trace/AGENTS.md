@@ -1,10 +1,7 @@
-# Causal frame capture
-
-- Whole overview keeps the existing duration, queue/frame event filter and
-  two-million-record limit. Its default starts at the first fault-checked guest
-  present. ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER is an explicit absent-or-1 opt-in
-  requiring a valid 1..120-second whole duration and a nonempty trigger path.
-  Invalid configuration logs failure and disables tracing.
+- Bound whole-run capture by duration and record count. Select events for the
+  dependency being measured; do not enable per-command tracing just to time
+  displayed frames. Reject invalid trigger settings instead of silently
+  switching to the default first fault-checked guest present.
 - Manual whole capture starts only inside guest_presented after the marker is
   observed, never from a timer, arbitrary event, host redraw or trigger watcher.
   Its duration starts at that actual activation. Preserve the existing GPU-result
