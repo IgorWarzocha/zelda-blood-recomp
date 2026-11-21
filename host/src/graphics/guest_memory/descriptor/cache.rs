@@ -3,7 +3,10 @@
 use super::DescriptorWitness;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Default)]
@@ -12,7 +15,20 @@ pub(in crate::graphics::guest_memory) struct Generation {
     index: OnceLock<Arc<Index>>,
 }
 
+#[derive(Clone)]
+pub(in crate::graphics::guest_memory) struct Stamp {
+    pub number: u64,
+    pub index: Weak<Index>,
+}
+
 impl Generation {
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            number: self.number(),
+            index: self.witness(),
+        }
+    }
+
     pub fn number(&self) -> u64 {
         self.number
     }
@@ -26,6 +42,13 @@ impl Generation {
 
     pub fn witness(&self) -> Weak<Index> {
         Arc::downgrade(self.index.get_or_init(Default::default))
+    }
+
+    pub fn revoke_shared(&self) {
+        // An admitted old slot may request its first witness after replacement.
+        // Seal even a never-observed generation; leaving OnceLock empty would
+        // let that late reader construct a fresh, incorrectly live index.
+        self.index.get_or_init(Default::default).revoke();
     }
 
     fn revoke(&mut self) {
@@ -91,12 +114,17 @@ impl Drop for Subscription {
     }
 }
 
-struct Slot<T>(Mutex<Option<(T, Vec<Subscription>)>>);
+struct Slot<T> {
+    current: AtomicBool,
+    product: Mutex<Option<(T, Vec<Subscription>)>>,
+}
 
 impl<T: Send> Revoke for Slot<T> {
     fn revoke(&self) {
-        // Unsubscribe from all other generations as soon as one retires.
-        let retired = self.0.lock().unwrap().take();
+        // A consumer may own the product outside this mutex. Revocation marks
+        // that loan as nonreturnable before removing any idle cached product.
+        self.current.store(false, Ordering::Release);
+        let retired = self.product.lock().unwrap().take();
         drop(retired);
     }
 }
@@ -110,16 +138,21 @@ enum Product<T> {
 }
 
 impl<T: Send + 'static> Cached<T> {
-    // Device realization and generation changes both run under GuestDevice's
-    // lock; index upgrades here only span insertion, not native consumption.
+    // Publication holds the product slot through subscription. A concurrent
+    // writer revokes after dropping its index lock, so it cannot lose a revoke
+    // between the final subscription and product installation.
     pub fn new<'a>(product: T, witnesses: impl IntoIterator<Item = &'a DescriptorWitness>) -> Self {
         let mut witnesses = witnesses.into_iter().peekable();
         if witnesses.peek().is_none() {
             return Self(Product::Independent(product));
         }
-        let slot = Arc::new(Slot(Mutex::new(None)));
+        let slot = Arc::new(Slot {
+            current: AtomicBool::new(true),
+            product: Mutex::new(None),
+        });
         let id = Arc::as_ptr(&slot) as usize;
         let subscriber = Arc::downgrade(&(slot.clone() as Arc<dyn Revoke>));
+        let mut publication = slot.product.lock().unwrap();
         let mut links: Vec<Subscription> = Vec::new();
         let mut subscribed = HashSet::new();
         for witness in witnesses {
@@ -144,19 +177,35 @@ impl<T: Send + 'static> Cached<T> {
                 });
             }
         }
-        *slot.0.lock().unwrap() = Some((product, links));
+        *publication = Some((product, links));
+        drop(publication);
         Self(Product::Tracked(slot))
     }
 
     pub fn with_mut<R>(&mut self, use_product: impl FnOnce(&mut T) -> R) -> Option<R> {
         match &mut self.0 {
             Product::Independent(product) => Some(use_product(product)),
-            Product::Tracked(slot) => slot
-                .0
-                .lock()
-                .unwrap()
-                .as_mut()
-                .map(|(product, _)| use_product(product)),
+            Product::Tracked(slot) => {
+                let mut retained = {
+                    let mut product = slot.product.lock().unwrap();
+                    if !slot.current.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    product.take()?
+                };
+                // Realization can acquire GuestDevice. Registration owns that
+                // device while revoking, so never retain a cache mutex across
+                // the consumer. Already admitted work owns its old product.
+                let result = use_product(&mut retained.0);
+                let mut product = slot.product.lock().unwrap();
+                if slot.current.load(Ordering::Acquire) {
+                    *product = Some(retained);
+                } else {
+                    drop(product);
+                    drop(retained);
+                }
+                Some(result)
+            }
             Product::Retired => None,
         }
     }

@@ -3,7 +3,7 @@ mod abi;
 mod devices;
 mod operand;
 mod preparation;
-pub(in crate::graphics) use preparation::{Preparation, lock_preparation_device};
+pub(in crate::graphics) use preparation::Preparation;
 mod metadata;
 mod mutation;
 mod submission;

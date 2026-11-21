@@ -17,7 +17,7 @@ impl Resources {
             return Ok(Sample::Unavailable);
         };
         let page = at & !(PAGE_SIZE - 1);
-        let state = &self.coherence;
+        let state = self.coherence.authority.lock()?;
         if N == 0
             || end - page > PAGE_SIZE
             || state.guards.at(page).is_none()

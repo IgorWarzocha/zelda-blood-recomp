@@ -71,17 +71,7 @@ impl Resources {
                 bytes[..4].copy_from_slice(b"BUF\0");
                 bytes[8..].copy_from_slice(&b[8..]);
                 call.write(obj, &bytes)?;
-                self.pools.drop_buffer(obj)?;
-                pool.change_buffers(pool.address + offset..pool.address + offset + size)?;
-                pool.largest_buffer.fetch_max(size, Ordering::Relaxed);
-                if *TRACE_OWNERS {
-                    eprintln!(
-                        "nvn.buffer_owner install object={obj:x} pool={} address={:x} bytes={size:x}",
-                        pool.serial,
-                        pool.address + offset
-                    );
-                }
-                BufferDirectory::write(&mut self.pools.buffers)?.insert(
+                self.pools.buffers.install(
                     obj,
                     Buffer {
                         incarnation: Arc::new(()),
@@ -90,12 +80,12 @@ impl Resources {
                         offset,
                         size,
                     },
-                );
+                )?;
                 Some(1)
             }
             "nvnBufferFinalize" => {
                 call.write(obj, &[0; 4])?;
-                self.pools.drop_buffer(obj)?;
+                self.pools.buffers.remove(obj)?;
                 None
             }
             "nvnBufferGetAddress"
@@ -110,9 +100,8 @@ impl Resources {
             | "nvnMemoryPoolInvalidateMappedRange" => {
                 let buffer = name.starts_with("nvnBuffer");
                 let (pool, object, offset, size) = if buffer {
-                    let b = self
-                        .pools
-                        .buffers
+                    let directory = self.pools.buffers.lock()?;
+                    let b = directory
                         .entries
                         .get(&obj)
                         .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;

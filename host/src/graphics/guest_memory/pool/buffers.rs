@@ -142,7 +142,7 @@ impl Directory {
 
     pub(in crate::graphics::guest_memory) fn live_buffer(
         &self,
-        pools: &Pools,
+        pools: &Index,
         at: u64,
         size: u64,
     ) -> Option<(Weak<Pool>, Weak<()>, u64)> {
@@ -158,14 +158,63 @@ impl Directory {
     }
 }
 
-impl Pools {
-    pub(in crate::graphics::guest_memory) fn buffer_directory(&self) -> &Arc<Directory> {
-        &self.buffers
+#[derive(Clone, Default)]
+pub(super) struct Shared(Arc<std::sync::Mutex<Arc<Directory>>>);
+
+impl Shared {
+    pub(super) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Arc<Directory>>, BootFault> {
+        super::super::read_owner::lock(&self.0, "buffer_directory")
+    }
+
+    fn remove_from(directory: &mut Arc<Directory>, object: u64) -> Result<(), BootFault> {
+        if !directory.entries.contains_key(&object) {
+            return Ok(());
+        }
+        if let Some(buffer) = Directory::write(directory)?.remove(object) {
+            if *TRACE_OWNERS {
+                eprintln!("nvn.buffer_owner retire object={object:x}");
+            }
+            let base = buffer.pool.address + buffer.offset;
+            buffer.pool.change_buffers(base..base + buffer.size)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove(&self, object: u64) -> Result<(), BootFault> {
+        let mut directory = self.lock()?;
+        Self::remove_from(&mut directory, object)
+    }
+
+    pub(super) fn install(&self, object: u64, buffer: Buffer) -> Result<(), BootFault> {
+        let mut directory = self.lock()?;
+        Self::remove_from(&mut directory, object)?;
+        let base = buffer.pool.address + buffer.offset;
+        buffer.pool.change_buffers(base..base + buffer.size)?;
+        buffer
+            .pool
+            .largest_buffer
+            .fetch_max(buffer.size, Ordering::Relaxed);
+        if *TRACE_OWNERS {
+            eprintln!(
+                "nvn.buffer_owner install object={object:x} pool={} address={base:x} bytes={:x}",
+                buffer.pool.serial, buffer.size,
+            );
+        }
+        Directory::write(&mut directory)?.insert(object, buffer);
+        Ok(())
+    }
+}
+
+impl ReadPools {
+    pub(in crate::graphics::guest_memory) fn buffer_directory(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Arc<Directory>>, BootFault> {
+        self.buffers.lock()
     }
 }
 
 impl Resources {
-    pub(in crate::graphics) fn buffer_snapshot(&self) -> Arc<Directory> {
-        self.pools.buffers.clone()
+    pub(in crate::graphics) fn buffer_snapshot(&self) -> Result<Arc<Directory>, BootFault> {
+        Ok(self.pools.buffers.lock()?.clone())
     }
 }

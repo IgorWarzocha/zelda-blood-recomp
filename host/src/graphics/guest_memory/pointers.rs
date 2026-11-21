@@ -33,7 +33,7 @@ impl PointerHistory {
     /// are installed in the shader. Its executed address must still match.
     pub fn select(
         &mut self,
-        r: &Resources,
+        r: &ReadOwners,
         buffers: &BufferDirectory,
         at: u64,
         fresh: Option<u64>,
@@ -87,7 +87,7 @@ struct AbsentPools {
 }
 
 impl PointerWitness {
-    pub fn current(&self, r: &Resources, buffers: &BufferDirectory) -> bool {
+    pub fn current(&self, r: &ReadOwners, buffers: &BufferDirectory) -> bool {
         if self.retry
             || !self.selections.load(Ordering::Acquire)
             || !self
@@ -137,7 +137,7 @@ impl PointerWitness {
         })
     }
 }
-impl Resources {
+impl ReadOwners {
     pub(in crate::graphics) fn pointer_witness(&self) -> PointerWitness {
         PointerWitness {
             pools: BTreeMap::new(),
@@ -177,10 +177,12 @@ impl Resources {
         buffers: &BufferDirectory,
         ptr: u64,
         witness: &mut PointerWitness,
-    ) -> Option<(u64, u64)> {
-        let pool = self.pointer_pool(ptr, 1, witness)?;
+    ) -> Result<Option<(u64, u64)>, BootFault> {
+        let Some(pool) = self.pointer_pool(ptr, 1, witness) else {
+            return Ok(None);
+        };
         let choice = buffers.choice(pool, ptr);
-        let current = self.pools.buffer_directory();
+        let current = self.pools.buffer_directory()?;
         witness.registered = witness.registered.max(current.generation());
         // Execution uses the admitted directory. Future recipe reuse may
         // follow the live token only if that exact old choice still holds.
@@ -190,7 +192,7 @@ impl Resources {
         pool.buffer_queries.observe(ptr, &witness.selections);
         let bounds = choice.as_ref().map(pool::BufferChoice::bounds);
         witness.queries.entry(ptr).or_insert(choice);
-        bounds
+        Ok(bounds)
     }
     fn pointer_readable(&self, mem: &memory::AddressSpace, at: u64, len: u64) -> bool {
         let Some(end) = at.checked_add(len) else {
@@ -201,7 +203,7 @@ impl Resources {
         while addr < end {
             let size = (memory::PAGE_SIZE - addr % memory::PAGE_SIZE).min(end - addr);
             if guard.as_ref().is_some_and(|g| g.overlaps(addr, size))
-                && !self.canonical_operand(addr, size)
+                && !self.authority.canonical_operand(addr, size)
             {
                 return false;
             }

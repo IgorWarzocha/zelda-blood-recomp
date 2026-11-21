@@ -3,8 +3,8 @@ use super::{
     *,
 };
 use std::collections::HashMap;
-mod direct;
 mod bulk;
+mod direct;
 use direct::{DirectPatch, publish_direct};
 
 struct PendingPage {
@@ -155,6 +155,8 @@ impl Resources {
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
     ) -> Result<Option<PagePublication>, BootFault> {
+        let authority = self.coherence.authority.clone();
+        let state = authority.lock()?;
         let mut pages = Vec::new();
         let mut buffers: Vec<CpuSpan> = Vec::new();
         let mut offset = 0usize;
@@ -162,26 +164,21 @@ impl Resources {
         let single_page = matches!(scopes.as_slice(), [r] if r.end - r.start == PAGE_SIZE);
         for (address, generation) in scopes
             .iter()
-            .flat_map(|s| self.coherence.guards.overlaps(s.clone()))
+            .flat_map(|s| state.guards.overlaps(s.clone()))
             .flat_map(|(span, generation)| {
                 span.step_by(PAGE_SIZE as usize)
                     .map(move |a| (a, *generation))
             })
         {
-            let submission = self
-                .coherence
+            let submission = state
                 .versions
                 .at(address)
                 .ok_or_else(|| fault("missing NVN page receipt"))?
                 .clone();
             let mut patches = Vec::new();
             let mut mapped = Vec::new();
-            direct &= self
-                .coherence
-                .images
-                .get(&address)
-                .is_none_or(Vec::is_empty);
-            for (range, owner) in self.coherence.raw.overlaps(address..address + PAGE_SIZE) {
+            direct &= state.images.get(&address).is_none_or(Vec::is_empty);
+            for (range, owner) in state.raw.overlaps(address..address + PAGE_SIZE) {
                 if direct && owner.0.direct_publication(single_page) {
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     let base = span.address();
@@ -249,13 +246,7 @@ impl Resources {
         let mut native_offset = offset;
         let mut codecs = Vec::new();
         for page in &mut pages {
-            for image in self
-                .coherence
-                .images
-                .get(&page.address)
-                .into_iter()
-                .flatten()
-            {
+            for image in state.images.get(&page.address).into_iter().flatten() {
                 let base = match image_offsets.entry(image.read.key) {
                     std::collections::hash_map::Entry::Occupied(known) => *known.get(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
@@ -282,6 +273,7 @@ impl Resources {
                 }
             }
         }
+        drop(state);
         let snapshot = match &pages[..] {
             [page] => self
                 .aliases
@@ -332,6 +324,7 @@ impl Coherence {
         ready: ReadyPage,
     ) -> Result<bool, BootFault> {
         let mut memory = locked_space(space)?;
+        let mut state = self.authority.lock()?;
         let guard = memory
             .cpu_guard()
             .ok_or_else(|| fault("missing armed NVN CPU guard"))?;
@@ -339,7 +332,7 @@ impl Coherence {
         let (mut runs, mut joined) = (0, 0);
         let mut pages = ready.pages.as_slice();
         while let Some((page, rest)) = pages.split_first() {
-            let n = self.publish_run(&mut memory, aliases, &guard, &ready.source, pages)?;
+            let n = state.publish_run(&mut memory, aliases, &guard, &ready.source, pages)?;
             if n != 0 {
                 runs += 1;
                 joined += n;
@@ -348,11 +341,11 @@ impl Coherence {
             }
             pages = rest;
             let address = page.work.address;
-            let Some(&generation) = self.guards.at(address) else {
+            let Some(&generation) = state.guards.at(address) else {
                 continue;
             };
             if generation != page.work.generation
-                || self.versions.at(address) != Some(&page.work.submission)
+                || state.versions.at(address) != Some(&page.work.submission)
                 || page.work.direct.iter().any(|patch| {
                     aliases
                         .host_release(patch.range())
@@ -383,7 +376,7 @@ impl Coherence {
             {
                 return Err(fault(("NVN CPU guard changed before publication", address)));
             }
-            self.published_range(aliases, address..address + PAGE_SIZE)?;
+            state.published_range(aliases, address..address + PAGE_SIZE)?;
             if !page.work.direct.is_empty()
                 && platform::frame_trace::event_enabled("nvn_cpu_direct_raw")
             {
@@ -403,13 +396,16 @@ impl Coherence {
             }
         }
         if runs > 0 && platform::frame_trace::event_enabled("nvn_cpu_bulk_commit") {
-            platform::frame_trace::event("nvn_cpu_bulk_commit", format_args!("runs={runs} pages={joined}"));
+            platform::frame_trace::event(
+                "nvn_cpu_bulk_commit",
+                format_args!("runs={runs} pages={joined}"),
+            );
         }
         Ok(complete
             && ready
                 .scope
                 .into_iter()
-                .all(|span| self.guards.overlaps(span).next().is_none()))
+                .all(|span| state.guards.overlaps(span).next().is_none()))
     }
 }
 

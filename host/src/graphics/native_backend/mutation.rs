@@ -2,8 +2,7 @@
 use super::*;
 
 pub(super) fn required(owner: Owner, name: &str) -> bool {
-    // Resource SDK calls own pool mappings, texture incarnations and descriptor
-    // registrations. Device identity/modes and retained sync/event objects must
+    // Pool mappings and retirement, device identity/modes and sync/event objects must
     // also survive the detached preparation cut. Queue accounting is committed
     // at that cut, so a reset cannot race it. External sync waits must observe
     // accepted embedded fences, never an earlier fence while preparation has
@@ -37,6 +36,16 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
     // incarnation. Removing its SDK lookup changes neither those bindings nor
     // physical pool lifetime. Initialization separately qualifies its package.
     let texture_wrapper = name == "nvnTextureFinalize";
+    // Each accepted submission owns its descriptor book. Registration revokes
+    // the exact live slot before publishing a replacement; old admitted values
+    // survive independently and cannot resurrect a revoked cache product.
+    let descriptor_registration = matches!(
+        name,
+        "nvnTexturePoolRegisterTexture"
+            | "nvnTexturePoolRegisterImage"
+            | "nvnSamplerPoolRegisterSampler"
+            | "nvnSamplerPoolRegisterSamplerBuilder"
+    );
     // These resource label handlers have no metadata or execution effects.
     let label = matches!(
         name,
@@ -51,6 +60,7 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
         && !observation
         && !buffer_wrapper
         && !texture_wrapper
+        && !descriptor_registration
         && !label)
         || matches!(
             name,

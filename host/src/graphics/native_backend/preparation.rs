@@ -3,8 +3,6 @@
 //! every returned slice retains its full origin and holes retain vacancies.
 use super::*;
 use std::{cell::Cell, ops::Deref};
-mod wait;
-pub(in crate::graphics) use wait::lock_preparation_device;
 
 pub(in crate::graphics) struct Preparation {
     native: nvn::Preparation,

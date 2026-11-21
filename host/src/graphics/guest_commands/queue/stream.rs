@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     graphics::{
         Progress,
-        guest_memory::{BufferDirectory, ReadResources},
+        guest_memory::{BufferDirectory, ReadOwners, ReadResources},
         native_backend::{Preparation, SharedDevice, lock_device},
     },
     map::SharedSpace,
@@ -160,6 +160,7 @@ impl Drop for Stream {
 pub(in crate::graphics) struct Accepted {
     prepared: Prepared,
     buffers: Arc<BufferDirectory>,
+    resources: ReadOwners,
     address: u64,
     reservation: Arc<Reservation>,
     syncs: SyncPlan,
@@ -174,7 +175,8 @@ pub(super) fn admit(
     let _admit =
         platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
     let mut guest = lock_device(shared)?;
-    let buffers = guest.resources.buffer_snapshot();
+    let buffers = guest.resources.buffer_snapshot()?;
+    let resources = guest.resources.read_owners();
     let queue = guest
         .commands
         .queues
@@ -210,6 +212,7 @@ pub(super) fn admit(
     Ok(Accepted {
         prepared,
         buffers,
+        resources,
         address,
         reservation,
         syncs,
@@ -227,6 +230,7 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
     let Accepted {
         prepared,
         buffers,
+        resources,
         address,
         reservation,
         syncs,
@@ -271,7 +275,7 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
         )
     };
     let mut device = Preparation::new(shared.clone(), native);
-    let resources = ReadResources::new(shared.clone(), buffers);
+    let resources = ReadResources::new(resources, buffers);
     let mut output = Stream {
         owner: shared.clone(),
         address,

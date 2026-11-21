@@ -19,16 +19,16 @@ pub(in crate::graphics) struct DescriptorWitness {
 pub(in crate::graphics) struct DescriptorStamp(DescriptorWitness);
 
 impl DescriptorStamp {
-    pub(super) fn new(pool: &DescriptorPool, generations: [Option<&Generation>; 3]) -> Self {
+    pub(super) fn new(pool: &DescriptorPool, generations: [Option<&GenerationStamp>; 3]) -> Self {
         let [backing, virtual_slots, virtual_map] = generations;
         Self(DescriptorWitness {
             identity: DescriptorIdentity::Directory(pool.identity()),
             key: [
                 pool.identity(),
-                virtual_slots.or(backing).map_or(0, Generation::number),
-                virtual_map.map_or(0, Generation::number),
+                virtual_slots.or(backing).map_or(0, |g| g.number),
+                virtual_map.map_or(0, |g| g.number),
             ],
-            indices: generations.map(|generation| generation.map(Generation::witness)),
+            indices: generations.map(|generation| generation.map(|g| g.index.clone())),
         })
     }
 
@@ -47,7 +47,7 @@ impl DescriptorWitness {
     }
 }
 
-impl Resources {
+impl ReadOwners {
     /// Only an existing typed slot can qualify. Missing/null selections keep
     /// directory ownership so later membership changes still invalidate them.
     pub(in crate::graphics) fn descriptor_slot_witness(
@@ -75,7 +75,7 @@ impl Resources {
         } else {
             None
         };
-        let map = virtual_pool.then_some(&self.pools.descriptor_map);
+        let map = virtual_pool.then_some(&self.pools.mapping);
         Ok(Some(DescriptorWitness {
             identity: DescriptorIdentity::Slot {
                 pool: pool.identity(),
@@ -84,12 +84,12 @@ impl Resources {
             key: [
                 pool.identity(),
                 entry.generation.number(),
-                map.map_or(0, Generation::number),
+                map.map_or(0, |g| g.number),
             ],
             indices: [
                 Some(entry.generation.witness()),
-                backing.map(Generation::witness),
-                map.map(Generation::witness),
+                backing.map(|g| g.index.clone()),
+                map.map(|g| g.index.clone()),
             ],
         }))
     }

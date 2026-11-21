@@ -12,21 +12,7 @@ impl Pool {
     }
 }
 
-impl Pools {
-    pub(super) fn drop_buffer(&mut self, object: u64) -> Result<(), BootFault> {
-        if !self.buffers.entries.contains_key(&object) {
-            return Ok(());
-        }
-        if let Some(buffer) = BufferDirectory::write(&mut self.buffers)?.remove(object) {
-            if *TRACE_OWNERS {
-                eprintln!("nvn.buffer_owner retire object={object:x}");
-            }
-            let base = buffer.pool.address + buffer.offset;
-            buffer.pool.change_buffers(base..base + buffer.size)?;
-        }
-        Ok(())
-    }
-
+impl Index {
     pub fn guest_physical(&self, range: Range<u64>) -> bool {
         self.physical_ranges
             .range(..=range.start)
@@ -137,10 +123,6 @@ impl Pools {
         }
         Ok(spans)
     }
-    pub fn descriptor_map_revision(&self) -> u64 {
-        self.descriptor_map.number()
-    }
-
     pub fn descriptor_spans(
         &self,
         pool: &Pool,
@@ -218,5 +200,11 @@ impl Pools {
         } else {
             Ok((p.serial, address - p.address))
         }
+    }
+}
+
+impl Pools {
+    pub fn descriptor_map_revision(&self) -> u64 {
+        self.descriptor_map.number()
     }
 }

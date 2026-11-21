@@ -2,11 +2,13 @@ mod buffers;
 mod call;
 mod event;
 mod pointers;
+mod read;
 mod storage;
 use buffers::Buffer;
 pub(super) use buffers::Choice as BufferChoice;
 pub(in crate::graphics) use buffers::Directory as BufferDirectory;
 pub(in crate::graphics) use event::EventWord;
+pub(super) use read::ReadPools;
 
 use super::*;
 use std::{
@@ -103,24 +105,37 @@ impl Pool {
 pub(super) struct Pools {
     entries: BTreeMap<u64, Arc<Pool>>,
     pub(super) closing: BTreeMap<u64, Arc<Pool>>,
-    addresses: BTreeMap<u64, Arc<Pool>>,
-    buffers: Arc<BufferDirectory>,
+    buffers: buffers::Shared,
+    index: Arc<Index>,
+    next_va: u64,
+    pub(super) descriptor_map: super::descriptor::Generation,
+}
 
+/// Original pool address metadata. Admission lends this owner unchanged;
+/// pool mutations retain the metadata write lease. Buffer wrappers are separate.
+#[derive(Clone, Default)]
+pub(super) struct Index {
+    addresses: BTreeMap<u64, Arc<Pool>>,
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
     cpu_pages: BTreeSet<u64>,
     pub(super) serial: u64,
-    next_va: u64,
-    pub(super) descriptor_map: super::descriptor::Generation,
     physical_ranges: BTreeMap<u64, u64>,
 }
 
-impl Pools {
-    pub fn get(&self, object: u64) -> Result<&Arc<Pool>, BootFault> {
-        self.entries
-            .get(&object)
-            .ok_or_else(|| fault(("unknown NVN memory pool", object)))
+impl std::ops::Deref for Pools {
+    type Target = Index;
+    fn deref(&self) -> &Index {
+        &self.index
     }
+}
 
+impl std::ops::DerefMut for Pools {
+    fn deref_mut(&mut self) -> &mut Index {
+        Arc::make_mut(&mut self.index)
+    }
+}
+
+impl Index {
     pub fn find(&self, address: u64, size: u64) -> Option<&Arc<Pool>> {
         self.addresses
             .range(..=address)
@@ -136,6 +151,14 @@ impl Pools {
     pub fn lookup(&self, address: u64, size: u64) -> Result<&Arc<Pool>, BootFault> {
         self.find(address, size)
             .ok_or_else(|| fault(("NVN GPU address outside a live pool", address, size)))
+    }
+}
+
+impl Pools {
+    pub fn get(&self, object: u64) -> Result<&Arc<Pool>, BootFault> {
+        self.entries
+            .get(&object)
+            .ok_or_else(|| fault(("unknown NVN memory pool", object)))
     }
 
     fn install(
@@ -263,7 +286,7 @@ impl Pools {
         object: u64,
         descriptors: &mut super::descriptor::Descriptors,
     ) -> Result<Option<Arc<Pool>>, BootFault> {
-        let Some(pool) = self.entries.get(&object) else {
+        let Some(pool) = self.entries.get(&object).cloned() else {
             return Ok(None);
         };
         let mut bytes = call.read(object, 56)?;

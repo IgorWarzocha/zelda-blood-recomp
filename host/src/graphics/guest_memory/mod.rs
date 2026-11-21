@@ -8,6 +8,7 @@ mod pool;
 mod predicate;
 mod preparation;
 mod raw_words;
+mod read_owner;
 pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::{Operand, PredicatePrefix};
 pub(in crate::graphics) use preparation::{PointerRange, ReadResources};
@@ -30,6 +31,25 @@ pub(super) struct Resources {
     descriptors: descriptor::Descriptors,
     images: residency::Registry,
     aliases: residency::Aliases,
+}
+
+/// Submission-time choices plus the original mutable CPU authority owner.
+pub(in crate::graphics) struct ReadOwners {
+    pools: pool::ReadPools,
+    space: Option<crate::map::SharedSpace>,
+    descriptors: std::sync::Arc<descriptor::Book>,
+    authority: coherency::Authority,
+}
+
+impl Resources {
+    pub(in crate::graphics) fn read_owners(&self) -> ReadOwners {
+        ReadOwners {
+            pools: self.pools.reader(),
+            space: self.space.clone(),
+            descriptors: self.descriptors.reader(),
+            authority: self.coherence.authority.clone(),
+        }
+    }
 }
 
 pub(in crate::graphics) use coherency::Sample;

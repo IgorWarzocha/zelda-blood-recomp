@@ -16,7 +16,8 @@ impl Coherence {
             return Ok(());
         };
         debug_assert_eq!(base, pool.address);
-        for gap in self.raw.gaps(range) {
+        let gaps: Vec<_> = self.authority.lock()?.raw.gaps(range);
+        for gap in gaps {
             self.capture_gap(space, pool, gap, force, observation, staged)?;
         }
         Ok(())

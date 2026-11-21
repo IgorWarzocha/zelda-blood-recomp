@@ -1,12 +1,10 @@
-//! Capture owned facts under the live resource owner. The submission's metadata
-//! lease excludes pool/descriptor remapping and retirement until it closes.
-//! SDK buffer wrappers are read from the admission's immutable directory.
+//! Preparation borrows admitted pool, descriptor and buffer choices without
+//! the renderer owner. Mutable CPU authority remains the original shared proof.
 use super::*;
-use crate::graphics::native_backend::{SharedDevice, lock_preparation_device};
 use std::{cell::Cell, sync::Arc};
 
 pub(in crate::graphics) struct ReadResources {
-    owner: SharedDevice,
+    owner: ReadOwners,
     buffers: Arc<BufferDirectory>,
     captures: Cell<usize>,
 }
@@ -21,7 +19,7 @@ pub(in crate::graphics) struct PointerRange {
 }
 
 impl ReadResources {
-    pub(in crate::graphics) fn new(owner: SharedDevice, buffers: Arc<BufferDirectory>) -> Self {
+    pub(in crate::graphics) fn new(owner: ReadOwners, buffers: Arc<BufferDirectory>) -> Self {
         Self {
             owner,
             buffers,
@@ -35,11 +33,10 @@ impl ReadResources {
 
     fn capture<T>(
         &self,
-        read: impl FnOnce(&Resources) -> Result<T, BootFault>,
+        read: impl FnOnce(&ReadOwners) -> Result<T, BootFault>,
     ) -> Result<T, BootFault> {
         self.captures.set(self.captures.get() + 1);
-        let owner = lock_preparation_device(&self.owner, "resources")?;
-        read(&owner.resources)
+        read(&self.owner)
     }
 
     pub fn descriptor_stamp(&self, pool: &DescriptorPool) -> Result<DescriptorStamp, BootFault> {
@@ -119,7 +116,7 @@ impl ReadResources {
         ptr: u64,
         witness: &mut PointerWitness,
     ) -> Result<Option<(u64, u64)>, BootFault> {
-        self.capture(|r| Ok(r.buffer_owner(&self.buffers, ptr, witness)))
+        self.capture(|r| r.buffer_owner(&self.buffers, ptr, witness))
     }
 
     pub fn select_pointer(
@@ -159,7 +156,7 @@ impl ReadResources {
                 }
                 // Preserve original owner lookup and witness effects even for
                 // missing buffers. Window expansion happens after this visit.
-                let Some((base, size)) = r.buffer_owner(&self.buffers, pointer, witness) else {
+                let Some((base, size)) = r.buffer_owner(&self.buffers, pointer, witness)? else {
                     continue;
                 };
                 admitted.push(PointerRange {
