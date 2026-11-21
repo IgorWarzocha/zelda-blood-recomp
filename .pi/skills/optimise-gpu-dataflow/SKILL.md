@@ -7,6 +7,8 @@ Follow one delayed draw, copy or presentation through its actual producer. A gap
 
 Follow the bytes and challenge each representation change. Try an existing resident source before forcing a CPU round trip. Different layouts, partial overwrites and a busy renderer do not themselves require CPU materialisation. Name the consumer or hardware constraint that does. A copy can still be worthwhile when it releases a more expensive dependency.
 
+GPU indexing does not by itself make descriptor storage persistent. Check whether draws still reconstruct snapshots or allocate descriptor-sized holes around a sparse selection. Let the original catalogue, view or sampler own stable storage where the native mapping permits it. Keep per-invocation indices and exact selected access effects separate. Publish real changes and retain every consumed cell and index-table version until physical completion. Preserve the current directory, null/fault guards, resource admission and alias authority; an earlier published cell grants none of these. Use actual capability limits and move the consumer to the resident product, without adding another handle directory or synchronous GPU-to-CPU request.
+
 When an operation is proven read-only and alias-free, consider binding its
 complete immutable captured input directly instead of seeding a mutable pool.
 Keep fresh fault, dependency and lifetime checks; the capture grants no pool
@@ -48,5 +50,5 @@ Separate logical eviction from actual physical retirement. A gap between logical
 
 Tie staging, descriptors, present sources and deferred releases to their last physical consumer. Cache eviction and return of a renderer loan do not retire device use. Skipping an unchanged upload needs both exact content-version identity and a safely retired destination slot. Requested draws still execute.
 
-Check the predicted mechanism on the exercised route: fewer transferred bytes, narrower hazards, earlier enqueue or earlier producer-specific completion. Declared binding bytes, recorded copies, completed transfers and successful displays are different measurements.
+Check the predicted mechanism on the exercised route: fewer transferred bytes, narrower hazards, earlier enqueue or earlier producer-specific completion. Declared binding bytes, recorded copies, completed transfers and successful displays are different measurements. Measure descriptor construction, heap rebinding and device execution separately. Cumulative backing allocations are neither live memory nor transferred bytes.
 

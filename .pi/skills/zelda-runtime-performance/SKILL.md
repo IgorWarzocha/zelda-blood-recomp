@@ -88,6 +88,12 @@ machine-routing skill before offloading builds or accessing another machine.
 - Keep dirty history, writable PTE state, CPU authority, GPU lineage and physical
   completion distinct. A cheaper lookup or shared payload supplies none of the
   other proofs. Preserve fault and publication checks through every fast path.
+- Keep admitted immutable descriptor directories paged under their original
+  owner. A later mutation changes the affected pages without copying whole
+  wrapper or overlap trees. Retain a native catalogue's resource-free scalar
+  input identity with the product and charge shared storage once. These owners
+  permit structural reuse, while current-book eligibility and changed resource
+  identities retain their independent qualification.
 
 ## Current boundaries to resolve
 
@@ -114,39 +120,37 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   releasing signal just as late. Join exact event values to the physical
   producer, attribute its remaining callers, and close this item when that
   producer reaches its signal sooner with visibility and write history intact.
-- **Recording before admission.** Separate previous-display to first accepted
-  submission from admission to preparation start. Independent SDK command
-  buffers need independent mutable recorder owners. Keep registry publication
-  short, retain exact incarnations and seal immutable summaries under the buffer
-  owner. Measure registry, same-buffer and native-device contention separately.
-  A counter for native buffer locking does not measure the outer device gate.
-  Close this item when required recording reaches admission sooner, preserving
-  guest order, handle retirement and native command-pool synchronization.
-- **Directory snapshots.** An admitted immutable directory can make the next
-  mutation clone complete wrapper and overlap trees. Attribute both construction
-  and eventual drop, then use shared changed pages or another persistent ordered
-  representation. Preserve exact selection and incarnation rules. Count actual
-  copied index entries, pages and rows within the display interval, not only
-  whole-run power-of-two reports. Close the local copy issue when unchanged
-  structure stays shared; measure its critical-path contribution separately.
-- **Native catalogue lifetime.** A weak product index cannot hit if its scalar
-  input identity dies before the native product. Keep the resource-free input
-  owner with the product, with one shared metadata charge. Measure absent,
-  unpublished, expired and unequal candidates before changing resource retention.
-  Close this item when surviving exact products actually replace construction.
-  Current-book admission and changed view identities retain their own checks.
-- **Executed shader fallback.** Inspect the exact optimized products of costly
-  dispatches before copying an optimizer pass. A broad dispatcher can arise from
-  an ordinary loop-exit epilogue or terminal branch the planner cannot express.
-  Recover that general control-flow class while preserving token, barrier,
-  memory and fault behavior. Validate exact inputs and emitted identities, then
-  compare executed operation costs. Switch count alone is not execution cost.
-- **Later scalar queries.** A first-root activation cache can hit while later
-  queries repeatedly rebuild private graph growth and root-window plans. Match
-  that cost to actual callers. Retain only a proven immutable plan and preserve
-  fresh consumed values, reached-node order, callback order and word IDs. Never
-  pre-activate unseen roots merely to enlarge a cache. Close this item when those
-  later-query costs disappear without changing pointer or resource admission.
+- **Broad device ownership.** SDK recorders already own independent mutable
+  incarnations. Follow remaining waits at the native-device owner through the
+  queue advance that holds it. Separate immutable resource acquisition, ordered
+  alias qualification, physical recording and committed publication. Release
+  only at a completed transaction, or carry an explicit in-flight owner that
+  CPU observers and retirement can recognise. Releasing between queues does
+  not prove that a long advance within one queue permits useful overlap.
+  Measure the actual holder and caller, keeping same-buffer, registry and
+  native-device contention distinct.
+- **GPU descriptor ownership.** Shader directory lookup already exists. Trace
+  whether selected materials still rebuild physical descriptor snapshots or
+  repeatedly rebind heaps. Separate catalogue/view-owned descriptor storage
+  from current invocation indices and exact selected alias effects. Retain
+  in-flight cells and tables, current null/fault guards and capability fallbacks.
+  Count publication, reuse, heap binds and actual CPU/device costs independently;
+  sparse backing allocation is not a measure of upload bandwidth.
+- **Executed shader path.** Join the exact optimized product to the issued
+  operation and follow the guard edge that selects its normal arm. A large
+  dispatcher may be a complete cold fallback placed first by the optimizer.
+  If the reached path genuinely falls back, recover the unsupported general
+  control-flow class while preserving token, barrier, memory and fault behavior.
+  Otherwise inspect repeated helpers and input qualification on the selected
+  path. An immutable extent proof may serve reached literal loads, while dynamic
+  offsets and failed guards retain their original checks. Static calls, switches
+  and instruction counts do not establish hardware execution cost.
+- **Remaining scalar queries.** First-root plans and immutable continuation
+  prefixes are retained by their original source owners. Attribute remaining
+  structural planning separately from fresh value evaluation before extending
+  reuse. Preserve reached-node order, callback order, word IDs and budgets.
+  Never pre-activate an unseen root or cache changing pointer/resource values
+  merely to enlarge a hit rate.
 - **Yielding guest workers.** Successful integer-only lease services still
   consume CPU while waiting for a late producer. Keep busy waiting distinct
   from required per-frame guest computation. Preserve the exact live eligibility
