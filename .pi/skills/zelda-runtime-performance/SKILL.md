@@ -106,8 +106,8 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   key returns and retained physical backing before choosing a larger budget or
   changing key projection. Enable `ZELDA_RECIPE_REUSE_HISTORY=1` only for that
   bounded diagnostic, record its own cost, then disable it for ordinary causal
-  runs. Misses alone do not prove reusable products. Preserve pointer, descriptor
-  and mapping qualification at every actual use.
+  runs. Misses alone do not prove reusable products. Preserve each admitted
+  pointer, descriptor and mapping owner, reopening only a dependency that changed.
 - **Issue-side predecessor work.** Once compatible prefixes share issue and
   sparse interval publication retains untouched holes, measure the remaining
   alias service and receipt waits separately. Fewer node updates can leave the
