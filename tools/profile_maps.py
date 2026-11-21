@@ -1,6 +1,8 @@
 """Record loaded executable owners at the actual sampling edge, not perf attach."""
 from pathlib import Path
 import json
+import hashlib
+import subprocess
 import os
 import struct
 import time
@@ -188,3 +190,22 @@ def capture(pid, output):
     path = Path(output) / "maps-at-trigger-private.json"
     path.write_text(json.dumps(record, indent=2) + "\n")
     return dict(path=str(path), status=record["status"], before_ns=record["before_ns"], after_ns=record["after_ns"])
+
+
+def snapshot_host(proc, output, expected_sha256):
+    """Keep the live ELF owner before a later build replaces its path."""
+    snapshot = Path(output) / "host-elf-private"
+    receipt = dict(path=str(snapshot), expected_sha256=expected_sha256,
+                   before_ns=time.monotonic_ns())
+    try:
+        receipt["loaded_path"] = str((proc / "exe").resolve(strict=True))
+        subprocess.run(["cp", "--reflink=auto", "--", str(proc / "exe"), str(snapshot)],
+                       check=True, timeout=30, capture_output=True)
+        with snapshot.open("rb") as source:
+            receipt["sha256"] = hashlib.file_digest(source, "sha256").hexdigest()
+        receipt["status"] = ("matched" if receipt["sha256"] == expected_sha256
+                             else "identity-mismatch; not an accepted decoder source")
+    except (OSError, subprocess.SubprocessError) as error:
+        receipt.update(status="unavailable", error=str(error))
+    receipt["after_ns"] = time.monotonic_ns()
+    return receipt

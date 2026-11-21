@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from profile_recording import Pressure, Recording, export_recordings
+from profile_recording import Pressure, Recording, decoder_configuration, export_recordings
 
 
 def load_edge(run, pid):
@@ -91,6 +91,10 @@ def main():
                         help="with --whole-run: omit scheduler events; retain CPU stacks, pressure and frame timeline")
     parser.add_argument("--perf-unprivileged", action="store_true",
                         help="sample this user's host with cpu-clock:u without sudo; excludes scheduler/futex events")
+    parser.add_argument("--perf-decoder", default="perf", metavar="BINARY",
+                        help="offline perf script binary; recording still uses system perf")
+    parser.add_argument("--perf-unwind-style", choices=("libdw", "libunwind"),
+                        help="require this compiled-in decoder backend (default: prefer libunwind)")
     parser.add_argument("--perf-stack-bytes", type=int, metavar="BYTES",
                         help="CPU DWARF stack bytes: 4096..65528, multiple of 8 (default: 4096, or 16384 with --wait-evidence)")
     parser.add_argument("--record-window", action="store_true",
@@ -129,6 +133,10 @@ def main():
         parser.error("--perf-stack-bytes must be 4096..65528 and a multiple of 8")
     if args.record_window and (not args.whole_run or args.record_seconds <= 0):
         parser.error("--record-window requires --whole-run and positive --record-seconds")
+    try:
+        decoder = decoder_configuration(args.perf_decoder, args.perf_unwind_style)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
     runner = None
     if args.launch:
         if args.run or args.pid:
@@ -182,7 +190,9 @@ def main():
                     status="starting", timing_acceptance=False,
                     after_present_seconds=args.after_present, whole_run=args.whole_run,
                     cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
-                    perf_stack_bytes=stack)
+                    perf_stack_bytes=stack, decoder=decoder)
+    from profile_maps import snapshot_host
+    evidence["host_snapshot"] = snapshot_host(proc_root, output, manifest["executable"]["sha256"])
     duration = int(whole_at_load) if whole_at_load else 4
     if load_mode:
         duration = args.sample_seconds or (min(120, int(whole_at_load) + 8)
@@ -327,7 +337,7 @@ def main():
                         recording.close()
                 finally:
                     save()
-                    export_recordings(recordings)
+                    export_recordings(recordings, decoder)
     print(metadata, flush=True)
     if runner is not None:
         raise SystemExit(runner.wait())

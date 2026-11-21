@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import select
 import signal
+import hashlib
+import shutil
+from pathlib import Path
 import subprocess
 import threading
 import time
@@ -124,35 +127,47 @@ class Pressure:
             self.thread.join()
 
 
-def dwarf_export():
-    # Some perf builds advertise DWARF but their automatic script route
-    # attempts an unavailable libunwind, leaving sampled callchains empty.
-    try:
-        options = subprocess.run(["perf", "version", "--build-options"], text=True,
-                                 capture_output=True, timeout=5, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    for line in options.splitlines():
+def decoder_configuration(binary, requested):
+    """Select a compiled-in offline backend before launching the workload."""
+    executable = shutil.which(binary)
+    if executable is None:
+        raise ValueError(f"perf decoder does not exist: {binary}")
+    executable = str(Path(executable).resolve())
+    result = subprocess.run([executable, "version", "--build-options"],
+                            text=True, capture_output=True, timeout=5, check=True)
+    features = {}
+    for line in result.stdout.splitlines():
         name, _, value = line.strip().partition(":")
-        if name == "libdw-dwarf-unwind" and "[on]" in value.replace(" ", ""):
-            return ["--unwind-style", "libdw"]
-    return []
+        features[name] = "[on]" in value.replace(" ", "")
+    supported = {name for name, feature in
+                 (("libunwind", "libunwind"), ("libdw", "libdw-dwarf-unwind"))
+                 if features.get(feature)}
+    if requested and requested not in supported:
+        raise ValueError(f"{executable} was built without {requested} support")
+    selected = requested or next((name for name in ("libunwind", "libdw")
+                                  if name in supported), None)
+    with Path(executable).open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    return dict(executable=executable, sha256=digest, build_options=result.stdout,
+                unwind=selected, inline_symbols=False)
 
-
-def export_recordings(recordings):
+def export_recordings(recordings, decoder):
     """Export real recorded data, including raw IPs when unwinding fails."""
     for recording in recordings:
         if not recording.data.exists() or recording.evidence.get("ownership_returncode") != 0:
             continue
         formats = [(recording.name + "-events.txt", [])]
         if recording.name == "perf":
-            unwind = dwarf_export()
-            recording.evidence["samples_unwind"] = unwind[-1] if unwind else "perf default"
-            formats = [("samples.txt", [*unwind, "-F", "tid,time,ip,sym,dso,dsoff"]),
+            unwind = ["--unwind-style", decoder["unwind"]] if decoder["unwind"] else []
+            recording.evidence["decoder"] = decoder
+            recording.evidence["samples_unwind"] = decoder["unwind"] or "perf default"
+            formats = [("samples.txt", [*unwind, "--no-inline", "-F", "tid,time,ip,sym,dso,dsoff"]),
                        ("ips.txt", ["-G", "-F", "tid,time,ip,sym,dso"])]
         for name, arguments in formats:
-            command = ["perf", "script", "--ns", "--show-lost-events",
+            executable = decoder["executable"] if recording.name == "perf" else "perf"
+            command = [executable, "script", "--ns", "--show-lost-events",
                        "-i", str(recording.data), *arguments]
+            recording.evidence.setdefault("exports", {})[name] = command
             with (recording.output / name).open("x") as stream, \
                     (recording.output / (name + ".err")).open("x") as errors:
                 try:
