@@ -5,6 +5,7 @@ use crate::{
 use ash::vk;
 use std::sync::Arc;
 mod buffers;
+mod diagnostic;
 mod images;
 pub(crate) mod plan;
 pub use plan::LaunchPlan;
@@ -39,104 +40,6 @@ impl Launch {
             Action::Indirect(_) => "dispatch_indirect",
             Action::Draw(_) => "draw",
         }
-    }
-    pub(crate) fn diagnostic(&self) -> String {
-        use std::fmt::Write as _;
-        let mut label = format!("pipeline={:x}", self.pipeline.identity());
-        if let Some(fingerprint) = self.pipeline.0.compute_fingerprint {
-            label.push_str(" artifact=");
-            for byte in fingerprint {
-                let _ = write!(label, "{byte:02x}");
-            }
-        }
-        self.pipeline.append_shader_identities(&mut label);
-        match &self.action {
-            Action::Dispatch([x, y, z]) => {
-                let _ = write!(label, " groups={x}x{y}x{z}");
-            }
-            Action::Indirect(_) => label.push_str(" groups=indirect"),
-            Action::Draw(draw) => {
-                let area = draw.area;
-                let scissor = draw.scissor;
-                let _ = write!(
-                    label,
-                    " draw_area={}x{} draw_offset={},{} scissor={}x{} vertex_bindings={}",
-                    area.extent.width,
-                    area.extent.height,
-                    area.offset.x,
-                    area.offset.y,
-                    scissor.extent.width,
-                    scissor.extent.height,
-                    draw.vertices.len()
-                );
-                match &draw.args {
-                    crate::DrawArgs::Direct {
-                        count,
-                        instances,
-                        first,
-                        first_instance,
-                    } => {
-                        let _ = write!(
-                            label,
-                            " draw=direct count={count} instances={instances} first={first} first_instance={first_instance}"
-                        );
-                    }
-                    crate::DrawArgs::Indexed {
-                        count,
-                        instances,
-                        first,
-                        vertex_offset,
-                        first_instance,
-                    } => {
-                        let _ = write!(
-                            label,
-                            " draw=indexed count={count} instances={instances} first={first} vertex_offset={vertex_offset} first_instance={first_instance}"
-                        );
-                    }
-                    crate::DrawArgs::Indirect {
-                        source,
-                        indexed,
-                        count,
-                        stride,
-                    } => {
-                        let _ = write!(
-                            label,
-                            " draw=indirect indexed={indexed} indirect_count={count} indirect_stride={stride} indirect_address={:x}",
-                            source.address()
-                        );
-                    }
-                    crate::DrawArgs::Mesh { groups: [x, y, z] } => {
-                        let _ = write!(label, " draw=mesh groups={x}x{y}x{z}");
-                    }
-                    crate::DrawArgs::MeshIndirect { source } => {
-                        let _ = write!(
-                            label,
-                            " draw=mesh_indirect indirect_address={:x}",
-                            source.address()
-                        );
-                    }
-                }
-            }
-        }
-        let mut count = [0, 0];
-        self.images(|surface, write| {
-            let i = usize::from(write);
-            count[i] += 1;
-            if count[i] <= 6 {
-                let image = &surface.0;
-                let [w, h, d] = image.info.extent;
-                let access = if write { "image_write" } else { "image_read" };
-                let _ = write!(
-                    label,
-                    " {access}={:x}:{w}x{h}x{d}:{:?}:samples{}",
-                    surface.identity(),
-                    image.format,
-                    image.info.samples
-                );
-            }
-        });
-        let _ = write!(label, " image_reads={} image_writes={}", count[0], count[1]);
-        label
     }
     pub(crate) fn shader_storage_writes(&self) -> bool {
         self.resources.shader_writes()
@@ -212,12 +115,6 @@ impl Launch {
     pub(crate) fn buffer_uses(&self) -> &[crate::hazards::Use] {
         self.resources.buffers()
     }
-    pub fn images(&self, mut visit: impl FnMut(&Surface, bool)) {
-        for image in self.resources.images().iter() {
-            visit(&image.surface, image.guest_write);
-        }
-    }
-
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
         self.resources.images()
     }

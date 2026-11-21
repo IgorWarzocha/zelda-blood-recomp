@@ -125,12 +125,14 @@ pub(super) fn record<'a>(
                     )?;
                 }
                 if let Some(marks) = marks {
-                    marks.mark(ctx, cmd, mark_index + 1);
+                    marks.after_outputs(ctx, cmd, mark_index);
+                    marks.ready(ctx, cmd, mark_index);
                 }
                 dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
             } else if semantic {
                 if let Some(marks) = marks {
-                    marks.mark(ctx, cmd, mark_index + 1);
+                    marks.after_outputs(ctx, cmd, mark_index);
+                    marks.ready(ctx, cmd, mark_index);
                 }
                 outputs.queue(cmd, op, timestamps, &mut samples)?;
             } else {
@@ -142,6 +144,9 @@ pub(super) fn record<'a>(
                         &mut rendering,
                         &mut summary.buffer_work,
                     )?;
+                }
+                if let Some(marks) = marks {
+                    marks.after_outputs(ctx, cmd, mark_index);
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 record_op(
@@ -156,15 +161,15 @@ pub(super) fn record<'a>(
                     &mut samples,
                     || {
                         if let Some(marks) = marks {
-                            marks.mark(ctx, cmd, mark_index + 1);
+                            marks.ready(ctx, cmd, mark_index);
                         }
                     },
                 )?;
                 dependencies.record(op);
             }
             if let Some(marks) = marks {
-                mark_index += 2;
-                marks.mark(ctx, cmd, mark_index);
+                marks.end(ctx, cmd, mark_index);
+                mark_index += 1;
             }
         }
     }
@@ -191,6 +196,9 @@ pub(super) fn record<'a>(
         }
     }
     summary.reader_releases = releases.len() as u64;
+    if let Some(marks) = marks {
+        marks.finish(ctx, cmd);
+    }
     let samples = samples.finish()?;
     unsafe { ctx.vk.end_command_buffer(cmd) }?;
     Ok(Recorded {

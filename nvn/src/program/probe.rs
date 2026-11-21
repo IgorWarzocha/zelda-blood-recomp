@@ -26,6 +26,7 @@ pub(crate) struct Probe {
     indirect_detail: bool,
     compute_detail: bool,
     draw_detail: bool,
+    query_detail: bool,
     pending: VecDeque<(u64, Sample)>,
     pending_marks: usize,
     cache: Cache,
@@ -43,6 +44,7 @@ impl Probe {
             std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("indirect-compute");
         self.compute_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("compute");
         self.draw_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("draw");
+        self.query_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("query-draw");
     }
 
     pub(crate) fn begin(
@@ -61,7 +63,9 @@ impl Probe {
             self.remaining = MAX_MARKS;
             self.launches_remaining = launches::LIMIT;
             // The route controller uses generation 1 for verified Options.
-            self.detailed_remaining = if self.compute_detail || self.draw_detail {
+            self.detailed_remaining = if self.query_detail {
+                MAX_DETAILED
+            } else if self.compute_detail || self.draw_detail {
                 64
             } else if (self.phased && generation == 1) || self.indirect_detail {
                 MAX_DETAILED
@@ -100,10 +104,12 @@ impl Probe {
                         self.indirect_detail,
                         self.compute_detail,
                         self.draw_detail,
+                        self.query_detail,
                     )
                 })
             })
-            .flatten();
+            .flatten()
+            .map(|slot| (slot, self.query_detail));
         self.detailed_remaining -= usize::from(detail_slot.is_some());
         let stamps = self.cache.acquire(ctx, capacity)?;
         let planes = if self.phased && generation == 1 {
@@ -184,13 +190,13 @@ impl Sample {
         stamps: Stamps,
         lists: &[Program],
         generation: u64,
-        detail_slot: Option<usize>,
+        detail_slot: Option<(usize, bool)>,
         planes: Vec<String>,
         launches: Vec<String>,
     ) -> Self {
         let start = Instant::now();
         let labels = lists.iter().map(Program::diagnostic_label).collect();
-        let detail = detail_slot.and_then(|slot| match Detail::record(&lists[slot].0, slot) {
+        let detail = detail_slot.and_then(|(slot, queries)| match Detail::record(&lists[slot].0, slot, queries) {
             Ok(detailed) => Some(detailed),
             Err(error) => {
                 eprintln!(
@@ -326,6 +332,39 @@ fn label(p: &Compiled) -> String {
                 ops.insert(name, count as usize);
             }
         }
+        for (name, count) in [
+            "cut_target",
+            "cut_image",
+            "cut_buffer",
+            "cut_query_output",
+            "cut_command",
+            "cut_finish",
+        ]
+        .into_iter()
+        .zip(encoding.rendering_cuts)
+        .chain(
+            [
+                "report_chunks",
+                "report_query_copies",
+                "report_query_values",
+                "report_table_bytes",
+                "max_report_steps",
+                "report_chunk_splits",
+                "report_reduction_splits",
+            ]
+            .into_iter()
+            .zip(encoding.report_work),
+        )
+        .chain([
+            ("query_flushes", encoding.query_work[3]),
+            ("max_pending_outputs", encoding.query_work[4]),
+        ]) {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
+        // These two legacy fields count logical reduction inputs/chunks. The
+        // actual ReportBatch dispatches and WAIT copies are reported above.
         let (local_queries, local_batches) = encoding.samples.resolved_work();
         resolved += local_queries;
         batches += local_batches;
