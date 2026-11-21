@@ -158,6 +158,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_constant_footprints"
             | "nvn_alias"
             | "nvn_submit_admitted"
+            | "nvn_buffer_directory_snapshot"
             | "nvn_submit_first_prefix"
             | "nvn_submit_stream"
             | "nvn_submit_detached_summary"

@@ -1,8 +1,14 @@
 //! Admission owns one immutable SDK buffer directory. Wrapper changes copy
-//! its metadata once per shared generation; physical pools stay independently
-//! protected and command buffers retain their original physical allocations.
+//! only changed ordered pages; physical pools stay independently protected and
+//! command buffers retain their original physical allocations.
 use super::*;
 use std::sync::Weak;
+mod objects;
+mod pages;
+use objects::Objects;
+use pages::Pages;
+
+static SNAPSHOT_COPIES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub(super) struct Buffer {
@@ -13,11 +19,30 @@ pub(super) struct Buffer {
     pub(super) size: u64,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(in crate::graphics) struct Directory {
-    pub(super) entries: BTreeMap<u64, Buffer>,
-    starts: BTreeMap<u64, BTreeSet<u64>>,
+    entries: Pages<Buffer, 0>,
+    starts: Pages<Objects, 1>,
     generation: u64,
+}
+
+impl Clone for Directory {
+    fn clone(&self) -> Self {
+        let copies = SNAPSHOT_COPIES.fetch_add(1, Ordering::Relaxed) + 1;
+        if copies.is_power_of_two() {
+            eprintln!(
+                "nvn: admitted buffer directory copies={copies} shared_entries={} entry_pages={} address_pages={}; physical ownership unchanged",
+                self.entries.len(),
+                self.entries.page_count(),
+                self.starts.page_count(),
+            );
+        }
+        Self {
+            entries: self.entries.clone(),
+            starts: self.starts.clone(),
+            generation: self.generation,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -42,31 +67,24 @@ impl Directory {
         self.entries.len()
     }
 
+    pub(super) fn buffer(&self, object: u64) -> Option<&Buffer> {
+        self.entries.get(&object)
+    }
+
     pub(super) fn write(directory: &mut Arc<Self>) -> Result<&mut Self, BootFault> {
         let generation = add(directory.generation, 1)?;
-        if Arc::strong_count(directory) > 1 {
-            static COPIES: AtomicU64 = AtomicU64::new(0);
-            static ENTRIES: AtomicU64 = AtomicU64::new(0);
-            let entries = ENTRIES.fetch_add(directory.entries.len() as u64, Ordering::Relaxed)
-                + directory.entries.len() as u64;
-            let copies = COPIES.fetch_add(1, Ordering::Relaxed) + 1;
-            if copies.is_power_of_two() {
-                eprintln!(
-                    "nvn: admitted buffer directory copies={copies} copied_entries={entries} last_entries={}; metadata only, physical ownership unchanged",
-                    directory.entries.len(),
-                );
-            }
-        }
         let directory = Arc::make_mut(directory);
         directory.generation = generation;
         Ok(directory)
     }
 
     pub(super) fn insert(&mut self, object: u64, buffer: Buffer) {
-        self.starts
-            .entry(buffer.pool.address + buffer.offset)
-            .or_default()
-            .insert(object);
+        let base = buffer.pool.address + buffer.offset;
+        if let Some(objects) = self.starts.get_mut(&base) {
+            objects.insert(object);
+        } else {
+            self.starts.insert(base, Objects::One(object));
+        }
         self.entries.insert(object, buffer);
     }
 
@@ -74,8 +92,7 @@ impl Directory {
         let buffer = self.entries.remove(&object)?;
         let base = buffer.pool.address + buffer.offset;
         let row = self.starts.get_mut(&base).expect("buffer index");
-        row.remove(&object);
-        if row.is_empty() {
+        if row.remove(object) {
             self.starts.remove(&base);
         }
         Some(buffer)
@@ -89,7 +106,7 @@ impl Directory {
             .address
             .max(ptr.saturating_sub(largest.saturating_sub(1)));
         self.starts
-            .range(first..=ptr)
+            .range(first, ptr)
             .rev()
             .find_map(|(&base, objects)| {
                 objects
@@ -215,6 +232,19 @@ impl ReadPools {
 
 impl Resources {
     pub(in crate::graphics) fn buffer_snapshot(&self) -> Result<Arc<Directory>, BootFault> {
-        Ok(self.pools.buffers.lock()?.clone())
+        let directory = self.pools.buffers.lock()?.clone();
+        platform::frame_trace::event(
+            "nvn_buffer_directory_snapshot",
+            format_args!(
+                "generation={} wrappers={} entry_pages={} address_pages={} directory_copies={}{}",
+                directory.generation(),
+                directory.len(),
+                directory.entries.page_count(),
+                directory.starts.page_count(),
+                SNAPSHOT_COPIES.load(Ordering::Relaxed),
+                pages::diagnostics(),
+            ),
+        );
+        Ok(directory)
     }
 }

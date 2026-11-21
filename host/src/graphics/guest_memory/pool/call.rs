@@ -102,8 +102,7 @@ impl Resources {
                 let (pool, object, offset, size) = if buffer {
                     let directory = self.pools.buffers.lock()?;
                     let b = directory
-                        .entries
-                        .get(&obj)
+                        .buffer(obj)
                         .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
                     let live = self.pools.get(b.object)?;
                     if live.serial != b.pool.serial {
