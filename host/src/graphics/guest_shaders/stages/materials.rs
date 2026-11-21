@@ -58,6 +58,7 @@ impl Selections {
     pub fn select(
         &mut self,
         key: Key,
+        scope: &DescriptorScope,
         build: impl FnOnce(
             &[Option<u32>],
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
@@ -65,7 +66,9 @@ impl Selections {
         self.attempts += 1;
         let hit = match self.entries.get_mut(&key) {
             Some(entry) => {
-                let hit = entry.material.with_mut(|material| material.clone());
+                let hit = entry
+                    .material
+                    .with_scope(scope, |material| material.clone());
                 if hit.is_none() {
                     if entry.exact {
                         self.retention_totals.slot_revoked += 1;
@@ -137,7 +140,7 @@ impl Selections {
             return Ok(selected);
         }
         let entry = Entry {
-            material: DescriptorCached::new(selected.clone(), &*selected.witnesses),
+            material: DescriptorCached::new(selected.clone(), &*selected.witnesses, scope),
             charge,
             referenced: true,
             exact,
@@ -158,7 +161,9 @@ impl Selections {
                 .entries
                 .get_mut(&key)
                 .expect("retained selection index");
-            if std::mem::take(&mut entry.referenced) && entry.material.with_mut(|_| ()).is_some() {
+            if std::mem::take(&mut entry.referenced)
+                && entry.material.with_scope(scope, |_| ()).is_some()
+            {
                 self.order.push_back(key);
             } else {
                 self.retained.release(&entry.charge);

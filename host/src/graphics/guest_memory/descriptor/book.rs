@@ -54,19 +54,44 @@ impl Slots {
     }
 }
 
-#[derive(Clone)]
 pub(in crate::graphics::guest_memory) struct Book {
     pub(super) slots: Slots,
     pub(super) physical: BTreeMap<u64, GenerationStamp>,
     pub(super) virtual_slots: GenerationStamp,
+    scope: std::sync::Mutex<std::sync::Weak<cache::Scope>>,
+}
+
+impl Clone for Book {
+    fn clone(&self) -> Self {
+        Self {
+            slots: self.slots.clone(),
+            physical: self.physical.clone(),
+            virtual_slots: self.virtual_slots.clone(),
+            scope: Default::default(),
+        }
+    }
 }
 
 impl Book {
+    pub(in crate::graphics::guest_memory) fn scope(
+        self: &Arc<Self>,
+        mapping: &GenerationStamp,
+    ) -> Result<Arc<cache::Scope>, BootFault> {
+        let mut owner = super::super::read_owner::lock(&self.scope, "descriptor_scope")?;
+        if let Some(scope) = owner.upgrade().filter(|scope| scope.same_mapping(mapping)) {
+            return Ok(scope);
+        }
+        let scope = Arc::new(cache::Scope::new(self.clone(), mapping.clone()));
+        *owner = Arc::downgrade(&scope);
+        Ok(scope)
+    }
+
     pub(super) fn new(virtual_slots: GenerationStamp) -> Self {
         Self {
             slots: Slots::default(),
             physical: BTreeMap::new(),
             virtual_slots,
+            scope: Default::default(),
         }
     }
 }

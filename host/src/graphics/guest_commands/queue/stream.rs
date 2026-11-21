@@ -176,7 +176,7 @@ pub(super) fn admit(
         platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
     let mut guest = lock_device(shared)?;
     let buffers = guest.resources.buffer_snapshot()?;
-    let resources = guest.resources.read_owners();
+    let resources = guest.resources.read_owners()?;
     let queue = guest
         .commands
         .queues

@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 mod book;
 mod cache;
 mod receipt;
-pub(in crate::graphics) use cache::Cached;
+pub(in crate::graphics) use cache::{Cached, Scope};
 pub(super) use cache::{Generation, Stamp as GenerationStamp};
 pub(in crate::graphics) use receipt::{DescriptorIdentity, DescriptorStamp, DescriptorWitness};
 

@@ -6,7 +6,7 @@ use super::{
     roots::Window,
     *,
 };
-use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness};
+use crate::graphics::guest_memory::{DescriptorCached, DescriptorScope, DescriptorWitness};
 
 mod diagnostics;
 mod materials;
@@ -163,7 +163,7 @@ impl Cache {
                     miss = miss.max(diagnostics::Miss::Descriptors);
                     entry
                         .recipe
-                        .with_mut(|recipe| {
+                        .with_scope(directory.resources.descriptor_scope(), |recipe| {
                             if recipe
                                 .pointer_witness
                                 .as_ref()
@@ -209,7 +209,7 @@ impl Cache {
             null_descriptor: device.caps().null_descriptor,
         };
         let catalogues = &mut self.catalogues;
-        let selected = self.selections.select(key, |words| {
+        let selected = self.selections.select(key, directory.resources.descriptor_scope(), |words| {
             let witnesses = directory.stamps(descriptor_usage)?
                 .map(|stamp| stamp.map(|stamp| stamp.witness()));
             let descriptors = Descriptors::select(
@@ -298,7 +298,11 @@ impl Cache {
                 descriptor_usage,
                 words: input.words,
                 _artifact: recipe.artifact.clone(),
-                recipe: DescriptorCached::new(recipe, &*witnesses),
+                recipe: DescriptorCached::new(
+                    recipe,
+                    &*witnesses,
+                    directory.resources.descriptor_scope(),
+                ),
             },
         );
         packet

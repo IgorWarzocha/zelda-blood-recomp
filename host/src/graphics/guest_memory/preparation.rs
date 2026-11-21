@@ -27,6 +27,10 @@ impl ReadResources {
         }
     }
 
+    pub(in crate::graphics) fn descriptor_scope(&self) -> &Arc<DescriptorScope> {
+        &self.owner.scope
+    }
+
     pub(in crate::graphics) fn captures(&self) -> usize {
         self.captures.get()
     }

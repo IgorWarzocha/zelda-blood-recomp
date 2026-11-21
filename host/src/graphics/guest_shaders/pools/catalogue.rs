@@ -144,7 +144,11 @@ impl Catalogues {
                 .enumerate()
                 .find_map(|(i, (current, entry))| {
                     (*current == key)
-                        .then(|| entry.with_mut(|value| (i, value.clone())))
+                        .then(|| {
+                            entry.with_scope(resources.descriptor_scope(), |value| {
+                                (i, value.clone())
+                            })
+                        })
                         .flatten()
                 })
         {
@@ -157,8 +161,10 @@ impl Catalogues {
             return Ok(catalogue);
         }
         self.entries.retain(|(old, _)| old[0] != key[0]);
-        self.entries
-            .push_front((key, DescriptorCached::new(catalogue.clone(), [witness])));
+        self.entries.push_front((
+            key,
+            DescriptorCached::new(catalogue.clone(), [witness], resources.descriptor_scope()),
+        ));
         self.entries.truncate(4);
         Ok(catalogue)
     }
@@ -176,7 +182,8 @@ impl Catalogues {
         let key = witness.key();
         for (candidate, entry) in &mut self.samplers {
             if *candidate == key
-                && let Some(rows) = entry.with_mut(|rows| rows.clone())
+                && let Some(rows) =
+                    entry.with_scope(resources.descriptor_scope(), |rows| rows.clone())
             {
                 return Ok(rows);
             }
@@ -185,8 +192,10 @@ impl Catalogues {
             resources.sampler_descriptors(pool)?.into_iter().collect(),
         )?);
         self.samplers.retain(|(old, _)| old[0] != key[0]);
-        self.samplers
-            .push_front((key, DescriptorCached::new(rows.clone(), [witness])));
+        self.samplers.push_front((
+            key,
+            DescriptorCached::new(rows.clone(), [witness], resources.descriptor_scope()),
+        ));
         self.samplers.truncate(4);
         Ok(rows)
     }

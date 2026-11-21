@@ -39,23 +39,27 @@ pub(in crate::graphics) struct ReadOwners {
     space: Option<crate::map::SharedSpace>,
     descriptors: std::sync::Arc<descriptor::Book>,
     authority: coherency::Authority,
+    scope: std::sync::Arc<descriptor::Scope>,
 }
 
 impl Resources {
-    pub(in crate::graphics) fn read_owners(&self) -> ReadOwners {
-        ReadOwners {
+    pub(in crate::graphics) fn read_owners(&self) -> Result<ReadOwners, BootFault> {
+        let descriptors = self.descriptors.reader();
+        let scope = descriptors.scope(&self.pools.descriptor_map.stamp())?;
+        Ok(ReadOwners {
             pools: self.pools.reader(),
             space: self.space.clone(),
-            descriptors: self.descriptors.reader(),
+            descriptors,
             authority: self.coherence.authority.clone(),
-        }
+            scope,
+        })
     }
 }
 
 pub(in crate::graphics) use coherency::Sample;
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,
-    DescriptorWitness,
+    DescriptorWitness, Scope as DescriptorScope,
 };
 pub(in crate::graphics) use pool::BufferDirectory;
 pub(super) use pool::EventWord;

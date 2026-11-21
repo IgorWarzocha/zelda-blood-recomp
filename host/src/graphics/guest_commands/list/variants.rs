@@ -24,7 +24,7 @@ impl List {
                 .map_err(|_| fault("poisoned native list variants"))?;
             variants.iter_mut().find_map(|variant| {
                 variant
-                    .with_mut(|entry| {
+                    .with_scope(owner.resources.descriptor_scope(), |entry| {
                         entry.matches(self, incoming, owner).then(|| {
                             let outgoing = if incoming.identity() == entry.incoming.identity() {
                                 Ok(entry.outgoing.clone())
@@ -96,6 +96,7 @@ impl List {
         variants.push_front(DescriptorCached::new(
             variant,
             native.requirements.descriptor_witnesses(),
+            owner.resources.descriptor_scope(),
         ));
         variants.truncate(4);
         Ok((native, outgoing))

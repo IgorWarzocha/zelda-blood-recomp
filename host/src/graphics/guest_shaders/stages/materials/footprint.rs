@@ -18,7 +18,7 @@ impl Selections {
                 + 2 * size_of::<usize>()
                 + key.words.capacity() * size_of::<Option<u32>>();
             entry.charge.measure(&mut out);
-            entry.material.with_mut(|selected| {
+            entry.material.inspect_retained(|selected| {
                 out.private(
                     selected.witnesses.as_ptr() as usize,
                     size_of_val(selected.witnesses.as_ref()) + 2 * size_of::<usize>(),
