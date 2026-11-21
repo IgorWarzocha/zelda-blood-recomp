@@ -11,6 +11,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+mod owned;
+
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
@@ -83,6 +85,7 @@ pub struct RecordingPool {
 enum Work {
     Program(Job),
     Data(shader_data::Job),
+    Metadata(Box<dyn FnOnce() + Send>),
 }
 
 impl RecordingPool {
@@ -116,6 +119,10 @@ impl RecordingPool {
                             let wake = match job {
                                 Work::Program(job) => job.run(),
                                 Work::Data(job) => job.run(),
+                                Work::Metadata(job) => {
+                                    job();
+                                    false
+                                }
                             };
                             if wake {
                                 notify();
