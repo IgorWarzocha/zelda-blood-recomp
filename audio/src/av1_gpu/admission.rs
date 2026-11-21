@@ -27,6 +27,13 @@ pub(crate) struct ReadbackTicket {
 
 impl Av1Decoder {
     pub(super) fn wait(&self, value: u64) -> Result<(), String> {
+        self.wait_for(value, u64::MAX)
+            .map_err(vk_error("vkWaitSemaphores (video consumer)"))
+    }
+
+    /// `timeout` is nanoseconds, as `vkWaitSemaphores`. `TIMEOUT` means the
+    /// submission may still be using the session.
+    pub(super) fn wait_for(&self, value: u64, timeout: u64) -> Result<(), vk::Result> {
         if value <= self.completed.get() {
             return Ok(());
         }
@@ -37,8 +44,7 @@ impl Av1Decoder {
             .values(&values);
         // SAFETY: the session owns this timeline and every waited value was
         // submitted. A device-loss result also ends the lifetime of GPU work.
-        unsafe { self.video.device.wait_semaphores(&info, u64::MAX) }
-            .map_err(vk_error("vkWaitSemaphores (video consumer)"))?;
+        unsafe { self.video.device.wait_semaphores(&info, timeout) }?;
         self.completed.set(value);
         Ok(())
     }

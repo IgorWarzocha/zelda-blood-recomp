@@ -107,7 +107,21 @@ impl Drop for Av1Decoder {
         let functions = video.video.fp();
         // Lifecycle is a real consumer boundary: flush/drop must retire every
         // admitted command before freeing DPB, parameters or mapped buffers.
-        let _ = self.wait(self.submitted);
+        // A GPU that never signals gets 5 s (echora e1b9f7b9a961). The session
+        // and device stay allocated: destroying them while a submission may
+        // still use them is not allowed. Device loss retires the work.
+        match self.wait_for(self.submitted, 5_000_000_000) {
+            Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST) => {}
+            Err(_) => {
+                std::mem::forget(self.video.clone());
+                for work in &mut self.readbacks {
+                    if let Some(buffer) = work.buffer.take() {
+                        std::mem::forget(buffer);
+                    }
+                }
+                return;
+            }
+        }
         for work in &mut self.decode_work {
             work.bitstream.destroy(&video);
         }
