@@ -39,7 +39,7 @@ Instrument reuse and rejection before keeping an added cache. Remove an
 unexercised path when real workload evidence shows it adds only checks and
 owner churn; source-level eligibility alone is not evidence of reuse.
 
-Retaining an immutable owner permits work outside a broad lock. Recheck mutable publication facts afterwards. Version checks cannot repair an unsafe read or a lost snapshot. A pointer or weak upgrade supplies allocation identity, not current authority.
+Retaining an immutable owner permits work outside a broad lock. Distinguish eligibility for new work from the exact version already admitted to a consumer. Replacement revokes future reuse, while derived immutable products may remain reusable within that consumer scope. Keep current-generation eligibility separate from scope-local reuse; closing the scope releases its products. Never refresh the revoked generation or publish the old product into its replacement. Recheck mutable memory authority and publication facts separately. Version checks cannot repair an unsafe read or a lost snapshot. A pointer or weak upgrade supplies allocation identity, not current authority.
 
 When copies dominate, trace the exact caller and built type layout, including wrappers. Box a repeatedly moved unique owner once. Box a rare large enum variant rather than allocating on the ordinary path. Share immutable payloads instead of deep cloning them. Repaint only exclusively owned buffers.
 
