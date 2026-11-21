@@ -3,6 +3,14 @@ use std::{collections::BTreeMap, ops::Range};
 
 pub(in crate::graphics::guest_memory) struct Intervals<T>(BTreeMap<u64, (u64, T)>);
 
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct Splice {
+    pub removed: usize,
+    pub inserted: usize,
+    /// Existing nodes inside the candidate envelope left in place.
+    pub retained: usize,
+}
+
 impl<T> Default for Intervals<T> {
     fn default() -> Self {
         Self(BTreeMap::new())
@@ -78,16 +86,16 @@ impl<T: Clone + PartialEq> Intervals<T> {
         self.0.insert(start, (end, value));
     }
 
-    /// Apply one value to sorted, disjoint nonempty runs. Preserve every gap
-    /// and boundary neighbour, using one tree extraction for the whole footprint.
+    /// Apply one value to sorted, disjoint nonempty runs. Keep untouched hole
+    /// nodes in place; reconstruct only intersections and equal boundary neighbours.
     /// This changes only the owner plane; write history remains with its caller.
-    pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: T) -> (usize, usize) {
+    pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: T) -> Splice {
         let Some(first) = ranges.first() else {
-            return (0, 0);
+            return Splice::default();
         };
         if ranges.len() == 1 {
             self.set(first.clone(), value);
-            return (0, 0);
+            return Splice::default();
         }
         let end = ranges.last().unwrap().end;
         // A retained exact plane is already a complete result. The ordered
@@ -107,7 +115,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
             })
         };
         if unchanged {
-            return (0, 0);
+            return Splice::default();
         }
         let start = self
             .0
@@ -115,9 +123,27 @@ impl<T: Clone + PartialEq> Intervals<T> {
             .next_back()
             .filter(|(_, (prior_end, _))| *prior_end >= first.start)
             .map_or(first.start, |(&start, _)| start);
-        // Include an adjacent right neighbour so equal endpoints coalesce
-        // exactly as individual set calls would.
-        let prior: Vec<_> = self.0.extract_if(start..=end, |_, _| true).collect();
+        // The footprint is sparse. Extracting its whole envelope would clone
+        // and reinsert every unrelated owner in the holes. One ordered cursor
+        // selects only intersections and same-owner neighbours for coalescing.
+        let mut updates = ranges.iter().peekable();
+        let mut retained = 0;
+        let prior: Vec<_> = self
+            .0
+            .extract_if(start..=end, |&start, (end, owner)| {
+                let same = *owner == value;
+                let mut adjacent = false;
+                while let Some(range) = updates.next_if(|r| r.end <= start) {
+                    adjacent |= same && range.end == start;
+                }
+                let affected = adjacent
+                    || updates
+                        .peek()
+                        .is_some_and(|range| range.start < *end || (same && range.start == *end));
+                retained += usize::from(!affected);
+                affected
+            })
+            .collect();
         let removed = prior.len();
         let limit = prior.last().map_or(end, |(_, (last, _))| (*last).max(end));
         let mut original = prior
@@ -147,7 +173,11 @@ impl<T: Clone + PartialEq> Intervals<T> {
         } else {
             self.0.extend(output);
         }
-        (removed, inserted)
+        Splice {
+            removed,
+            inserted,
+            retained,
+        }
     }
 
     pub fn remove(&mut self, range: Range<u64>) {

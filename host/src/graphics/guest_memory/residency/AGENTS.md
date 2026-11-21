@@ -5,8 +5,10 @@
 - Geometry receipts establish exact physical layout only. Re-evaluate byte
   authority, CPU visibility and producer completion at their existing boundaries.
 - Publish one image ownership footprint from its sorted disjoint texel runs.
-  Bulk interval updates preserve original gaps and boundary neighbours. Owner-plane
-  equality does not replace write history or CPU-visibility invalidation.
+  Bulk interval updates retain untouched hole nodes in place, reconstructing only
+  intersected nodes and equal-owner boundary neighbours. Preserve exact surviving
+  fragments; an envelope only selects candidates. Owner-plane equality does not
+  replace write history or CPU-visibility invalidation.
 - Remove CPU visibility only for exact written intersections. Subtract immutable
   sorted image runs from each observed interval once, retaining unwritten holes
   and boundary fragments. An image envelope selects candidates and never grants

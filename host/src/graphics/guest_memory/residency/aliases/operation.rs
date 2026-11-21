@@ -115,11 +115,12 @@ impl Cut<'_> {
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
             let bounds = spans.first().unwrap().start..spans.last().unwrap().end;
             self.pending.replicas.mirrored(&bounds);
-            let (removed, inserted) = self.pending.current.set_disjoint(spans, mirror);
+            let splice = self.pending.current.set_disjoint(spans, mirror);
             self.mirror_ranges += spans.len();
             self.mirror_splice_calls += usize::from(spans.len() > 1);
-            self.mirror_splice_removed += removed;
-            self.mirror_splice_inserted += inserted;
+            self.mirror_splice_removed += splice.removed;
+            self.mirror_splice_inserted += splice.inserted;
+            self.mirror_splice_retained += splice.retained;
         }
         for access in images.clone().filter(|a| a.read || a.write) {
             self.pending.replicas.admit(&access.image);
@@ -148,13 +149,14 @@ impl Cut<'_> {
                 self.producer_misses += 1;
                 self.producer_ranges_written += access.image.geometry.ranges.len();
                 let ranges = &access.image.geometry.ranges;
-                let (removed, inserted) = self
+                let splice = self
                     .pending
                     .current
                     .set_disjoint(ranges, OwnerPlane::Image(access.image.clone()));
                 self.authority_splice_calls += usize::from(ranges.len() > 1);
-                self.authority_splice_removed += removed;
-                self.authority_splice_inserted += inserted;
+                self.authority_splice_removed += splice.removed;
+                self.authority_splice_inserted += splice.inserted;
+                self.authority_splice_retained += splice.retained;
                 self.pending.replicas.produced(&access.image);
             }
         }
