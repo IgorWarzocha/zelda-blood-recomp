@@ -24,6 +24,7 @@ pub struct SampledRows {
     // The original scalar lookup identity lives exactly as long as its product.
     lookup: Arc<dyn crate::metadata::ScalarOwner>,
     rows: Box<[SampledRow]>,
+    heap: Arc<native_vk::graphics::GraphicsHeapArrayOwner>,
     pub(super) surfaces: Arc<[Surface]>,
     deferred: usize,
 }
@@ -45,6 +46,9 @@ impl SampledRows {
         }
         Self {
             lookup,
+            heap: Arc::new(native_vk::graphics::GraphicsHeapArrayOwner::new(
+                rows.len() as u32
+            )),
             rows: rows.into_boxed_slice(),
             surfaces: surfaces.into_values().collect(),
             deferred,
@@ -144,6 +148,13 @@ impl SampledGroup {
 
     pub(super) fn deferred(&self) -> usize {
         self.deferred
+    }
+
+    pub(super) fn heap_count(&self) -> u32 {
+        self.rows.rows.len() as u32
+    }
+    pub(super) fn heap_owner(&self) -> &Arc<native_vk::graphics::GraphicsHeapArrayOwner> {
+        &self.rows.heap
     }
 
     pub(super) fn binding(&self) -> u32 {

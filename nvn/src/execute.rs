@@ -240,10 +240,18 @@ impl Launch {
         }
     }
 
+    pub(crate) fn resident_heap_identity(&self) -> Option<usize> {
+        match self.resources.bound().map(Arc::as_ref) {
+            Some(Bound::Heap(heap)) => heap.snapshot.resident_heap_identity(),
+            _ => None,
+        }
+    }
+
     pub fn encode(
         &self,
         cmd: vk::CommandBuffer,
         continue_rendering: bool,
+        same_resident_heap: bool,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let p = &self.pipeline.0;
@@ -272,7 +280,7 @@ impl Launch {
             vk.cmd_bind_pipeline(cmd, p.point, handle);
             let roots = &*self.packet.roots.as_ptr().cast::<[u8; 64]>();
             match self.resources.bound().map(Arc::as_ref) {
-                Some(Bound::Heap(heap)) => heap.snapshot.bind(cmd, roots),
+                Some(Bound::Heap(heap)) => heap.snapshot.bind(cmd, roots, same_resident_heap),
                 set => {
                     if let Some(Bound::Set(set)) = set {
                         vk.cmd_bind_descriptor_sets(cmd, p.point, p.layout, 0, &[set.set], &[]);

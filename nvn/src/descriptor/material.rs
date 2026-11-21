@@ -11,6 +11,7 @@ use std::{
 mod charge;
 mod effects;
 mod footprint;
+mod heap;
 mod linked;
 mod plan;
 mod sampled;
@@ -51,6 +52,7 @@ pub struct DescriptorMaterial(Arc<Material>);
 
 struct Material {
     descriptors: Box<[Descriptor]>,
+    heap_arrays: heap::Arrays,
     textures: effects::Effects,
     surfaces: Arc<[Surface]>,
     first_writer: usize,
@@ -74,7 +76,7 @@ struct Ordered {
 
 impl DescriptorMaterial {
     pub fn new(descriptors: Vec<Descriptor>) -> Self {
-        Self::build(descriptors, BTreeSet::new(), None, Vec::new())
+        Self::build(descriptors, BTreeSet::new(), None, Vec::new(), None)
     }
 
     pub fn with_sampled_groups(
@@ -111,6 +113,7 @@ impl DescriptorMaterial {
             BTreeSet::new(),
             Some(ordinals.into_boxed_slice()),
             groups,
+            None,
         ))
     }
 
@@ -119,7 +122,9 @@ impl DescriptorMaterial {
         sparse: BTreeSet<u32>,
         ordinals: Option<Box<[usize]>>,
         groups: Vec<SampledGroup>,
+        heap_arrays: Option<heap::Arrays>,
     ) -> Self {
+        let heap_arrays = heap_arrays.unwrap_or_else(|| heap::collect(&groups));
         let mut textures = effects::Builder::default();
         let mut surfaces = HashMap::new();
         let mut buffers = Vec::new();
@@ -198,6 +203,7 @@ impl DescriptorMaterial {
         let textures = textures.finish();
         Self(Arc::new(Material {
             descriptors: descriptors.into_boxed_slice(),
+            heap_arrays,
             textures,
             surfaces: surfaces
                 .into_iter()
@@ -348,6 +354,7 @@ impl DescriptorMaterial {
                 sparse,
                 Some(ordinals.into_boxed_slice()),
                 Vec::new(),
+                Some(self.0.heap_arrays.clone()),
             );
             cache.insert(key, &material.0);
             (material, false)

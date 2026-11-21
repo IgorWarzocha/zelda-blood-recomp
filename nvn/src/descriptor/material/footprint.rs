@@ -28,6 +28,7 @@ pub(super) fn material(value: &Arc<Material>, visit: &mut impl FnMut(usize, usiz
         return;
     }
     value.textures.visit_metadata(visit);
+    heap::visit(&value.heap_arrays, visit);
     visit(
         value.surfaces.as_ptr() as usize,
         size_of_val(value.surfaces.as_ref()) + ARC,

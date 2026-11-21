@@ -187,9 +187,28 @@ impl HeapPlan {
             .iter()
             .map(|(b, e, data)| (*b, *e, data.get()))
             .collect();
+        let mut arrays = Vec::new();
+        if self.vk.uses_resident_heap() {
+            for (&binding, (written, _)) in &occupied {
+                if *written == 0 {
+                    continue;
+                }
+                for material in materials {
+                    if let Some(array) = material.heap_array(
+                        binding,
+                        capacities[&binding],
+                        &ctx.renderer,
+                        &self.vk,
+                    )? {
+                        arrays.push((binding, array));
+                        break;
+                    }
+                }
+            }
+        }
         let snapshot = ctx
             .renderer
-            .graphics_heap_snapshot(&self.vk, &extents, &rows)
+            .graphics_heap_snapshot(&self.vk, &extents, &rows, &arrays)
             .map_err(error)?;
         ctx.heap_plans.note_snapshot(
             rows.len(),

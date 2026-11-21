@@ -44,12 +44,14 @@ pub(super) fn record_op<'a>(
         rendering.work[2] += scoped;
         rendering.work[3] += removed;
         before_execute();
-        l.encode(cmd, continue_rendering, || {
+        let heap = l.resident_heap_identity();
+        let same_heap = continue_rendering && rendering.same_heap(heap);
+        l.encode(cmd, continue_rendering, same_heap, || {
             samples.begin_draw(cmd, l.samples.as_ref())
         })?;
         samples.end_draw(cmd);
         if let Some(draw) = l.draw() {
-            rendering.accept(draw, continue_rendering);
+            rendering.accept(draw, continue_rendering, heap);
         }
         return Ok(());
     }

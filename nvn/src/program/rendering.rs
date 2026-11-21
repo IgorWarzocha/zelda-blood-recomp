@@ -17,6 +17,7 @@ pub(super) enum Cut {
 #[derive(Default)]
 pub(super) struct Rendering<'a> {
     current: Option<&'a Draw>,
+    heap: Option<usize>,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
     // rate conversions, and conversions reused within the same instance.
     pub(crate) work: [u64; 6],
@@ -68,7 +69,12 @@ impl<'a> Rendering<'a> {
         }
     }
 
-    pub(super) fn accept(&mut self, draw: &'a Draw, continued: bool) {
+    pub(super) fn same_heap(&self, heap: Option<usize>) -> bool {
+        heap.is_some() && self.heap == heap
+    }
+
+    pub(super) fn accept(&mut self, draw: &'a Draw, continued: bool, heap: Option<usize>) {
+        self.heap = heap;
         self.current = Some(draw);
         self.work[usize::from(continued)] += 1;
         if draw.rate.is_some() {
@@ -77,6 +83,8 @@ impl<'a> Rendering<'a> {
     }
 
     pub(super) fn end(&mut self, ctx: &Context, cmd: vk::CommandBuffer, cut: Cut) {
+        // Every helper or outside-rendering cut invalidates native heap state.
+        self.heap = None;
         if self.current.take().is_some() {
             self.cuts[cut as usize] += 1;
             unsafe { ctx.vk.cmd_end_rendering(cmd) };

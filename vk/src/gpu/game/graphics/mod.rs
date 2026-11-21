@@ -4,10 +4,13 @@
 //! ownership and physical-completion boundaries. Uploads/readbacks are tightly
 //! packed; NVN owns guest tiling and descriptor-backed resource lifetimes.
 mod retained_device;
-mod retained_heap;
+pub(in crate::gpu::game) mod retained_heap;
 mod retained_present;
 pub use retained_device::{GpuCaps, RetainedDevice};
-pub use retained_heap::{GraphicsHeapPlan, GraphicsHeapSnapshot, HeapDescriptor};
+pub use retained_heap::{
+    GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapPlan, GraphicsHeapSnapshot,
+    HeapDescriptor,
+};
 mod astc;
 pub use astc::ASTC_TABLES;
 pub const ASTC_BLOCK_PLANE_SPIRV: &[u8] = include_bytes!("astc/blocks.comp.spv");
