@@ -107,8 +107,8 @@ impl Callbacks {
         }
         self.workers.check_stop(pc)?;
         self.covered_until = start + Duration::from_nanos(remaining);
-        if platform::frame_trace::event_enabled("guest_cpu_checkpoint") {
-            platform::frame_trace::event("guest_cpu_checkpoint", format_args!("peer_grant_ns={remaining}"));
+        if platform::frame_trace::event_enabled("guest_core_lease") {
+            platform::frame_trace::event("guest_core_lease", format_args!("peer_grant_ns={remaining}"));
         }
         Ok(Some(remaining))
     }

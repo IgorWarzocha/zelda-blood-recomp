@@ -106,6 +106,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "guest_present_publication"
             | "guest_present_complete"
             | "guest_gate_handoff"
+            | "guest_core_lease"
             | "present_publication"
             | "present_complete"
             | "present_handoff"
