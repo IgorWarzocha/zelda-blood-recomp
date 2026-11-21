@@ -25,7 +25,22 @@ impl<V> CatalogueRows<V> {
 }
 impl PackedRows {
     fn measure(&self, out: &mut Footprint) {
-        let values = self.0.lock().unwrap();
+        if !out.shared(self as *const Self as usize, size_of::<Self>() + ARC, 0) {
+            return;
+        }
+        out.shared(
+            self.keys.as_ptr() as usize,
+            size_of_val(self.keys.as_ref()) + ARC,
+            0,
+        );
+        if let Some(policies) = &self.policies {
+            out.shared(
+                policies.as_ptr() as usize,
+                size_of_val(policies.as_ref()) + ARC,
+                0,
+            );
+        }
+        let values = self.values.lock().unwrap();
         out.shared += values.capacity() * size_of::<(u32, Arc<[u8]>)>();
         for (_, bytes) in values.iter() {
             out.shared(bytes.as_ptr() as usize, bytes.len() + ARC, 0);

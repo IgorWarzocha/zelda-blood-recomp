@@ -8,7 +8,7 @@ mod rows;
 pub(super) use directory_map::Directories;
 use directory_map::{Block, DirectoryMap};
 use rows::Rows;
-pub(super) use rows::{CatalogueRows, Entries, SamplerRows};
+pub(super) use rows::{CatalogueRows, Entries, PackedRows, SamplerRows};
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 

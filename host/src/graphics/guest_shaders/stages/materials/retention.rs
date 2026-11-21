@@ -3,7 +3,7 @@
 //! accounting receipts themselves cannot preserve the retired product.
 use super::{CheckedView, Descriptors, Key, MIN_ROWS};
 use crate::graphics::guest_shaders::{
-    descriptors::{CatalogueRows, SamplerRows},
+    descriptors::{CatalogueRows, PackedRows, SamplerRows},
     resident::Material,
 };
 use std::{
@@ -18,6 +18,7 @@ pub(super) const STORAGE_BYTES: u64 = 64 * 1024 * 1024;
 enum SharedOwner {
     Catalogue(Weak<CatalogueRows<CheckedView>>),
     Samplers(Weak<SamplerRows>),
+    Packed(Weak<PackedRows>),
 }
 struct Shared {
     owner: SharedOwner,
@@ -29,6 +30,18 @@ impl Shared {
         match &self.owner {
             SharedOwner::Catalogue(owner) => owner.as_ptr() as usize,
             SharedOwner::Samplers(owner) => owner.as_ptr() as usize,
+            SharedOwner::Packed(owner) => owner.as_ptr() as usize,
+        }
+    }
+
+    fn packed(shared: &mut Vec<Self>, owner: &Arc<PackedRows>) {
+        let id = Arc::as_ptr(owner) as usize;
+        if !shared.iter().any(|old| old.identity() == id) {
+            shared.push(Self {
+                owner: SharedOwner::Packed(Arc::downgrade(owner)),
+                bytes: owner.retained_bytes(),
+                rows: 0,
+            });
         }
     }
 }
@@ -61,6 +74,7 @@ impl Charge {
                         rows: group.elements.len(),
                     });
                 }
+                Shared::packed(&mut shared, owner.packed_owner());
                 parts[2] += 1 + group.declaration.instructions.len();
             } else {
                 parts[1] += group.elements.len();
@@ -73,6 +87,9 @@ impl Charge {
                 bytes: owner.retained_bytes(),
                 rows: 0,
             });
+            if let Some(packed) = owner.packed_owner() {
+                Shared::packed(&mut shared, packed);
+            }
         }
         let private_rows = parts.iter().sum::<usize>();
         parts[4] = MIN_ROWS.saturating_sub(private_rows);

@@ -1,59 +1,46 @@
 //! One versioned catalogue supplies a read-only group to multiple materials.
 use super::*;
-use std::{collections::VecDeque, sync::Mutex};
 mod charge;
 mod footprint;
+mod packed;
+pub(in crate::graphics::guest_shaders) use packed::PackedRows;
 
 pub(in crate::graphics::guest_shaders) type Entries<V> = BTreeMap<u32, (V, u32)>;
 
 pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
     entries: Entries<V>,
     keys: Arc<[u32]>,
-    packed: PackedRows,
+    packed: Arc<PackedRows>,
     pub native: std::sync::OnceLock<Arc<nvn::SampledRows>>,
 }
 
 impl<V> CatalogueRows<V> {
     pub fn new(entries: Entries<V>) -> Self {
+        let packed = PackedRows::images(entries.keys().copied());
         Self {
-            keys: entries.keys().copied().collect(),
+            keys: packed.keys.clone(),
             entries,
-            packed: PackedRows::default(),
+            packed,
             native: Default::default(),
         }
     }
 
-    fn packed(&self, binding: u32) -> Arc<[u8]> {
-        self.packed.retain(binding, || {
-            let mut bytes = Vec::with_capacity(self.entries.len() * 16);
-            encode(self.entries.keys().copied(), binding, &mut bytes);
-            bytes
-        })
+    fn packed(&self, binding: u32) -> super::directory_map::Block {
+        super::directory_map::Block::Wide {
+            rows: self.packed.clone(),
+            binding,
+        }
     }
-}
 
-#[derive(Default)]
-struct PackedRows(Mutex<VecDeque<(u32, Arc<[u8]>)>>);
-
-impl PackedRows {
-    fn retain(&self, binding: u32, pack: impl FnOnce() -> Vec<u8>) -> Arc<[u8]> {
-        let mut values = self.0.lock().unwrap();
-        let entry = values
-            .iter()
-            .position(|(old, _)| *old == binding)
-            .map(|i| values.remove(i).unwrap())
-            .unwrap_or_else(|| (binding, pack().into()));
-        let bytes = entry.1.clone();
-        values.push_front(entry);
-        values.truncate(4);
-        bytes
+    pub(in crate::graphics::guest_shaders) fn packed_owner(&self) -> &Arc<PackedRows> {
+        &self.packed
     }
 }
 
 pub(in crate::graphics::guest_shaders) struct SamplerRows {
     pub entries: BTreeMap<u32, [u8; 44]>,
     pub modes: Vec<[u8; 3]>,
-    packed: Option<PackedRows>,
+    packed: Option<Arc<PackedRows>>,
     pub native: std::sync::OnceLock<Arc<[nvn::Sampler]>>,
 }
 
@@ -82,12 +69,17 @@ impl SamplerRows {
             .iter()
             .map(|(&id, params)| Self::modes(id, params))
             .collect::<Result<Vec<_>, _>>()?;
+        let packed = PackedRows::samplers(entries.keys().copied(), &modes);
         Ok(Self {
             entries,
             modes,
-            packed: Some(PackedRows::default()),
+            packed: Some(packed),
             native: Default::default(),
         })
+    }
+
+    pub(in crate::graphics::guest_shaders) fn packed_owner(&self) -> Option<&Arc<PackedRows>> {
+        self.packed.as_ref()
     }
 
     pub(super) fn block(&self, binding: u32) -> super::directory_map::Block {
@@ -106,7 +98,10 @@ impl SamplerRows {
             words
         };
         match &self.packed {
-            Some(packed) => Block::Wide(packed.retain(binding, encode)),
+            Some(packed) => Block::Wide {
+                rows: packed.clone(),
+                binding,
+            },
             None => Block::Inline(encode()),
         }
     }
@@ -201,7 +196,7 @@ impl<V: Clone> Rows<V> {
                 encode(entries.keys().copied(), binding, &mut bytes);
                 Block::Inline(bytes)
             }
-            Self::Catalogue(rows) => Block::Wide(rows.packed(binding)),
+            Self::Catalogue(rows) => rows.packed(binding),
         }
     }
 }

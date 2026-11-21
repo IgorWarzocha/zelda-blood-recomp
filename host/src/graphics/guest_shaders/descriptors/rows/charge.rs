@@ -9,15 +9,17 @@ impl<V> CatalogueRows<V> {
         size_of::<Self>()
             + ARC
             + tree::<u32, (V, u32)>(self.entries.len())
-            + arc(&self.keys)
-            + self.packed.retained_bytes()
             + self.native.get().map_or(0, |n| n.retained_metadata_bytes())
     }
 }
 impl PackedRows {
-    fn retained_bytes(&self) -> usize {
-        let values = self.0.lock().unwrap();
-        values.capacity() * size_of::<(u32, Arc<[u8]>)>()
+    pub(in crate::graphics::guest_shaders) fn retained_bytes(&self) -> usize {
+        let values = self.values.lock().unwrap();
+        size_of::<Self>()
+            + ARC
+            + arc(&self.keys)
+            + self.policies.as_ref().map_or(0, arc)
+            + values.capacity() * size_of::<(u32, Arc<[u8]>)>()
             + values.iter().map(|(_, bytes)| arc(bytes)).sum::<usize>()
     }
 }
@@ -27,7 +29,6 @@ impl SamplerRows {
             + ARC
             + tree::<u32, [u8; 44]>(self.entries.len())
             + self.modes.capacity() * size_of::<[u8; 3]>()
-            + self.packed.as_ref().map_or(0, PackedRows::retained_bytes)
             + self.native.get().map_or(0, arc)
     }
 }
