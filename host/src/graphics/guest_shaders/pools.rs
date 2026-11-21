@@ -168,9 +168,7 @@ impl<'a> Pools<'a> {
         let Some(catalogue) = self.catalogue(cache, witness)? else {
             return Ok(Arc::default());
         };
-        let (groups, checked) = catalogue.wide(request, self.records)?;
-        cache.record(checked);
-        Ok(groups)
+        cache.wide(catalogue, request, self.records)
     }
 
     pub fn image_ids(

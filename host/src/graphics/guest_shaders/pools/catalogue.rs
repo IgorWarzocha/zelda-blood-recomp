@@ -5,6 +5,7 @@ use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness};
 use std::{collections::VecDeque, sync::OnceLock};
 
 mod preparation;
+mod products;
 
 pub(in crate::graphics::guest_shaders) struct WideGroup {
     pub class: ImageClass,
@@ -41,12 +42,12 @@ impl Catalogue {
             })
     }
 
-    pub fn wide(
+    fn wide(
         &self,
         request: ViewRequest,
         records: &nvn::RecordingPool,
+        products: &mut products::Products,
     ) -> Result<(Arc<[WideGroup]>, usize), BootFault> {
-        use super::super::descriptors::CatalogueRows;
         let array = request == ViewRequest::SampledArray2D;
         let wide = &self.wide[usize::from(array)];
         if let Some(groups) = wide.get() {
@@ -55,7 +56,7 @@ impl Catalogue {
         preparation::prepare(&self.rows, request, records)?;
         // The first accepted row of each class fixes its relative group order
         // and the declared auxiliary format, just as the slot walk did.
-        let mut groups: Vec<(ImageClass, Vec<(u32, (CheckedView, u32))>)> = Vec::new();
+        let mut groups = Vec::<products::Group>::new();
         let mut checked = 0;
         for (id, texture) in self.rows.iter() {
             let Some((class, view)) = checked_image(texture, request)? else {
@@ -66,23 +67,21 @@ impl Catalogue {
             }
             let index = groups
                 .iter()
-                .position(|(other, _)| {
-                    other.group(n::ImageKind::Sampled) == class.group(n::ImageKind::Sampled)
+                .position(|other| {
+                    other.class.group(n::ImageKind::Sampled) == class.group(n::ImageKind::Sampled)
                 })
                 .unwrap_or_else(|| {
-                    groups.push((class, Vec::new()));
+                    groups.push(products::Group::new(class));
                     groups.len() - 1
                 });
-            groups[index].1.push((*id, (view, n::ACCESS_READ)));
+            groups[index].push(*id, view, n::ACCESS_READ);
             checked += 1;
         }
         let groups = groups
             .into_iter()
-            .map(|(class, rows)| WideGroup {
-                class,
-                // Each group receives unique ascending directory slots.
-                // Collection uses the immutable tree bulk constructor.
-                rows: Arc::new(CatalogueRows::new(rows.into_iter().collect())),
+            .map(|group| WideGroup {
+                class: group.class,
+                rows: products.select(group),
             })
             .collect();
         Ok((wide.get_or_init(|| groups).clone(), checked))
@@ -93,6 +92,7 @@ impl Catalogue {
 pub(in crate::graphics::guest_shaders) struct Catalogues {
     entries: VecDeque<([u64; 3], DescriptorCached<Arc<Catalogue>>)>,
     samplers: VecDeque<([u64; 3], DescriptorCached<Arc<SamplerRows>>)>,
+    products: products::Products,
     sampled_rows: u64,
     lent_rows: u64,
 }
@@ -136,8 +136,15 @@ impl Catalogues {
         Ok(catalogue)
     }
 
-    pub(super) fn record(&mut self, checked: usize) {
+    pub(super) fn wide(
+        &mut self,
+        catalogue: &Catalogue,
+        request: ViewRequest,
+        records: &nvn::RecordingPool,
+    ) -> Result<Arc<[WideGroup]>, BootFault> {
+        let (groups, checked) = catalogue.wide(request, records, &mut self.products)?;
         self.sampled_rows += checked as u64;
+        Ok(groups)
     }
 
     pub(super) fn samplers(
@@ -169,6 +176,10 @@ impl Catalogues {
 
     pub fn lend(&mut self, rows: usize) {
         self.lent_rows += rows as u64;
+    }
+
+    pub fn product_totals(&self) -> impl std::fmt::Display + '_ {
+        &self.products
     }
 
     pub fn row_totals(&self) -> (u64, u64) {

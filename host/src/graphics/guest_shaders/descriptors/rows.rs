@@ -29,6 +29,19 @@ impl<V> CatalogueRows<V> {
         }
     }
 
+    pub(in crate::graphics::guest_shaders) fn same_rows(
+        &self,
+        rows: &[(u32, (V, u32))],
+        same: impl Fn(&V, &V) -> bool,
+    ) -> bool {
+        self.entries.len() == rows.len()
+            && self.entries.iter().zip(rows).all(
+                |((&id, (view, access)), (other_id, (other_view, other_access)))| {
+                    id == *other_id && access == other_access && same(view, other_view)
+                },
+            )
+    }
+
     fn packed(&self, binding: u32) -> super::directory_map::Block {
         super::directory_map::Block::Wide {
             rows: self.packed.clone(),
