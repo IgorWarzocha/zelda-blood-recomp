@@ -73,6 +73,11 @@ machine-routing skill before offloading builds or accessing another machine.
   ready, or replace an unnecessary CPU dependency with device ordering.
   Follow the change from producer through the actual draw or present. A
   cheaper helper or lower counter does not by itself shorten this chain.
+- Retain validated shader input owners by their checked source identity at the
+  admitting artifact root. Reuse those inputs across specialization requests,
+  giving borrowers fresh private analysis cells. This removes repeated source
+  rehydration without claiming that background validation determined frame time.
+  Keep first ingestion and genuinely new identities at the original boundary.
 - Narrow compiler-proven access windows before expensive admission, then coalesce
   exact compatible unions. Preserve permission, logical generation, physical
   identity, affine offsets and every hole. Smaller bindings alone can increase
@@ -103,19 +108,39 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   bounded diagnostic, record its own cost, then disable it for ordinary causal
   runs. Misses alone do not prove reusable products. Preserve pointer, descriptor
   and mapping qualification at every actual use.
-- **Issue-side predecessor work.** Fewer physical programs can leave queue CPU
-  dominated by interval ownership bookkeeping. Attribute generic tree and copy
-  leaves to their actual callers. A sparse transfer must not remove and rebuild
-  unchanged ownership entries across its entire envelope. Retain untouched holes
-  in situ, and measure removed, inserted and retained entries independently.
-  Close this item when the releasing producer reaches its signal sooner while
-  preserving exact visibility, original image owners and write history.
-- **Inventory input validation.** Native-stage preparation can reload and hash
-  one original source for many distinct specializations. Retain the validated
-  immutable input owner by its checked source identity, with bounded memory and
-  per-request verification. Do not retain unbounded private analysis cells or
-  replace content identity with filenames. Check hashing CPU, load/reuse counts
-  and any foreground dependency on the same products before closing this item.
+- **Issue-side predecessor work.** Once compatible prefixes share issue and
+  sparse interval publication retains untouched holes, measure the remaining
+  alias service and receipt waits separately. Fewer node updates can leave the
+  releasing signal just as late. Join exact event values to the physical
+  producer, attribute its remaining callers, and close this item when that
+  producer reaches its signal sooner with visibility and write history intact.
+- **Recording before admission.** Separate previous-display to first accepted
+  submission from admission to preparation start. Independent SDK command
+  buffers need independent mutable recorder owners. Keep registry publication
+  short, retain exact incarnations and seal immutable summaries under the buffer
+  owner. Measure registry, same-buffer and native-device contention separately.
+  A counter for native buffer locking does not measure the outer device gate.
+  Close this item when required recording reaches admission sooner, preserving
+  guest order, handle retirement and native command-pool synchronization.
+- **Directory snapshots.** An admitted immutable directory can make the next
+  mutation clone complete wrapper and overlap trees. Attribute both construction
+  and eventual drop, then use shared changed pages or another persistent ordered
+  representation. Preserve exact selection and incarnation rules. Count actual
+  copied index entries, pages and rows within the display interval, not only
+  whole-run power-of-two reports. Close the local copy issue when unchanged
+  structure stays shared; measure its critical-path contribution separately.
+- **Native catalogue lifetime.** A weak product index cannot hit if its scalar
+  input identity dies before the native product. Keep the resource-free input
+  owner with the product, with one shared metadata charge. Measure absent,
+  unpublished, expired and unequal candidates before changing resource retention.
+  Close this item when surviving exact products actually replace construction.
+  Current-book admission and changed view identities retain their own checks.
+- **Executed shader fallback.** Inspect the exact optimized products of costly
+  dispatches before copying an optimizer pass. A broad dispatcher can arise from
+  an ordinary loop-exit epilogue or terminal branch the planner cannot express.
+  Recover that general control-flow class while preserving token, barrier,
+  memory and fault behavior. Validate exact inputs and emitted identities, then
+  compare executed operation costs. Switch count alone is not execution cost.
 - **Later scalar queries.** A first-root activation cache can hit while later
   queries repeatedly rebuild private graph growth and root-window plans. Match
   that cost to actual callers. Retain only a proven immutable plan and preserve
