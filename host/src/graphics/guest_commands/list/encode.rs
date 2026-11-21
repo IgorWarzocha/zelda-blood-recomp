@@ -9,6 +9,8 @@ impl List {
         owner: &mut Realize<'_>,
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,
+        output: &mut Output<'_>,
+        cursor: &mut Cursor,
     ) -> Result<(), BootFault> {
         let mut resolved = HashMap::new();
         let mut resolve = |prefix: &Context| -> Result<Context, BootFault> {
@@ -21,6 +23,12 @@ impl List {
         };
         let mut parts = self.parts.iter().peekable();
         while let Some(part) = parts.next() {
+            if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
+                // A long straight-line list must expose completed recording work,
+                // including direct launches that do not pass through CallCommands.
+                native.flush(owner, pending)?;
+                output.ready(native, cursor, owner)?;
+            }
             match part {
                 Part::Barrier => {
                     if pending.is_none()
@@ -48,25 +56,36 @@ impl List {
                 }
                 Part::Call { list, prefix } => {
                     if list.single_launch {
-                        if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
-                            // Limit re-encoding when only part of a long recording needs an alias transfer.
-                            native.flush(owner, pending)?;
-                        }
-                        list.encode_parts(&resolve(prefix)?, owner, native, pending)?;
+                        list.encode_parts(
+                            &resolve(prefix)?,
+                            owner,
+                            native,
+                            pending,
+                            output,
+                            cursor,
+                        )?;
                         continue;
                     }
                     // A state-only call with no ordering transition does not end
                     // its caller's Vulkan recording. The following launch already
                     // carries the called list's outgoing graphics/register state.
-                    if !list
+                    let transition = !list
                         .state_only
-                        .is_some_and(|engine| engine.is_none() || engine == native.engine)
-                    {
+                        .is_some_and(|engine| engine.is_none() || engine == native.engine);
+                    if transition {
                         native.flush(owner, pending)?;
+                        output.drain(native, cursor, owner)?;
                     }
                     let context = resolve(prefix)?;
-                    let (child, _) = list.realize(&context, owner)?;
+                    let (child, _) = if transition {
+                        list.realize_to(&context, owner, output)?
+                    } else {
+                        list.realize_to(&context, owner, &mut Output::disabled())?
+                    };
                     native.append(&child)?;
+                    if transition && output.enabled() {
+                        cursor.advance(native);
+                    }
                 }
                 Part::Launch { operation, prefix } => {
                     let context = &resolve(prefix)?;
@@ -114,6 +133,7 @@ impl List {
                     }
                 }
             }
+            output.ready(native, cursor, owner)?;
         }
         Ok(())
     }
