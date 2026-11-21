@@ -7,7 +7,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 mod effects;
+mod views;
 pub use effects::TextureEffects;
+pub(crate) use views::Views;
 
 #[derive(Clone, Copy)]
 pub struct TextureInfo {
@@ -20,7 +22,7 @@ pub struct TextureInfo {
     pub usage: vk::ImageUsageFlags,
     pub flags: vk::ImageCreateFlags,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TextureViewInfo {
     pub format: vk::Format,
     pub kind: vk::ImageViewType,
@@ -39,6 +41,7 @@ pub(crate) struct View {
     pub heap: [Option<native_vk::graphics::HeapDescriptor>; 2],
     pub heap_singletons: [OnceLock<native_vk::graphics::GraphicsHeapBindingArray>; 2],
     effects: [OnceLock<Arc<TextureEffects>>; 2],
+    _publication: Arc<views::Publication>,
 }
 impl Drop for View {
     fn drop(&mut self) {
@@ -46,6 +49,10 @@ impl Drop for View {
     }
 }
 impl TextureView {
+    /// Cumulative native-view requests, builds, loans, failures and pruned nominations.
+    pub fn retention_totals() -> [u64; 5] {
+        views::totals()
+    }
     pub fn same_view(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -98,79 +105,7 @@ impl Preparation {
         surface: &Surface,
         info: TextureViewInfo,
     ) -> Result<TextureView, Error> {
-        let image = &surface.0;
-        if !Arc::ptr_eq(self.context(), &image.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        let layer_limit = if image.info.kind == vk::ImageType::TYPE_3D
-            && info.kind != vk::ImageViewType::TYPE_3D
-        {
-            image
-                .extent
-                .depth
-                .checked_shr(info.levels.start)
-                .unwrap_or(0)
-                .max(1)
-        } else {
-            image.info.layers
-        };
-        if info.levels.is_empty()
-            || info.levels.end > image.info.levels
-            || info.layers.is_empty()
-            || info.layers.end > layer_limit
-            || info.aspects.is_empty()
-            || !aspects(image.format).contains(info.aspects)
-        {
-            return Err(Error::Invalid("image view subresource range"));
-        }
-        let [r, g, b, a] = info.swizzle;
-        let format = if image.astc.is_some() {
-            if info.format != image.info.format || info.usage != vk::ImageUsageFlags::SAMPLED {
-                return Err(Error::Invalid("incompatible decoded ASTC view"));
-            }
-            image.format
-        } else {
-            info.format
-        };
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(info.aspects)
-            .base_mip_level(info.levels.start)
-            .level_count(info.levels.end - info.levels.start)
-            .base_array_layer(info.layers.start)
-            .layer_count(info.layers.end - info.layers.start);
-        if info.usage.is_empty() || !image.info.usage.contains(info.usage) {
-            return Err(Error::Loader(format!(
-                "view usage outside image usage: image={:?} {:?} {:?} samples={} extent={:?} view={:?} {:?} {:?} levels={:?} layers={:?}",
-                image.info.format,
-                image.info.kind,
-                image.info.usage,
-                image.info.samples,
-                image.extent,
-                info.format,
-                info.kind,
-                info.usage,
-                info.levels,
-                info.layers
-            )));
-        }
-        let mut usage = vk::ImageViewUsageCreateInfo::default().usage(info.usage);
-        let create = vk::ImageViewCreateInfo::default()
-            .push_next(&mut usage)
-            .image(image.handle)
-            .view_type(info.kind)
-            .format(format)
-            .components(vk::ComponentMapping { r, g, b, a })
-            .subresource_range(range);
-        let heap = crate::descriptor::image_heap_descriptors(&image.ctx, &create, info.usage)?;
-        let handle = unsafe { image.ctx.vk.create_image_view(&create, None) }?;
-        Ok(TextureView(Arc::new(View {
-            surface: surface.clone(),
-            handle,
-            info,
-            heap,
-            effects: Default::default(),
-            heap_singletons: Default::default(),
-        })))
+        views::prepare(self, surface, info)
     }
 }
 
