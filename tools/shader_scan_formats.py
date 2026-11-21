@@ -166,7 +166,8 @@ def validate_native(record, native, task):
 
 def graphics_source(root, request):
     data = bounded(root / "native-graphics-requests" / (request + ".request"), 1 << 20)
-    if (len(data) <= 44 or data[:8] not in (b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04")
+    if (len(data) <= 44 or data[:8] not in (
+            b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04", b"TKNGFX05")
             or u32(data, 8) != ABI or sha(data).hex() != request):
         raise ValueError("unsupported graphics request or identity mismatch")
     return data[12:44].hex()

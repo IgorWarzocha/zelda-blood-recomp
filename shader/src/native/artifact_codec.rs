@@ -221,6 +221,7 @@ record!(ImageUse {
 });
 record!(RequiredFeatures {
     cooperative_matrix,
+    vulkan_memory_model,
     preserved_float16,
     denorm_flush_32,
     storage8,
@@ -298,7 +299,8 @@ record!(Specialization {
     tess_eval,
     preserved_float16,
     denorm_flush_32,
-    runtime_sampled_images
+    runtime_sampled_images,
+    vulkan_memory_model
 });
 
 /// Graphics request schema 1 never enabled packed F16 outside compute. Decode
@@ -319,5 +321,6 @@ pub(super) fn graphics_specialization_v1(input: &mut &[u8]) -> ReadResult<Specia
         preserved_float16: false,
         denorm_flush_32: false,
         runtime_sampled_images: false,
+        vulkan_memory_model: false,
     })
 }

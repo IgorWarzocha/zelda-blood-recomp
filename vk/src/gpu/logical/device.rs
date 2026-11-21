@@ -48,6 +48,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) host_import: Option<ash::ext::external_memory_host::Device>,
     pub(in crate::gpu) host_import_alignment: Option<u64>,
     pub(in crate::gpu) cooperative_matrix: bool,
+    pub(in crate::gpu) vulkan_memory_model: bool,
     pub(in crate::gpu) buffer_device_address: bool,
     pub(in crate::gpu) native_subgroup_size: u32,
     pub(in crate::gpu) native_subgroup_stages: vk::ShaderStageFlags,

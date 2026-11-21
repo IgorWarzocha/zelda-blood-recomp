@@ -74,7 +74,6 @@ pub(super) fn v13(
 pub(super) fn v12(
     supported12: &vk::PhysicalDeviceVulkan12Features<'_>,
     native_bindless: bool,
-    cooperative_matrix: bool,
 ) -> vk::PhysicalDeviceVulkan12Features<'static> {
     vk::PhysicalDeviceVulkan12Features::default()
         .host_query_reset(supported12.host_query_reset != 0)
@@ -107,8 +106,11 @@ pub(super) fn v12(
         .subgroup_broadcast_dynamic_id(supported12.subgroup_broadcast_dynamic_id != 0)
         .shader_buffer_int64_atomics(supported12.shader_buffer_int64_atomics != 0)
         .shader_shared_int64_atomics(supported12.shader_shared_int64_atomics != 0)
-        .vulkan_memory_model(cooperative_matrix)
-        .vulkan_memory_model_device_scope(cooperative_matrix)
+        .vulkan_memory_model(supported12.vulkan_memory_model != 0)
+        .vulkan_memory_model_device_scope(
+            supported12.vulkan_memory_model != 0
+                && supported12.vulkan_memory_model_device_scope != 0,
+        )
         .shader_int8(supported12.shader_int8 != 0)
         .storage_buffer8_bit_access(supported12.storage_buffer8_bit_access != 0)
         .uniform_and_storage_buffer8_bit_access(

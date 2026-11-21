@@ -12,14 +12,7 @@ pub(super) fn create_program(
     if options.cache_only && !logical.pipeline_cache_control {
         return Err(Error::PipelineCompileRequired);
     }
-    validate_hardware(
-        words,
-        vk::ShaderStageFlags::COMPUTE,
-        &options,
-        logical.cooperative_matrix,
-        logical.preserved_float16,
-        logical.denorm_flush_32,
-    )?;
+    validate_hardware(words, vk::ShaderStageFlags::COMPUTE, &options, logical)?;
     if !logical.buffer_device_address
         || logical.limits.max_push_constants_size < NATIVE_ROOT_BYTES
         || options.patch_control_points != 0

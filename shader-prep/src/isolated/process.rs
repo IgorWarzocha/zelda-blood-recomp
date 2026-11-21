@@ -108,7 +108,7 @@ pub(super) fn run(
     let initial = CompilationPermit::cold_initial_estimate(code_bytes);
     let retry_budget = estimate.saturating_mul(4);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let args = [
+    let mut args = vec![
         kind.to_owned(),
         token.to_owned(),
         target.compute_subgroup_size.to_string(),
@@ -118,6 +118,9 @@ pub(super) fn run(
         u8::from(target.denorm_flush_32).to_string(),
         "-".into(),
     ];
+    if kind == "original" {
+        args.push(u8::from(target.vulkan_memory_model).to_string());
+    }
     let mut key = root.as_os_str().as_encoded_bytes().to_vec();
     for arg in &args {
         key.extend_from_slice(&(arg.len() as u64).to_le_bytes());

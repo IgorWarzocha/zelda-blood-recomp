@@ -8,6 +8,7 @@ impl Gen {
         guest: &Guest,
         prepared: &crate::source::Prepared,
         specialization: Option<&crate::interface::Specialization>,
+        vulkan_memory_model: bool,
     ) -> Result<Self, Error> {
         let insts = &prepared.instructions;
         let bool_ty = module.type_bool();
@@ -262,7 +263,7 @@ impl Gen {
             shared_load_barrier,
             shared_branch_barrier,
             guard_region: None,
-            vulkan_memory_model: specialization.is_some_and(|spec| spec.cooperative_matrix),
+            vulkan_memory_model,
         };
         generator.configure_interpolation(insts);
         Ok(generator)

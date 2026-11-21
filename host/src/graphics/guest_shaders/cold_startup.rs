@@ -76,6 +76,7 @@ pub(super) fn product(
                 u8::from(caps.denorm_flush_32).to_string(),
                 u8::from(caps.dynamic_texture_offsets).to_string(),
                 u8::from(caps.cooperative_matrix).to_string(),
+                u8::from(caps.vulkan_memory_model).to_string(),
                 caps.sampled_limit.to_string(),
                 mode.to_string(),
             ])
@@ -154,6 +155,7 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
                 denorm_flush_32: word()? != 0,
                 dynamic_texture_offsets: word()? != 0,
                 cooperative_matrix: word()? != 0,
+                vulkan_memory_model: word()? != 0,
                 sampled_limit: word()?,
             };
             let mode = word()?;

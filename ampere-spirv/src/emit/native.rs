@@ -402,6 +402,6 @@ impl Gen {
         let pointer = self
             .module
             .with_id(120, self.native.as_ref().unwrap().ptr32, &[address]);
-        self.module.load_aligned(self.uint_ty, pointer, 4)
+        self.native_global_load(self.uint_ty, pointer, 4, None)
     }
 }

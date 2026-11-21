@@ -82,7 +82,7 @@ impl Gen {
         let ty = self.module.type_vector(self.uint_ty, 4);
         let pointer = self.module.type_pointer(5349, ty);
         let pointer = self.module.with_id(120, pointer, &[physical]);
-        let value = self.module.load_aligned(ty, pointer, 4);
+        let value = self.native_global_load(ty, pointer, 4, None);
         for component in 0..4 {
             let word = self.module.with_id(81, self.uint_ty, &[value, component]);
             self.native_copy_store(address, component, word);

@@ -110,13 +110,28 @@ fn module_inner(
     module.capability_raw(65);
     module.capability_raw(67);
     let glsl = module.import_glsl();
+    let vulkan_memory_model = specialization.is_some_and(|spec| {
+        spec.cooperative_matrix
+            || (spec.vulkan_memory_model
+                && guest.stage == Stage::Compute
+                && guest.words.iter().any(|word| {
+                    matches!(word.opcode(), 0x381 | 0x981 | 0x386 | 0x986) && word.bits(77, 4) == 5
+                }))
+    });
     if specialization.is_some() {
-        module.physical_memory_model(specialization.is_some_and(|s| s.cooperative_matrix));
+        module.physical_memory_model(vulkan_memory_model);
     } else {
         module.memory_model();
     }
     let function = module.id();
-    let mut code = Gen::prepare(&mut module, glsl, guest, prepared, specialization)?;
+    let mut code = Gen::prepare(
+        &mut module,
+        glsl,
+        guest,
+        prepared,
+        specialization,
+        vulkan_memory_model,
+    )?;
     if let Some(native) = code.native.as_mut() {
         native.root_hints = native::root_hints::Hints::plan(analysis);
     }

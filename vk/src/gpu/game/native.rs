@@ -158,9 +158,7 @@ pub(super) fn validate_hardware(
     words: &[u32],
     stage: vk::ShaderStageFlags,
     options: &NativePipelineOptions,
-    cooperative_matrix: bool,
-    preserved_float16: bool,
-    denorm_flush_32: bool,
+    logical: &crate::gpu::logical::Logical,
 ) -> Result<(), Error> {
     let mut at = 5;
     while at < words.len() {
@@ -172,7 +170,7 @@ pub(super) fn validate_hardware(
             && count == 4
             && words[at + 3] == 16
             && matches!(words[at + 2], 4459 | 4462)
-            && !preserved_float16
+            && !logical.preserved_float16
         {
             eprintln!(
                 "vk.native_shader: preserved F16 execution modes require the enabled independent ALU contract; recompile with preserved_float16 disabled"
@@ -183,23 +181,35 @@ pub(super) fn validate_hardware(
             && count == 4
             && words[at + 2] == 4460
             && words[at + 3] == 32
-            && !denorm_flush_32
+            && !logical.denorm_flush_32
         {
             eprintln!(
                 "vk.native_shader: DenormFlushToZero 32 requires the device's independent 32-bit flush; recompile with denorm_flush_32 disabled"
             );
             return Err(Error::Unsupported);
         }
-        if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 4465 && !denorm_flush_32 {
+        if words[at] & 0xffff == 17
+            && count == 2
+            && words[at + 1] == 4465
+            && !logical.denorm_flush_32
+        {
             eprintln!(
                 "vk.native_shader: DenormFlushToZero requires shaderDenormFlushToZeroFloat32; recompile with denorm_flush_32 disabled"
             );
             return Err(Error::Unsupported);
         }
+        if words[at] & 0xffff == 17
+            && count == 2
+            && matches!(words[at + 1], 5345 | 5346)
+            && !logical.vulkan_memory_model
+        {
+            eprintln!("vk.native_shader: Vulkan memory model with device scope is not enabled");
+            return Err(Error::Unsupported);
+        }
         if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 6022 {
             // The enabled matrix configuration is the qualified compute F16
             // wave32 tile, not blanket support for arbitrary stages/shapes.
-            if !cooperative_matrix
+            if !logical.cooperative_matrix
                 || stage != vk::ShaderStageFlags::COMPUTE
                 || !options.subgroup32.contains(stage)
             {

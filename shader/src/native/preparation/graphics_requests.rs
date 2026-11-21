@@ -3,7 +3,8 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNGFX04";
+const MAGIC: &[u8; 8] = b"TKNGFX05";
+const SCHEMA4_MAGIC: &[u8; 8] = b"TKNGFX04";
 const SCHEMA3_MAGIC: &[u8; 8] = b"TKNGFX03";
 const SCHEMA2_MAGIC: &[u8; 8] = b"TKNGFX02";
 const LEGACY_MAGIC: &[u8; 8] = b"TKNGFX01";
@@ -41,6 +42,7 @@ impl GraphicsRequest {
         spec.subgroup_size = subgroup_size;
         spec.dynamic_texture_offsets = dynamic_texture_offsets;
         spec.cooperative_matrix = cooperative_matrix;
+        spec.vulkan_memory_model = false;
         spec.preserved_float16 = preserved_float16;
         spec.denorm_flush_32 = denorm_flush_32;
         // The current renderer selects its actual heap route separately.
@@ -92,6 +94,7 @@ impl GraphicsRequest {
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
             || (&bytes[..8] != MAGIC
+                && &bytes[..8] != SCHEMA4_MAGIC
                 && &bytes[..8] != SCHEMA3_MAGIC
                 && &bytes[..8] != SCHEMA2_MAGIC
                 && &bytes[..8] != LEGACY_MAGIC)
@@ -110,11 +113,14 @@ impl GraphicsRequest {
         let specialization = if &bytes[..8] == LEGACY_MAGIC {
             crate::native::artifact_codec::graphics_specialization_v1(&mut input)
                 .map_err(str::to_owned)?
-        } else if &bytes[..8] == SCHEMA2_MAGIC || &bytes[..8] == SCHEMA3_MAGIC {
-            // Old schemas omit enabled runtime arrays; schema 2 also omits
-            // flush32. for_device replaces both execution-device facts.
+        } else if &bytes[..8] != MAGIC {
+            // Schemas 2–4 omit the Vulkan memory model, 2–3 also omit
+            // runtime arrays, and 2 omits flush32.
             let mut extended = input.to_vec();
             if &bytes[..8] == SCHEMA2_MAGIC {
+                extended.push(0);
+            }
+            if &bytes[..8] != SCHEMA4_MAGIC {
                 extended.push(0);
             }
             extended.push(0);

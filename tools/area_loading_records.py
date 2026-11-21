@@ -60,7 +60,7 @@ def cache_times(value, report):
 def graphics_inventory(root):
     """Index recorded envelopes by exact payload, without interpreting any codec."""
     records, counts, errors = defaultdict(list), Counter(), []
-    magics = (b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04")
+    magics = (b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04", b"TKNGFX05")
     for path in sorted((root / "native-graphics-requests").glob("*.request")):
         try:
             data = read(path)

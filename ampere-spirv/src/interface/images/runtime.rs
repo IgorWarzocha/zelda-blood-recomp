@@ -101,6 +101,7 @@ impl Specialization {
         let Self {
             fault_capture,
             cooperative_matrix,
+            vulkan_memory_model,
             preserved_float16,
             denorm_flush_32,
             dynamic_texture_offsets,
@@ -116,6 +117,7 @@ impl Specialization {
         } = self;
         *fault_capture == other.fault_capture
             && *cooperative_matrix == other.cooperative_matrix
+            && *vulkan_memory_model == other.vulkan_memory_model
             && *preserved_float16 == other.preserved_float16
             && *denorm_flush_32 == other.denorm_flush_32
             && *dynamic_texture_offsets == other.dynamic_texture_offsets

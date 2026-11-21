@@ -253,7 +253,7 @@ impl Logical {
         let mut rendering = policy::v13(&supported13, native_subgroup32);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
-        let mut timeline = policy::v12(&supported12, native_bindless, cooperative_matrix);
+        let mut timeline = policy::v12(&supported12, native_bindless);
         let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default()
             .provoking_vertex_last(provoking_last);
         let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
@@ -464,6 +464,8 @@ impl Logical {
             host_import,
             host_import_alignment,
             cooperative_matrix,
+            vulkan_memory_model: timeline.vulkan_memory_model != 0
+                && timeline.vulkan_memory_model_device_scope != 0,
             buffer_device_address: supported12.buffer_device_address != 0
                 && supported.shader_int64 != 0,
             native_subgroup_size: subgroup.subgroup_size,

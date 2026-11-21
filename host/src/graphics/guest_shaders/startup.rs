@@ -413,6 +413,7 @@ pub(super) struct ShaderCaps {
     pub denorm_flush_32: bool,
     pub dynamic_texture_offsets: bool,
     pub cooperative_matrix: bool,
+    pub vulkan_memory_model: bool,
 }
 
 impl From<&nvn::GpuCaps> for ShaderCaps {
@@ -431,6 +432,7 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
             denorm_flush_32: caps.denorm_flush_32,
             dynamic_texture_offsets: caps.dynamic_texture_offsets,
             cooperative_matrix: caps.cooperative_matrix,
+            vulkan_memory_model: caps.vulkan_memory_model,
         }
     }
 }
@@ -463,6 +465,7 @@ impl ShaderCaps {
             sampled_limit: self.sampled_limit,
             subgroup_size: self.stage_width(source.info().map_err(fault)?.stage),
             cooperative_matrix: self.matrix_wave32(),
+            vulkan_memory_model: self.vulkan_memory_model,
             preserved_float16: self.preserved_float16,
             denorm_flush_32: self.denorm_flush_32,
             dynamic_texture_offsets: self.dynamic_texture_offsets,

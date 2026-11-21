@@ -29,11 +29,13 @@ fn run() -> Result<(), String> {
     if first == "native" {
         let mut control = args.next();
         let mut cooperative = false;
+        let mut vulkan_memory_model = false;
         let mut preserved_float16 = false;
         let mut fault_capture = false;
         loop {
             match control.as_deref() {
                 Some(flag) if flag == "--cooperative-matrix" => cooperative = true,
+                Some(flag) if flag == "--vulkan-memory-model" => vulkan_memory_model = true,
                 Some(flag) if flag == "--preserved-float16" => preserved_float16 = true,
                 Some(flag) if flag == "--fault-capture" => fault_capture = true,
                 _ => break,
@@ -42,7 +44,7 @@ fn run() -> Result<(), String> {
         }
         let (Some(control), Some(code), Some(output)) = (control, args.next(), args.next()) else {
             return Err(
-                "usage: ampere-spirv native [--cooperative-matrix] [--preserved-float16] [--fault-capture] <control> <code> <output.spv> [task-control task-code]"
+                "usage: ampere-spirv native [--cooperative-matrix] [--vulkan-memory-model] [--preserved-float16] [--fault-capture] <control> <code> <output.spv> [task-control task-code]"
                     .into(),
             );
         };
@@ -67,6 +69,7 @@ fn run() -> Result<(), String> {
             &ampere_spirv::interface::Specialization {
                 fault_capture,
                 cooperative_matrix: cooperative,
+                vulkan_memory_model,
                 preserved_float16,
                 subgroup_size: if cooperative { 32 } else { 0 },
                 ..Default::default()

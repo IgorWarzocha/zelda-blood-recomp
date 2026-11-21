@@ -23,13 +23,14 @@ pub(super) fn capture(root: &Path, caps: &nvn::GpuCaps) -> Result<(), BootFault>
     .join(",");
     let sampled = caps.sampled_limit;
     let request = format!(
-        "version\t7\nscope\tarchive\ncompiler\t{}\nsource_root\t{root_text}\ntarget_route\tnative\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\ndenorm_flush_32\t{}\nfault_source\t-\noptimize\t{}\npolicy\tchunks\nchunk_size\t5000\ngraphics_subgroups\t{subgroups}\nsampled_capacity_limit\t{sampled}\n",
+        "version\t8\nscope\tarchive\ncompiler\t{}\nsource_root\t{root_text}\ntarget_route\tnative\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\ndenorm_flush_32\t{}\nvulkan_memory_model\t{}\nfault_source\t-\noptimize\t{}\npolicy\tchunks\nchunk_size\t5000\ngraphics_subgroups\t{subgroups}\nsampled_capacity_limit\t{sampled}\n",
         n::compiler_identity(),
         caps.stage_width(n::Stage::Compute),
         u8::from(caps.dynamic_texture_offsets),
         u8::from(caps.matrix_wave32()),
         u8::from(caps.preserved_float16),
         u8::from(caps.denorm_flush_32),
+        u8::from(caps.vulkan_memory_model),
         u8::from(n::optimization_enabled().map_err(fault)?),
     );
     let path = root.with_file_name("native-preparation-target.tsv");

@@ -58,6 +58,7 @@ pub struct NativeDeviceSpecialization {
     pub subgroup_size: u32,
     /// Device support for cooperative F16 with a required full wave32.
     pub cooperative_matrix: bool,
+    pub vulkan_memory_model: bool,
     pub preserved_float16: bool,
     pub denorm_flush_32: bool,
     pub dynamic_texture_offsets: bool,
@@ -85,6 +86,7 @@ impl NativeDeviceSpecialization {
                 .sum::<u64>()
                 <= u64::from(self.sampled_limit);
         spec.fault_capture = false;
+        spec.vulkan_memory_model = self.vulkan_memory_model && info.stage == Stage::Compute;
         spec.cooperative_matrix = self.cooperative_matrix
             && self.subgroup_size == 32
             && info.stage == Stage::Compute

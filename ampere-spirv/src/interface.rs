@@ -312,6 +312,7 @@ pub enum ControlFlow {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequiredFeatures {
     pub cooperative_matrix: bool,
+    pub vulkan_memory_model: bool,
     /// Binary16 arithmetic with denorm preservation and round-to-nearest-even.
     pub preserved_float16: bool,
     /// The module declares DenormFlushToZero for 32-bit factors.
@@ -425,6 +426,8 @@ pub struct Specialization {
     pub fault_capture: bool,
     /// Host-qualified F16 16x16x16 cooperative matrix, complete compute wave32.
     pub cooperative_matrix: bool,
+    /// Vulkan memory model with device scope, both enabled on the consumer.
+    pub vulkan_memory_model: bool,
     /// Enabled F16 ALU with DenormPreserve16 and RoundingModeRTE16.
     /// Both mode families must be independent of F32; no F64 is emitted.
     /// Independent of cooperative matrices, shader stage and subgroup width.

@@ -35,8 +35,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
     let version = value("version")?;
-    if version != "7"
-        || fields.len() != 16
+    if version != "8"
+        || fields.len() != 17
         || value("target_route")? != "native"
         || value("compiler")? != shader::native::compiler_identity()
     {
@@ -64,6 +64,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             .map_err(|_| "invalid compute subgroup")?,
         dynamic_texture_offsets: boolean(value("dynamic_offsets")?)?,
         cooperative_matrix: boolean(value("cooperative_matrix")?)?,
+        vulkan_memory_model: boolean(value("vulkan_memory_model")?)?,
         preserved_float16: boolean(value("preserved_float16")?)?,
         denorm_flush_32: boolean(value("denorm_flush_32")?)?,
     };
@@ -71,7 +72,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         || !target.compute_subgroup_size.is_power_of_two()
         || target.compute_subgroup_size > 128
         || value("fault_source")? != "-"
-        || (target.cooperative_matrix && target.compute_subgroup_size != 32)
+        || (target.cooperative_matrix
+            && (target.compute_subgroup_size != 32 || !target.vulkan_memory_model))
     {
         return Err("invalid native NVN target device facts".into());
     }

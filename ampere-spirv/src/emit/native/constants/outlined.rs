@@ -95,7 +95,7 @@ impl Gen {
                 _ => (self.uint_ty, n.ptr32),
             };
             let pointer = self.module.with_id(120, pointer, &[at]);
-            let word = self.module.load_aligned(scalar, pointer, bytes);
+            let word = self.native_global_load(scalar, pointer, bytes, None);
             let word = if bytes < 4 {
                 self.module.with_id(113, self.uint_ty, &[word])
             } else {

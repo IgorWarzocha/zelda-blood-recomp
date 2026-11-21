@@ -3,12 +3,18 @@ use super::*;
 
 pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    if args.len() != 9 {
+    if args.len() < 9 {
         return Err("invalid native preparation job arguments".into());
     }
     let root = Path::new(&args[0]);
     let kind = args[1].to_str().ok_or("invalid job kind")?;
     let token = args[2].to_str().ok_or("invalid job token")?;
+    let vulkan_memory_model = match (kind, &args[9..]) {
+        ("original", [flag]) if flag == "1" => true,
+        ("original", [flag]) if flag == "0" => false,
+        ("exact" | "exact-record" | "candidate", []) => false, // already in the record
+        _ => return Err("invalid native preparation job target".into()),
+    };
     let target = CpuPreparationTarget {
         sampled_limit: 0,
         compute_subgroup_size: args[3]
@@ -18,6 +24,7 @@ pub(super) fn run() -> Result<(), String> {
             .map_err(|_| "invalid subgroup")?,
         dynamic_texture_offsets: args[4].to_str() == Some("1"),
         cooperative_matrix: args[5].to_str() == Some("1"),
+        vulkan_memory_model,
         preserved_float16: args[6].to_str() == Some("1"),
         denorm_flush_32: args[7].to_str() == Some("1"),
     };

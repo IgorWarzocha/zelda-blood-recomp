@@ -64,7 +64,7 @@ impl Gen {
         let pointer = self.module.type_pointer(5349, ty);
         let pointer = self.module.with_id(120, pointer, &[at]);
         // Bank word alignment does not imply natural vector alignment.
-        let vector = self.module.load_aligned(ty, pointer, 4);
+        let vector = self.native_global_load(ty, pointer, 4, None);
         let values = (0..words)
             .map(|component| self.module.with_id(81, self.uint_ty, &[vector, component]))
             .collect();

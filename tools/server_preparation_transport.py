@@ -169,13 +169,15 @@ def parse_request(path, expected, *, recorded_exact=False):
                 "cooperative_matrix", "preserved_float16", "denorm_flush_32", "fault_source",
                 "optimize", "policy", "chunk_size", "scope"}
     version = request.get("version")
-    if not recorded_exact and (version != "7" or request.get("target_route") != "native"):
+    if not recorded_exact and (version != "8" or request.get("target_route") != "native"):
         raise ValueError("use native-preparation-target.tsv captured by the retained NVN host")
-    if version in ("6", "7"):
+    if version in ("6", "7", "8"):
         required |= {"graphics_subgroups", "sampled_capacity_limit"}
-    if version == "7":
+    if version in ("7", "8"):
         required.add("target_route")
-    if (set(request) != required or version not in ("5", "6", "7") or
+    if version == "8":
+        required.add("vulkan_memory_model")
+    if (set(request) != required or version not in ("5", "6", "7", "8") or
             request["scope"] not in ("known", "archive", "warm") or
             request["policy"] != "chunks" or request["chunk_size"] != "5000"):
         raise ValueError("unsupported preparation request")
@@ -186,7 +188,7 @@ def parse_request(path, expected, *, recorded_exact=False):
     subgroup = int(request["compute_subgroup_size"])
     if subgroup < 1 or subgroup > 128 or subgroup & (subgroup - 1):
         raise ValueError("invalid requested subgroup")
-    if version in ("6", "7"):
+    if version in ("6", "7", "8"):
         widths = request["graphics_subgroups"].split(",")
         if (len(widths) != 8 or any(not n.isascii() or not n.isdigit() for n in widths)
                 or any(int(n) > 128 or (int(n) and int(n) & (int(n) - 1)) for n in widths)
@@ -198,13 +200,16 @@ def parse_request(path, expected, *, recorded_exact=False):
     for key in ("dynamic_offsets", "cooperative_matrix", "preserved_float16", "denorm_flush_32", "optimize"):
         if request[key] not in ("0", "1"):
             raise ValueError(f"invalid requested preparation boolean: {key}")
+    if version == "8" and request["vulkan_memory_model"] not in ("0", "1"):
+        raise ValueError("invalid requested Vulkan memory model")
     if request["fault_source"] != "-" and not HEX.fullmatch(request["fault_source"]):
         raise ValueError("invalid requested fault source")
     route = request.get("target_route", "legacy")
     if route not in ("native", "legacy"):
         raise ValueError("invalid preparation target route")
     if route == "native" and (request["fault_source"] != "-"
-                              or (request["cooperative_matrix"] == "1" and subgroup != 32)):
+                              or (request["cooperative_matrix"] == "1" and
+                                  (subgroup != 32 or request.get("vulkan_memory_model") == "0"))):
         raise ValueError("invalid native exact target (fault capture or matrix subgroup)")
     root = Path(request["source_root"])
     if not root.is_absolute() or root.name != "native-source" or root.resolve() != root:

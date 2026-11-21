@@ -224,7 +224,7 @@ impl Gen {
         }
     }
 
-    fn native_global_load(
+    pub(super) fn native_global_load(
         &mut self,
         ty: u32,
         pointer: u32,
@@ -236,6 +236,10 @@ impl Gen {
             // Aligned | MakePointerVisible | NonPrivatePointer.
             self.module
                 .with_id(61, ty, &[pointer, 0x32, alignment, scope])
+        } else if self.vulkan_memory_model {
+            // NonPrivatePointer participates in explicit shader barriers
+            // without making this access implicitly available or visible.
+            self.module.with_id(61, ty, &[pointer, 0x22, alignment])
         } else {
             self.module.load_aligned(ty, pointer, alignment)
         }
@@ -252,6 +256,8 @@ impl Gen {
             // Aligned | MakePointerAvailable | NonPrivatePointer.
             self.module
                 .code(62, &[pointer, value, 0x2a, alignment, scope]);
+        } else if self.vulkan_memory_model {
+            self.module.code(62, &[pointer, value, 0x22, alignment]);
         } else {
             self.module.store_aligned(pointer, value, alignment);
         }

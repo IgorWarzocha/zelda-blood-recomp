@@ -175,11 +175,15 @@ impl Gen {
         let coordinate = self.native_coordinate(&values);
         let ty = self.module.type_vector(image.scalar, 4);
         let mask = word.bits(72, 4);
+        let mut texel = vec![descriptor, coordinate];
+        if self.vulkan_memory_model {
+            texel.push(0x400); // NonPrivateTexel: ordered by explicit barriers.
+        }
         if store {
             // A partial typed-image write preserves the other components.
             // NVN format/channel semantics require an image read, never zeros.
             let previous = if mask != 15 {
-                Some(self.module.with_id(98, ty, &[descriptor, coordinate]))
+                Some(self.module.with_id(98, ty, &texel))
             } else {
                 None
             };
@@ -201,9 +205,10 @@ impl Gen {
                 values.push(value);
             }
             let value = self.module.with_id(80, ty, &values);
-            self.module.code(99, &[descriptor, coordinate, value]);
+            texel.insert(2, value);
+            self.module.code(99, &texel);
         } else {
-            let result = self.module.with_id(98, ty, &[descriptor, coordinate]);
+            let result = self.module.with_id(98, ty, &texel);
             let values = self.native_image_components(word, image, result);
             // SULD has one contiguous destination, not TEX's second pair.
             let base = word.bits(16, 8);

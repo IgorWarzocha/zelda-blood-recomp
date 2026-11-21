@@ -124,6 +124,11 @@ pub(super) fn qualify(shader: &n::Artifact, device: &nvn::GpuCaps) -> Result<(),
             "subgroup execution for the shader stage",
         ),
         (
+            needs.vulkan_memory_model,
+            device.vulkan_memory_model,
+            "Vulkan memory model with device scope",
+        ),
+        (
             needs.cooperative_matrix,
             device.cooperative_matrix
                 && shader.stage == n::Stage::Compute

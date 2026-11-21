@@ -93,6 +93,7 @@ fn compile_using(
         .collect();
     let (inputs, outputs, writes_shading_rate) = interface_reflect::reflect(&spirv)?;
     let mut cooperative_matrix = false;
+    let mut vulkan_memory_model = false;
     let mut preserved_float16 = false;
     let mut denorm_flush_32 = false;
     let mut at = 5;
@@ -102,6 +103,7 @@ fn compile_using(
             return Err(Error::Code);
         }
         cooperative_matrix |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&6022);
+        vulkan_memory_model |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&5345);
         preserved_float16 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4464);
         denorm_flush_32 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4465);
         at += count;
@@ -134,6 +136,7 @@ fn compile_using(
             writes_shading_rate,
             required_features: RequiredFeatures {
                 cooperative_matrix,
+                vulkan_memory_model,
                 preserved_float16,
                 denorm_flush_32,
                 runtime_descriptor_array: specialization.runtime_image_directory(),
