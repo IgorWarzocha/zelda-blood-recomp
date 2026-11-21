@@ -103,7 +103,7 @@ impl Gen {
             } else {
                 self.guest_span(guest, instructions, region.index, region.body_end)?;
             }
-            if self.shared_branch_barrier.contains(&region.body_end) {
+            if region.island.is_none() && self.shared_branch_barrier.contains(&region.body_end) {
                 self.subgroup_shared_barrier();
             }
             if let Some(next) = direct.successor[ordinal] {
@@ -147,15 +147,19 @@ impl Gen {
         self.module.branch_cond(condition, merge, run);
         self.module.label_id(run);
         let first = split + 1;
-        let pc = self.uconst(first as u32);
-        self.store(self.pc, pc);
-        let body: Vec<_> = plan
-            .steps
-            .iter()
-            .filter(|step| (first..sync).contains(&step.index))
-            .map(|step| Region::step(step))
-            .collect();
-        self.pc_dispatch(guest, instructions, plan, &body, Some(sync))?;
+        if island.straight {
+            self.guest_span(guest, instructions, first, sync)?;
+        } else {
+            let pc = self.uconst(first as u32);
+            self.store(self.pc, pc);
+            let body: Vec<_> = plan
+                .steps
+                .iter()
+                .filter(|step| (first..sync).contains(&step.index))
+                .map(|step| Region::step(step))
+                .collect();
+            self.pc_dispatch(guest, instructions, plan, &body, Some(sync))?;
+        }
         self.module.branch(merge);
         self.module.label_id(merge);
         self.guest_span(guest, instructions, sync, island.end)
