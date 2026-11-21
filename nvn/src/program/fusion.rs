@@ -225,10 +225,17 @@ impl LinkedBatch<'_> {
                 .iter()
                 .filter(|p| p.0.encoding().unwrap().first_linked_use())
                 .count();
+            let [read_acquires_removed, image_releases] =
+                self.programs
+                    .iter()
+                    .fold([0, 0], |[reads, releases], program| {
+                        let [r, w] = program.0.encoding().unwrap().image_publication;
+                        [reads + r, releases + w]
+                    });
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,

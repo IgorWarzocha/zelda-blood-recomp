@@ -110,6 +110,7 @@ pub(crate) struct Encoding {
     pub cmd: vk::CommandBuffer,
     writes: Vec<Surface>,
     pub(crate) window_writes: window_trace::Writes,
+    pub(crate) image_publication: [u64; 2],
     linked_used: AtomicBool,
 }
 impl Drop for Compiled {
@@ -301,6 +302,7 @@ impl Compiled {
                 slot: Some(slot),
                 writes: recorded.writes,
                 window_writes: recorded.window_writes,
+                image_publication: [recorded.published_reads, recorded.reader_releases],
                 linked_used: AtomicBool::new(false),
             }),
             ctx: ctx.clone(),

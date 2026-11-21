@@ -24,6 +24,8 @@ pub(super) struct Recorded {
     pub has_shaders: bool,
     pub scene: Vec<Arc<crate::scene::SceneOp>>,
     pub window_writes: window_trace::Writes,
+    pub published_reads: u64,
+    pub reader_releases: u64,
 }
 
 const TRANSFER: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::ALL_TRANSFER;
@@ -34,6 +36,8 @@ fn rw() -> vk::AccessFlags2 {
 #[derive(Default)]
 struct Summary {
     writes: HashMap<vk::Image, Surface>,
+    published_reads: u64,
+    reader_releases: u64,
     has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     window_writes: window_trace::Writes,
@@ -71,6 +75,8 @@ pub(super) fn record<'a>(
         has_shaders: summary.has_shaders,
         scene: summary.scene,
         window_writes: summary.window_writes,
+        published_reads: summary.published_reads,
+        reader_releases: summary.reader_releases,
     })
 }
 
@@ -89,7 +95,8 @@ impl<'a> Stream<'a> {
     ) -> Result<(), Error> {
         let Self { ctx, source, .. } = self;
         let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
-        let writes = &mut summary.writes;
+        let mut fragment_writes = HashMap::new();
+        let writes = &mut fragment_writes;
         let mut has_shaders = false;
         for (seq, op) in self.ops().enumerate() {
             if let Some(extent) = source.window_extent {
@@ -161,7 +168,11 @@ impl<'a> Stream<'a> {
                 Op::Fill { dst, .. } => add(dst),
                 Op::HostRead(dst) => add(dst.span()),
                 Op::HostRaw(_) => {}
-                Op::InitializeImage(_) => {}
+                Op::InitializeImage(image) => {
+                    writes
+                        .entry(image.0.handle)
+                        .or_insert_with(|| image.clone());
+                }
                 Op::UploadImage(up) => {
                     add(&up.source);
                     writes
@@ -240,11 +251,20 @@ impl<'a> Stream<'a> {
                 samples.begin(cmd);
                 active = Some(samples);
             }
-            record_op(ctx, cmd, op, &mut seen, &mut images, timestamps, || {
-                if let Some(marks) = marks {
-                    marks.mark(ctx, cmd, *mark_index + 1);
-                }
-            })?;
+            record_op(
+                ctx,
+                cmd,
+                op,
+                &mut seen,
+                &mut images,
+                &mut summary.published_reads,
+                timestamps,
+                || {
+                    if let Some(marks) = marks {
+                        marks.mark(ctx, cmd, *mark_index + 1);
+                    }
+                },
+            )?;
             if let Some(marks) = marks {
                 *mark_index += 2;
                 marks.mark(ctx, cmd, *mark_index);
@@ -253,6 +273,23 @@ impl<'a> Stream<'a> {
         if let Some(prior) = active {
             prior.end(cmd);
         }
+        // Fused fragments preserve original queue entry dependencies. A
+        // preceding fragment in this same command buffer has not reached the
+        // final release yet; publish its writes before following fragments.
+        let releases = writes
+            .values()
+            .map(|surface| surface.0.shader_read_release())
+            .collect::<Vec<_>>();
+        if !releases.is_empty() {
+            unsafe {
+                ctx.vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&releases),
+                );
+            }
+        }
+        summary.reader_releases += releases.len() as u64;
+        summary.writes.extend(fragment_writes);
         Ok(())
     }
 }

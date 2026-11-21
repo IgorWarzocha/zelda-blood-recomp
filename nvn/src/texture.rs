@@ -270,6 +270,26 @@ impl Upload {
 }
 
 impl Image {
+    pub(crate) fn shader_read_release(&self) -> vk::ImageMemoryBarrier2<'static> {
+        use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
+        vk::ImageMemoryBarrier2::default()
+            .image(self.handle)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(aspects(self.format))
+                    .level_count(self.info.levels)
+                    .layer_count(self.info.layers),
+            )
+            .old_layout(L::GENERAL)
+            .new_layout(L::GENERAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .src_stage_mask(P::ALL_COMMANDS)
+            .src_access_mask(A::MEMORY_WRITE)
+            .dst_stage_mask(P::ALL_GRAPHICS | P::COMPUTE_SHADER)
+            .dst_access_mask(A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ)
+    }
+
     pub(crate) fn barrier(
         &self,
         cmd: vk::CommandBuffer,

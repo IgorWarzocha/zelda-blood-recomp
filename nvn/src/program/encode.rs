@@ -32,6 +32,7 @@ pub(super) fn record_op(
     op: &Op,
     seen: &mut Hazards,
     images: &mut HashMap<vk::Image, Transfer>,
+    published_reads: &mut u64,
     timestamps: Option<&Batch>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
@@ -71,9 +72,19 @@ pub(super) fn record_op(
     }
     if let Op::Launch(l) = op {
         l.spans(|s, w| seen.record(s, w));
-        l.images(|s, w| {
+        l.image_dependencies(|s, w, shader_read| {
             let current = if w { Transfer::Write } else { Transfer::Read };
-            if images.insert(s.0.handle, current) != Some(Transfer::Read) || w {
+            let prior = images.get(&s.0.handle).copied();
+            if shader_read && prior.is_none() {
+                // The preceding native program releases its produced images
+                // to shader reads on this single physical queue.
+                *published_reads += 1;
+                // Leave absent until a write or an explicit full acquire.
+                // A subsequent transfer/attachment reader still needs its
+                // own scope and cannot inherit shader-only visibility.
+                return;
+            }
+            if prior != Some(Transfer::Read) || w {
                 s.0.barrier(
                     cmd,
                     false,
@@ -85,6 +96,7 @@ pub(super) fn record_op(
                     },
                 );
             }
+            images.insert(s.0.handle, current);
         });
         before_execute();
         return l.encode(cmd);
@@ -160,12 +172,15 @@ pub(super) fn record_op(
             c.encode(cmd);
             images.insert(c.surface.0.handle, Transfer::Write);
         }
-        Op::InitializeImage(surface) => surface.0.barrier(
-            cmd,
-            true,
-            vk::PipelineStageFlags2::ALL_COMMANDS,
-            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-        ),
+        Op::InitializeImage(surface) => {
+            surface.0.barrier(
+                cmd,
+                true,
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+            );
+            images.insert(surface.0.handle, Transfer::Write);
+        }
         Op::UploadImage(up) => {
             seen.record(&up.source, false);
             up.record(cmd);

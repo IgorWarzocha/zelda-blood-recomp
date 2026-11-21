@@ -167,18 +167,28 @@ impl Launch {
         }
     }
     pub fn images(&self, mut visit: impl FnMut(&Surface, bool)) {
+        self.image_dependencies(|surface, write, _| visit(surface, write));
+    }
+
+    pub fn image_dependencies(&self, mut visit: impl FnMut(&Surface, bool, bool)) {
         if let Action::Draw(d) = &self.action
             && let Some(rate) = &d.rate
         {
-            visit(rate.source().surface(), false)
+            visit(rate.source().surface(), false, false)
         }
         // A writer in any stage must leave the surface in write state even
         // when another stage sees the same surface through a sampled view.
         for stage in self.packet.materials.iter() {
-            stage.read_surfaces().iter().for_each(|s| visit(s, false));
+            stage
+                .read_surfaces()
+                .iter()
+                .for_each(|s| visit(s, false, true));
         }
         for stage in self.packet.materials.iter() {
-            stage.written_surfaces().iter().for_each(|s| visit(s, true));
+            stage
+                .written_surfaces()
+                .iter()
+                .for_each(|s| visit(s, true, false));
         }
         if let Action::Draw(d) = &self.action {
             self.pipeline
@@ -186,7 +196,7 @@ impl Launch {
                 .output
                 .as_ref()
                 .unwrap()
-                .attachments(d, |v, _, w| visit(v.surface(), w));
+                .attachments(d, |v, _, w| visit(v.surface(), w, false));
         }
     }
     pub fn written_images(&self, mut visit: impl FnMut(&Surface)) {
