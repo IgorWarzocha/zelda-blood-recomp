@@ -5,13 +5,13 @@ description: "Use for inflated generated IR, native fallback, repeated dispatch 
 
 Follow an actual workload input through analysis, emission, optimisation and execution. Find the first stage that loses a useful semantic fact. Count the structures causing expansion, not just total instructions.
 
-For shaders, run `tools/scan_suspicious_shaders.py` on retained native sources before inspecting individual programs. Use prep receipts and their compiler ID for emitted-code findings, or the run's `shader-dispatches-private.json` for measured candidates. Separate static expansion and barriers from GPU time. Match execution scope to guest BAR and HMMA sites before calling a control barrier redundant; trace the scratch edge in the emitted module. Never substitute a different variant for a missing artifact.
+For GPU time, start with the expensive executed dispatch in the run's `shader-dispatches-private.json`. For translation coverage, scan retained native sources with `tools/scan_suspicious_shaders.py`; after changing a lowering, inspect other captured users of that instruction, not just the motivating shader. Match the variant and compiler ID to preparation receipts. Static expansion is not GPU time. Match execution scope to guest BAR and HMMA sites and trace the scratch edge before removing a barrier.
 
 Remove work before expansion. Construct reporting outputs after fixed-point convergence, not on discarded transient visits. Express exact Boolean and word operations directly. Intern literals by type, width and raw bits. Unused results do not make faultable operand reads unobservable. Preserve floating-point rounding, denormals, signed zero, NaNs and instruction-specific saturation.
 
 Recover general control-flow classes instead of recognising shader hashes. Preserve every legal entry, dominance, joins and exits. End shared regions at predicate changes, faults, ordering and participation boundaries. Uniformity and subgroup size need proof in the exact execution scope, not a device-wide assumption. Join looped ballots, reservations and stores by dynamic iteration as well as subgroup; each lane's last hit can belong to a different vote.
 
-Inspect why a whole region falls back. Implementing one common unsupported instruction class can recover more native execution than polishing dispatch.
+For an indirect branch, trace the guest register back to its producer. Distinguish a missing target-set proof in the lifter from a valid target missing its runtime entry. Check the original image, relocation and loaded code identity before changing either. An observed destination proves a reachable target, not the complete set. Fix the owning analysis or registration, regenerate, and keep unresolved destinations on exact dispatch.
 
 Derive reaching dirty state and callee effects at compile time, including predecessors and backedges. Selective state exchange needs a proven callee and an admission path that cannot observe unpublished state. Otherwise publish and reload fully. Direct calls and fused transitions must retain stop, deadline, override, fault and scheduling semantics.
 
@@ -25,5 +25,5 @@ Inspect work before a warm cache hit. Retain decoded sources and compiler produc
 
 Verify activation as well as generation. A host rebuild may leave an old guest library or shader product loaded. Smaller IR and static native coverage do not establish dynamic speed. Compare the affected stage on the same real input, then check the normal workload.
 
-For a lowering fix, inspect the named operation in the exact consumed module and join a real operand that distinguishes it from the wrong form. A valid SPIR-V module can still encode the wrong signedness or scan direction.
+For a lowering fix, inspect the named operation in the exact consumed module and find a real operand that distinguishes it from the wrong form. For multiword loads, check whether a destination overlaps the guest address register: compute the address from the incoming register once, not again after writing the first result. Preserve the order of faultable accesses. SPIR-V validation cannot detect this clobber.
 

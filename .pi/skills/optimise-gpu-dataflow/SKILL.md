@@ -16,6 +16,11 @@ For a complete overwrite, ask whether the old contents are actually consumed.
 Transfer ownership only for the proven overwritten footprint after recording;
 preserve earlier readers, pending publications, aliases and untouched bytes.
 
+For attachment feedback, establish which draw's contents the guest samples.
+Reading the live attachment in raster order is not equivalent to sampling a
+pre-draw snapshot. If the old version is required, retain it or take a device
+copy at that boundary; a barrier alone cannot recover overwritten pixels.
+
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
 
 Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.
