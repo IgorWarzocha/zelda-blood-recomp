@@ -4,9 +4,12 @@ use crate::{
     TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint, tiling,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashSet, VecDeque},
     ops::Range,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// Exact mapped bytes consumed by a native operation. Their actual device
@@ -80,10 +83,46 @@ pub struct LaunchMaterials {
     pub bindings: Vec<MaterialBinding>,
 }
 
-/// Reuse only the identical already-encoded launch sequence. The GPU
-/// submission, not the retained logical list, holds the physical materials.
+/// A logical program retains its recent exact physical selections after GPU
+/// retirement. In-flight submissions keep independent owners across eviction.
 #[derive(Default)]
-pub(super) struct Encodings(Mutex<HashMap<Vec<usize>, Weak<super::Compiled>>>);
+pub(super) struct Encodings(Mutex<VecDeque<Selection>>);
+
+struct Selection {
+    key: Vec<usize>,
+    program: Program,
+    retention: Retention,
+}
+
+struct Retention(u64);
+static RETAINED: AtomicU64 = AtomicU64::new(0);
+
+impl Retention {
+    fn take(program: &Program) -> Option<Self> {
+        // Bound physical recordings and their query scratch across all live
+        // logical programs, in addition to the four selections per owner.
+        const PROGRAMS: u64 = 4096;
+        const COMMANDS: u64 = 65536;
+        let commands = program.native_commands().max(1) as u64;
+        if commands > COMMANDS {
+            return None;
+        }
+        let charge = (1u64 << 32) | commands;
+        RETAINED
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                ((used >> 32) < PROGRAMS && (used & u32::MAX as u64) + commands <= COMMANDS)
+                    .then_some(used + charge)
+            })
+            .ok()
+            .map(|_| Self(charge))
+    }
+}
+
+impl Drop for Retention {
+    fn drop(&mut self) {
+        RETAINED.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
 
 impl Encodings {
     fn key(launches: &[LaunchMaterials]) -> Vec<usize> {
@@ -100,22 +139,52 @@ impl Encodings {
     }
 
     fn lookup(&self, key: &[usize]) -> Result<Option<Program>, Error> {
-        let variants = self
-            .0
-            .lock()
-            .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
-        Ok(variants.get(key).and_then(Weak::upgrade).map(Program))
-    }
-
-    pub(super) fn insert(&self, key: Vec<usize>, program: &Program) -> Result<(), Error> {
         let mut variants = self
             .0
             .lock()
             .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
-        if variants.len() >= 16 {
-            variants.retain(|_, compiled| compiled.strong_count() != 0);
-        }
-        variants.insert(key, Arc::downgrade(&program.0));
+        let Some(index) = variants.iter().position(|selected| selected.key == key) else {
+            return Ok(None);
+        };
+        let selected = variants.remove(index).unwrap();
+        let program = selected.program.clone();
+        variants.push_back(selected);
+        Ok(Some(program))
+    }
+
+    pub(super) fn insert(&self, key: Vec<usize>, program: &Program) -> Result<(), Error> {
+        const RECENT_SELECTIONS: usize = 4;
+        let retired = {
+            let mut variants = self
+                .0
+                .lock()
+                .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
+            let prior =
+                if let Some(index) = variants.iter().position(|selected| selected.key == key) {
+                    variants.remove(index)
+                } else if variants.len() == RECENT_SELECTIONS {
+                    variants.pop_front()
+                } else {
+                    None
+                };
+            let (retention, retired) = if let Some(prior) = prior {
+                // Every variant has the same logical source command count.
+                (prior.retention, Some(prior.program))
+            } else if let Some(retention) = Retention::take(program) {
+                (retention, None)
+            } else {
+                return Ok(());
+            };
+            variants.push_back(Selection {
+                key,
+                program: program.clone(),
+                retention,
+            });
+            retired
+        };
+        // Releasing a retired physical recording can reset its command slot.
+        // Do that outside the logical selection cache's lock.
+        drop(retired);
         Ok(())
     }
 }
@@ -152,6 +221,7 @@ impl Device {
         }
         program.validate(&self.maps)?;
         let key = if transfers.is_empty()
+            && !program.source.metadata().has_scene
             && let super::Product::Material(cache) = &program.product
         {
             let key = Encodings::key(launches);
