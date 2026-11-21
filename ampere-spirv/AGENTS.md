@@ -4,6 +4,7 @@
 - Cache immutable metadata, never guest bytes. Keep missing-resource faults at executed accesses, including scalar fallback order and partial results. Only present, nonempty graphics C3..C16 and Geometry C17 permit aligned out-of-range zero.
 - Share image eligibility through `ImageUse::accepts_binding`. Keep derivatives outside descriptor selection. Runtime arrays require the actual header-directory route and live bounds. Software-wrap samplers and singletons retain exact counts.
 - Guest warps remain 32 lanes on wave64. Predicated R2UR elects an enabled lane but writes all participating lanes. Implicit shared-store visibility needs subgroup barriers, not workgroup-wide convergence.
+- A changed loop continuation needs both source-effect and completed barrier-plan proofs. Shared accesses outside the loop can inject convergent barriers inside it. Check the full recovered interval, including nested bodies and its final latch, before selecting structured flow.
 - Cooperative HMMA preserves each K8 half-round and orders scratch reuse. Materialise live fragments before raw reads and selected fault capture.
 - In `fault_report.rs`, elect before capturing full register state at the caller. Exclude fragment helpers and publish the marker last. Never add SampleId for diagnostics.
 - Validate private captures in `build/` with `ampere-spirv native CONTROL CODE OUT.spv` and `spirv-val --target-env vulkan1.4`. Assert `--cooperative-matrix` and `--preserved-float16` independently. Raw CLI success does not validate live typed resources.
