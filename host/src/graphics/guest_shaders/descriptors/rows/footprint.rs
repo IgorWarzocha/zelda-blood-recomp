@@ -30,25 +30,35 @@ impl<V> CatalogueRows<V> {
 }
 impl PackedRows {
     fn measure(&self, out: &mut Footprint) {
-        if !out.shared(self as *const Self as usize, size_of::<Self>() + ARC, 0) {
+        nvn::metadata::ScalarOwner::visit_metadata(self, &mut |id, bytes, opaque| {
+            out.shared(id, bytes, opaque)
+        });
+    }
+}
+impl nvn::metadata::ScalarOwner for PackedRows {
+    fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
+        let values = self.values.lock().unwrap();
+        if !visit(
+            self as *const Self as usize,
+            size_of::<Self>() + ARC + values.capacity() * size_of::<(u32, Arc<[u8]>)>(),
+            0,
+        ) {
             return;
         }
-        out.shared(
+        visit(
             self.keys.as_ptr() as usize,
             size_of_val(self.keys.as_ref()) + ARC,
             0,
         );
         if let Some(policies) = &self.policies {
-            out.shared(
+            visit(
                 policies.as_ptr() as usize,
                 size_of_val(policies.as_ref()) + ARC,
                 0,
             );
         }
-        let values = self.values.lock().unwrap();
-        out.shared += values.capacity() * size_of::<(u32, Arc<[u8]>)>();
         for (_, bytes) in values.iter() {
-            out.shared(bytes.as_ptr() as usize, bytes.len() + ARC, 0);
+            visit(bytes.as_ptr() as usize, bytes.len() + ARC, 0);
         }
     }
 }

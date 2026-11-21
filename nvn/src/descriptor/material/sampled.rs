@@ -21,13 +21,15 @@ impl SampledRow {
 }
 
 pub struct SampledRows {
+    // The original scalar lookup identity lives exactly as long as its product.
+    lookup: Arc<dyn crate::metadata::ScalarOwner>,
     rows: Box<[SampledRow]>,
     pub(super) surfaces: Arc<[Surface]>,
     deferred: usize,
 }
 
 impl SampledRows {
-    pub fn new(rows: Vec<SampledRow>) -> Self {
+    pub fn new(rows: Vec<SampledRow>, lookup: Arc<dyn crate::metadata::ScalarOwner>) -> Self {
         let mut surfaces = HashMap::new();
         let mut deferred = 0;
         for row in &rows {
@@ -42,6 +44,7 @@ impl SampledRows {
             }
         }
         Self {
+            lookup,
             rows: rows.into_boxed_slice(),
             surfaces: surfaces.into_values().collect(),
             deferred,
@@ -177,6 +180,7 @@ impl SampledRows {
             size_of_val(self.surfaces.as_ref()) + arc,
             0,
         );
+        self.lookup.visit_metadata(visit);
     }
 }
 impl SampledGroup {
@@ -193,6 +197,8 @@ impl SampledGroup {
 }
 
 impl SampledRows {
+    /// Array-local charge. The logical catalogue charges the shared scalar
+    /// owner separately; visit_metadata also reaches it after that host retires.
     pub fn retained_metadata_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + 2 * std::mem::size_of::<usize>()
