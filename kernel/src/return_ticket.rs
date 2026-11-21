@@ -55,6 +55,7 @@ impl Kernel {
             }
             if let Some(ticket) = &thread.native_return {
                 *ticket.0.lock().expect("native return slot poisoned") = thread.ready.take();
+                self.confirm_native_owner(id);
             }
         }
     }

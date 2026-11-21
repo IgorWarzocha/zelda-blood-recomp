@@ -68,12 +68,13 @@ pub struct CoreStats {
 }
 
 /// Owners of cores 0–5, plus threads waiting for a core.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct VirtualCores {
     pub owners: [Option<ThreadId>; CORE_COUNT],
     /// Core-wait order (`cseq`).
     pub(crate) wait: Vec<ThreadId>,
     eligible: [Vec<ThreadId>; CORE_COUNT],
+    pub(crate) waiting_mask: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub held_max: u32,
     /// `None` until `TOTK_FREE_CORES` is resolved.
     pub gate: Option<CoreGate>,
@@ -87,6 +88,7 @@ impl VirtualCores {
             owners: [None; CORE_COUNT],
             wait: Vec::new(),
             eligible: Default::default(),
+            waiting_mask: Default::default(),
             held_max: 0,
             gate: None,
             preempt: None,
@@ -131,6 +133,7 @@ impl VirtualCores {
     }
 
     pub(crate) fn enqueue(&mut self, thread: ThreadId, mask: AffinityMask) {
+        self.waiting_mask.fetch_or(mask.bits(), std::sync::atomic::Ordering::Release);
         self.wait.insert(0, thread);
         for (i, row) in self.eligible.iter_mut().enumerate() {
             if mask.bits() & (1 << i) != 0 {
@@ -157,6 +160,7 @@ impl VirtualCores {
                 row.insert(at, thread);
             }
         }
+        self.publish_waiters();
     }
 
     pub(crate) fn dequeue(&mut self, thread: ThreadId) {
@@ -165,7 +169,15 @@ impl VirtualCores {
             for row in &mut self.eligible {
                 row.retain(|id| *id != thread);
             }
+            self.publish_waiters();
         }
+    }
+
+    fn publish_waiters(&self) {
+        let mask = self.eligible.iter().enumerate().fold(0, |bits, (i, row)| {
+            bits | (u64::from(!row.is_empty()) << i)
+        });
+        self.waiting_mask.store(mask, std::sync::atomic::Ordering::Release);
     }
 }
 

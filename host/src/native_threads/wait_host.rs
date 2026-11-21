@@ -91,7 +91,6 @@ impl Workers {
         progress: Progress<'_>,
         mut poll: impl FnMut() -> Result<Option<T>, BootFault>,
     ) -> Result<(T, bool), BootFault> {
-        crate::quiet_yield::disarm();
         let thread = active::with_rest(|rest| rest.thread);
         let wake = self.guest_wake(thread);
         // Register before the final readiness check; retain only this producer

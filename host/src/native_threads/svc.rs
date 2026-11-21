@@ -66,8 +66,6 @@ impl Workers {
                 // call_svc checkpoints this live owner and retains a deferred
                 // SVC if it must yield. No unlock/relock admission race or
                 // separate full scheduler checkpoint is needed before entry.
-                let yielding = imm == kernel::Svc::SleepThread as u32
-                    && crate::quiet_yield::is_yield(regs.x[0]);
                 let step = kernel.call_svc(thread, imm, regs).map_err(failure)?;
                 let (step, retained) = retain_return(kernel, thread, imm, pc, step)?;
                 // Admit the wait under the same guard as the SVC. Queued event
@@ -86,11 +84,6 @@ impl Workers {
                         ticket,
                     });
                 }
-                let kept = yielding
-                    && retained
-                    && matches!(step, SvcStep::Returned(_))
-                    && kernel.yield_keeps(thread).map_err(failure)?;
-                crate::quiet_yield::stage(kept);
                 Ok(Admission::Complete(step, retained))
             })?;
             match admission {
@@ -101,7 +94,6 @@ impl Workers {
                     return Ok((SvcStep::Returned(handled), retained));
                 }
                 Admission::NeedCore(deadline) => {
-                    crate::quiet_yield::disarm();
                     self.wait_progress(&wake, observed, deadline, None);
                 }
             }
@@ -138,8 +130,5 @@ pub(super) fn retain_return(
     let retained = kernel
         .native_checkpoint(thread)
         .map_err(|detail| BootFault::Kernel { pc, detail })?;
-    if !retained {
-        crate::quiet_yield::disarm();
-    }
     Ok((step, retained))
 }

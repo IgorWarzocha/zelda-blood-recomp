@@ -170,6 +170,21 @@ impl Host for Callbacks {
             match event {
                 Event::HostCall { address } => self.host_call(cpu, address),
                 Event::Svc { imm, pc } => {
+                    if matches!(imm, 0x0b | 0x10) {
+                        let start = Instant::now();
+                        let service = active::with_rest(|r| {
+                            r.dispatch_lease.as_ref()?.service(imm, cpu.x[0], self.workers.now())
+                        });
+                        if let Some((value, remaining)) = service {
+                            self.workers.check_stop(pc)?;
+                            cpu.x[0] = value;
+                            self.covered_until = start + Duration::from_nanos(remaining.min(GRANT_NS));
+                            if platform::frame_trace::event_enabled("guest_core_service") {
+                                platform::frame_trace::event("guest_core_service", format_args!("svc={imm}"));
+                            }
+                            return Ok(value);
+                        }
+                    }
                     crate::svc::execute(cpu, pc, imm)?;
                     // execute already retained the core, or drove after a routed
                     // service. Non-blocking calls may share that result.
@@ -264,7 +279,6 @@ impl Callbacks {
         }
         let thread = active::with_rest(|rest| rest.thread);
         let away = if blocking {
-            crate::quiet_yield::disarm();
             active::with_kernel(|kernel| {
                 kernel
                     .core_away(thread)

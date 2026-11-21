@@ -161,15 +161,6 @@ impl crate::Kernel {
         Ok(false)
     }
 
-    /// A bounded native yield shortcut may start only from a real retained
-    /// running owner with no eligible equal-or-higher-priority core waiter.
-    pub fn yield_keeps(&self, id: ThreadId) -> Result<bool, KernelError> {
-        let thread = self.thread(id)?;
-        Ok(thread.phase == Phase::Running
-            && thread.current_core.is_some()
-            && !self.should_yield(id)?)
-    }
-
     pub(crate) fn wake_sleeps(&mut self) -> Result<(), KernelError> {
         for (id, deadline) in self
             .timers

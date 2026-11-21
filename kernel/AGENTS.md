@@ -1,5 +1,5 @@
 - Native preemption is cooperative (`InheritOnly`). Respect TLR preemption-disable state and per-core scratch. Never reassign a live owner's core without a native stop handshake.
-- Only a real no-waiter yield and retained-core checkpoint can open the 50 µs SleepThread fast path. Fast yields never extend it. Other SVCs, checkpoint parking and host-away waits clear it.
+- Never renew a native grant from a yield or core query. Require a live owner and scheduler horizon; a yield with eligible waiters returns to the kernel priority decision.
 - Maintain wait indexes on actual phase transitions. Sync waits follow readable object identity across duplicated handles, not recycled slots. Waking makes a thread eligible, not the owner of a core or result.
 - Preserve creation order for due timers and sync wakes. Mutex, condvar and address signals use live raw priority then original wait sequence. Condvar broadcast freezes that order, not the mutex owner or donation.
 - Re-evaluate preemption on priority, affinity and donation changes. Only donor membership survives a decision. Read each relevant native mutex owner afresh on first touch, in creation order. Do not recurse through donations.

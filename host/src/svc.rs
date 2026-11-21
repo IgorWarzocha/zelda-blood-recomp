@@ -19,14 +19,6 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     // SAFETY: the native callback exclusively owns this thread's register file.
     let cpu = unsafe { &mut *cpu };
     regs.x.copy_from_slice(&cpu.x[..31]);
-    if imm == kernel::Svc::SleepThread as u32
-        && crate::quiet_yield::is_yield(regs.x[0])
-        && crate::quiet_yield::admit(thread)
-    {
-        crate::quiet_yield::barrier();
-        return Ok(());
-    }
-    crate::quiet_yield::disarm();
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3]];
     let lr = regs.x[30];
     let (step, retained) = workers.call_svc(cpu, imm, &mut regs)?;
@@ -60,7 +52,6 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
         // the scheduler and event-drain transaction just completed above.
         workers.check_stop(cpu.pc)?;
     }
-    crate::quiet_yield::commit(thread);
     if platform::frame_trace::event_enabled("guest_svc_continue")
         && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44)
     {

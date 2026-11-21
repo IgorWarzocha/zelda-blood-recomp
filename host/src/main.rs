@@ -45,7 +45,6 @@ mod plan;
 mod presentation;
 #[allow(unsafe_code)]
 mod query_svc;
-mod quiet_yield;
 mod report;
 mod resolution;
 mod schedule;

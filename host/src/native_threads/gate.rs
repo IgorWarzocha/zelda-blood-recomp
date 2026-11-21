@@ -151,7 +151,6 @@ impl Workers {
             if running {
                 return Ok(());
             }
-            crate::quiet_yield::disarm();
             self.wait_progress(&wake, observed, deadline, None);
         }
     }
