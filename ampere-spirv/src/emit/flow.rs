@@ -1,15 +1,19 @@
 //! Structured guest regions and single-entry natural loops without a PC switch.
 use super::*;
+mod acyclic;
 mod closed;
 mod loops;
 mod planner;
+mod procedures;
 mod qualified;
 mod reconvergence;
 mod scopes;
 mod table;
 mod tokens;
+pub(super) use acyclic::Block as AcyclicBlock;
 pub(super) use closed::prove as closed_regions;
 pub(super) use planner::{plan, qualified as qualified_plan};
+pub(super) use procedures::Procedures;
 pub(super) use qualified::scopes as qualified_scopes;
 pub(super) use reconvergence::prove as reconvergence_islands;
 pub(super) use scopes::prove as forward_scopes;
@@ -46,6 +50,11 @@ pub(super) struct Case {
 }
 
 pub(super) enum Node {
+    Acyclic {
+        start: usize,
+        end: usize,
+        blocks: Vec<AcyclicBlock>,
+    },
     Switch {
         index: usize,
         reg: u8,
@@ -179,6 +188,9 @@ impl Gen {
             let node = &nodes[cursor];
             cursor += 1;
             match node {
+                Node::Acyclic { end, blocks, .. } => {
+                    self.acyclic_scope(flow, blocks, *end)?;
+                }
                 Node::Switch { index, reg, cases } => {
                     self.source_table_switch(
                         &flow,

@@ -1,6 +1,6 @@
 //! Forward exits belong to their exact, properly nested reconvergence tokens.
 use super::{
-    Inst, Island, IslandBody,
+    Inst, Island, IslandBody, Procedures,
     reconvergence::{barrier, token},
     tokens,
 };
@@ -11,20 +11,19 @@ pub(in crate::emit) fn prove(
     words: &[Word],
     instructions: &[Inst],
     islands: &BTreeMap<usize, Island>,
+    procedures: &Procedures<'_>,
 ) -> BTreeMap<usize, Island> {
     let mut result = BTreeMap::new();
-    if words.len() != instructions.len()
-        || instructions
-            .iter()
-            .any(|inst| matches!(inst, Inst::Indirect { .. }))
-    {
+    if words.len() != instructions.len() {
         return result;
     }
     let branches: BTreeMap<_, _> = instructions
         .iter()
         .enumerate()
         .filter_map(|(at, inst)| {
-            if let Inst::Branch { target, .. } = inst {
+            if let Inst::Branch { target, .. } = inst
+                && !procedures.call(at)
+            {
                 Some((at, *target))
             } else {
                 None
@@ -53,6 +52,7 @@ pub(in crate::emit) fn prove(
                 let inst = &instructions[at];
                 barrier(inst, word)
                     || match *inst {
+                        Inst::Branch { .. } if procedures.call(at) => false,
                         Inst::Branch { target, .. } => {
                             word.opcode() != 0x947
                                 || word.bits(32, 2) > 1

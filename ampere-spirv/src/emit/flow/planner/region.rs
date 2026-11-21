@@ -72,7 +72,23 @@ pub(super) fn region(
                     epilogue: None,
                     scope: true,
                 };
-                let (body, falls) = plan_range(control, bodies, at + 1, exit.end(), Some(exit))?;
+                let (body, falls) = plan_range(control, bodies, at + 1, exit.end(), Some(exit))
+                    .or_else(|| {
+                        let blocks = super::super::acyclic::prove(
+                            control.words,
+                            instructions,
+                            at + 1,
+                            exit.end(),
+                        )?;
+                        Some((
+                            vec![Node::Acyclic {
+                                start: at + 1,
+                                end: exit.end(),
+                                blocks,
+                            }],
+                            true,
+                        ))
+                    })?;
                 nodes.push(Node::Scope {
                     start: at,
                     end: island.end,

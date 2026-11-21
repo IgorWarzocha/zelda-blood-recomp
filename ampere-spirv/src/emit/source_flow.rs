@@ -47,16 +47,24 @@ impl SourceFlow {
         }
         if structured.is_none()
             && guest.stage == Stage::Compute
-            && calls.is_some_and(BTreeMap::is_empty)
+            && let Some(calls) = calls
         {
-            let mut recovered = flow::closed_regions(&guest.words, instructions);
-            recovered.extend(flow::forward_scopes(&guest.words, instructions, &islands));
+            let procedures = flow::Procedures::new(calls);
+            let mut recovered = flow::closed_regions(&guest.words, instructions, &procedures);
+            recovered.extend(flow::forward_scopes(
+                &guest.words,
+                instructions,
+                &islands,
+                &procedures,
+            ));
             if !recovered.is_empty() {
                 let mut local = islands.clone();
                 local.extend(recovered);
                 // Retain local recovery only when the complete source proof
                 // eliminates the enclosing whole-function dispatcher.
-                if let Some(plan) = flow::plan(&guest.words, instructions, calls, &local, true) {
+                if let Some(plan) =
+                    flow::plan(&guest.words, instructions, Some(calls), &local, true)
+                {
                     structured = Some(plan);
                     islands = local;
                 }
@@ -138,6 +146,9 @@ fn shared_continuation(
     seen: &mut HashSet<usize>,
 ) -> bool {
     nodes.iter().any(|node| match node {
+        Node::Acyclic { start, end, .. } => {
+            barriers.0.intersects(*start, *end - 1) || barriers.1.intersects(*start, *end - 1)
+        }
         Node::Switch { cases, .. } => cases
             .iter()
             .any(|case| shared_continuation(&case.body, barriers, seen)),
@@ -188,6 +199,7 @@ fn node_bytes(nodes: &Vec<Node>, seen: &mut HashSet<usize>) -> usize {
     let mut bytes = nodes.capacity().saturating_mul(size_of::<Node>());
     for node in nodes {
         let children = match node {
+            Node::Acyclic { blocks, .. } => blocks.capacity() * size_of::<flow::AcyclicBlock>(),
             Node::Switch { cases, .. } => {
                 cases.capacity() * size_of::<flow::Case>()
                     + cases

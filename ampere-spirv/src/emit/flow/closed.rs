@@ -1,31 +1,17 @@
 //! Confine an unstructured direct cycle to its exact single-entry/exit interval.
 //! The interval keeps its original PC cases; the surrounding program may then
 //! use ordinary structured control flow instead of sharing one large switch.
-use super::{Alu, Inst, Island, IslandBody};
+use super::{Alu, Inst, Island, IslandBody, Procedures};
 use crate::{blocks::edges::Edges, instruction::Word};
 use std::{collections::BTreeMap, ops::Range};
 
-fn successors(instruction: &Inst, at: usize) -> [Option<usize>; 2] {
-    match *instruction {
-        Inst::Branch { target, guard } => [Some(target), (!guard.is_always()).then_some(at + 1)],
-        Inst::Exit { guard, condition } => [
-            (!(guard.is_always() && condition.is_always())).then_some(at + 1),
-            None,
-        ],
-        Inst::Kill { guard } => [(!guard.is_always()).then_some(at + 1), None],
-        Inst::Indirect { .. } => [None, None],
-        _ => [Some(at + 1), None],
-    }
-}
-
-pub(in crate::emit) fn prove(words: &[Word], instructions: &[Inst]) -> BTreeMap<usize, Island> {
+pub(in crate::emit) fn prove(
+    words: &[Word],
+    instructions: &[Inst],
+    procedures: &Procedures<'_>,
+) -> BTreeMap<usize, Island> {
     let mut result = BTreeMap::new();
-    if instructions.is_empty()
-        || words.len() != instructions.len()
-        || instructions
-            .iter()
-            .any(|i| matches!(i, Inst::Indirect { .. }))
-    {
+    if instructions.is_empty() || words.len() != instructions.len() {
         return result;
     }
     let edges = Edges::new(
@@ -33,19 +19,25 @@ pub(in crate::emit) fn prove(words: &[Word], instructions: &[Inst]) -> BTreeMap<
             .iter()
             .enumerate()
             .flat_map(|(at, instruction)| {
-                successors(instruction, at)
+                procedures
+                    .successors(instruction, at)
                     .into_iter()
                     .flatten()
                     .map(move |next| (at, next))
             }),
     );
     let mut reachable = vec![false; instructions.len()];
-    let mut pending = vec![0];
+    let mut pending: Vec<_> = procedures.entries().collect();
     while let Some(at) = pending.pop() {
         if at >= instructions.len() || std::mem::replace(&mut reachable[at], true) {
             continue;
         }
-        pending.extend(successors(&instructions[at], at).into_iter().flatten());
+        pending.extend(
+            procedures
+                .successors(&instructions[at], at)
+                .into_iter()
+                .flatten(),
+        );
     }
 
     // Do not invent a join inside or across an explicit guest token scope,
@@ -135,7 +127,7 @@ fn close(edges: &Edges, mut range: Range<usize>, count: usize) -> Option<Range<u
     }
 }
 
-fn independent(instruction: &Inst, word: Word) -> bool {
+pub(super) fn independent(instruction: &Inst, word: Word) -> bool {
     match *instruction {
         // A read can fault and must remain at its original dynamic PC. This
         // proof neither speculates it nor treats an unused result as pure.
