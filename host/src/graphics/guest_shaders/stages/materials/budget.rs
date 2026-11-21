@@ -65,9 +65,13 @@ impl Selections {
                 .entries
                 .get_mut(&key)
                 .expect("retained selection index");
-            if std::mem::take(&mut entry.referenced)
-                && entry.material.with_scope(scope, |_| ()).is_some()
-            {
+            let keep = std::mem::take(&mut entry.referenced)
+                && entry.material.with_scope(scope, |_| ()).is_some();
+            // A second chance can admit this exact scope too. Include any
+            // resulting subscription capacity before the next budget check.
+            self.retained
+                .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
+            if keep {
                 self.order.push_back(key);
             } else {
                 let entry = self.entries.remove(&key).unwrap();
