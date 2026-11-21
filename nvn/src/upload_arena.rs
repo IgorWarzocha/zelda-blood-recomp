@@ -17,6 +17,25 @@ enum Lifetime {
     Retained,
 }
 
+impl Lifetime {
+    fn page(self, bytes: u64, align: u64) -> (usize, u64) {
+        const LARGE: u64 = 1024 * 1024;
+        match self {
+            Self::Transient => (0, bytes.max(LARGE)),
+            Self::Retained => {
+                // Similar sizes share a current page. A small survivor should
+                // pin at most a compact page, not a page of wide directories.
+                let slot = bytes
+                    .max(align)
+                    .checked_next_power_of_two()
+                    .unwrap_or(u64::MAX);
+                let bucket = slot.ilog2().saturating_sub(8).min(12) as usize;
+                (1 + bucket, bytes.max(slot.saturating_mul(64).min(LARGE)))
+            }
+        }
+    }
+}
+
 struct Page {
     buffer: Arc<Buffer>,
     used: u64,
@@ -32,9 +51,9 @@ impl Page {
 
 #[derive(Default)]
 struct Pages {
-    // Keep stable directory bytes out of pages filled by changing draw roots.
-    // Both current lanes share the same bounded retired-page recycler.
-    current: [Option<Page>; 2],
+    // Transient roots plus retained size classes (256-byte through 1MiB slots).
+    // All current pages share one bounded retired-page recycler.
+    current: [Option<Page>; 14],
     retired: VecDeque<Arc<Buffer>>,
     retired_bytes: u64,
 }
@@ -44,12 +63,16 @@ impl Pages {
     // programs keep their physical storage independently until completion.
     const RETAINED_BYTES: u64 = 64 << 20;
 
-    fn take(&mut self, bytes: u64) -> Option<Page> {
+    fn take(&mut self, bytes: u64, exact: Option<u64>) -> Option<Page> {
         let index = self
             .retired
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.size >= bytes && Arc::strong_count(b) == 1)
+            .filter(|(_, b)| {
+                b.size >= bytes
+                    && exact.is_none_or(|size| b.size == size)
+                    && Arc::strong_count(b) == 1
+            })
             .min_by_key(|(_, b)| b.size)
             .map(|(i, _)| i)?;
         let buffer = self.retired.remove(index).unwrap();
@@ -61,8 +84,8 @@ impl Pages {
         Some(page)
     }
 
-    fn install(&mut self, lifetime: Lifetime, page: Page) {
-        let Some(previous) = self.current[lifetime as usize].replace(page) else {
+    fn install(&mut self, current: usize, page: Page) {
+        let Some(previous) = self.current[current].replace(page) else {
             return;
         };
         if previous.buffer.size > Self::RETAINED_BYTES {
@@ -231,7 +254,6 @@ impl Uploads {
         len: usize,
         lifetime: Lifetime,
     ) -> Result<Span, Error> {
-        let current = lifetime as usize;
         let n = len as u64;
         if n == 0 {
             return Err(Error::Invalid("empty native data"));
@@ -239,6 +261,8 @@ impl Uploads {
         let align = 256u64
             .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
             .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
+        let (current, page_size) = lifetime.page(n, align);
+        let exact = matches!(lifetime, Lifetime::Retained).then_some(page_size);
         let mut slot = self
             .pages
             .lock()
@@ -252,16 +276,17 @@ impl Uploads {
             .as_ref()
             .and_then(|p| p.used.checked_next_multiple_of(align))
             .unwrap_or(0);
-        let offset = if slot.current[current]
-            .as_ref()
-            .is_some_and(|p| offset <= p.buffer.size && n <= p.buffer.size - offset)
-        {
+        let offset = if slot.current[current].as_ref().is_some_and(|p| {
+            exact.is_none_or(|size| p.buffer.size == size)
+                && offset <= p.buffer.size
+                && n <= p.buffer.size - offset
+        }) {
             offset
-        } else if let Some(page) = slot.take(n) {
-            slot.install(lifetime, page);
+        } else if let Some(page) = slot.take(exact.unwrap_or(n), exact) {
+            slot.install(current, page);
             0
         } else {
-            let size = n.max(1024 * 1024);
+            let size = page_size;
             let buffer = if self.shader_data {
                 Buffer::shader_data(ctx, size)
             } else {
@@ -285,7 +310,7 @@ impl Uploads {
                     })
                     .is_ok()
             );
-            slot.install(lifetime, Page { buffer, used: 0 });
+            slot.install(current, Page { buffer, used: 0 });
             0
         };
         let p = slot.current[current].as_mut().unwrap();
