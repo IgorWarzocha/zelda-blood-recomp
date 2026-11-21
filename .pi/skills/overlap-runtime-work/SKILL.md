@@ -21,3 +21,8 @@ Admit parallel jobs against their whole resource lifetime. Low current RSS does 
 
 Verify the changed edge, such as discovery-to-enqueue or completion-to-resume, rather than inferring overlap from worker count.
 
+For an ordered queue gap, join the first accepted prefix to the actual head
+dependency and its releasing producer. Many prepared fragments can all be
+waiting on the same guest event. If notification is already prompt, follow
+the producer's late signal rather than adding recorders or polling the suffix.
+
