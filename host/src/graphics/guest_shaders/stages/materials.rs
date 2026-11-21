@@ -6,6 +6,7 @@ mod budget;
 mod diagnostics;
 mod footprint;
 mod history;
+mod keys;
 mod retention;
 mod retired;
 use retention::{Charge, Retention};
@@ -72,6 +73,7 @@ pub(super) struct Selections {
     directory_hits: u64,
     retention_totals: diagnostics::RetentionTotals,
     history: history::History,
+    key_reasons: keys::Reasons,
     attempts: u64,
 }
 
@@ -85,6 +87,8 @@ impl Selections {
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
     ) -> Result<Selected, BootFault> {
         self.attempts += 1;
+        self.key_reasons.request(&key);
+        let mut key_missing = false;
         let hit = match self.entries.get_mut(&key) {
             Some(entry) => {
                 let hit = entry
@@ -102,6 +106,7 @@ impl Selections {
                 hit.map(|hit| (entry, hit))
             }
             None => {
+                key_missing = true;
                 self.retention_totals.key_misses += 1;
                 self.history.missing(&key, self.attempts);
                 None
@@ -142,6 +147,7 @@ impl Selections {
             Some((key, _)) => key.clone(),
             None => Arc::new(key),
         };
+        self.key_reasons.built(&key, key_missing);
         let material = Arc::new(material);
         let descriptors = &material.descriptors;
         let rows = descriptors
@@ -208,6 +214,7 @@ impl Selections {
             storage_bytes: self.retained.storage_bytes(),
             evicted_storage_live_bytes: self.retained.evicted_storage_live_bytes(),
             history: &self.history,
+            key_reasons: &self.key_reasons,
             footprint,
         }
     }
