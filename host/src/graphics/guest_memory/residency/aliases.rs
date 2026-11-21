@@ -56,6 +56,9 @@ pub(super) struct Cut<'a> {
     producer_ranges_written: usize,
     writer_proof_hits: usize,
     writer_checks: usize,
+    authority_splice_calls: usize,
+    authority_splice_removed: usize,
+    authority_splice_inserted: usize,
 }
 
 pub(super) struct Access {
@@ -135,6 +138,9 @@ impl Aliases {
             producer_ranges_written: 0,
             writer_proof_hits: 0,
             writer_checks: 0,
+            authority_splice_calls: 0,
+            authority_splice_removed: 0,
+            authority_splice_inserted: 0,
         }
     }
 
@@ -296,7 +302,7 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={}",
+                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={}",
                 programs.len(),
                 cut.saved_probes,
                 cut.producer_hits,
@@ -306,6 +312,9 @@ impl Aliases {
                 cut.pending.image_writes.len(),
                 cut.writer_proof_hits,
                 cut.writer_checks,
+                cut.authority_splice_calls,
+                cut.authority_splice_removed,
+                cut.authority_splice_inserted,
             ),
         );
         Ok(AliasBatch {

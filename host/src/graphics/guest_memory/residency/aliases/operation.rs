@@ -108,11 +108,14 @@ impl Cut<'_> {
                     .invalidate(&bounds, Some(&access.image));
                 self.producer_misses += 1;
                 self.producer_ranges_written += access.image.geometry.ranges.len();
-                for span in &access.image.geometry.ranges {
-                    self.pending
-                        .current
-                        .set(span.clone(), OwnerPlane::Image(access.image.clone()));
-                }
+                let ranges = &access.image.geometry.ranges;
+                let (removed, inserted) = self
+                    .pending
+                    .current
+                    .set_disjoint(ranges, OwnerPlane::Image(access.image.clone()));
+                self.authority_splice_calls += usize::from(ranges.len() > 1);
+                self.authority_splice_removed += removed;
+                self.authority_splice_inserted += inserted;
                 self.pending.replicas.produced(&access.image);
             }
         }

@@ -75,6 +75,78 @@ impl<T: Clone + PartialEq> Intervals<T> {
         self.0.insert(start, (end, value));
     }
 
+    /// Apply one value to sorted, disjoint nonempty runs. Preserve every gap
+    /// and boundary neighbour, using one tree extraction for the whole footprint.
+    /// This changes only the owner plane; write history remains with its caller.
+    pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: T) -> (usize, usize) {
+        let Some(first) = ranges.first() else {
+            return (0, 0);
+        };
+        if ranges.len() == 1 {
+            self.set(first.clone(), value);
+            return (0, 0);
+        }
+        let end = ranges.last().unwrap().end;
+        // A retained exact plane is already a complete result. The ordered
+        // cursor avoids a separate tree search for every run in that proof.
+        let unchanged = {
+            let mut original = self.overlaps(first.start..end).peekable();
+            ranges.iter().all(|range| {
+                let mut at = range.start;
+                while at < range.end {
+                    let (next, old) = plane_at(&mut original, at, range.end);
+                    if old != Some(&value) {
+                        return false;
+                    }
+                    at = next;
+                }
+                true
+            })
+        };
+        if unchanged {
+            return (0, 0);
+        }
+        let start = self
+            .0
+            .range(..=first.start)
+            .next_back()
+            .filter(|(_, (prior_end, _))| *prior_end >= first.start)
+            .map_or(first.start, |(&start, _)| start);
+        // Include an adjacent right neighbour so equal endpoints coalesce
+        // exactly as individual set calls would.
+        let prior: Vec<_> = self.0.extract_if(start..=end, |_, _| true).collect();
+        let removed = prior.len();
+        let limit = prior.last().map_or(end, |(_, (last, _))| (*last).max(end));
+        let mut original = prior
+            .iter()
+            .map(|(start, (end, value))| (*start..*end, value))
+            .peekable();
+        let mut updates = ranges
+            .iter()
+            .map(|range| (range.clone(), &value))
+            .peekable();
+        let mut output = Vec::with_capacity(ranges.len() + prior.len());
+        let mut at = start;
+        while at < limit {
+            let (next, replacement) = plane_at(&mut updates, at, limit);
+            let (next, owner) = match replacement {
+                Some(owner) => (next, Some(owner)),
+                None => plane_at(&mut original, at, next),
+            };
+            if let Some(owner) = owner {
+                append_interval(&mut output, at..next, owner);
+            }
+            at = next;
+        }
+        let inserted = output.len();
+        if self.0.is_empty() {
+            self.0 = output.into_iter().collect();
+        } else {
+            self.0.extend(output);
+        }
+        (removed, inserted)
+    }
+
     pub fn remove(&mut self, range: Range<u64>) {
         if range.is_empty() {
             return;
@@ -186,6 +258,21 @@ impl<T: Clone + PartialEq> Intervals<T> {
                 }
             }
         }
+    }
+}
+
+fn append_interval<T: Clone + PartialEq>(
+    output: &mut Vec<(u64, (u64, T))>,
+    range: Range<u64>,
+    value: &T,
+) {
+    if let Some((_, (end, prior))) = output.last_mut()
+        && *end == range.start
+        && &*prior == value
+    {
+        *end = range.end;
+    } else {
+        output.push((range.start, (range.end, value.clone())));
     }
 }
 
