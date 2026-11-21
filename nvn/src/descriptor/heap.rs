@@ -147,9 +147,13 @@ impl HeapPlan {
         if capacities.len() != schema.len() {
             return Err(Error::Invalid("heap live layout omitted schema binding"));
         }
-        let mut occupied = BTreeMap::<u32, (u32, u32)>::new();
+        let mut occupied = BTreeMap::<u32, (u32, u32, Option<usize>)>::new();
         let mut bytes = Vec::new();
-        for d in materials.iter().flat_map(|m| m.descriptors()) {
+        for (supplier, d) in materials
+            .iter()
+            .enumerate()
+            .flat_map(|(i, m)| m.descriptors().iter().map(move |d| (i, d)))
+        {
             let b = schema
                 .get(&d.binding)
                 .ok_or(Error::Invalid("heap descriptor has absent binding"))?;
@@ -158,7 +162,10 @@ impl HeapPlan {
                     "descriptor exceeds live heap binding capacity",
                 ));
             }
-            let (count, end) = occupied.entry(d.binding).or_default();
+            let (count, end, owner) = occupied.entry(d.binding).or_insert((0, 0, Some(supplier)));
+            if *owner != Some(supplier) {
+                *owner = None;
+            }
             *count += 1;
             *end = (*end).max(d.element + 1);
             bytes.push((d.binding, d.element, self.encode(ctx, b.kind, d)?));
@@ -172,7 +179,7 @@ impl HeapPlan {
                     "heap sparse material requires sampled runtime array",
                 ));
             }
-            let (written, end) = occupied.get(binding).copied().unwrap_or_default();
+            let (written, end, _) = occupied.get(binding).copied().unwrap_or_default();
             if !sparse && written != *count {
                 return Err(Error::Invalid(
                     "heap descriptor packet missing required entries",
@@ -189,20 +196,18 @@ impl HeapPlan {
             .collect();
         let mut arrays = Vec::new();
         if self.vk.uses_resident_heap() {
-            for (&binding, (written, _)) in &occupied {
-                if *written == 0 {
-                    continue;
-                }
-                for material in materials {
-                    if let Some(array) = material.heap_array(
-                        binding,
-                        capacities[&binding],
-                        &ctx.renderer,
-                        &self.vk,
-                    )? {
-                        arrays.push((binding, array));
-                        break;
-                    }
+            for (&binding, (_, _, owner)) in &occupied {
+                // The same enumeration that admitted the descriptors records
+                // their actual supplier. Multiple material suppliers deliberately
+                // use a private combined table; no unrelated owner is nominated.
+                let Some(supplier) = owner else { continue };
+                if let Some(array) = materials[*supplier].heap_array(
+                    binding,
+                    capacities[&binding],
+                    &ctx.renderer,
+                    &self.vk,
+                )? {
+                    arrays.push((binding, array));
                 }
             }
         }
