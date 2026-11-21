@@ -256,6 +256,19 @@ fn label(p: &Compiled) -> String {
         if !encoding.samples.slots.is_empty() {
             ops.insert("sample_query", encoding.samples.slots.len());
         }
+        for (name, count) in [
+            "render_scope",
+            "render_continued",
+            "image_scoped_acquire",
+            "attachment_acquire_removed",
+        ]
+        .into_iter()
+        .zip(encoding.rendering_work)
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
         let (local_queries, local_batches) = encoding.samples.resolved_work();
         resolved += local_queries;
         batches += local_batches;

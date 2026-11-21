@@ -96,12 +96,7 @@ impl Draw {
         }
         Ok(())
     }
-    pub(crate) fn encode(
-        &self,
-        ctx: &crate::context::Context,
-        cmd: vk::CommandBuffer,
-        dynamic_vertex_input: bool,
-    ) {
+    pub(crate) fn begin(&self, ctx: &crate::context::Context, cmd: vk::CommandBuffer) {
         let device = &ctx.vk;
         let attachment = |v: &TextureView| {
             vk::RenderingAttachmentInfo::default()
@@ -131,8 +126,17 @@ impl Draw {
         if let Some(v) = &stencil {
             info = info.stencil_attachment(v)
         }
+        unsafe { device.cmd_begin_rendering(cmd, &info) };
+    }
+
+    pub(crate) fn encode(
+        &self,
+        ctx: &crate::context::Context,
+        cmd: vk::CommandBuffer,
+        dynamic_vertex_input: bool,
+    ) {
+        let device = &ctx.vk;
         unsafe {
-            device.cmd_begin_rendering(cmd, &info);
             device.cmd_set_viewport(cmd, 0, &[self.viewport]);
             device.cmd_set_scissor(cmd, 0, &[self.scissor]);
             if dynamic_vertex_input {
@@ -204,7 +208,6 @@ impl Draw {
                     }
                 }
             }
-            device.cmd_end_rendering(cmd)
         }
     }
 }

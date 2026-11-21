@@ -1,5 +1,8 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
-use super::{Source, encode::record_op, ordered, probe::Marks, window_trace};
+use super::{
+    Source, encode::record_op, images::Images, ordered, probe::Marks, rendering::Rendering,
+    window_trace,
+};
 use crate::{
     Error,
     allocation::{Buffer, Span},
@@ -21,6 +24,7 @@ pub(super) struct Stream<'a> {
 
 pub(super) struct Recorded {
     pub samples: crate::samples::Effects,
+    pub rendering_work: [u64; 4],
     pub writes: Vec<Surface>,
     pub has_shaders: bool,
     pub scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -36,6 +40,7 @@ fn rw() -> vk::AccessFlags2 {
 
 #[derive(Default)]
 struct Summary {
+    rendering_work: [u64; 4],
     writes: HashMap<vk::Image, Surface>,
     published_reads: u64,
     reader_releases: u64,
@@ -83,6 +88,7 @@ pub(super) fn record<'a>(
     unsafe { ctx.vk.end_command_buffer(cmd) }?;
     Ok(Recorded {
         samples,
+        rendering_work: summary.rendering_work,
         writes: summary.writes.into_values().collect(),
         has_shaders: summary.has_shaders,
         scene: summary.scene,
@@ -169,7 +175,7 @@ impl<'a> Stream<'a> {
                 }
                 Op::Launch(l) => {
                     l.spans(|s, _| add(s));
-                    l.written_images(|s| {
+                    l.physical_image_writes(|s| {
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
                     });
                     has_shaders = true;
@@ -242,11 +248,15 @@ impl<'a> Stream<'a> {
             }
         }
         let mut seen = Hazards::default();
-        let mut images = HashMap::new();
+        let mut images = Images::default();
+        let mut rendering = Rendering::default();
         if let Some(batch) = &timestamps {
             batch.begin(cmd);
         }
         for op in self.ops() {
+            if samples.needs_outside_rendering(op) {
+                rendering.end(ctx, cmd);
+            }
             samples.before(cmd, op)?;
             record_op(
                 ctx,
@@ -254,6 +264,7 @@ impl<'a> Stream<'a> {
                 op,
                 &mut seen,
                 &mut images,
+                &mut rendering,
                 &mut summary.published_reads,
                 timestamps,
                 || {
@@ -266,6 +277,10 @@ impl<'a> Stream<'a> {
                 *mark_index += 2;
                 marks.mark(ctx, cmd, *mark_index);
             }
+        }
+        rendering.end(ctx, cmd);
+        for (total, fragment) in summary.rendering_work.iter_mut().zip(rendering.work) {
+            *total += fragment;
         }
         // Fused fragments preserve original queue entry dependencies. A
         // preceding fragment in this same command buffer has not reached the

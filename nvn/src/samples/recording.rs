@@ -54,6 +54,21 @@ impl<'a> Recording<'a> {
         }
     }
 
+    pub(crate) fn needs_outside_rendering(&self, op: &Op) -> bool {
+        match op {
+            Op::Launch(launch) => match &launch.samples {
+                Some(owner) => self
+                    .active
+                    .as_ref()
+                    .is_none_or(|query| !query.owner().same(owner)),
+                None => launch.draw().is_some() && self.active.is_some(),
+            },
+            Op::SampleBoundary(..) => true,
+            Op::Scene(_) => self.active.is_some(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn before(&mut self, cmd: vk::CommandBuffer, op: &Op) -> Result<(), Error> {
         match op {
             Op::Launch(launch) => {
@@ -73,7 +88,7 @@ impl<'a> Recording<'a> {
                     query.begin(cmd);
                     self.effects.slots.push(query.clone());
                     self.active = Some(query);
-                } else if launch.kind() == "draw" {
+                } else if launch.draw().is_some() {
                     self.close(cmd);
                 }
             }

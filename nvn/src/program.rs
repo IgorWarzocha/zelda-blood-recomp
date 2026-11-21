@@ -1,9 +1,11 @@
 mod encode;
 mod fusion;
+mod images;
 mod ordered;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+mod rendering;
 pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;
@@ -104,6 +106,7 @@ enum Product {
 
 pub(crate) struct Encoding {
     pub(crate) samples: crate::samples::Effects,
+    pub(crate) rendering_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: Option<crate::timestamp::Batch>,
@@ -298,6 +301,7 @@ impl Compiled {
             tail,
             product: Product::Ready(Encoding {
                 samples: recorded.samples,
+                rendering_work: recorded.rendering_work,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
                 timestamps,
