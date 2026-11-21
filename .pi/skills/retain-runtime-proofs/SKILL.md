@@ -3,7 +3,18 @@ name: retain-runtime-proofs
 description: "Use when hot paths repeat validation, scan unchanged metadata, copy immutable data or move unexpectedly large values."
 ---
 
-Identify the fact each repeated check establishes, its exact object incarnation and range, its owner, and every invalidating transition. Keep immutable value identity, mutation history, current permission, CPU authority, GPU lineage and physical completion distinct.
+Trust already validated resources for the lifetime and scope established by
+their owners. Make reuse the default. Validate new or changed inputs at creation
+or ingestion and carry the result with its stable owner identity. Downstream
+consumers should use that result without rehashing bytes, rebuilding dependency
+graphs or rescanning metadata. A repeated check needs a named dependency that
+could have changed and a reason the existing owner or generation cannot detect it.
+
+Use the existing ownership contract. Identify a new fact's exact object
+incarnation, range and invalidating transitions only when adding a new validity
+domain. Keep immutable identity, mutation history, current permission, CPU
+authority, GPU lineage and physical completion distinct. A new mutable admission
+should reuse immutable validation and check only the current authority it needs.
 
 Put invalidation at the authoritative mutation site. Invalidate before mutation when readers or partial failures could otherwise expose stale evidence. Include remapping, destruction and new members in cached-absence checks. Read-only release must not impersonate a store.
 
@@ -13,7 +24,7 @@ Make readers pay for changes:
 
 - Maintain live membership and interval indexes at transitions instead of repeatedly scanning the population. Keep live decision inputs out of structural caches.
 - Attach reusable receipts to the source owner. Registering one proof per consumer can move repeated validation into pruning and sorting the same subscriber list.
-- Retain immutable roots and payloads through their real consumers. Preserve allocation identity and source offsets across slices, splits and copies.
+- Retain immutable roots and payloads through their real consumers. Preserve allocation identity and source offsets across slices, splits and copies. Carry complete owner identities instead of repeatedly hashing their contents to rebuild a cache key.
 - Query uncovered gaps first. Coalesce compatible regions before expensive admission, preserving holes, permissions, generations, physical identity and offset interpretation.
 - Consume an immediately adjacent admission only when no relevant execution or mutation intervenes.
 

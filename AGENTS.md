@@ -37,9 +37,16 @@ correctness and benchmark wins are not game acceptance.
   software emulation and CPU fallbacks rather than inheriting a reference emulator's
   historical ceiling. Trace the relevant working C or upstream boundary briefly,
   then implement and run; avoid exhaustive audits and isolated address patches.
-- Remove checks, translations, dispatches and round trips at their source.
-  Retain established results and invalidate only changed dependencies. Combine
-  AOT, JIT and background preparation rather than compiling on the gameplay path.
+- Trust already validated resources for the lifetime and scope established by
+  their owners. Make cached reuse the default. Validate new or changed inputs at
+  the boundary that admits them, then carry the owner, stable identity and result
+  through the pipeline. A cache hit must not rehash immutable bytes, reconstruct
+  dependency graphs or rescan metadata merely because another consumer asks.
+  Recheck only the specific fact a real mutation, replacement or ownership
+  transition can change. Repeated verification needs a named invalidating event
+  and a reason the existing owner or generation cannot detect it. Remove the
+  repeated work at its source rather than adding faster hashes or another cache.
+  Combine AOT, JIT and background preparation to keep compilation off gameplay.
 - Carry diagnosis through to implementation and validation when the evidence
   supports a safe change. Challenge existing structure while working in it:
   remove redundant work, amortise necessary checks, and fix adjacent defects
