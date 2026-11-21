@@ -43,7 +43,7 @@ impl Structure {
 }
 
 impl Assembly {
-    fn new(
+    pub(super) fn new(
         stages: pipelines::StageSet<Arc<StagePacket>>,
         caps: &nvn::GpuCaps,
         retained: Option<Arc<Structure>>,
@@ -88,7 +88,7 @@ impl Assembly {
         }
     }
 
-    fn matches(&self, stages: &pipelines::StageSet<Arc<StagePacket>>) -> bool {
+    pub(super) fn matches(&self, stages: &pipelines::StageSet<Arc<StagePacket>>) -> bool {
         self.stages.iter().zip(stages).all(|(a, b)| match (a, b) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
