@@ -1,6 +1,6 @@
-- Capture the original GPU camera and depth at their defining draw; reconstruct only at the proven HDR consumer. Guest uniforms may be GPU-written, so host snapshots are not authoritative.
-- Keep scene history on the renderer's logical device and ordered queue. Before reusing a slot, retire the sealed receipt for its previous use; a recording ordinal or frontend frame does not prove physical completion.
-- Recorded bodies retain their extent-specific Context through physical completion, including resize and failed-submit teardown. Do not drop private views or mapped FSR constants at queue acceptance.
-- The full-canvas output is an ordinary native image. Preserve the original consumer's alpha-one sampling contract with a separate identity-swizzled storage view.
-- Camera validation is GPU-produced and copied into the normal immutable physical-completion verdict. Do not publish guest bytes, events or presentation before that verdict passes.
-- Validate changes through the integrator's combined real-game run. Movies and UI do not exercise this scene path.
+- Retain immutable scene pipeline/layout products separately from each invocation's camera, depth, target extent and completion lease. Capture original GPU camera/depth inputs at their defining draw and reconstruct only at the proven HDR consumer; a host snapshot does not establish current GPU-written uniforms.
+- Keep history on the renderer's logical device and ordered queue. A slot can be reused only after its previous physical/fault receipt permits it, not because a recording ordinal or frontend frame advanced.
+- Recorded bodies retain their extent-specific Context through completion, resize and failed-submit teardown. Private views and mapped FSR constants are invocation resources, not objects to drop at queue acceptance or recreate per consumer.
+- The full-canvas output is an ordinary native image. Preserve the original consumer's alpha-one contract through the separate identity-swizzled storage view. Internal reconstruction raster work does not contribute to guest counters.
+- Camera validation is GPU-produced and joins the normal immutable physical-completion verdict. Publish guest bytes, events and presentation only after that verdict passes; cached scene products do not bypass it.
+- Exercise scene-specific semantics in the integrator's combined real-game run. Movie/UI progress alone does not cover this path, and duplicate per-owner scene runs add no independent proof.
