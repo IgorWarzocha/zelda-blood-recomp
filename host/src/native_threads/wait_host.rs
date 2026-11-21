@@ -15,6 +15,36 @@ enum Progress<'a> {
 }
 
 impl Workers {
+    /// Keep synchronous completion on the owning OS stack without making
+    /// a virtual core unavailable for the duration of native-only work.
+    pub(crate) fn captured_host_work<T>(
+        self: &Arc<Self>,
+        cpu: &mut cpu::Cpu,
+        work: impl FnOnce() -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        let thread = active::with_rest(|rest| rest.thread);
+        let failure = |detail| BootFault::Kernel { pc: cpu.pc, detail };
+        let away = active::with_kernel(|kernel| kernel.host_work_away(thread).map_err(failure))?;
+        if !away {
+            return work();
+        }
+        crate::quiet_yield::disarm();
+        let value = work();
+        let retained = active::with_kernel(|kernel| {
+            kernel.core_back(thread).map_err(failure)?;
+            kernel.advance_to(self.now()).map_err(failure)?;
+            if let Some(code) = kernel.process_exit_code() {
+                return Err(BootFault::Stopped { pc: cpu.pc, stop: kernel::Stop::Process(code) });
+            }
+            kernel.native_checkpoint(thread).map_err(failure)
+        })?;
+        if !retained {
+            self.checkpoint(cpu)?;
+        }
+        self.check_stop(cpu.pc)?;
+        value
+    }
+
     pub(crate) fn wait_host_external<T>(
         self: &Arc<Self>,
         cpu: &mut cpu::Cpu,
