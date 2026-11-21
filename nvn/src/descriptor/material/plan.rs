@@ -5,15 +5,14 @@ use super::*;
 impl DescriptorMaterial {
     pub(crate) fn watch_launch_plan(
         &self,
-        plan: &crate::LaunchPlan,
-    ) -> Option<Vec<crate::execute::plan::lifetime::Lease>> {
-        let mut leases = Vec::new();
+        watch: &mut crate::execute::plan::lifetime::Watch<'_>,
+    ) -> Option<()> {
         for d in self.0.descriptors.iter() {
             if let DescriptorValue::Buffer(slice) = &d.value {
-                leases.push(plan.watch_buffer(slice)?);
+                watch.buffer(slice)?;
             }
         }
-        Some(leases)
+        Some(())
     }
 
     pub(crate) fn same_bindings(&self, other: &Self) -> bool {

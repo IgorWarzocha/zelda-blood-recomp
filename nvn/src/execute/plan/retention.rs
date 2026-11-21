@@ -49,6 +49,14 @@ impl Charge {
         })
     }
 
+    fn add_metadata(&mut self, bytes: usize) -> bool {
+        if !take(&HOST, bytes as u64, HOST_LIMIT) {
+            return false;
+        }
+        self.host += bytes as u64;
+        true
+    }
+
     pub fn bytes(&self) -> (usize, u64) {
         (self.host as usize, self.heap)
     }
@@ -67,23 +75,31 @@ pub(super) fn retain<T>(
     value: Arc<T>,
     host: usize,
     heap: u64,
-    links: Vec<super::lifetime::Lease>,
+    watch: impl FnOnce() -> Option<Vec<super::lifetime::Lease>>,
 ) {
-    let host =
-        host.saturating_add(links.capacity() * std::mem::size_of::<super::lifetime::Lease>());
     if entries.len() == VARIANTS {
         entries.pop_front();
         stats::evicted();
     }
-    if let Some(charge) = Charge::new(host, heap) {
-        entries.push_back(Entry {
-            value,
-            charge,
-            _links: links,
-        });
-    } else {
+    // Reserve the product before walking resource owners. A refused cache
+    // admission must not construct and immediately destroy revocation links.
+    let Some(mut charge) = Charge::new(host, heap) else {
         stats::unretained();
+        return;
+    };
+    let Some(links) = watch() else {
+        stats::unretained();
+        return;
+    };
+    if !charge.add_metadata(links.capacity() * std::mem::size_of::<super::lifetime::Lease>()) {
+        stats::unretained();
+        return;
     }
+    entries.push_back(Entry {
+        value,
+        charge,
+        _links: links,
+    });
 }
 
 pub(super) fn totals() -> (u64, u64, u64) {

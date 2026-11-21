@@ -62,40 +62,75 @@ impl Links {
     }
 }
 
-impl Local {
-    pub(super) fn watch(&self, plan: &LaunchPlan) -> Option<Vec<Lease>> {
-        self.accesses
+/// One cached product needs one revocation link per original resource owner.
+pub(crate) struct Watch<'a> {
+    plan: &'a LaunchPlan,
+    leases: Vec<Lease>,
+    requests: usize,
+}
+
+impl<'a> Watch<'a> {
+    fn new(plan: &'a LaunchPlan) -> Self {
+        Self {
+            plan,
+            leases: Vec::new(),
+            requests: 0,
+        }
+    }
+
+    fn add(&mut self, owner: &Links) -> Option<()> {
+        self.requests += 1;
+        if self
+            .leases
             .iter()
-            .map(|a| a.surface.0.plans.watch(plan))
-            .collect()
+            .any(|lease| lease.owner.as_ptr() == Arc::as_ptr(&owner.0))
+        {
+            return Some(());
+        }
+        self.leases.push(owner.watch(self.plan)?);
+        Some(())
+    }
+
+    pub(crate) fn buffer(&mut self, slice: &crate::PhysicalSlice) -> Option<()> {
+        self.add(&slice.span.buffer.plans)
+    }
+
+    fn image(&mut self, image: &crate::Surface) -> Option<()> {
+        self.add(&image.0.plans)
+    }
+
+    fn finish(self) -> Vec<Lease> {
+        stats::watch_owners(self.requests, self.leases.len());
+        self.leases
     }
 }
 
-impl Inputs {
+impl Local {
+    fn watch_into(&self, watch: &mut Watch<'_>) -> Option<()> {
+        for access in self.accesses.iter() {
+            watch.image(&access.surface)?;
+        }
+        Some(())
+    }
+
     pub(super) fn watch(&self, plan: &LaunchPlan) -> Option<Vec<Lease>> {
-        self.rows
-            .iter()
-            .map(|(range, _)| range.span.buffer.plans.watch(plan))
-            .collect()
+        let mut watch = Watch::new(plan);
+        self.watch_into(&mut watch)?;
+        Some(watch.finish())
     }
 }
 
 impl Binding {
     pub(super) fn watch(&self, plan: &LaunchPlan) -> Option<Vec<Lease>> {
-        let mut leases = self.local.watch(plan)?;
+        let mut watch = Watch::new(plan);
+        self.local.watch_into(&mut watch)?;
         for image in self.images.iter() {
-            leases.push(image.surface.0.plans.watch(plan)?);
+            watch.image(&image.surface)?;
         }
         for material in self.materials.iter() {
-            leases.extend(material.watch_launch_plan(plan)?);
+            material.watch_launch_plan(&mut watch)?;
         }
-        Some(leases)
-    }
-}
-
-impl LaunchPlan {
-    pub(crate) fn watch_buffer(&self, slice: &crate::PhysicalSlice) -> Option<Lease> {
-        slice.span.buffer.plans.watch(self)
+        Some(watch.finish())
     }
 }
 

@@ -43,6 +43,13 @@ eligible pairs. For resumed plans, distinguish nonempty reuse from empty hits.
 When a hot path stops reusing a result, classify misses at existing lookup decisions: absent or evicted key, exact input mismatch, witness revocation or oversized refusal. Trace the rejected request through its fallback and the cache that owns the reusable product. A small child cache can lose its products when its parent evicts, so its own retained bytes do not rule out capacity churn. Charge shared payloads once and distinguish current residency from cumulative admissions and outstanding consumers. Use the observed working set and reuse distance to choose capacity, replacement policy or proof lifetime. Keep hard API limits and real invalidations intact.
 
 Separate reusable immutable layout or source selection from live authority.
+Keep changing physical operands and their exact effects with the invocation that
+owns them. A static plan should not accumulate histories of those snapshots when
+low reuse makes admission, ownership registration and destruction dominate the
+work saved. Retain a current canonical effect product once through its actual
+consumers instead. Reserve bounded cache ownership before constructing resource
+registrations, and register each distinct original resource owner only once per
+retained product.
 For a mixed CPU/GPU input, retain only the proven copied intervals and their
 original invalidation witness; re-establish current coverage of the GPU-owned
 complement. A match must not renew its own proof or bypass fresh dependencies.

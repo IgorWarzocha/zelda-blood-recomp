@@ -29,7 +29,6 @@ impl WeakPlan {
 #[derive(Default)]
 struct State {
     local: VecDeque<Entry<Local>>,
-    inputs: VecDeque<Entry<Inputs>>,
     bindings: VecDeque<Entry<Binding>>,
 }
 
@@ -71,7 +70,6 @@ impl LaunchPlan {
     pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
         let state = self.0.lock().unwrap();
         state.local.iter().any(|e| e.value.refers_to(query))
-            || state.inputs.iter().any(|e| e.value.refers_to(query))
             || state.bindings.iter().any(|e| e.value.refers_to(query))
     }
 
@@ -83,7 +81,6 @@ impl LaunchPlan {
             .local
             .iter()
             .map(|e| e.charge.bytes())
-            .chain(state.inputs.iter().map(|e| e.charge.bytes()))
             .chain(state.bindings.iter().map(|e| e.charge.bytes()))
             .fold((std::mem::size_of::<State>(), 0), |(h, d), (a, b)| {
                 (h + a, d + b)
@@ -97,45 +94,28 @@ impl LaunchPlan {
         action: &Action,
     ) -> Result<Invocation, Error> {
         stats::request(plan.is_some());
-        let (local, inputs) = if let Some(plan) = plan {
+        let local = if let Some(plan) = plan {
             let mut state = plan
                 .0
                 .lock()
                 .map_err(|_| Error::Invalid("native launch plan poisoned"))?;
-            let local =
-                if let Some(at) = state.local.iter().position(|e| e.value.matches(p, action)) {
-                    stats::local_hit();
-                    touch(&mut state.local, at)
-                } else {
-                    stats::local_build();
-                    let value = Arc::new(Local::new(p, action));
-                    if let Some(links) = value.watch(plan) {
-                        retain(&mut state.local, value.clone(), value.bytes(), 0, links);
-                    }
-                    value
-                };
-            let inputs = if let Some(at) = state
-                .inputs
-                .iter()
-                .position(|e| e.value.matches(p, packet, action))
-            {
-                stats::input_hit();
-                touch(&mut state.inputs, at)
+            if let Some(at) = state.local.iter().position(|e| e.value.matches(p, action)) {
+                stats::local_hit();
+                touch(&mut state.local, at)
             } else {
-                stats::input_build();
-                let value = Arc::new(Inputs::new(p, packet, action));
-                if let Some(links) = value.watch(plan) {
-                    retain(&mut state.inputs, value.clone(), value.bytes(), 0, links);
-                }
+                stats::local_build();
+                let value = Arc::new(Local::new(p, action));
+                retain(&mut state.local, value.clone(), value.bytes(), 0, || {
+                    value.watch(plan)
+                });
                 value
-            };
-            (local, inputs)
+            }
         } else {
-            (
-                Arc::new(Local::new(p, action)),
-                Arc::new(Inputs::new(p, packet, action)),
-            )
+            Arc::new(Local::new(p, action))
         };
+        // Exact current buffer operands belong to this invocation. Its packet
+        // and action retain their admitted slices through physical completion.
+        let inputs = Arc::new(Inputs::new(p, packet, action));
         let binding = if packet.materials.iter().any(|m| m.ordered_count() != 0) {
             stats::deferred();
             None
@@ -173,15 +153,13 @@ impl LaunchPlan {
             stats::binding_build();
             let value = Arc::new(Binding::new(p, packet, action, local)?);
             let heap = value.bound.as_ref().map_or(0, |b| b.retained_heap_bytes());
-            if let Some(links) = value.watch(plan) {
-                retain(
-                    &mut state.bindings,
-                    value.clone(),
-                    value.bytes(),
-                    heap,
-                    links,
-                );
-            }
+            retain(
+                &mut state.bindings,
+                value.clone(),
+                value.bytes(),
+                heap,
+                || value.watch(plan),
+            );
             Ok(value)
         } else {
             Ok(Arc::new(Binding::new(p, packet, action, local)?))
