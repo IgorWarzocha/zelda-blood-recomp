@@ -30,11 +30,7 @@ pub(super) struct Rates {
 }
 pub(super) fn selector(stages: &pipelines::StageSet<Arc<StagePacket>>) -> Selector {
     let stage = stages[3].as_ref().or(stages[0].as_ref());
-    stage
-        .filter(|s| s.artifact.interface.writes_shading_rate)
-        .map_or(Selector::DefaultZero, |s| {
-            rate_palette::selector_words(&s.artifact.spirv)
-        })
+    stage.map_or(Selector::DefaultZero, |s| s.rate_selector)
 }
 impl Rates {
     pub(super) fn prepare(

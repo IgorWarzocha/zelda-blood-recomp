@@ -82,6 +82,7 @@ impl StageInvocation {
             artifact: &values.executable.artifact,
             layout: &link.layout,
             graphics_request: link.graphics_request,
+            rate_selector: link.rate_selector,
             runtime_directory: link.runtime_directory,
             banks: &values.banks,
             windows: &values.windows,

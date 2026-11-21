@@ -75,15 +75,35 @@ struct StageLink {
     layout: Arc<[nvn::BindingLayout]>,
     graphics_request: Option<[u8; 32]>,
     runtime_directory: bool,
+    rate_selector: nvn::graphics::rate_palette::Selector,
 }
 
 impl StageLink {
-    fn new(identity: [u8; 32], stage: n::Stage, specialization: &n::Specialization) -> Arc<Self> {
+    fn new(
+        identity: [u8; 32],
+        artifact: &n::Artifact,
+        specialization: &n::Specialization,
+    ) -> Arc<Self> {
+        let selector = if artifact.interface.writes_shading_rate {
+            nvn::graphics::rate_palette::selector_words(&artifact.spirv)
+        } else {
+            nvn::graphics::rate_palette::Selector::DefaultZero
+        };
+        Self::with_selector(identity, artifact.stage, specialization, selector)
+    }
+
+    fn with_selector(
+        identity: [u8; 32],
+        stage: n::Stage,
+        specialization: &n::Specialization,
+        rate_selector: nvn::graphics::rate_palette::Selector,
+    ) -> Arc<Self> {
         Arc::new(Self {
             layout: stage_layout(stage, specialization),
             graphics_request: (stage != n::Stage::Compute && !specialization.fault_capture)
                 .then(|| n::GraphicsRequest::key(identity, specialization)),
             runtime_directory: specialization.runtime_image_directory(),
+            rate_selector,
         })
     }
 }
@@ -190,7 +210,7 @@ impl Compilation {
             .compile_live(source, specialization)
             .map_err(|error| fault(format!("native Ampere source={identity:02x?}: {error}")))?;
         graphics::qualify(&artifact, device)?;
-        let link = StageLink::new(identity, artifact.stage, specialization);
+        let link = StageLink::new(identity, &artifact, specialization);
         self.products.entry(identity).or_default().push(Product {
             specialization: specialization.clone(),
             artifact: Arc::downgrade(&artifact),
@@ -230,18 +250,21 @@ impl Compilation {
                 }
                 let link = product
                     .link
-                    .get_or_insert_with(|| StageLink::new(identity, hit.stage, specialization))
+                    .get_or_insert_with(|| StageLink::new(identity, &hit, specialization))
                     .clone();
                 return Ok(Some((hit, link, product.artifact_use)));
             }
         }
         if specialization.runtime_image_directory()
-            && let Some((hit, artifact_use)) = products.iter().find_map(|p| {
-                p.specialization
-                    .same_executable(specialization)
-                    .then(|| p.artifact.upgrade())
-                    .flatten()
-                    .map(|artifact| (artifact, p.artifact_use))
+            && let Some((hit, artifact_use, selector)) = products.iter_mut().find_map(|p| {
+                if !p.specialization.same_executable(specialization) {
+                    return None;
+                }
+                let artifact = p.artifact.upgrade()?;
+                let link = p
+                    .link
+                    .get_or_insert_with(|| StageLink::new(identity, &artifact, &p.specialization));
+                Some((artifact, p.artifact_use, link.rate_selector))
             })
         {
             // A new live material still needs its exact offline pipeline link;
@@ -252,7 +275,9 @@ impl Compilation {
             if let Some(receipt) = artifact_use {
                 self.compiler.touch_artifact(receipt, &hit);
             }
-            let link = StageLink::new(identity, hit.stage, specialization);
+            // The original executable already owns the output proof. A new
+            // material schema needs its own layout, not another SPIR-V walk.
+            let link = StageLink::with_selector(identity, hit.stage, specialization, selector);
             products.push(Product {
                 specialization: specialization.clone(),
                 artifact: Arc::downgrade(&hit),
