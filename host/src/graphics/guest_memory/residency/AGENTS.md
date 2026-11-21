@@ -1,6 +1,7 @@
 # Architecture priorities
 
 - Retain immutable alias geometry with the original material/resource or native binding owner, beyond one issue cut. Weak nominations keep source identity unrecyclable without extending resource lifetime. Reopen changed mapping incarnations and previously missing owners at their owning mutations; reclaim dead nominations.
+- Material alias products compose shared segments resolved from original immutable TextureEffects allocations. Reuse those segments across changing material combinations without re-expanding regions, hashing every RegionKey or copying Access rows. Before ordered sampled selection, admit only the existing writer profile. Virtual mapping changes and previously missing registry owners retain their original revision/install checks. Bound optional segment metadata, retain weak original source nominations and prune dead nominations; cache pressure falls back to construction rather than refusing admitted work.
 - Keep geometry and byte authority separate. Geometry proves physical layout and exact covered runs. Current CPU visibility, producer completion and accepted write authority are checked at their original ordered boundaries. A retained binding or equal owner plane cannot prove unchanged content.
 - Publish image ownership from one sorted, disjoint texel-run footprint. Reuse that owned footprint for alias geometry, Mirrored authority and physical bridge masks instead of rediscovering row membership for every consumer.
 

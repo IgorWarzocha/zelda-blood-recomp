@@ -3,37 +3,7 @@
 use super::*;
 use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
 
-pub(super) struct Rows {
-    all: Box<[Access]>,
-    writers: Box<[usize]>,
-}
-
-impl Rows {
-    pub(super) fn new(mut all: Vec<Access>) -> Self {
-        all.sort_unstable_by_key(|a| a.image.surface.identity());
-        let writers = all
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| a.write.then_some(i))
-            .collect();
-        Self {
-            all: all.into_boxed_slice(),
-            writers,
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.all.len()
-    }
-
-    fn surface(&self, id: u64) -> &[Access] {
-        let first = self
-            .all
-            .partition_point(|a| a.image.surface.identity() < id);
-        let tail = &self.all[first..];
-        &tail[..tail.partition_point(|a| a.image.surface.identity() == id)]
-    }
-}
+use super::rows::Rows;
 
 pub(super) struct Bound {
     pub material: nvn::DescriptorMaterial,
@@ -112,7 +82,7 @@ impl AliasPoint {
                     self.materials
                         .iter()
                         .filter_map(|m| m.rows.as_ref())
-                        .flat_map(|rows| rows.writers.iter().map(|&i| &rows.all[i])),
+                        .flat_map(|rows| rows.writers()),
                 )
                 .any(|a| replicas::intersects(&a.image, &span))
     }
@@ -224,11 +194,11 @@ impl AliasPoint {
             if let Some(ids) = &choice.surfaces {
                 slices.extend(
                     ids.iter()
-                        .map(|&id| rows.surface(id))
+                        .flat_map(|&id| rows.surface(id))
                         .filter(|r| !r.is_empty()),
                 );
             } else {
-                slices.push(rows.all.as_ref());
+                slices.extend(rows.slices());
             }
         }
         slices
@@ -245,7 +215,7 @@ impl AliasPoint {
         };
         full.iter()
             .filter_map(|m| m.rows.as_ref())
-            .flat_map(|rows| rows.all.iter())
+            .flat_map(|rows| rows.all())
             .chain(selected.unwrap_or_default().iter().flat_map(|r| r.iter()))
             .chain(&self.images)
     }

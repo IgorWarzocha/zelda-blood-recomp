@@ -42,6 +42,10 @@ impl TextureEffects {
     pub(crate) fn rows(&self) -> &[TextureAccess] {
         &self.rows
     }
+    /// Exact immutable effects. These describe geometry, never current byte authority.
+    pub fn accesses(&self) -> &[TextureAccess] {
+        &self.rows
+    }
     pub(crate) fn writes(&self) -> usize {
         self.writers.len()
     }

@@ -191,6 +191,14 @@ impl<'a> Iterator for Iter<'a> {
 impl ExactSizeIterator for Iter<'_> {}
 
 impl DescriptorMaterial {
+    /// Retain original effect allocation identities through downstream geometry conversion.
+    pub fn texture_effects(&self) -> impl Iterator<Item = &Arc<TextureEffects>> {
+        self.0
+            .textures
+            .segments
+            .iter()
+            .map(|segment| &segment.effects)
+    }
     pub fn shared_texture_effects(&self) -> impl Iterator<Item = &Arc<TextureEffects>> {
         self.0.textures.shared()
     }
