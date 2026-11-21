@@ -269,6 +269,19 @@ fn label(p: &Compiled) -> String {
                 ops.insert(name, count as usize);
             }
         }
+        for (name, count) in [
+            "buffer_entry_ranges",
+            "buffer_dependency_points",
+            "buffer_dependency_ranges",
+            "buffer_dependency_bytes",
+        ]
+        .into_iter()
+        .zip(encoding.buffer_work)
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
         let (local_queries, local_batches) = encoding.samples.resolved_work();
         resolved += local_queries;
         batches += local_batches;

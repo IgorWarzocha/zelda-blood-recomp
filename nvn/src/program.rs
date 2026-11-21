@@ -1,3 +1,4 @@
+mod buffers;
 mod encode;
 mod fusion;
 mod images;
@@ -107,6 +108,7 @@ enum Product {
 pub(crate) struct Encoding {
     pub(crate) samples: crate::samples::Effects,
     pub(crate) rendering_work: [u64; 4],
+    pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: Option<crate::timestamp::Batch>,
@@ -302,6 +304,7 @@ impl Compiled {
             product: Product::Ready(Encoding {
                 samples: recorded.samples,
                 rendering_work: recorded.rendering_work,
+                buffer_work: recorded.buffer_work,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
                 timestamps,

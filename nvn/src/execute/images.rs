@@ -50,11 +50,7 @@ pub(super) fn collect(
                 });
             }
         };
-    let shaders = if pipeline.0.point == vk::PipelineBindPoint::COMPUTE {
-        P::COMPUTE_SHADER
-    } else {
-        P::ALL_GRAPHICS
-    };
+    let shaders = super::buffers::shader_stages(pipeline.0.stages);
     for material in packet.materials.iter() {
         for surface in material.read_surfaces() {
             add(

@@ -1,9 +1,10 @@
 use crate::{
     DescriptorMaterial, Draw, Error, MaterialBinding, PhysicalSlice, Pipeline, Recorder,
-    ShaderPacket, Surface, allocation::Span, commands::Op, descriptor::Bound,
+    ShaderPacket, Surface, commands::Op, descriptor::Bound,
 };
 use ash::vk;
 use std::sync::Arc;
+mod buffers;
 mod images;
 mod window_trace;
 pub(crate) use images::ImageUse;
@@ -28,6 +29,7 @@ pub(crate) struct Launch {
     packet: ShaderPacket,
     action: Action,
     images: Arc<[ImageUse]>,
+    buffers: Arc<[crate::hazards::Use]>,
 }
 impl Launch {
     pub(crate) fn kind(&self) -> &'static str {
@@ -119,8 +121,10 @@ impl Launch {
             .pipeline
             .bind(&packet.materials, self.action.binding_layouts())?;
         let images = images::collect(&self.pipeline, &packet, &self.action);
+        let buffers = buffers::collect(&self.pipeline, &packet, &self.action);
         Ok(Arc::new(Self {
             images,
+            buffers,
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
             bound,
@@ -152,24 +156,8 @@ impl Launch {
                 });
         }
     }
-    pub fn spans(&self, mut visit: impl FnMut(&Span, bool)) {
-        for u in self.packet.uses.iter() {
-            visit(&u.range.span, u.write)
-        }
-        for stage in self.packet.materials.iter() {
-            for u in stage.buffers() {
-                visit(&u.range.span, u.write)
-            }
-        }
-        match &self.action {
-            Action::Draw(d) => {
-                for s in d.inputs() {
-                    visit(&s.span, false)
-                }
-            }
-            Action::Indirect(s) => visit(&s.span, false),
-            _ => {}
-        }
+    pub(crate) fn buffer_uses(&self) -> &[crate::hazards::Use] {
+        &self.buffers
     }
     pub fn images(&self, mut visit: impl FnMut(&Surface, bool)) {
         for image in self.images.iter() {
@@ -292,8 +280,10 @@ impl Recorder<'_> {
             _ => {}
         }
         let images = images::collect(p, packet, &action);
+        let buffers = buffers::collect(p, packet, &action);
         self.ops.push(Op::Launch(Arc::new(Launch {
             images,
+            buffers,
             samples: samples.cloned(),
             pipeline: p.clone(),
             bound,

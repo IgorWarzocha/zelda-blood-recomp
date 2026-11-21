@@ -1,5 +1,5 @@
 //! Encode ordered native Vulkan commands and their in-list dependencies.
-use super::{images::Images, rendering::Rendering};
+use super::{buffers, images::Images, rendering::Rendering};
 use crate::{
     Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer, timestamp::Batch,
 };
@@ -34,53 +34,42 @@ pub(super) fn record_op<'a>(
     images: &mut Images,
     rendering: &mut Rendering<'a>,
     published_reads: &mut u64,
+    buffer_work: &mut [u64; 4],
     timestamps: Option<&Batch>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
     if !matches!(op, Op::Launch(launch) if launch.draw().is_some()) {
         rendering.end(ctx, cmd);
     }
+    let uses = buffers::uses(op);
     if let Op::Timestamp(report) = op {
         before_execute();
         // Sample TOP before synchronization for the destination write.
         timestamps
             .expect("retained timestamp batch")
             .report(cmd, report);
-        seen.record(&report.dst, true);
+        seen.released(&uses);
         return Ok(());
     }
-    let conflict = match op {
-        Op::ReadBlocks(r) => seen.conflicts(&r.target, true),
-        Op::Astc(d) => {
-            let mut hit = false;
-            d.spans(|s| hit |= seen.conflicts(s, false));
-            hit
-        }
-        Op::Regions(r) => seen.conflicts(&r.buffer, r.read),
-        Op::Launch(l) => {
-            let mut hit = false;
-            l.spans(|s, w| hit |= seen.conflicts(s, w));
-            hit
-        }
-        Op::Copy { src, dst } => seen.conflicts(src, false) || seen.conflicts(dst, true),
-        Op::Fill { dst, .. } => seen.conflicts(dst, true),
-        Op::Image(copy) => seen.conflicts(&copy.buffer, copy.transfer == Transfer::Read),
-        Op::UploadImage(up) => seen.conflicts(&up.source, false),
-        _ => false,
-    };
+    let dependencies = seen.dependencies(&uses);
     let continue_rendering = matches!(op, Op::Launch(launch)
-        if !conflict && rendering.continues(launch, images));
+        if dependencies.is_empty() && rendering.continues(launch, images));
     if !continue_rendering {
         rendering.end(ctx, cmd);
     }
-    if conflict {
-        let all = vk::PipelineStageFlags2::ALL_COMMANDS;
-        let memory = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
-        dependency(ctx, cmd, all, all, memory, memory);
-        seen.clear()
+    if !dependencies.is_empty() {
+        buffer_work[1] += 1;
+        buffer_work[2] += dependencies.len() as u64;
+        buffer_work[3] += dependencies.iter().map(|b| b.size).sum::<u64>();
+        unsafe {
+            ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&dependencies),
+            );
+        }
     }
+    seen.record(&uses);
     if let Op::Launch(l) = op {
-        l.spans(|s, w| seen.record(s, w));
         let [published, scoped, removed] = images.launch(cmd, l.image_uses(), continue_rendering);
         *published_reads += published;
         rendering.work[2] += scoped;
@@ -100,7 +89,6 @@ pub(super) fn record_op<'a>(
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {
             scene.record(cmd)?;
-            scene.spans(|span| seen.record(span, false));
             scene.images(|surface, _, write| {
                 if write {
                     images.write(surface.0.handle);
@@ -118,12 +106,10 @@ pub(super) fn record_op<'a>(
             }
         }
         Op::ReadBlocks(r) => {
-            seen.record(&r.target, true);
             r.record(cmd);
             // This reads retained compressed blocks, not the decoded Vulkan image.
         }
         Op::Astc(d) => {
-            d.spans(|s| seen.record(s, false));
             d.record(cmd);
             images.write(d.image().0.handle);
         }
@@ -133,7 +119,6 @@ pub(super) fn record_op<'a>(
             images.write(c.dst.0.handle);
         }
         Op::Regions(r) => {
-            seen.record(&r.buffer, r.read);
             r.record(cmd);
             if r.read {
                 images.copy_read(r.image.0.handle);
@@ -162,12 +147,10 @@ pub(super) fn record_op<'a>(
             images.write(surface.0.handle);
         }
         Op::UploadImage(up) => {
-            seen.record(&up.source, false);
             up.record(cmd);
             images.write(up.target.0.handle);
         }
         Op::Image(copy) => {
-            seen.record(&copy.buffer, copy.transfer == Transfer::Read);
             copy.record(cmd, images.copied(copy.surface.0.handle));
             if copy.transfer == Transfer::Read {
                 images.copy_read(copy.surface.0.handle);
@@ -176,8 +159,6 @@ pub(super) fn record_op<'a>(
             }
         }
         Op::Copy { src, dst } => {
-            seen.record(src, false);
-            seen.record(dst, true);
             let region = [vk::BufferCopy {
                 src_offset: src.offset,
                 dst_offset: dst.offset,
@@ -188,13 +169,10 @@ pub(super) fn record_op<'a>(
                     .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &region)
             }
         }
-        Op::Fill { dst, word } => {
-            seen.record(dst, true);
-            unsafe {
-                ctx.vk
-                    .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)
-            }
-        }
+        Op::Fill { dst, word } => unsafe {
+            ctx.vk
+                .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)
+        },
         Op::Barrier => {
             let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
             let access = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;

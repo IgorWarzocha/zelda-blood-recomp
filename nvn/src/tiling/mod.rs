@@ -54,6 +54,17 @@ enum FootprintOwner {
 }
 
 impl Transfer {
+    pub(crate) fn raw_access(&self) -> (Span, bool) {
+        (
+            Span {
+                buffer: self.raw.clone(),
+                offset: self.hazard.start,
+                len: self.hazard.end - self.hazard.start,
+            },
+            self.reverse,
+        )
+    }
+
     pub fn image(&self) -> &Surface {
         &self.image
     }
