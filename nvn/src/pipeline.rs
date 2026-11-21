@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 mod deferred;
+mod diagnostic;
 mod layout;
 pub use deferred::{GraphicsJob, GraphicsStage};
 use layout::sets_layout;
@@ -44,6 +45,7 @@ pub(crate) struct Installed {
     pub stages: vk::ShaderStageFlags,
     pub dynamic_vertex_input: bool,
     pub(crate) compute_fingerprint: Option<[u8; 32]>,
+    shader_identities: OnceLock<Box<[(vk::ShaderStageFlags, [u8; 32])]>>,
 }
 impl Drop for Installed {
     fn drop(&mut self) {
@@ -192,6 +194,7 @@ impl PipelineCompiler {
             stages,
             dynamic_vertex_input,
             compute_fingerprint: None,
+            shader_identities: OnceLock::new(),
             output,
             cache: Default::default(),
         })))

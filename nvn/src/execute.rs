@@ -48,13 +48,73 @@ impl Launch {
                 let _ = write!(label, "{byte:02x}");
             }
         }
+        self.pipeline.append_shader_identities(&mut label);
         match &self.action {
             Action::Dispatch([x, y, z]) => {
                 let _ = write!(label, " groups={x}x{y}x{z}");
             }
             Action::Indirect(_) => label.push_str(" groups=indirect"),
             Action::Draw(draw) => {
-                let _ = write!(label, " draw_area={:?}", draw.area);
+                let area = draw.area;
+                let scissor = draw.scissor;
+                let _ = write!(
+                    label,
+                    " draw_area={}x{} draw_offset={},{} scissor={}x{} vertex_bindings={}",
+                    area.extent.width,
+                    area.extent.height,
+                    area.offset.x,
+                    area.offset.y,
+                    scissor.extent.width,
+                    scissor.extent.height,
+                    draw.vertices.len()
+                );
+                match &draw.args {
+                    crate::DrawArgs::Direct {
+                        count,
+                        instances,
+                        first,
+                        first_instance,
+                    } => {
+                        let _ = write!(
+                            label,
+                            " draw=direct count={count} instances={instances} first={first} first_instance={first_instance}"
+                        );
+                    }
+                    crate::DrawArgs::Indexed {
+                        count,
+                        instances,
+                        first,
+                        vertex_offset,
+                        first_instance,
+                    } => {
+                        let _ = write!(
+                            label,
+                            " draw=indexed count={count} instances={instances} first={first} vertex_offset={vertex_offset} first_instance={first_instance}"
+                        );
+                    }
+                    crate::DrawArgs::Indirect {
+                        source,
+                        indexed,
+                        count,
+                        stride,
+                    } => {
+                        let _ = write!(
+                            label,
+                            " draw=indirect indexed={indexed} indirect_count={count} indirect_stride={stride} indirect_address={:x}",
+                            source.address()
+                        );
+                    }
+                    crate::DrawArgs::Mesh { groups: [x, y, z] } => {
+                        let _ = write!(label, " draw=mesh groups={x}x{y}x{z}");
+                    }
+                    crate::DrawArgs::MeshIndirect { source } => {
+                        let _ = write!(
+                            label,
+                            " draw=mesh_indirect indirect_address={:x}",
+                            source.address()
+                        );
+                    }
+                }
             }
         }
         let mut count = [0, 0];

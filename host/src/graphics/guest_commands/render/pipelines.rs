@@ -162,6 +162,27 @@ struct Executable<'a> {
 }
 
 impl Key {
+    fn capture_shader_identities(&self, pipeline: &Pipeline) {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| {
+            std::env::var("ZELDA_GPU_OPERATION_PROFILE_CAUSAL").as_deref() == Ok("1")
+        }) {
+            return;
+        }
+        let stages = [
+            vk::ShaderStageFlags::VERTEX,
+            vk::ShaderStageFlags::FRAGMENT,
+            vk::ShaderStageFlags::TASK_EXT,
+            vk::ShaderStageFlags::MESH_EXT,
+        ];
+        pipeline.retain_shader_identities(
+            stages
+                .into_iter()
+                .zip(self.stages)
+                .filter_map(|(stage, fingerprint)| fingerprint.map(|id| (stage, id))),
+        );
+    }
+
     fn trace_id(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
@@ -206,6 +227,7 @@ impl Key {
                 .guest_graphics(recipe, shaders, &self.descriptors, p.samples, p.rate.op)
                 .map_err(InstallError::Device)
         })?;
+        self.capture_shader_identities(&pipeline);
         Ok(Installed {
             pipeline,
             effects,

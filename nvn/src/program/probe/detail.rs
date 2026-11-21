@@ -7,8 +7,13 @@ use std::sync::Arc;
 const MAX_OPS: usize = 64;
 
 /// Never replace a program with guest timestamps or a one-shot scene operation.
-pub(super) fn eligible(p: &Compiled, indirect_detail: bool, compute_detail: bool) -> bool {
-    let (mut dispatches, mut indirect, mut tiles) = (0, 0, false);
+pub(super) fn eligible(
+    p: &Compiled,
+    indirect_detail: bool,
+    compute_detail: bool,
+    draw_detail: bool,
+) -> bool {
+    let (mut dispatches, mut indirect, mut draws, mut tiles) = (0, 0, 0, false);
     for (i, op) in p.ops().enumerate() {
         if i >= MAX_OPS {
             return false;
@@ -16,12 +21,15 @@ pub(super) fn eligible(p: &Compiled, indirect_detail: bool, compute_detail: bool
         match op {
             Op::Timestamp(_) | Op::Scene(_) => return false,
             Op::TileTransfer(_) => tiles = true,
+            Op::Launch(l) if l.kind() == "draw" => draws += 1,
             Op::Launch(l) if l.kind() == "dispatch" => dispatches += 1,
             Op::Launch(l) if l.kind() == "dispatch_indirect" => indirect += 1,
             _ => {}
         }
     }
-    if compute_detail {
+    if draw_detail {
+        draws != 0
+    } else if compute_detail {
         dispatches + indirect != 0
     } else if indirect_detail {
         indirect >= 4

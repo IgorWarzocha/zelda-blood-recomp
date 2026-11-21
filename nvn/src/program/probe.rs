@@ -5,6 +5,7 @@ use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 mod detail;
+mod launches;
 mod planes;
 mod stamps;
 use detail::Detail;
@@ -21,8 +22,10 @@ pub(crate) struct Probe {
     remaining: usize,
     phased: bool,
     detailed_remaining: usize,
+    launches_remaining: usize,
     indirect_detail: bool,
     compute_detail: bool,
+    draw_detail: bool,
     pending: VecDeque<(u64, Sample)>,
     pending_marks: usize,
     cache: Cache,
@@ -39,6 +42,7 @@ impl Probe {
         self.indirect_detail =
             std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("indirect-compute");
         self.compute_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("compute");
+        self.draw_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("draw");
     }
 
     pub(crate) fn begin(
@@ -55,8 +59,9 @@ impl Probe {
             self.sampled_generation = generation;
             self.planes.gap();
             self.remaining = MAX_MARKS;
+            self.launches_remaining = launches::LIMIT;
             // The route controller uses generation 1 for verified Options.
-            self.detailed_remaining = if self.compute_detail {
+            self.detailed_remaining = if self.compute_detail || self.draw_detail {
                 64
             } else if (self.phased && generation == 1) || self.indirect_detail {
                 MAX_DETAILED
@@ -89,9 +94,14 @@ impl Probe {
         self.remaining -= count;
         let detail_slot = (self.detailed_remaining != 0)
             .then(|| {
-                lists
-                    .iter()
-                    .position(|p| detail::eligible(&p.0, self.indirect_detail, self.compute_detail))
+                lists.iter().position(|p| {
+                    detail::eligible(
+                        &p.0,
+                        self.indirect_detail,
+                        self.compute_detail,
+                        self.draw_detail,
+                    )
+                })
             })
             .flatten();
         self.detailed_remaining -= usize::from(detail_slot.is_some());
@@ -101,12 +111,21 @@ impl Probe {
         } else {
             Vec::new()
         };
+        let remaining = self.launches_remaining;
+        let launches = launches::capture(lists, &mut self.launches_remaining);
+        if remaining != 0 && self.launches_remaining == 0 {
+            eprintln!(
+                "nvn.gpu_launch_limit phase={generation} limit={}",
+                launches::LIMIT
+            );
+        }
         Ok(Some(Sample::new(
             stamps,
             lists,
             generation,
             detail_slot,
             planes,
+            launches,
         )))
     }
 
@@ -155,6 +174,7 @@ pub(crate) struct Sample {
     labels: Vec<String>,
     detail: Option<Detail>,
     planes: Vec<String>,
+    launches: Vec<String>,
     start: Instant,
     generation: u64,
 }
@@ -166,6 +186,7 @@ impl Sample {
         generation: u64,
         detail_slot: Option<usize>,
         planes: Vec<String>,
+        launches: Vec<String>,
     ) -> Self {
         let start = Instant::now();
         let labels = lists.iter().map(Program::diagnostic_label).collect();
@@ -183,6 +204,7 @@ impl Sample {
             labels,
             detail,
             planes,
+            launches,
             start,
             generation,
         }
@@ -236,6 +258,9 @@ impl Sample {
         }
         for line in &self.planes {
             eprintln!("{line} batch={value} phase={generation} owner={owner}");
+        }
+        for line in &self.launches {
+            eprintln!("nvn.gpu_launch batch={value} phase={generation} owner={owner} {line}");
         }
     }
 }
