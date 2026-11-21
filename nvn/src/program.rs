@@ -11,6 +11,7 @@ pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;
 mod stream;
+mod timestamps;
 pub(crate) mod window_trace;
 use crate::surface::Surface;
 use crate::{
@@ -52,7 +53,9 @@ impl Program {
     }
 
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
-        self.0.source.refers_to(query)
+        std::iter::once(&*self.0.source)
+            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
+            .any(|source| source.refers_to(query))
     }
 
     pub fn texture_writes(&self) -> &[crate::TextureAccess] {
@@ -91,9 +94,15 @@ impl Program {
         self.0.source.ops.len()
     }
 
-    pub fn needs_materials(&self) -> bool {
-        matches!(self.0.product, Product::Material(_))
+    pub fn needs_linking(&self) -> bool {
+        matches!(self.0.product, Product::Linking(_))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RecordingMode {
+    Immediate,
+    Ordered,
 }
 
 pub(crate) struct Compiled {
@@ -108,7 +117,7 @@ pub(crate) struct Compiled {
 
 enum Product {
     Ready(Encoding),
-    Material(Box<ordered::Encodings>),
+    Linking(Box<ordered::Encodings>),
     Recording(preparation::Completion),
 }
 
@@ -118,7 +127,7 @@ pub(crate) struct Encoding {
     pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
-    timestamps: Option<crate::timestamp::Batch>,
+    timestamps: timestamps::Batches,
     slot: Option<storage::Slot>,
     pub cmd: vk::CommandBuffer,
     writes: Vec<Surface>,
@@ -141,7 +150,7 @@ impl Encoding {
     }
 
     pub fn has_timestamps(&self) -> bool {
-        self.timestamps.is_some()
+        !self.timestamps.is_empty()
     }
 
     pub fn has_scene(&self) -> bool {
@@ -181,7 +190,7 @@ impl Compiled {
     pub fn encoding(&self) -> Result<&Encoding, Error> {
         match &self.product {
             Product::Ready(encoding) => Ok(encoding),
-            Product::Material(_) => Err(Error::Invalid("native program has unresolved materials")),
+            Product::Linking(_) => Err(Error::Invalid("native program has not been linked")),
             Product::Recording(_) => {
                 Err(Error::Invalid("native program has not finished recording"))
             }
@@ -206,9 +215,10 @@ impl Compiled {
         r: Recording,
         clock: Option<&Arc<crate::timestamp::Engine>>,
         window_extent: Option<[u32; 2]>,
+        mode: RecordingMode,
     ) -> Result<Program, Error> {
         let (source, footprint, ctx, revision) = Source::detach(r, window_extent);
-        Self::prepare(source, footprint, &ctx, revision, clock)
+        Self::prepare(source, footprint, &ctx, revision, clock, mode)
     }
 
     fn prepare(
@@ -217,14 +227,17 @@ impl Compiled {
         ctx: &Arc<Context>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
+        mode: RecordingMode,
     ) -> Result<Program, Error> {
         source.seal(footprint);
-        if !source.metadata().late_launches.is_empty() {
+        if !source.metadata().late_launches.is_empty()
+            || matches!(mode, RecordingMode::Ordered) && source.can_group()
+        {
             return Ok(Self::unencoded(
                 source,
                 ctx.clone(),
                 revision,
-                Product::Material(Box::default()),
+                Product::Linking(Box::default()),
             ));
         }
         Self::build(ctx, source, Vec::new(), Vec::new(), revision, clock)
@@ -275,12 +288,10 @@ impl Compiled {
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
     ) -> Result<Program, Error> {
-        let timestamps = if source.timestamp_count == 0 {
-            None
-        } else {
-            let clock = clock.ok_or(Error::Invalid("NVN timestamp clock not installed"))?;
-            Some(crate::timestamp::Batch::new(clock, source.timestamp_count)?)
-        };
+        let timestamps = timestamps::Batches::new(
+            std::iter::once(&*source).chain(tail.iter().map(|fragment| &*fragment.source)),
+            clock,
+        )?;
         let slot = ctx.program_storage()?;
         let stream = Stream {
             source: &source,
@@ -288,15 +299,14 @@ impl Compiled {
             launches: &replacements,
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
-        let recorded = match slot
-            .record(|cmd| stream::record(ctx, streams, cmd, timestamps.as_ref(), None, None))
-        {
-            Ok(body) => body,
-            Err(e) => {
-                ctx.retire_program_storage(slot);
-                return Err(e);
-            }
-        };
+        let recorded =
+            match slot.record(|cmd| stream::record(ctx, streams, cmd, &timestamps, None, None)) {
+                Ok(body) => body,
+                Err(e) => {
+                    ctx.retire_program_storage(slot);
+                    return Err(e);
+                }
+            };
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,

@@ -1,5 +1,9 @@
 use super::Preparation;
-use crate::{Error, Program, Recorder, Recording, map::Maps, program::Compiled};
+use crate::{
+    Error, Program, Recorder, Recording,
+    map::Maps,
+    program::{Compiled, RecordingMode},
+};
 use std::sync::atomic::Ordering;
 
 impl Preparation {
@@ -73,13 +77,23 @@ impl Preparation {
         Ok(result)
     }
 
-    pub fn finish(&self, mut owned: Recording) -> Result<Program, Error> {
+    pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
+        self.finish_mode(owned, RecordingMode::Immediate)
+    }
+
+    /// Seal immutable sources for ordered queue linking without an eager
+    /// command buffer. Explicit standalone sources retain immediate encoding.
+    pub fn finish_linkable(&self, owned: Recording) -> Result<Program, Error> {
+        self.finish_mode(owned, RecordingMode::Ordered)
+    }
+
+    fn finish_mode(&self, mut owned: Recording, mode: RecordingMode) -> Result<Program, Error> {
         owned.validate(self.context(), &self.0.mappings)?;
         if !owned.pipelines_ready()? {
             return Err(Error::Invalid("recording has an unresolved pipeline"));
         }
         let ops = owned.ops.len() as u64;
-        let program = Compiled::finish(owned, self.0.clock.get(), self.window_extent())?;
+        let program = Compiled::finish(owned, self.0.clock.get(), self.window_extent(), mode)?;
         self.context().work.ops.fetch_add(ops, Ordering::Relaxed);
         Ok(program)
     }

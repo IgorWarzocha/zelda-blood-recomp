@@ -4,7 +4,7 @@ use crate::{Device, Error, PhysicalSlice, Program, Readback, Submission, command
 use std::{borrow::Cow, sync::Arc};
 
 const MAX_FRAGMENTS: usize = 32;
-const MAX_OPS: usize = 128;
+pub(super) const MAX_OPS: usize = 128;
 
 pub(super) struct Fragment {
     pub source: Arc<Source>,
@@ -26,9 +26,7 @@ impl Fragment {
     }
 
     fn can_group(&self) -> bool {
-        self.source.timestamp_count == 0
-            && !self.source.metadata().has_scene
-            && self.source.window_extent.is_none()
+        self.source.can_group()
     }
 }
 
@@ -58,6 +56,36 @@ struct Stats {
     reused: usize,
     recorded: usize,
     fused: usize,
+    source_linkable: usize,
+    source_preencoded: usize,
+    timestamp_sources: usize,
+    scene_sources: usize,
+    window_sources: usize,
+    oversize_sources: usize,
+    linked_preencoded: usize,
+    grouped_recordings: usize,
+    max_group_members: usize,
+    fused_timestamp_sources: usize,
+    record_wall_ns: u64,
+}
+
+impl Stats {
+    fn sources(original: &[Program]) -> Self {
+        let mut stats = Self::default();
+        if platform::frame_trace::configured() {
+            for program in original {
+                let source = &program.0.source;
+                stats.source_linkable += usize::from(program.needs_linking());
+                stats.source_preencoded +=
+                    usize::from(matches!(program.0.product, Product::Ready(_)));
+                stats.timestamp_sources += usize::from(source.timestamp_count != 0);
+                stats.scene_sources += usize::from(source.metadata().has_scene);
+                stats.window_sources += usize::from(source.window_extent.is_some());
+                stats.oversize_sources += usize::from(source.ops.len() > MAX_OPS);
+            }
+        }
+        stats
+    }
 }
 
 impl<'a> OrderedBatch<'a> {
@@ -72,7 +100,7 @@ impl<'a> OrderedBatch<'a> {
             pending_ops: 0,
             cut: None,
             failed: false,
-            stats: Stats::default(),
+            stats: Stats::sources(original),
         }
     }
 
@@ -117,6 +145,7 @@ impl<'a> OrderedBatch<'a> {
             .get(index)
             .filter(|_| index >= self.next)
             .ok_or(Error::Invalid("ordered batch index"))?;
+        let preencoded = matches!(original.0.product, Product::Ready(_));
         let linked = device.link_ordered(original, transfers, launches)?;
         self.cut.get_or_insert((index, device.maps.revision()));
         if self.next != index {
@@ -126,6 +155,7 @@ impl<'a> OrderedBatch<'a> {
         }
         self.next = index + 1;
         self.stats.linked += 1;
+        self.stats.linked_preencoded += usize::from(preencoded);
         match linked {
             Linked::Cached(program) => {
                 self.flush(device)?;
@@ -160,6 +190,16 @@ impl<'a> OrderedBatch<'a> {
         if self.pending.is_empty() {
             return Ok(());
         }
+        let members = self.pending.len();
+        self.stats.max_group_members = self.stats.max_group_members.max(members);
+        if members > 1 {
+            self.stats.grouped_recordings += 1;
+            self.stats.fused_timestamp_sources += self
+                .pending
+                .iter()
+                .filter(|fragment| fragment.source.timestamp_count != 0)
+                .count();
+        }
         let first = self.pending.remove(0);
         let tail = if self.pending.is_empty() {
             Box::default()
@@ -168,6 +208,7 @@ impl<'a> OrderedBatch<'a> {
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
+        let begin = platform::frame_trace::configured().then(platform::frame_trace::now_ns);
         let program = Compiled::build_streams(
             device.context(),
             first.source,
@@ -177,9 +218,12 @@ impl<'a> OrderedBatch<'a> {
             device.maps.revision(),
             device.timestamps.as_ref().map(|clock| &clock.engine),
         )?;
+        if let Some(begin) = begin {
+            self.stats.record_wall_ns += platform::frame_trace::now_ns().saturating_sub(begin);
+        }
         if let Some(key) = self.first_key.take()
             && !fused
-            && let Product::Material(cache) = &self.original[self.first].0.product
+            && let Product::Linking(cache) = &self.original[self.first].0.product
         {
             cache.insert(key, &program)?;
         }
@@ -232,7 +276,7 @@ impl LinkedBatch<'_> {
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -240,6 +284,17 @@ impl LinkedBatch<'_> {
                     self.stats.recorded,
                     self.stats.fused,
                     physical - first_use,
+                    self.stats.source_linkable,
+                    self.stats.source_preencoded,
+                    self.stats.timestamp_sources,
+                    self.stats.scene_sources,
+                    self.stats.window_sources,
+                    self.stats.oversize_sources,
+                    self.stats.linked_preencoded,
+                    self.stats.grouped_recordings,
+                    self.stats.max_group_members,
+                    self.stats.fused_timestamp_sources,
+                    self.stats.record_wall_ns,
                 ),
             );
         }

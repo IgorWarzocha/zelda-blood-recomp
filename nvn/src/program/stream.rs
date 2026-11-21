@@ -47,7 +47,7 @@ pub(super) fn record<'a>(
     ctx: &Context,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
     cmd: vk::CommandBuffer,
-    timestamps: Option<&crate::timestamp::Batch>,
+    timestamps: &super::timestamps::Batches,
     marks: Option<Marks>,
     query_slots: Option<&[crate::samples::query::Query]>,
 ) -> Result<Recorded, Error> {
@@ -88,10 +88,11 @@ pub(super) fn record<'a>(
     let mut seen = Hazards::default();
     let mut images = Images::default();
     let mut rendering = Rendering::default();
-    if let Some(batch) = timestamps {
-        batch.begin(cmd);
-    }
-    for stream in streams {
+    // Query resets must be outside rendering. Each source occurrence owns
+    // disjoint query slots, so all resets precede the first operation safely.
+    timestamps.begin(cmd);
+    for (source, stream) in streams.enumerate() {
+        let timestamps = timestamps.for_source(source);
         for op in stream.ops() {
             if samples.needs_outside_rendering(op) {
                 rendering.end(ctx, cmd);

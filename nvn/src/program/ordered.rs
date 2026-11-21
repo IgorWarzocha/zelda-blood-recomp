@@ -142,7 +142,7 @@ impl Encodings {
         let mut variants = self
             .0
             .lock()
-            .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
+            .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
         let Some(index) = variants.iter().position(|selected| selected.key == key) else {
             return Ok(None);
         };
@@ -158,7 +158,7 @@ impl Encodings {
             let mut variants = self
                 .0
                 .lock()
-                .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
+                .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
             let prior =
                 if let Some(index) = variants.iter().position(|selected| selected.key == key) {
                     variants.remove(index)
@@ -222,7 +222,7 @@ impl Device {
         program.validate(&self.maps)?;
         let key = if transfers.is_empty()
             && !program.source.metadata().has_scene
-            && let super::Product::Material(cache) = &program.product
+            && let super::Product::Linking(cache) = &program.product
         {
             let key = Encodings::key(launches);
             if let Some(bound) = cache.lookup(&key)? {

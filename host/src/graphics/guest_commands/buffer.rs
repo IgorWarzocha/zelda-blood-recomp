@@ -96,7 +96,7 @@ impl Buffer {
 
     fn seal_chunk(&mut self, device: &nvn::Device) -> Result<(), BootFault> {
         if let Some(recording) = self.recording.take() {
-            let part = device.finish(recording).map_err(fault)?;
+            let part = device.finish_linkable(recording).map_err(fault)?;
             self.list()?.parts.push(Part::Native(part));
         }
         Ok(())

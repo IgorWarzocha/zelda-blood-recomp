@@ -293,7 +293,7 @@ impl Aliases {
                 selection.report(index);
             }
             selection.emit_materials();
-            if bridges.is_empty() && !programs[index].needs_materials() {
+            if bridges.is_empty() && !programs[index].needs_linking() {
                 continue;
             }
             if let Some(audit) = &mut audit {

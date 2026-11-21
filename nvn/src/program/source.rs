@@ -73,6 +73,12 @@ impl Source {
         self.raw.lock().unwrap().take();
     }
 
+    pub fn can_group(&self) -> bool {
+        !self.metadata().has_scene
+            && self.window_extent.is_none()
+            && self.ops.len() <= super::fusion::MAX_OPS
+    }
+
     pub fn uploads_ready(&self) -> Result<bool, crate::Error> {
         if self.uploads_ready.load(Ordering::Acquire) {
             return Ok(true);

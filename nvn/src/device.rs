@@ -125,6 +125,10 @@ impl Device {
     pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
         self.preparation.finish(owned)
     }
+    /// Seal a logical queue source; ordered issue selects its physical group.
+    pub fn finish_linkable(&self, owned: Recording) -> Result<Program, Error> {
+        self.preparation.finish_linkable(owned)
+    }
     /// Order future accesses after this producer without parking the submitting CPU.
     pub fn queue_wait(&mut self, s: &Submission) -> Result<Submission, Error> {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {

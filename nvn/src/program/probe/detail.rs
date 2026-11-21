@@ -119,7 +119,7 @@ impl Detail {
             ctx,
             p.streams(),
             detail.cmd,
-            None,
+            &p.encoding()?.timestamps,
             Some(detail.marks),
             Some(&p.encoding()?.samples.slots),
         )?);

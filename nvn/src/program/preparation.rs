@@ -1,6 +1,6 @@
-//! Physical recording needs the sealed source and its owners, not a live
-//! guest device, mapping catalogue, queue, or guest continuation.
-use super::{Compiled, Product, Program, Source, shader_data};
+//! Seal admitted source metadata independently of the guest owner. Compatible
+//! sources remain unencoded until ordered issue chooses their physical group.
+use super::{Compiled, Product, Program, RecordingMode, Source, shader_data};
 use crate::{Device, Error, Preparation, Recording, footprint::Footprint, timestamp::Engine};
 use std::{
     sync::{
@@ -32,8 +32,11 @@ impl Completion {
             platform::frame_trace::event(
                 "nvn_recording_ready",
                 format_args!(
-                    "program={id} waiting_since_ns={begin} ok={}",
-                    result.is_ok()
+                    "program={id} waiting_since_ns={begin} ok={} encoded={}",
+                    result.is_ok(),
+                    result
+                        .as_ref()
+                        .is_ok_and(|program| matches!(program.0.product, Product::Ready(_)))
                 ),
             );
         }
@@ -54,13 +57,14 @@ impl Job {
         let Some(retained) = self.retained.upgrade() else {
             return false;
         };
-        let encoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Compiled::prepare(
                 retained.source.clone(),
                 self.footprint,
                 &retained.ctx,
                 self.revision,
                 self.clock.as_ref(),
+                RecordingMode::Ordered,
             )
         }))
         .unwrap_or(Err(Error::Invalid(
@@ -69,12 +73,13 @@ impl Job {
         let Product::Recording(result) = &retained.product else {
             unreachable!("only detached native recordings have encoding jobs");
         };
-        result.publish(Arc::as_ptr(&retained) as usize, encoded)
+        result.publish(Arc::as_ptr(&retained) as usize, prepared)
     }
 }
 
-/// Bounded parallel encoders. Only already sealed native sources cross this
-/// boundary. Each accepted list still holds its own logical queue positions.
+/// Bounded native preparation. Workers seal the original admitted sources;
+/// only sources requiring standalone encoding are recorded here. Every accepted
+/// list keeps its logical queue positions until ordered linking.
 pub struct RecordingPool {
     send: Option<mpsc::Sender<Work>>,
     workers: Vec<JoinHandle<()>>,
@@ -182,8 +187,8 @@ impl Device {
 }
 
 impl Preparation {
-    /// Retain the already validated guest operands. Physical recording may
-    /// run independently; mapping invalidation is rechecked at actual issue.
+    /// Retain already validated guest operands and seal their metadata on the
+    /// worker. Ordered issue chooses physical groups and rechecks mappings.
     pub fn finish_retained(
         &self,
         mut recording: Recording,
@@ -217,7 +222,8 @@ impl Preparation {
 }
 
 impl Program {
-    /// A ready prefix consumes the physical result, not the logical placeholder.
+    /// A ready prefix consumes the sealed source result, not the preparation
+    /// placeholder. Compatible sources still need ordered physical linking.
     /// Subscribe only at the first missing result, atomically with the poll.
     pub fn prepared(&self) -> Result<Option<Program>, Error> {
         let Product::Recording(completion) = &self.0.product else {
