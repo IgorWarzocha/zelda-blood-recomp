@@ -20,7 +20,7 @@ pub(in crate::graphics) use stream::Accepted;
 pub(super) struct Queue {
     samples: Option<nvn::Samples>,
     pub(super) tail: Option<nvn::Submission>,
-    identity: u32,
+    pub(super) identity: u32,
     device: DeviceRef,
     command_bytes: u64,
     control_bytes: u64,
