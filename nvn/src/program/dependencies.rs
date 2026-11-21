@@ -13,12 +13,12 @@ pub(super) const WORK_NAMES: [&str; 12] = [
     "indirect_barriers",
     "cache_barriers",
     "deferred_barriers",
-    "native_barriers",
+    "dependency_barriers",
     "barrier_scope_ends",
     "unknown_barriers",
     "tiled_actions",
     "tiled_flushes",
-    "barrier_draw_continuations",
+    "barrier_readonly_crossings",
 ];
 
 #[derive(Default)]

@@ -17,8 +17,9 @@ pub(super) enum Cut {
 #[derive(Default)]
 pub(super) struct Rendering<'a> {
     current: Option<&'a Draw>,
-    // Instances, continued draws, scoped acquires, attachment acquires removed.
-    pub(crate) work: [u64; 4],
+    // Instances, continued draws, scoped acquires, removed attachment acquires,
+    // rate conversions, and conversions reused within the same instance.
+    pub(crate) work: [u64; 6],
     pub(crate) cuts: [u64; 6],
 }
 
@@ -35,8 +36,12 @@ impl<'a> Rendering<'a> {
         let (Some(prior), Some(next)) = (self.current, launch.draw()) else {
             return Err(Cut::Target);
         };
-        if prior.rate.is_some()
-            || next.rate.is_some()
+        let same_rate = match (&prior.rate, &next.rate) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_plan(b),
+            _ => false,
+        };
+        if !same_rate
             || prior.area != next.area
             || prior.colors.len() != next.colors.len()
             || !prior
@@ -50,7 +55,8 @@ impl<'a> Rendering<'a> {
             return Err(Cut::Target);
         }
         // Descriptor writes and attachment feedback keep their outside-rendering
-        // acquire. Fresh shader readers already have the producer publication.
+        // acquire. The rate source is a shader reader too. These proofs preserve
+        // its converted pixels only while this rendering instance stays open.
         if launch
             .image_uses()
             .iter()
@@ -65,6 +71,9 @@ impl<'a> Rendering<'a> {
     pub(super) fn accept(&mut self, draw: &'a Draw, continued: bool) {
         self.current = Some(draw);
         self.work[usize::from(continued)] += 1;
+        if draw.rate.is_some() {
+            self.work[4 + usize::from(continued)] += 1;
+        }
     }
 
     pub(super) fn end(&mut self, ctx: &Context, cmd: vk::CommandBuffer, cut: Cut) {

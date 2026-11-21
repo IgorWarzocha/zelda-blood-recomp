@@ -273,7 +273,7 @@ impl LinkedBatch<'_> {
                         let [r, w] = program.0.encoding().unwrap().image_publication;
                         [reads + r, releases + w]
                     });
-            let mut rendering = [0u64; 4];
+            let mut rendering = [0u64; 6];
             let mut cuts = [0u64; 6];
             let mut query = [0u64; 5];
             let mut dependencies = [0u64; 12];
@@ -303,7 +303,7 @@ impl LinkedBatch<'_> {
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} native_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_draw_continuations={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -326,6 +326,8 @@ impl LinkedBatch<'_> {
                     rendering[1],
                     rendering[2],
                     rendering[3],
+                    rendering[4],
+                    rendering[5],
                     cuts[0],
                     cuts[1],
                     cuts[2],

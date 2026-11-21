@@ -290,6 +290,8 @@ fn label(p: &Compiled) -> String {
             "render_continued",
             "image_scoped_acquire",
             "attachment_acquire_removed",
+            "rate_conversions",
+            "rate_reused",
         ]
         .into_iter()
         .zip(encoding.rendering_work)

@@ -125,7 +125,7 @@ enum Product {
 
 pub(crate) struct Encoding {
     pub(crate) samples: crate::samples::Effects,
-    pub(crate) rendering_work: [u64; 4],
+    pub(crate) rendering_work: [u64; 6],
     pub(crate) rendering_cuts: [u64; 6],
     pub(crate) query_work: [u64; 5],
     pub(crate) dependency_work: [u64; 12],

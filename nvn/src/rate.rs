@@ -81,6 +81,10 @@ impl Preparation {
     }
 }
 impl RateBinding {
+    // The plan fixes both views and conversion parameters, not source pixels.
+    pub(crate) fn same_plan(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub(crate) fn source(&self) -> &TextureView {
         &self.0.source
     }

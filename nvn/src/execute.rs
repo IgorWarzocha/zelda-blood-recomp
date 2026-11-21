@@ -263,6 +263,7 @@ impl Launch {
             .ok_or(Error::Invalid("unresolved executable at native encoding"))?;
         let vk = &p.ctx.vk;
         if let Action::Draw(d) = &self.action
+            && !continue_rendering
             && let Some(rate) = &d.rate
         {
             rate.convert(cmd)
