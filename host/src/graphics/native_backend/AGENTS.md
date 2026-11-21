@@ -1,0 +1,4 @@
+- SubmitCommands may return only after retaining the selected lists and observed operands, reserving their queue position and sync order, and owning the metadata lease. Native realization may then continue on the preparation worker.
+- Keep metadata registration, remapping and retirement excluded until preparation finishes. Mapped flush and invalidate use exact visibility owners under GuestDevice and do not mutate metadata.
+- Admission is not physical completion. Queue fences and waits observe the reserved logical end. Preparation failures remain visible through the shared worker failure owner.
+- Join accepted preparation before stopping queue issue or page publication. Never drop retained inputs while a worker can still read them.

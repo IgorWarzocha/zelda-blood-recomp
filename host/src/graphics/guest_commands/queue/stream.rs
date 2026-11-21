@@ -161,6 +161,7 @@ pub(super) fn submit(
     prepared: Prepared,
     shared: SharedDevice,
     address: u64,
+    accepted: impl FnOnce() -> Result<(), BootFault>,
 ) -> Result<(), BootFault> {
     let _realize = platform::frame_trace::Span::begin(
         "nvn_submit_realize",
@@ -169,19 +170,7 @@ pub(super) fn submit(
     let (space, progress) =
         active::with_rest(|rest| (rest.space.clone(), rest.workers.graphics_progress().clone()));
     let reservation = Reservation::new();
-    let (
-        mut loan,
-        mut context,
-        samples,
-        identity,
-        modes,
-        bytes,
-        control_bytes,
-        scene_enabled,
-        records,
-        native,
-        syncs,
-    ) = {
+    let (mut loan, mut context, samples, identity, modes, scene_enabled, records, native, syncs) = {
         let _admit =
             platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
         let mut guest = lock_device(&shared)?;
@@ -213,6 +202,10 @@ pub(super) fn submit(
         let syncs = SyncPlan::capture(&prepared.lists)?;
         let (context, samples, identity) =
             (queue.context.clone(), queue.samples.clone(), queue.identity);
+        // Logical accounting is visible when SubmitCommands returns. Physical
+        // issue remains represented by the reserved end and its own receipt.
+        queue.command_bytes = bytes;
+        queue.control_bytes = control_bytes;
         queue.work.push_back(Work::Preparing(reservation.clone()));
         state.pending.insert(address);
         state.wake.notify();
@@ -223,8 +216,6 @@ pub(super) fn submit(
             samples,
             identity,
             modes,
-            bytes,
-            control_bytes,
             scene_enabled,
             records,
             native,
@@ -246,6 +237,10 @@ pub(super) fn submit(
         first_issue_after_programs: None,
         complete: false,
     };
+    // All caller-owned handles, observed values, sync order and queue lifetime
+    // are retained. The worker keeps the metadata lease until realization ends.
+    // Guest event producers can now run while the native suffix is prepared.
+    accepted()?;
     let result = {
         let _detached = platform::frame_trace::Span::begin(
             "nvn_submit_detached",
@@ -279,8 +274,6 @@ pub(super) fn submit(
                 .get_mut(&address)
                 .ok_or_else(|| fault("NVN preparation queue retired before completion"))?;
             queue.context = context;
-            queue.command_bytes = bytes;
-            queue.control_bytes = control_bytes;
             output.complete = true;
             Ok(())
         })()

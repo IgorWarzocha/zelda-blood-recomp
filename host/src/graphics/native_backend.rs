@@ -5,7 +5,9 @@ mod operand;
 mod preparation;
 pub(in crate::graphics) use preparation::Preparation;
 mod mutation;
+mod submission;
 pub(crate) use operand::try_zero_pair;
+pub(crate) use submission::Worker as SubmissionWorker;
 mod route;
 
 use super::{
@@ -23,9 +25,9 @@ pub(crate) type SharedDevice = Arc<Owners>;
 pub(crate) struct Owners {
     gpu: Mutex<GuestDevice>,
     recorders: Arc<Mutex<guest_commands::Recorders>>,
-    // Submit/mutation acquire these before Device. Queue progress and CPU
-    // publication never acquire them and can run during detached preparation.
-    preparing: Mutex<()>,
+    // The preparation worker owns the metadata read lease from accepted
+    // reservation through realization. Visibility and queue progress stay free.
+    submissions: std::sync::OnceLock<std::sync::mpsc::SyncSender<Option<submission::Job>>>,
     metadata: std::sync::RwLock<()>,
 }
 
@@ -35,7 +37,7 @@ impl Owners {
         Ok(Arc::new(Self {
             recorders: gpu.commands.recorders.clone(),
             gpu: Mutex::new(gpu),
-            preparing: Mutex::new(()),
+            submissions: std::sync::OnceLock::new(),
             metadata: std::sync::RwLock::new(()),
         }))
     }
@@ -277,18 +279,7 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
             deferred: None,
             can_retry: false,
         })?;
-        let workers = active::with_rest(|rest| rest.workers.clone());
-        return workers.wait_host_once(cpu, || {
-            let _serial = device
-                .preparing
-                .lock()
-                .map_err(|_| fault("poisoned NVN preparation admission"))?;
-            let _metadata = device
-                .metadata
-                .read()
-                .map_err(|_| fault("poisoned NVN metadata admission"))?;
-            prepared.issue(device.clone(), address)
-        });
+        return submission::accept(cpu, &device, prepared, address);
     }
     let mut retry = false;
     loop {

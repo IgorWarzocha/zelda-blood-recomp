@@ -343,8 +343,9 @@ impl Prepared {
         self,
         owner: crate::graphics::native_backend::SharedDevice,
         address: u64,
+        accepted: impl FnOnce() -> Result<(), BootFault>,
     ) -> Result<(), BootFault> {
-        stream::submit(self, owner, address)
+        stream::submit(self, owner, address, accepted)
     }
 }
 

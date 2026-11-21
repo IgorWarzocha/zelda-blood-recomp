@@ -115,6 +115,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     };
     let start = boot.rest.start;
     let _guard = active::install(&mut boot);
+    let preparation = crate::graphics::native_backend::SubmissionWorker::start()?;
     let call = crate::native::call(
         &mut cpu,
         start,
@@ -122,7 +123,9 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     );
     let joined = workers.join();
     // No native instruction can fault after the main call and workers return.
-    // Stop retained queue issue before removing native CPU publication.
+    // Accepted preparation may still publish a retained native suffix. Join it
+    // before queue issue and CPU publication lose their progress services.
+    drop(preparation);
     drop(native_queue);
     drop(page_broker);
     // Service destruction joins audio producers. Keep the kernel alive, but
@@ -135,7 +138,9 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         (std::mem::take(&mut *ipc), poisoned)
     };
     drop(services);
-    let result = match workers.failure_result().err()
+    let result = match workers
+        .failure_result()
+        .err()
         .or_else(|| joined.err())
         .or_else(|| ipc_poisoned.then_some(BootFault::Poisoned { what: "IPC" }))
         .or_else(|| call.err())
