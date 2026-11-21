@@ -11,7 +11,10 @@ use std::{
 
 const LANES: usize = 8;
 const PAGE_SLOTS: u32 = 32;
-const IDLE_PAGES_PER_LANE: usize = 2;
+// Retain a bounded working set of completed recordings across issue bursts.
+// Active slots are owned separately and are never reclaimed to meet this cap.
+const IDLE_RECORDING_SLOTS: usize = 4096;
+const IDLE_PAGES_PER_LANE: usize = IDLE_RECORDING_SLOTS / (LANES * PAGE_SLOTS as usize);
 
 static NEXT_LANE: AtomicUsize = AtomicUsize::new(0);
 std::thread_local! {
@@ -28,6 +31,7 @@ struct Lane {
     idle_pages: usize,
     requests: u64,
     reset_buffers: u64,
+    retired_pages: u64,
 }
 
 struct Page {
@@ -83,11 +87,13 @@ impl Context {
             platform::frame_trace::event(
                 "nvn_program_storage",
                 format_args!(
-                    "lane={index} previous_requests={} pages_allocated={} reset_buffers={} idle_pages={}",
+                    "lane={index} previous_requests={} pages_allocated={} reset_buffers={} idle_pages={} pages_retired={} idle_page_limit={}",
                     lane.requests - 1,
                     lane.serial,
                     lane.reset_buffers,
                     lane.idle_pages,
+                    lane.retired_pages,
+                    IDLE_PAGES_PER_LANE,
                 ),
             );
         }
@@ -199,6 +205,7 @@ impl Context {
                 // A full free list certifies no recording or physical
                 // submission still has a slot. Release outside the lane lock.
                 let retired = lane.ready.remove(&serial);
+                lane.retired_pages += 1;
                 drop(lane);
                 drop(retired);
             }
