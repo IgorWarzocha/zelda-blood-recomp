@@ -23,7 +23,7 @@ Separate immutable compilation identity from live execution authority. Trace omi
 
 Inspect work before a warm cache hit. Retain decoded sources and compiler products through live consumers instead of repeatedly encoding or copying them. Defer expensive preparation until a real consumer needs it. Keep final validation when collapsing process or transport boundaries.
 
-Verify activation as well as generation. A host rebuild may leave an old guest library or shader product loaded. Smaller IR and static native coverage do not establish dynamic speed. Compare the affected stage on the same real input, then check the normal workload.
+Verify activation as well as generation. A host rebuild may leave an old guest library or shader product loaded. Smaller IR and static native coverage do not establish dynamic speed. For dispatch timing, match source, typed variant and actual workgroup counts. An indirect packet position identifies the executing product but does not prove equal work unless the GPU-produced counts were captured. Then check the normal workload.
 
 For a lowering fix, inspect the named operation in the exact consumed module and find a real operand that distinguishes it from the wrong form. For multiword loads, check whether a destination overlaps the guest address register: compute the address from the incoming register once, not again after writing the first result. Preserve the order of faultable accesses. SPIR-V validation cannot detect this clobber.
 
