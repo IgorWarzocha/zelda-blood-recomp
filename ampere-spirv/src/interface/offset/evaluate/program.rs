@@ -1,7 +1,10 @@
 //! Source structure is shared. Numeric inputs and first-use order stay local.
 use super::{Node, Operation, Plan, ScalarEvaluator, ScalarExpr, Variable, plan::Record};
-use std::{borrow::Cow, collections::HashMap, ops::Deref, sync::Arc};
+use std::{borrow::Cow, ops::Deref, sync::Arc};
+mod mapping;
 mod retention;
+use super::plan::rows::Rows;
+use mapping::Mapping;
 
 /// Immutable scalar structure with no queued bytes, geometry or numeric facts.
 #[derive(Clone, Default)]
@@ -101,18 +104,27 @@ pub struct ScalarProgramWork {
 }
 
 #[derive(Clone, Default)]
-struct Mapping {
-    nodes: HashMap<usize, usize>,
-    sources: Vec<usize>,
-    words: HashMap<usize, usize>,
-    variables: HashMap<usize, usize>,
-}
-
-#[derive(Clone, Default)]
 struct Activation {
     plan: Plan,
     mapping: Mapping,
-    dependencies: Vec<usize>,
+    dependencies: Rows<usize>,
+}
+
+impl Activation {
+    fn from_prefix(prefix: &Arc<retention::Retained>) -> Self {
+        Self {
+            plan: prefix.activation.plan.clone(),
+            mapping: Mapping::from_prefix(prefix),
+            dependencies: prefix.activation.dependencies.clone(),
+        }
+    }
+    fn seal(&mut self) {
+        self.plan.nodes.seal();
+        self.plan.words.seal();
+        self.plan.variables.seal();
+        self.mapping.sources.seal();
+        self.dependencies.seal();
+    }
 }
 
 enum Active {
@@ -139,7 +151,7 @@ impl Deref for Active {
 impl Active {
     fn make_mut(&mut self) -> &mut Activation {
         if let Self::Retained(value) = self {
-            *self = Self::Private(value.activation.clone());
+            *self = Self::Private(Activation::from_prefix(value));
         }
         let Self::Private(value) = self else {
             unreachable!()
@@ -189,15 +201,15 @@ impl Owner {
                 let before = self.live.plan.nodes.len();
                 let root = if before == 0 {
                     self.live = source.activations.start(source, root);
-                    self.live.mapping.nodes[&root]
-                } else if let Some(&root) = self.live.mapping.nodes.get(&root) {
+                    self.live.mapping.node(root).unwrap()
+                } else if let Some(root) = self.live.mapping.node(root) {
                     root
                 } else if let Active::Retained(previous) = &self.live {
                     // A continuation belongs to this exact original prefix.
                     // Earlier numeric arrays keep every original dense ID.
                     let previous = previous.clone();
                     self.live = source.activations.extend(source, &previous, root);
-                    self.live.mapping.nodes[&root]
+                    self.live.mapping.node(root).unwrap()
                 } else {
                     let live = self.live.make_mut();
                     let before = live.plan.nodes.len();
@@ -224,7 +236,7 @@ impl Owner {
     }
 
     fn activate(live: &mut Plan, source: &Program, mapping: &mut Mapping, id: usize) -> usize {
-        if let Some(&id) = mapping.nodes.get(&id) {
+        if let Some(id) = mapping.node(id) {
             return id;
         }
         let node = &source.nodes[id];
@@ -235,50 +247,52 @@ impl Owner {
         for &child in &introduction.children {
             Self::activate(live, source, mapping, child);
         }
-        if let Some(word) = introduction.word {
-            mapping.words.entry(word).or_insert_with(|| {
-                let at = live.words.len();
-                live.words.push(source.words[word]);
-                at
-            });
+        if let Some(word) = introduction.word
+            && mapping.word(word).is_none()
+        {
+            let at = live.words.len();
+            live.words.push(source.words[word]);
+            mapping.words.insert(word, at);
         }
-        if let Some(variable) = introduction.variable {
-            mapping.variables.entry(variable).or_insert_with(|| {
-                let at = live.variables.len();
-                // Equal FirstActive expressions can share a variable even
-                // when their source nodes have different allocation identities.
-                // The first live introduction owns that variable's source.
-                let value = match source.variables[variable] {
-                    Variable::FirstActive(_) => {
-                        Variable::FirstActive(mapping.nodes[&introduction.children[0]])
-                    }
-                    Variable::Range {
-                        source: Some(_),
-                        min,
-                        max,
-                    } => Variable::Range {
-                        source: Some(mapping.nodes[&introduction.children[0]]),
-                        min,
-                        max,
-                    },
-                    value => value,
-                };
-                live.variables.push(value);
-                at
-            });
+        if let Some(variable) = introduction.variable
+            && mapping.variable(variable).is_none()
+        {
+            let at = live.variables.len();
+            // Equal FirstActive expressions can share a variable even
+            // when their source nodes have different allocation identities.
+            // The first live introduction owns that variable's source.
+            let value = match source.variables[variable] {
+                Variable::FirstActive(_) => {
+                    Variable::FirstActive(mapping.node(introduction.children[0]).unwrap())
+                }
+                Variable::Range {
+                    source: Some(_),
+                    min,
+                    max,
+                } => Variable::Range {
+                    source: Some(mapping.node(introduction.children[0]).unwrap()),
+                    min,
+                    max,
+                },
+                value => value,
+            };
+            live.variables.push(value);
+            mapping.variables.insert(variable, at);
         }
-        let child = |id| mapping.nodes[&id];
+        let child = |id| mapping.node(id).unwrap();
         let operation = match node.operation {
             Operation::Constant(value) => Operation::Constant(value),
-            Operation::Cbuf(word) => Operation::Cbuf(mapping.words[&word]),
-            Operation::Variable(variable) => Operation::Variable(mapping.variables[&variable]),
+            Operation::Cbuf(word) => Operation::Cbuf(mapping.word(word).unwrap()),
+            Operation::Variable(variable) => {
+                Operation::Variable(mapping.variable(variable).unwrap())
+            }
             Operation::Binary(op, a, b) => Operation::Binary(op, child(a), child(b)),
             Operation::Float(op, value) => Operation::Float(op, child(value)),
             Operation::Compare(op, signed, a, b) => {
                 Operation::Compare(op, signed, child(a), child(b))
             }
             Operation::Select { variable, yes, no } => Operation::Select {
-                variable: mapping.variables[&variable],
+                variable: mapping.variable(variable).unwrap(),
                 yes: child(yes),
                 no: child(no),
             },
@@ -321,12 +335,22 @@ impl Owner {
         }
         if let Some(source) = &self.shared {
             let node = &source.nodes[self.live.mapping.sources[root]];
-            let (original, mapping) = if variables {
-                (&node.variables, &self.live.mapping.variables)
+            let original = if variables {
+                &node.variables
             } else {
-                (&node.words, &self.live.mapping.words)
+                &node.words
             };
-            let mut indices: Vec<_> = original.iter().map(|id| mapping[id]).collect();
+            let mut indices: Vec<_> = original
+                .iter()
+                .map(|&id| {
+                    if variables {
+                        self.live.mapping.variable(id)
+                    } else {
+                        self.live.mapping.word(id)
+                    }
+                    .unwrap()
+                })
+                .collect();
             indices.sort_unstable();
             Cow::Owned(indices)
         } else {
@@ -339,14 +363,18 @@ impl Owner {
     }
 
     fn materialise(live: &mut Plan, source: &Program, mapping: &Mapping) {
-        for (node, &id) in live.nodes.iter_mut().zip(&mapping.sources) {
+        for (node, &id) in live.nodes.iter_mut().zip(mapping.sources.iter()) {
             let original = &source.nodes[id];
             node.variables = original
                 .variables
                 .iter()
-                .map(|id| mapping.variables[id])
+                .map(|&id| mapping.variable(id).unwrap())
                 .collect();
-            node.words = original.words.iter().map(|id| mapping.words[id]).collect();
+            node.words = original
+                .words
+                .iter()
+                .map(|&id| mapping.word(id).unwrap())
+                .collect();
             node.variables.sort_unstable();
             node.words.sort_unstable();
         }
@@ -355,7 +383,7 @@ impl Owner {
                 .insert(node.expression.runtime_identity(), id);
         }
         for (key, id) in &source.variable_ids {
-            if let Some(&at) = mapping.variables.get(id) {
+            if let Some(at) = mapping.variable(*id) {
                 live.variable_ids.insert(key.clone(), at);
             }
         }
@@ -370,5 +398,13 @@ impl Owner {
 
     pub(super) fn take_work(&mut self) -> ScalarProgramWork {
         std::mem::take(&mut self.work)
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if let (Some(source), Active::Retained(product)) = (&self.shared, &self.live) {
+            source.activations.completed(product);
+        }
     }
 }
