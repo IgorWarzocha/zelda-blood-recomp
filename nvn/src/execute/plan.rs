@@ -45,6 +45,7 @@ pub(super) struct Binding {
     local: Arc<Local>,
     pub bound: Option<Arc<Bound>>,
     pub images: Arc<[ImageUse]>,
+    stores: crate::output::AttachmentStores,
     shader_writes: bool,
 }
 
@@ -181,7 +182,7 @@ impl Binding {
         action: &Action,
         local: Arc<Local>,
     ) -> Result<Self, Error> {
-        let images = images::collect(p, packet, action);
+        let (images, stores) = images::collect(p, packet, action);
         let shader_writes = images.iter().any(|u| u.writes() && !u.attachment_only);
         Ok(Self {
             pipeline: p.clone(),
@@ -189,6 +190,7 @@ impl Binding {
             layouts: action.binding_layouts().cloned(),
             bound: p.bind(&packet.materials, action.binding_layouts())?,
             images,
+            stores,
             shader_writes,
             local,
         })
@@ -263,6 +265,11 @@ impl Invocation {
     }
     pub(super) fn images(&self) -> &[ImageUse] {
         self.binding.as_ref().map_or(&[], |b| &b.images)
+    }
+    pub(super) fn attachment_stores(&self) -> crate::output::AttachmentStores {
+        self.binding
+            .as_ref()
+            .map_or(Default::default(), |b| b.stores)
     }
     pub(super) fn shader_writes(&self) -> bool {
         self.inputs.shader_writes || self.binding.as_ref().is_none_or(|b| b.shader_writes)

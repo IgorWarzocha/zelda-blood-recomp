@@ -127,6 +127,11 @@ impl Launch {
             " image_reads={} image_writes={} image_shared={} image_shared_readonly={}",
             count[0], count[1], shared[0], shared[1]
         );
+        let [colors, depth, stencil] = self.attachment_stores().none_counts();
+        let _ = write!(
+            label,
+            " color_store_none={colors} depth_store_none={depth} stencil_store_none={stencil}",
+        );
         label
     }
 }

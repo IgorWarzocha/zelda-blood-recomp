@@ -50,8 +50,8 @@ pub(super) fn record_op<'a>(
             samples.begin_draw(cmd, l.samples.as_ref())
         })?;
         samples.end_draw(cmd);
-        if let Some(draw) = l.draw() {
-            rendering.accept(draw, continue_rendering, heap);
+        if l.draw().is_some() {
+            rendering.accept(l, continue_rendering, heap);
         }
         return Ok(());
     }

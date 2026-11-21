@@ -298,6 +298,9 @@ fn label(p: &Compiled) -> String {
             "attachment_acquire_removed",
             "rate_conversions",
             "rate_reused",
+            "color_store_none",
+            "depth_store_none",
+            "stencil_store_none",
         ]
         .into_iter()
         .zip(encoding.rendering_work)
@@ -339,6 +342,7 @@ fn label(p: &Compiled) -> String {
             "cut_query_output",
             "cut_command",
             "cut_finish",
+            "cut_store_policy",
         ]
         .into_iter()
         .zip(encoding.rendering_cuts)

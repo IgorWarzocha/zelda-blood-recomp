@@ -27,8 +27,8 @@ pub(super) struct Stream<'a> {
 
 pub(super) struct Recorded {
     pub samples: crate::samples::Effects,
-    pub rendering_work: [u64; 6],
-    pub rendering_cuts: [u64; 6],
+    pub rendering_work: [u64; 9],
+    pub rendering_cuts: [u64; 7],
     pub query_work: [u64; 5],
     pub report_work: [u64; 7],
     pub reports: Vec<outputs::ReportBatch>,

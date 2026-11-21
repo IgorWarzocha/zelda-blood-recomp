@@ -1,4 +1,7 @@
-use crate::{Error, PhysicalSlice, TextureView};
+use crate::{
+    Error, PhysicalSlice, TextureView,
+    output::{AttachmentSlot, AttachmentStores},
+};
 use ash::vk;
 use std::sync::Arc;
 mod vertex_input;
@@ -96,22 +99,38 @@ impl Draw {
         }
         Ok(())
     }
-    pub(crate) fn begin(&self, ctx: &crate::context::Context, cmd: vk::CommandBuffer) {
+    pub(crate) fn begin(
+        &self,
+        ctx: &crate::context::Context,
+        cmd: vk::CommandBuffer,
+        stores: AttachmentStores,
+    ) {
         let device = &ctx.vk;
-        let attachment = |v: &TextureView| {
+        let attachment = |v: &TextureView, slot| {
             vk::RenderingAttachmentInfo::default()
                 .image_view(v.0.handle)
                 .image_layout(vk::ImageLayout::GENERAL)
                 .load_op(vk::AttachmentLoadOp::LOAD)
-                .store_op(vk::AttachmentStoreOp::STORE)
+                .store_op(stores.op(slot))
         };
         let colors = self
             .colors
             .iter()
-            .map(|v| v.as_ref().map(attachment).unwrap_or_default())
+            .enumerate()
+            .map(|(slot, v)| {
+                v.as_ref()
+                    .map(|v| attachment(v, AttachmentSlot::Color(slot)))
+                    .unwrap_or_default()
+            })
             .collect::<Vec<_>>();
-        let depth = self.depth.as_ref().map(attachment);
-        let stencil = self.stencil.as_ref().map(attachment);
+        let depth = self
+            .depth
+            .as_ref()
+            .map(|v| attachment(v, AttachmentSlot::Depth));
+        let stencil = self
+            .stencil
+            .as_ref()
+            .map(|v| attachment(v, AttachmentSlot::Stencil));
         let mut info = vk::RenderingInfo::default()
             .layer_count(1)
             .render_area(self.area)

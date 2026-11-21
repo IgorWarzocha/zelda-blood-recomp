@@ -118,6 +118,9 @@ impl Launch {
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
         self.resources.images()
     }
+    pub(crate) fn attachment_stores(&self) -> crate::output::AttachmentStores {
+        self.resources.attachment_stores()
+    }
 
     pub(crate) fn draw(&self) -> Option<&Draw> {
         match &self.action {
@@ -192,7 +195,7 @@ impl Launch {
                 }
                 Action::Draw(d) => {
                     if !continue_rendering {
-                        d.begin(&p.ctx, cmd);
+                        d.begin(&p.ctx, cmd, self.attachment_stores());
                     }
                     before_draw()?;
                     d.encode(&p.ctx, cmd, p.dynamic_vertex_input);

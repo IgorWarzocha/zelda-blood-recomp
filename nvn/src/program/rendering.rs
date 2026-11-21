@@ -1,7 +1,7 @@
 //! Attachment order belongs to one rendering instance. End it only when a
 //! changed target or a real dependency requires a command outside rendering.
 use super::images::Images;
-use crate::{Draw, TextureView, context::Context, execute::Launch};
+use crate::{Draw, TextureView, context::Context, execute::Launch, output::AttachmentStores};
 use ash::vk;
 
 #[derive(Clone, Copy)]
@@ -12,16 +12,17 @@ pub(super) enum Cut {
     QueryOutput,
     Command,
     Finish,
+    StorePolicy,
 }
 
 #[derive(Default)]
 pub(super) struct Rendering<'a> {
-    current: Option<&'a Draw>,
+    current: Option<(&'a Draw, AttachmentStores)>,
     heap: Option<usize>,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
-    // rate conversions, and conversions reused within the same instance.
-    pub(crate) work: [u64; 6],
-    pub(crate) cuts: [u64; 6],
+    // rate conversions/reuse, then color/depth/stencil NONE store operations.
+    pub(crate) work: [u64; 9],
+    pub(crate) cuts: [u64; 7],
 }
 
 fn view(a: &Option<TextureView>, b: &Option<TextureView>) -> bool {
@@ -34,7 +35,7 @@ impl<'a> Rendering<'a> {
     }
 
     pub(super) fn continuation(&self, launch: &Launch, images: &Images) -> Result<(), Cut> {
-        let (Some(prior), Some(next)) = (self.current, launch.draw()) else {
+        let (Some((prior, stores)), Some(next)) = (self.current, launch.draw()) else {
             return Err(Cut::Target);
         };
         let same_rate = match (&prior.rate, &next.rate) {
@@ -55,6 +56,11 @@ impl<'a> Rendering<'a> {
         {
             return Err(Cut::Target);
         }
+        // NONE promises that the entire instance leaves that attachment unwritten.
+        // A changed writer policy ends it before the next pipeline or material acts.
+        if stores != launch.attachment_stores() {
+            return Err(Cut::StorePolicy);
+        }
         // Descriptor writes and attachment feedback keep their outside-rendering
         // acquire. The rate source is a shader reader too. These proofs preserve
         // its converted pixels only while this rendering instance stays open.
@@ -73,12 +79,19 @@ impl<'a> Rendering<'a> {
         heap.is_some() && self.heap == heap
     }
 
-    pub(super) fn accept(&mut self, draw: &'a Draw, continued: bool, heap: Option<usize>) {
+    pub(super) fn accept(&mut self, launch: &'a Launch, continued: bool, heap: Option<usize>) {
+        let draw = launch.draw().unwrap();
+        let stores = launch.attachment_stores();
         self.heap = heap;
-        self.current = Some(draw);
+        self.current = Some((draw, stores));
         self.work[usize::from(continued)] += 1;
         if draw.rate.is_some() {
             self.work[4 + usize::from(continued)] += 1;
+        }
+        if !continued {
+            for (sum, count) in self.work[6..].iter_mut().zip(stores.none_counts()) {
+                *sum += count;
+            }
         }
     }
 

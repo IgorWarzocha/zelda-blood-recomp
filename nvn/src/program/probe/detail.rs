@@ -221,17 +221,21 @@ impl Detail {
         // guest query leases. Report its work, not an assumed helper expansion.
         if let Some(body) = &self.body {
             eprintln!(
-                "nvn.gpu_detail batch={batch} slot={} phase={phase} owner={owner} guest_queries={} render_scopes={} render_continued={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} report_chunks={} report_query_copies={} report_query_values={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} substitution=original_query_leases",
+                "nvn.gpu_detail batch={batch} slot={} phase={phase} owner={owner} guest_queries={} render_scopes={} render_continued={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} report_chunks={} report_query_copies={} report_query_values={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} substitution=original_query_leases",
                 self.slot,
                 body.samples.slots.len(),
                 body.rendering_work[0],
                 body.rendering_work[1],
+                body.rendering_work[6],
+                body.rendering_work[7],
+                body.rendering_work[8],
                 body.rendering_cuts[0],
                 body.rendering_cuts[1],
                 body.rendering_cuts[2],
                 body.rendering_cuts[3],
                 body.rendering_cuts[4],
                 body.rendering_cuts[5],
+                body.rendering_cuts[6],
                 body.query_work[0],
                 body.query_work[1],
                 body.query_work[2],

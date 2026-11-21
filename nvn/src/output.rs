@@ -1,5 +1,7 @@
 use crate::{Draw, DrawArgs, Error, TextureView, graphics::GraphicsRecipe, pipeline::Installed};
 use ash::vk;
+mod stores;
+pub(crate) use stores::{AttachmentSlot, AttachmentStores};
 pub(crate) struct Output {
     colors: Box<[bool]>,
     depth: bool,
@@ -70,17 +72,24 @@ impl Output {
         d: &Draw,
         mut f: impl FnMut(&TextureView, vk::ImageAspectFlags, bool),
     ) {
+        self.attachment_slots(d, |slot, view, write| f(view, slot.aspect(), write));
+    }
+    pub(crate) fn attachment_slots(
+        &self,
+        d: &Draw,
+        mut f: impl FnMut(AttachmentSlot, &TextureView, bool),
+    ) {
         let runs = Self::runs(d);
-        for (v, w) in d.colors.iter().zip(&self.colors) {
+        for (slot, (v, w)) in d.colors.iter().zip(&self.colors).enumerate() {
             if let Some(v) = v {
-                f(v, vk::ImageAspectFlags::COLOR, *w && runs)
+                f(AttachmentSlot::Color(slot), v, *w && runs)
             }
         }
         if let Some(v) = &d.depth {
-            f(v, vk::ImageAspectFlags::DEPTH, self.depth && runs)
+            f(AttachmentSlot::Depth, v, self.depth && runs)
         }
         if let Some(v) = &d.stencil {
-            f(v, vk::ImageAspectFlags::STENCIL, self.stencil && runs)
+            f(AttachmentSlot::Stencil, v, self.stencil && runs)
         }
     }
     pub fn check(&self, d: &Draw, p: &Installed) -> Result<(), Error> {
