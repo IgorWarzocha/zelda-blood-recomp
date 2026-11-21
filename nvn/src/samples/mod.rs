@@ -21,7 +21,7 @@ impl Device {
         if ctx.caps.core.occlusion_query_precise == 0 {
             return Ok(None);
         }
-        let words = self.pool(16)?.slice(0, 16)?;
+        let words = self.pool(16, false)?.slice(0, 16)?;
         let mut i = Inner {
             ctx: ctx.clone(),
             words,

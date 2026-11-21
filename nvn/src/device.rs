@@ -82,8 +82,8 @@ impl Device {
     pub fn name(&self) -> &str {
         &self.ctx.name
     }
-    pub fn pool(&self, bytes: u64) -> Result<Pool, Error> {
-        Buffer::pool(&self.ctx, bytes).map(Pool)
+    pub fn pool(&self, bytes: u64, cpu_visible: bool) -> Result<Pool, Error> {
+        Buffer::pool(&self.ctx, bytes, cpu_visible).map(Pool)
     }
     pub fn map(&mut self, guest: u64, pool: &Pool, offset: u64, size: u64) -> Result<(), Error> {
         if !Arc::ptr_eq(&pool.0.ctx, &self.ctx) {

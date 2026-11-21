@@ -189,7 +189,7 @@ impl Pools {
         let serial = add(self.serial, 1)?;
         let directly_mapped = !virtual_ && flags & GPU_NO_ACCESS == 0;
         let native = (physical || directly_mapped)
-            .then(|| device.pool(size))
+            .then(|| device.pool(size, !gpu_only))
             .transpose()
             .map_err(fault)?;
         let mut bytes = [0; 56];

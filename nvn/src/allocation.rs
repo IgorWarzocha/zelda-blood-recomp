@@ -126,6 +126,7 @@ enum Placement {
     Device,
     Mapped(vk::MemoryPropertyFlags),
     RawArena,
+    CpuVisibleLocal,
     AstcBlocks,
 }
 
@@ -141,11 +142,13 @@ impl Buffer {
     }
 
     #[track_caller]
-    pub(crate) fn pool(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+    pub(crate) fn pool(ctx: &Arc<Context>, size: u64, cpu_visible: bool) -> Result<Arc<Self>, Error> {
         // A large raw NVN arena and its native tiled textures are distinct
         // allocations. Keep the sample/render representation in local VRAM.
         let placement = if size >= 16 << 20 {
             Placement::RawArena
+        } else if cpu_visible {
+            Placement::CpuVisibleLocal
         } else {
             Placement::Device
         };
@@ -204,7 +207,19 @@ impl Buffer {
                 vk::MemoryPropertyFlags::DEVICE_LOCAL
             };
             let mut host = matches!(placement, Placement::Mapped(_));
-            let mem = if matches!(placement, Placement::RawArena | Placement::AstcBlocks) {
+            let mut raw_mappable = false;
+            let mem = if placement == Placement::CpuVisibleLocal {
+                let coherent = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+                let local = memory_type(ctx, r, required | coherent);
+                static REPORT: std::sync::Once = std::sync::Once::new();
+                REPORT.call_once(|| eprintln!("nvn: CPU-accessible local pool mapping type={local:?} (None requires staged publication)"));
+                if let Some(index) = local {
+                    raw_mappable = true;
+                    allocate_type(ctx, r.size, index, true, site)?
+                } else {
+                    allocate(ctx, r, required, true, site)?
+                }
+            } else if matches!(placement, Placement::RawArena | Placement::AstcBlocks) {
                 // Never import mutable guest pages. The private BDA owner,
                 // transfer order and completion lifetime are unchanged.
                 let system = system_buffer_type(ctx, r);
@@ -226,6 +241,7 @@ impl Buffer {
                     }
                     host = system.is_some();
                 } else {
+                    raw_mappable = system.is_some();
                     static REPORT: std::sync::Once = std::sync::Once::new();
                     REPORT.call_once(|| eprintln!("nvn: large private raw pool system memory type={system:?} (None uses device-local backing)"));
                 }
@@ -267,9 +283,7 @@ impl Buffer {
                 unsafe { ctx.vk.free_memory(mem.raw, None) };
                 return Err(e.into());
             }
-            let raw_host = if placement == Placement::RawArena
-                && system_buffer_type(ctx, r).is_some()
-            {
+            let raw_host = if raw_mappable {
                 match unsafe {
                     ctx.vk
                         .map_memory(mem.raw, 0, size, vk::MemoryMapFlags::empty())

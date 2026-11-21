@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         native_vk::GameRenderer::open().map_err(|e| format!("open GameRenderer: {e:?}"))?;
     let mut device = Device::on_renderer(&renderer)?;
     let base = 0x10000;
-    let pool = device.pool(size.checked_mul(4).ok_or("allocation overflow")?)?;
+    let pool = device.pool(size.checked_mul(4).ok_or("allocation overflow")?, false)?;
     device.map(base, &pool, 0, pool.size())?;
     let second = base + size;
     let out = base + size * 2;
