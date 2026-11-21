@@ -4,6 +4,8 @@ use super::{
     startup::{RETAINED_GRAPHICS, ShaderCaps},
     *,
 };
+mod sources;
+
 use nvn::Device;
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
@@ -22,6 +24,7 @@ impl GraphicsStartupProduct {
 
 pub(in crate::graphics) struct GraphicsStartupWorker {
     compiler: n::Compiler,
+    sources: sources::Sources,
     root: Arc<PathBuf>,
     caps: ShaderCaps,
     background: bool,
@@ -31,6 +34,7 @@ impl GraphicsStartupWorker {
     pub(in crate::graphics) fn fork(&self) -> Self {
         Self {
             compiler: self.compiler.fork_worker(),
+            sources: sources::Sources::new(Arc::clone(&self.root)),
             root: Arc::clone(&self.root),
             caps: self.caps,
             background: self.background,
@@ -51,7 +55,7 @@ impl GraphicsStartupWorker {
         cancel: &AtomicBool,
     ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
         let request = n::GraphicsRequest::load(&self.root, key).map_err(fault)?;
-        let source = request.load_source(&self.root).map_err(fault)?;
+        let source = self.sources.load(&request).map_err(fault)?;
         let stage = source.info().map_err(fault)?.stage;
         if stage == n::Stage::Compute {
             return Err(fault("compute source in retained graphics request"));
@@ -89,9 +93,11 @@ impl State {
         root: &Path,
         caps: &nvn::GpuCaps,
     ) -> GraphicsStartupWorker {
+        let root = Arc::new(root.to_path_buf());
         GraphicsStartupWorker {
             compiler: self.compilation.compiler.fork_worker(),
-            root: Arc::new(root.to_path_buf()),
+            sources: sources::Sources::new(Arc::clone(&root)),
+            root,
             caps: caps.into(),
             background: false,
         }
