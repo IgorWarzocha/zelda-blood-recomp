@@ -55,6 +55,9 @@ pub(super) struct Products {
     reused: u64,
     built_rows: u64,
     reused_rows: u64,
+    absent: u64,
+    expired: u64,
+    unequal: u64,
     checks_ns: u64,
 }
 
@@ -63,17 +66,29 @@ impl Products {
         let key = (group.identity.finish(), group.rows.len());
         let started = platform::frame_trace::event_enabled("nvn_stage_preparation")
             .then(std::time::Instant::now);
-        let hit = self
-            .entries
-            .get(&key)
-            .and_then(Weak::upgrade)
-            .filter(|rows| {
-                rows.same_rows(&group.rows, |a, b| match (a, b) {
+        let hit = match self.entries.get(&key).map(Weak::upgrade) {
+            None => {
+                self.absent += 1;
+                None
+            }
+            Some(None) => {
+                self.expired += 1;
+                None
+            }
+            Some(Some(rows)) => {
+                let same = rows.same_rows(&group.rows, |a, b| match (a, b) {
                     (CheckedView::Image(a), CheckedView::Image(b)) => Arc::ptr_eq(a, b),
                     (CheckedView::NullSlot(a), CheckedView::NullSlot(b)) => a == b,
                     _ => false,
-                })
-            });
+                });
+                if same {
+                    Some(rows)
+                } else {
+                    self.unequal += 1;
+                    None
+                }
+            }
+        };
         if let Some(started) = started {
             self.checks_ns += started.elapsed().as_nanos() as u64;
         }
@@ -104,13 +119,16 @@ impl fmt::Display for Products {
             reused,
             built_rows,
             reused_rows,
+            absent,
+            expired,
+            unequal,
             checks_ns,
             ..
         } = self;
         let entries = self.entries.len();
         write!(
             f,
-            "catalogue_products_built={built} catalogue_products_reused={reused} catalogue_product_rows_built={built_rows} catalogue_product_rows_reused={reused_rows} catalogue_product_checks_ns={checks_ns} catalogue_product_index_entries={entries}"
+            "catalogue_products_built={built} catalogue_products_reused={reused} catalogue_product_rows_built={built_rows} catalogue_product_rows_reused={reused_rows} catalogue_product_absent={absent} catalogue_product_expired={expired} catalogue_product_unequal={unequal} catalogue_product_checks_ns={checks_ns} catalogue_product_index_entries={entries}"
         )
     }
 }
