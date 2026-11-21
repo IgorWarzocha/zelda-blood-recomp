@@ -24,12 +24,29 @@ impl TextureBinding {
         } else {
             0
         };
-        Ok(Some(Key {
-            pool: pool.serial,
+        Ok(Some(self.storage_key(mapping)))
+    }
+
+    /// The admitted preparation lease keeps this physical pool and external
+    /// initializer epoch fixed. This lends storage, never current byte authority.
+    pub(super) fn lend_device_surface(&self) -> Result<Option<nvn::Surface>, BootFault> {
+        if self.owner.pool.is_virtual() || self.owner.pool.source.is_some() {
+            return Ok(None);
+        }
+        self.owner
+            .shared
+            .lock()
+            .map_err(fault)?
+            .lend_device(self.storage_key(0))
+    }
+
+    fn storage_key(&self, mapping: u64) -> Key {
+        Key {
+            pool: self.owner.pool.serial,
             storage: self.storage,
             desc: self.desc,
             mapping,
-        }))
+        }
     }
 }
 
@@ -66,6 +83,8 @@ pub(super) struct Cache {
     installs: u64,
     hits: u64,
     bytes: u64,
+    loan_requests: u64,
+    loan_hits: u64,
 }
 
 impl Cache {
@@ -132,6 +151,22 @@ impl Cache {
             );
         }
         Ok(Some(Shared::Surface(surface)))
+    }
+
+    fn lend_device(&mut self, key: Key) -> Result<Option<nvn::Surface>, BootFault> {
+        let surface = match self.reuse(key, None)? {
+            Some(Shared::Surface(surface)) => Some(surface),
+            _ => None,
+        };
+        self.loan_requests += 1;
+        self.loan_hits += u64::from(surface.is_some());
+        if self.loan_requests.is_power_of_two() || self.loan_requests % 64 == 0 {
+            platform::frame_trace::event(
+                "nvn_shared_image_loan",
+                format_args!("requests={} hits={}", self.loan_requests, self.loan_hits),
+            );
+        }
+        Ok(surface)
     }
 
     pub fn enroll_cpu(&mut self, key: Key, seed: &Arc<image::CpuSeed>) {

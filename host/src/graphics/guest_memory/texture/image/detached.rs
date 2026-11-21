@@ -86,10 +86,28 @@ impl TextureBinding {
         if !self.owner.pool.is_live() {
             return Err(fault("NVN texture backing has retired"));
         }
-        if let Some(surface) = self.owner.image.lock().map_err(fault)?.surface.clone() {
-            return Ok(surface);
+        {
+            let mut image = self.owner.image.lock().map_err(fault)?;
+            if let Some(surface) = self.retained_surface(&mut image)? {
+                return Ok(surface);
+            }
         }
         device.cold_image("image_surface", |native| self.surface(native))
+    }
+
+    fn retained_surface(&self, image: &mut State) -> Result<Option<nvn::Surface>, BootFault> {
+        if let Some(surface) = &image.surface {
+            return Ok(Some(surface.clone()));
+        }
+        if image.initial.is_some() || image.captured.is_some() {
+            return Ok(None);
+        }
+        // Follow the existing image -> shared-cache lock order. The metadata
+        // lease excludes packaged initialization and pool retirement; the cache
+        // still qualifies its external epoch and original weak surface owner.
+        let surface = self.lend_device_surface()?;
+        image.surface = surface.clone();
+        Ok(surface)
     }
 
     fn view_prepared(
@@ -103,11 +121,11 @@ impl TextureBinding {
         }
         let key = (self.view, usage, info.kind);
         let surface = {
-            let image = self.owner.image.lock().map_err(fault)?;
+            let mut image = self.owner.image.lock().map_err(fault)?;
             if let Some(view) = image.views.get(&key) {
                 return Ok(view.clone());
             }
-            image.surface.clone()
+            self.retained_surface(&mut image)?
         };
         let Some(surface) = surface else {
             // Never acquire Device while retaining an image-state lock: issue
