@@ -1,4 +1,6 @@
-use crate::{Device, Error, Surface, allocation::Buffer, commands::Op, surface::Image};
+use crate::{
+    Device, Error, Preparation, Surface, allocation::Buffer, commands::Op, surface::Image,
+};
 use ash::vk;
 use std::{ops::Range, sync::Arc};
 
@@ -76,6 +78,16 @@ impl Device {
         surface: &Surface,
         info: TextureViewInfo,
     ) -> Result<TextureView, Error> {
+        self.preparation.texture_view(surface, info)
+    }
+}
+
+impl Preparation {
+    pub fn texture_view(
+        &self,
+        surface: &Surface,
+        info: TextureViewInfo,
+    ) -> Result<TextureView, Error> {
         let image = &surface.0;
         if !Arc::ptr_eq(self.context(), &image.ctx) {
             return Err(Error::WrongDevice);
@@ -148,6 +160,9 @@ impl Device {
             heap,
         })))
     }
+}
+
+impl Device {
     pub fn upload_texture(
         &mut self,
         target: &Surface,

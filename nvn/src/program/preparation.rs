@@ -1,7 +1,7 @@
 //! Physical recording needs the sealed source and its owners, not a live
 //! guest device, mapping catalogue, queue, or guest continuation.
 use super::{Compiled, Product, Program, Source, shader_data};
-use crate::{Device, Error, Recording, footprint::Footprint, timestamp::Engine};
+use crate::{Device, Error, Preparation, Recording, footprint::Footprint, timestamp::Engine};
 use std::{
     sync::{
         Arc, Mutex, Weak,
@@ -166,6 +166,16 @@ impl Drop for RecordingPool {
 }
 
 impl Device {
+    pub fn finish_retained(
+        &self,
+        recording: Recording,
+        pool: &RecordingPool,
+    ) -> Result<Program, Error> {
+        self.preparation.finish_retained(recording, pool)
+    }
+}
+
+impl Preparation {
     /// Retain the already validated guest operands. Physical recording may
     /// run independently; mapping invalidation is rechecked at actual issue.
     pub fn finish_retained(
@@ -173,13 +183,12 @@ impl Device {
         mut recording: Recording,
         pool: &RecordingPool,
     ) -> Result<Program, Error> {
-        recording.validate(self.context(), &self.maps)?;
+        recording.validate(self.context(), &self.0.mappings)?;
         if !recording.pipelines_ready()? {
             return Err(Error::Invalid("recording has an unresolved pipeline"));
         }
         let ops = recording.native_commands() as u64;
-        let (source, footprint, ctx, revision) =
-            Source::detach(recording, self.window_trace.extent);
+        let (source, footprint, ctx, revision) = Source::detach(recording, self.window_extent());
         let program = Compiled::unencoded(
             source,
             ctx.clone(),
@@ -192,7 +201,7 @@ impl Device {
             .send(Work::Program(Job {
                 retained: Arc::downgrade(&program.0),
                 footprint,
-                clock: self.timestamps.as_ref().map(|clock| clock.engine.clone()),
+                clock: self.0.clock.get().cloned(),
                 revision,
             }))
             .map_err(|_| Error::Invalid("retained recording pool has stopped"))?;

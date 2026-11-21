@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -43,15 +43,32 @@ pub(crate) struct Resident {
     pub owners: Owners,
 }
 impl Mapping {
+    pub(crate) fn current(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.logical(self.start, self.end - self.start)
     }
 }
+
+/// Observing a mapping generation grants no address lookup or mutation.
+/// Removed owners become dead before their new generation is published.
+#[derive(Clone, Default)]
+pub(crate) struct Epoch(Arc<AtomicU64>);
+
+impl Epoch {
+    pub fn revision(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Maps {
     rows: BTreeMap<u64, Arc<Mapping>>,
     holes: BTreeMap<u64, (u64, MapVacancy)>,
     pub revision: u64,
+    pub epoch: Epoch,
 }
 
 /// Truth of a vacant VA interval in this device's original mapping tree.
@@ -120,6 +137,7 @@ impl Maps {
             .unwrap()
             .live
             .store(false, Ordering::Release);
+        self.epoch.0.store(self.revision, Ordering::Release);
         Ok(())
     }
     fn bump(&mut self) -> Result<(), Error> {
@@ -183,7 +201,7 @@ impl Maps {
         Ok(result)
     }
     pub fn current(&self, receipt: &Arc<Mapping>) -> bool {
-        receipt.live.load(Ordering::Acquire)
+        receipt.current()
     }
     pub fn tail(&self, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
         let row = self

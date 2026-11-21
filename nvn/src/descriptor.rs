@@ -1,4 +1,6 @@
-use crate::{Device, Error, PhysicalSlice, PhysicalUse, Pipeline, TextureView, context::Context};
+use crate::{
+    Device, Error, PhysicalSlice, PhysicalUse, Pipeline, Preparation, TextureView, context::Context,
+};
 use ash::vk;
 use std::{
     collections::{HashMap, HashSet},
@@ -23,6 +25,12 @@ impl Drop for SampleState {
     }
 }
 impl Device {
+    pub fn sampler(&self, info: &vk::SamplerCreateInfo) -> Result<Sampler, Error> {
+        self.preparation.sampler(info)
+    }
+}
+
+impl Preparation {
     pub fn sampler(&self, info: &vk::SamplerCreateInfo) -> Result<Sampler, Error> {
         if !info.p_next.is_null() {
             return Err(Error::Invalid("unsupported sampler chain"));

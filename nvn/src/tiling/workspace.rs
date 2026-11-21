@@ -3,7 +3,31 @@ use crate::kernel::Kernel;
 use crate::{Error, allocation::Buffer, context::Context};
 use ash::vk;
 use native_vk::graphics::TILED_ALIAS_SPIRV;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    ready: OnceLock<Arc<Workspace>>,
+    creating: Mutex<()>,
+}
+
+impl Cache {
+    pub(super) fn get(&self, ctx: &Arc<Context>) -> Result<Arc<Workspace>, Error> {
+        if let Some(workspace) = self.ready.get() {
+            return Ok(workspace.clone());
+        }
+        let _creating = self
+            .creating
+            .lock()
+            .map_err(|_| Error::Invalid("tiling workspace cache poisoned"))?;
+        if let Some(workspace) = self.ready.get() {
+            return Ok(workspace.clone());
+        }
+        let workspace = Arc::new(Workspace::new(ctx)?);
+        let _ = self.ready.set(workspace.clone());
+        Ok(workspace)
+    }
+}
 
 pub(crate) struct Workspace {
     pub scratch: Arc<Buffer>,

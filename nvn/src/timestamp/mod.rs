@@ -66,7 +66,13 @@ impl Device {
                 "already installed or invalid NVN timestamp clock",
             ));
         }
-        self.timestamps = Some(Clock::new(self.context(), now, hz)?);
+        let clock = Clock::new(self.context(), now, hz)?;
+        self.preparation
+            .0
+            .clock
+            .set(clock.engine.clone())
+            .map_err(|_| Error::Invalid("NVN preparation clock already installed"))?;
+        self.timestamps = Some(clock);
         Ok(())
     }
 }

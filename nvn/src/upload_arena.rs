@@ -7,7 +7,7 @@ use ash::vk;
 use std::mem::MaybeUninit;
 use std::{
     ptr::NonNull,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, RwLock, Weak},
 };
 
 struct Page {
@@ -18,11 +18,13 @@ struct Page {
 pub(crate) struct Mapped {
     pointer: NonNull<u8>,
     transfer_source: bool,
-    epoch: Mutex<u64>,
+    epoch: RwLock<u64>,
 }
 
-// The mapping belongs to the Buffer. The epoch lock serializes host reads
-// with initialization and reuse; a receipt never grants access to GPU writes.
+// The mapping belongs to the Buffer. A shared epoch guard excludes reuse,
+// while independent reservations may initialize disjoint bytes in parallel.
+// Each reservation has one producer and is unpublished until initialization.
+// Immutable reads require its publication receipt; GPU writes are never read here.
 unsafe impl Send for Mapped {}
 unsafe impl Sync for Mapped {}
 
@@ -52,7 +54,7 @@ impl UploadWitness {
         }
         Some(Self {
             owner: Arc::downgrade(&span.buffer),
-            epoch: *mapped.epoch.try_lock().ok()?,
+            epoch: *mapped.epoch.try_read().ok()?,
             offset: span.offset,
             size: span.len,
             address: span.buffer.address + span.offset,
@@ -66,7 +68,7 @@ impl UploadWitness {
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), UploadMiss> {
         let owner = self.owner.upgrade().ok_or(UploadMiss::Released)?;
         let mapped = owner.arena.get().ok_or(UploadMiss::Released)?;
-        let generation = mapped.epoch.try_lock().map_err(|_| UploadMiss::Locked)?;
+        let generation = mapped.epoch.try_read().map_err(|_| UploadMiss::Locked)?;
         if *generation != self.epoch {
             return Err(UploadMiss::Reused {
                 captured: self.epoch,
@@ -85,7 +87,7 @@ impl UploadWitness {
 impl Mapped {
     pub(crate) fn immutable_word(span: &Span, offset: u64) -> Option<u32> {
         let mapped = span.buffer.arena.get()?;
-        let _generation = mapped.epoch.try_lock().ok()?;
+        let _generation = mapped.epoch.try_read().ok()?;
         let mut word = [0; 4];
         mapped.read(span.offset, span.len, offset, &mut word)?;
         Some(u32::from_le_bytes(word))
@@ -139,7 +141,7 @@ impl Uploads {
     ) -> Result<Span, E> {
         let span = self.reserve(ctx, len).map_err(&error)?;
         let mapped = span.buffer.arena.get().unwrap();
-        let _generation = mapped.epoch.lock().unwrap();
+        let _generation = mapped.epoch.read().unwrap();
         let dst = unsafe { mapped.pointer.as_ptr().add(span.offset as usize) };
         let initialized = fill(unsafe { std::slice::from_raw_parts_mut(dst.cast(), len) })?;
         if initialized.as_ptr() != dst || initialized.len() != len {
@@ -164,7 +166,7 @@ impl Uploads {
         if let Some(p) = slot.as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
-            let mut epoch = p.buffer.arena.get().unwrap().epoch.lock().unwrap();
+            let mut epoch = p.buffer.arena.get().unwrap().epoch.write().unwrap();
             *epoch = epoch.checked_add(1).expect("upload epoch exhausted");
             p.used = 0;
         }
@@ -198,7 +200,7 @@ impl Uploads {
                     .set(Mapped {
                         pointer: NonNull::new(dest.cast()).expect("successful memory mapping"),
                         transfer_source: !self.shader_data,
-                        epoch: Mutex::new(0),
+                        epoch: RwLock::new(0),
                     })
                     .is_ok()
             );
@@ -221,7 +223,7 @@ impl Mapped {
             return Err(Error::Invalid("wrong retained shader data length"));
         }
         let mapped = span.buffer.arena.get().unwrap();
-        let _generation = mapped.epoch.lock().unwrap();
+        let _generation = mapped.epoch.read().unwrap();
         // The reservation pins the page and has one producer.
         unsafe {
             std::ptr::copy_nonoverlapping(

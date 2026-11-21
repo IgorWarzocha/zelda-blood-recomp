@@ -1,11 +1,6 @@
 use crate::{
-    Error, Pool, Program, Recorder, Recording, Submission,
-    allocation::Buffer,
-    context::Context,
-    fault::{Bank, Faults},
-    map::Maps,
-    program::{Compiled, window_trace},
-    timeline::Timeline,
+    Error, Pool, Preparation, Program, Recorder, Recording, Submission, context::Context,
+    fault::Faults, map::Maps, program::window_trace, timeline::Timeline,
 };
 use ash::vk;
 use std::{
@@ -20,18 +15,12 @@ pub struct Device {
     samples: crate::samples::Ledger,
     retirement: crate::retirement::Retirement,
     barrier: Option<Program>,
-    pub(crate) rates: crate::rate::Rates,
-    pub(crate) null_pipeline: Option<crate::Pipeline>,
+    pub(crate) preparation: Preparation,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
-    tiling: std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
-    astc: crate::astc::Decoder,
     ctx: Arc<Context>,
     timeline: Arc<Timeline>,
     pub(crate) maps: Maps,
-    pub(crate) uploads: crate::upload_arena::Uploads,
     pub(crate) readbacks: crate::readback::Arena,
-    pub(crate) shader_data: crate::upload_arena::Uploads,
-    pub(crate) fault: Arc<Bank>,
     faults: Faults,
     probe: crate::program::probe::Probe,
     pub(crate) window_trace: window_trace::Trace,
@@ -45,7 +34,10 @@ impl Device {
         Self::from_context(Context::on_renderer(renderer))
     }
     pub fn caps(&self) -> &crate::GpuCaps {
-        &self.ctx.caps
+        self.preparation.caps()
+    }
+    pub fn preparation(&self) -> Preparation {
+        self.preparation.clone()
     }
     pub fn work_progress(&self) -> impl Fn() -> Option<crate::context::work::WorkSnapshot> + use<> {
         let work = self.ctx.work.clone();
@@ -54,26 +46,21 @@ impl Device {
     }
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
-        let fault = Bank::new(&ctx)?;
+        let maps = Maps::default();
+        let preparation = Preparation::new(ctx.clone(), maps.epoch.clone())?;
         Ok(Self {
             samples: Default::default(),
             retirement: crate::retirement::Retirement::start()?,
             barrier: None,
-            rates: Default::default(),
-            null_pipeline: None,
+            preparation,
             timestamps: None,
-            astc: Default::default(),
-            tiling: Default::default(),
-            fault,
             faults: Default::default(),
             probe: Default::default(),
             window_trace: Default::default(),
-            uploads: Default::default(),
             readbacks: Default::default(),
-            shader_data: crate::upload_arena::Uploads::shader_data(),
             ctx,
             timeline,
-            maps: Default::default(),
+            maps,
             submitted: 0,
             pending: Default::default(),
             new_images: Vec::new(),
@@ -87,7 +74,7 @@ impl Device {
         &self.ctx.name
     }
     pub fn pool(&self, bytes: u64, cpu_visible: bool) -> Result<Pool, Error> {
-        Buffer::pool(&self.ctx, bytes, cpu_visible).map(Pool)
+        self.preparation.pool(bytes, cpu_visible)
     }
     pub fn map(&mut self, guest: u64, pool: &Pool, offset: u64, size: u64) -> Result<(), Error> {
         if !Arc::ptr_eq(&pool.0.ctx, &self.ctx) {
@@ -134,53 +121,18 @@ impl Device {
         Ok(program)
     }
     pub fn begin_recording(&self) -> Recording {
-        Recording {
-            timestamp_count: 0,
-            ctx: self.ctx.clone(),
-            revision: self.maps.revision,
-            used: Default::default(),
-            ops: Default::default(),
-            pending: Vec::new(),
-            poisoned: false,
-            footprint: Default::default(),
-            physical: Vec::new(),
-            uploads: Vec::new(),
-        }
+        self.preparation.begin_recording()
     }
     pub fn record<T>(
         &self,
         owned: &mut Recording,
         record: impl FnOnce(&mut Recorder<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        owned.validate(&self.ctx, &self.maps)?;
-        owned.poisoned = true;
-        let result = record(&mut Recorder {
-            timestamp_ready: self.timestamps.is_some(),
-            timestamp_count: &mut owned.timestamp_count,
-            ctx: &self.ctx,
-            maps: &self.maps,
-            uploads: &self.uploads,
-            astc: &self.astc,
-            tiling: &self.tiling,
-            used: &mut owned.used,
-            ops: &mut owned.ops,
-            pending: &mut owned.pending,
-            footprint: &mut owned.footprint,
-            physical: &mut owned.physical,
-            prepared_uploads: &mut owned.uploads,
-        })?;
-        owned.poisoned = false;
-        Ok(result)
+        self.preparation
+            .record_mapped(owned, Some(&self.maps), record)
     }
-    pub fn finish(&self, mut owned: Recording) -> Result<Program, Error> {
-        owned.validate(&self.ctx, &self.maps)?;
-        if !owned.pipelines_ready()? {
-            return Err(Error::Invalid("recording has an unresolved pipeline"));
-        }
-        let ops = owned.ops.len() as u64;
-        let program = Compiled::finish(owned, self.timestamps.as_ref(), self.window_trace.extent)?;
-        self.ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
-        Ok(program)
+    pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
+        self.preparation.finish(owned)
     }
     /// Order future accesses after this producer without parking the submitting CPU.
     pub fn queue_wait(&mut self, s: &Submission) -> Result<Submission, Error> {
@@ -234,7 +186,7 @@ impl Device {
             self.retire()?;
         }
         let snapshot = if shaders {
-            let slot = self.faults.prepare(&self.fault)?;
+            let slot = self.faults.prepare(&self.preparation.0.fault)?;
             buffers
                 .to_mut()
                 .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command()));

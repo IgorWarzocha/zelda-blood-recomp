@@ -196,17 +196,11 @@ impl Compiled {
     }
     pub fn finish(
         r: Recording,
-        clock: Option<&crate::timestamp::Clock>,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
         window_extent: Option<[u32; 2]>,
     ) -> Result<Program, Error> {
         let (source, footprint, ctx, revision) = Source::detach(r, window_extent);
-        Self::prepare(
-            source,
-            footprint,
-            &ctx,
-            revision,
-            clock.map(|clock| &clock.engine),
-        )
+        Self::prepare(source, footprint, &ctx, revision, clock)
     }
 
     fn prepare(

@@ -3,7 +3,7 @@ use crate::{
     Error,
     allocation::{Buffer, Span},
     context::Context,
-    map::{Mapping, Maps},
+    map::{Epoch, Mapping, Maps},
 };
 use crate::{
     Surface,
@@ -34,7 +34,8 @@ pub(crate) enum Op {
     HostRaw(Vec<Span>),
 }
 
-/// Owned across guest SDK calls. Only the short append borrows the live address map.
+/// Owned across guest SDK calls. Physical operands retain mapping incarnations
+/// and can be appended without borrowing the live address map.
 pub struct Recording {
     pub(crate) timestamp_count: u32,
     pub(crate) ctx: Arc<Context>,
@@ -72,18 +73,21 @@ impl Recording {
         self.ops.push(Op::Barrier);
     }
 
-    pub(crate) fn validate(&mut self, ctx: &Arc<Context>, maps: &Maps) -> Result<(), Error> {
+    pub(crate) fn validate(&mut self, ctx: &Arc<Context>, epoch: &Epoch) -> Result<(), Error> {
         if !Arc::ptr_eq(ctx, &self.ctx) {
             return Err(Error::WrongDevice);
         }
         if self.poisoned {
             return Err(Error::Invalid("recording previously failed"));
         }
-        if self.revision != maps.revision {
-            if self.used.values().any(|m| !maps.current(m)) {
+        // Capture the revision before inspecting its owners. A later unmap
+        // cannot be mistaken for part of this validation at submission.
+        let revision = epoch.revision();
+        if self.revision != revision {
+            if self.used.values().any(|m| !m.current()) {
                 return Err(Error::StaleMapping);
             }
-            self.revision = maps.revision;
+            self.revision = revision;
         }
         Ok(())
     }
@@ -91,11 +95,12 @@ impl Recording {
 pub struct Recorder<'a> {
     pub(crate) timestamp_ready: bool,
     pub(crate) timestamp_count: &'a mut u32,
-    pub(crate) tiling: &'a std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
+    pub(crate) tiling: &'a crate::tiling::Cache,
     pub(crate) astc: &'a crate::astc::Decoder,
     pub(crate) uploads: &'a crate::upload_arena::Uploads,
     pub(crate) ctx: &'a Arc<Context>,
-    pub(crate) maps: &'a Maps,
+    pub(crate) maps: Option<&'a Maps>,
+    pub(crate) revision: u64,
     pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
     pub(crate) ops: &'a mut Vec<Op>,
     pub(crate) pending: &'a mut Vec<crate::Pipeline>,
@@ -112,7 +117,10 @@ impl Recorder<'_> {
         write: bool,
         overwrite: bool,
     ) -> Result<Vec<Span>, Error> {
-        let spans = self.maps.resolve(va, n, self.used)?;
+        let maps = self
+            .maps
+            .ok_or(Error::Invalid("guest address needs live NVN map"))?;
+        let spans = maps.resolve(va, n, self.used)?;
         self.footprint.use_bytes(va, va + n, read, write, overwrite);
         Ok(spans)
     }
@@ -185,7 +193,10 @@ impl Recorder<'_> {
             ));
         }
         let overwrite = transfer == Transfer::Read;
-        let spans = self.maps.resolve(base, size, self.used)?;
+        let maps = self
+            .maps
+            .ok_or(Error::Invalid("guest address needs live NVN map"))?;
+        let spans = maps.resolve(base, size, self.used)?;
         self.footprint
             .use_bytes(base, base + size, !overwrite, overwrite, overwrite);
         let direct = spans.len() == 1 && spans[0].offset % 4 == 0;

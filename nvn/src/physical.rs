@@ -28,12 +28,20 @@ impl PhysicalSlice {
     }
 
     pub(crate) fn private(span: Span, writable: bool) -> Self {
+        Self::prepared(span, writable, None)
+    }
+
+    pub(crate) fn prepared(
+        span: Span,
+        writable: bool,
+        prepared: Option<Arc<crate::program::shader_data::Receipt>>,
+    ) -> Self {
         Self {
             span,
             origin: None,
             private_data: true,
             writable,
-            prepared: None,
+            prepared,
         }
     }
     pub fn address(&self) -> u64 {
@@ -150,10 +158,7 @@ impl Device {
         Ok(self.bound(guest, span, Owners::Run(used.into_values().collect())))
     }
     pub fn constant(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
-        Ok(PhysicalSlice::private(
-            self.shader_data.capture(self.context(), bytes)?,
-            false,
-        ))
+        self.preparation.constant(bytes)
     }
     pub fn prepare_shader_data(
         &self,
@@ -162,17 +167,8 @@ impl Device {
         pool: Option<&crate::RecordingPool>,
         produce: impl FnOnce(u64) -> Result<Vec<u8>, Error> + Send + 'static,
     ) -> Result<PhysicalSlice, Error> {
-        let span = self.shader_data.reserve(self.context(), len)?;
-        let prepared = if let Some(pool) = pool {
-            pool.data(span.clone(), produce)?
-        } else {
-            crate::program::shader_data::initialize(&span, produce)?;
-            None
-        };
-        Ok(PhysicalSlice {
-            prepared,
-            ..PhysicalSlice::private(span, writable)
-        })
+        self.preparation
+            .prepare_shader_data(len, writable, pool, produce)
     }
     pub fn capture_upload<E>(
         &self,
@@ -180,23 +176,18 @@ impl Device {
         error: impl Fn(Error) -> E,
         fill: impl for<'a> FnOnce(&'a mut [std::mem::MaybeUninit<u8>]) -> Result<&'a [u8], E>,
     ) -> Result<PhysicalSlice, E> {
-        self.uploads
-            .fill(self.context(), len, error, fill)
-            .map(|s| PhysicalSlice::private(s, false))
+        self.preparation.capture_upload(len, error, fill)
     }
     pub fn private_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
-        Ok(PhysicalSlice::private(
-            self.shader_data.capture(self.context(), bytes)?,
-            true,
-        ))
+        self.preparation.private_data(bytes)
     }
     /// Device verdict address and whether an explicitly requested source
     /// should emit its packet ranges.
     pub fn fault_lane(&self, source: &[u8; 32]) -> Result<(u64, bool), Error> {
-        self.fault.lane(source)
+        self.preparation.fault_lane(source)
     }
     pub fn trace_fault_source(&self, source: &[u8; 32]) -> bool {
-        self.fault.traced(source)
+        self.preparation.trace_fault_source(source)
     }
     pub fn begin_read_physical_ranges(
         &mut self,
@@ -271,7 +262,7 @@ impl Recorder<'_> {
         }
         if let Some(origin) = &s.origin {
             for m in origin.owners.rows() {
-                if origin.revision != self.maps.revision && !self.maps.current(m) {
+                if origin.revision != self.revision && !m.current() {
                     return Err(Error::StaleMapping);
                 }
                 self.used.entry(m.start).or_insert_with(|| m.clone());

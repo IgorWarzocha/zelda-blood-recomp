@@ -35,6 +35,8 @@ pub use descriptor::{
     TextureQualifier,
 };
 mod pipeline;
+mod preparation;
+pub use preparation::Preparation;
 mod upload_arena;
 pub use map::MapVacancy;
 pub use physical::{PhysicalSlice, PhysicalUse};

@@ -5,7 +5,7 @@ mod region;
 mod workspace;
 
 pub use region::Region;
-pub(crate) use workspace::Workspace;
+pub(crate) use workspace::{Cache, Workspace};
 
 use crate::{
     Error, PhysicalSlice, Recorder, Surface, TextureRegion,
@@ -260,14 +260,7 @@ impl Recorder<'_> {
         } else {
             None
         };
-        let workspace = match self.tiling.get() {
-            Some(workspace) => workspace.clone(),
-            None => {
-                let candidate = Arc::new(Workspace::new(self.ctx)?);
-                let _ = self.tiling.set(candidate.clone());
-                self.tiling.get().cloned().unwrap_or(candidate)
-            }
-        };
+        let workspace = self.tiling.get(self.ctx)?;
         let mut chunks = Vec::new();
         for c in &region.chunks {
             if masked && !intersects(&c.ranges, exact) {

@@ -1,6 +1,8 @@
 //! An unregistered slot zero is a native null TIC only while its actual bytes
 //! are empty. Set the live shader-directory element on the GPU at the use.
-use crate::{Device, Error, PhysicalSlice, PhysicalUse, Pipeline, Recorder, ShaderPacket};
+use crate::{
+    Device, Error, PhysicalSlice, PhysicalUse, Pipeline, Preparation, Recorder, ShaderPacket,
+};
 use ash::vk;
 use std::sync::Arc;
 
@@ -12,19 +14,40 @@ pub struct NullCheck {
 
 impl Device {
     pub fn null_check(&mut self, slot: u64, element: PhysicalSlice) -> Result<NullCheck, Error> {
+        self.preparation
+            .null_check_physical(self.binding(slot, 32)?, element)
+    }
+}
+
+impl Preparation {
+    pub fn null_check_physical(
+        &self,
+        slot: PhysicalSlice,
+        element: PhysicalSlice,
+    ) -> Result<NullCheck, Error> {
         if !self.caps().null_descriptor
             || element.size() != 4
             || element.address() % 4 != 0
             || !element.is_private_data()
             || !element.writable
-            || slot % 4 != 0
+            || slot.size() != 32
+            || slot.address() % 4 != 0
         {
             return Err(Error::Invalid(
                 "null TIC requires a native null descriptor and private element",
             ));
         }
-        let slot = self.binding(slot, 32)?;
-        let pipeline = if let Some(p) = &self.null_pipeline {
+        if !Arc::ptr_eq(self.context(), &slot.span.buffer.ctx)
+            || !Arc::ptr_eq(self.context(), &element.span.buffer.ctx)
+        {
+            return Err(Error::WrongDevice);
+        }
+        let mut cached = self
+            .0
+            .null_pipeline
+            .lock()
+            .map_err(|_| Error::Invalid("null TIC pipeline cache poisoned"))?;
+        let pipeline = if let Some(p) = &*cached {
             p.clone()
         } else {
             let code =
@@ -46,9 +69,10 @@ impl Device {
                     native_vk::graphics::create_device_compute(&self.context().vk, layout, &stage)
                 },
             )?;
-            self.null_pipeline = Some(p.clone());
+            *cached = Some(p.clone());
             p
         };
+        drop(cached);
         let mut roots = [0; 8];
         roots[..2].copy_from_slice(&[slot.address(), element.address()]);
         Ok(NullCheck {

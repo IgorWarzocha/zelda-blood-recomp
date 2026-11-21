@@ -1,5 +1,5 @@
 //! Pipeline installation owns the shader ABI; recorded commands retain the installed object.
-use crate::{Device, Error, context::Context};
+use crate::{Device, Error, Preparation, context::Context};
 use ash::vk;
 use native_vk::graphics::{
     DeviceGraphicsOptions, DeviceShaderStage, GraphicsRecipe, create_device_compute_artifact,
@@ -73,7 +73,7 @@ impl Pipeline {
 }
 impl Device {
     pub fn pipeline_compiler(&self) -> PipelineCompiler {
-        PipelineCompiler(self.context().clone())
+        self.preparation.pipeline_compiler()
     }
 
     pub fn compute_artifact(
@@ -113,6 +113,22 @@ impl Device {
         ctx.artifacts
             .set(artifacts)
             .map_err(|_| Error::Invalid("pipeline cache directory already installed"))
+    }
+}
+
+impl Preparation {
+    pub fn pipeline_compiler(&self) -> PipelineCompiler {
+        PipelineCompiler(self.context().clone())
+    }
+
+    pub fn compute_artifact(
+        &self,
+        shader: &DeviceShaderStage<'_>,
+        bindings: &[BindingLayout],
+        fingerprint: &[u8; 32],
+    ) -> Result<Pipeline, Error> {
+        self.pipeline_compiler()
+            .compute_artifact(shader, bindings, fingerprint)
     }
 }
 
