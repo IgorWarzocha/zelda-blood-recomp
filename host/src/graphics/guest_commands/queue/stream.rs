@@ -2,17 +2,13 @@
 //! suffix is prepared without the shared GuestDevice owner or a virtual core.
 use super::super::{
     list::{Native, Publisher, Realize},
-    schedule::{Batch, Gpu},
+    schedule::Batch,
     sync::SyncPlan,
 };
 use super::*;
-use crate::{
-    graphics::{
-        Progress,
-        guest_memory::{BufferDirectory, ReadOwners, ReadResources},
-        native_backend::{Preparation, SharedDevice, lock_device},
-    },
-    map::SharedSpace,
+use crate::graphics::{
+    guest_memory::{BufferDirectory, ReadOwners, ReadResources},
+    native_backend::{Preparation, SharedDevice, lock_device},
 };
 
 struct Stream {
@@ -20,8 +16,7 @@ struct Stream {
     address: u64,
     reservation: Arc<Reservation>,
     syncs: SyncPlan,
-    space: SharedSpace,
-    progress: Arc<Progress>,
+    check_closing: bool,
     fragments: usize,
     native_programs: usize,
     issued_programs: usize,
@@ -31,112 +26,28 @@ struct Stream {
 
 impl Publisher for Stream {
     fn publish(&mut self, _: &mut Realize<'_>, native: Arc<Native>) -> Result<(), BootFault> {
-        let mut guest = super::admission::lock_preparation_device(&self.owner, "prepare_publish")?;
-        Batch::check_new(std::slice::from_ref(&native), &guest.resources)?;
-        let at = guest
-            .commands
-            .queues
-            .get(&self.address)
-            .ok_or_else(|| fault("NVN preparation lost its queue"))?
-            .work
-            .iter()
-            .rposition(|work| {
-                matches!(work, Work::Preparing(reserved) if Arc::ptr_eq(reserved, &self.reservation))
-            })
-            .ok_or_else(|| fault("NVN preparation lost its reserved logical end"))?;
-        // Establish the insertion point before accepting any sync publication.
-        // Device ownership keeps this queue and marker fixed through insertion.
+        // The accepted job owns a metadata read lease. An empty closing set at
+        // admission stays empty until this producer finishes; no full device
+        // access is required to check an empty set. Existing closing pools keep
+        // the original exact resource query before any fence publication.
+        if self.check_closing {
+            let guest = super::admission::lock_preparation_device(&self.owner, "prepare_closing")?;
+            Batch::check_new(std::slice::from_ref(&native), &guest.resources)?;
+        }
         let programs = native.programs.len();
         let points = native.points.len();
-        let batch = Batch::new(vec![native], &mut self.syncs)?;
-        let fragment = batch.end.trace_key();
-        let GuestDevice {
-            commands: state,
-            device,
-            resources,
-            scene,
-            ..
-        } = &mut *guest;
-        let queue = state
-            .queues
-            .get_mut(&self.address)
-            .expect("validated preparation queue");
-        queue.work.insert(at, Work::Batch(batch));
-        state.pending.insert(self.address);
+        let (fragment, queued) = self.reservation.publish(native, &mut self.syncs)?;
         self.fragments += 1;
         self.native_programs += programs;
         let reservation = self.reservation.end.trace_key();
-        let word_wait = queue.waiting_word;
-        let head = queue
-            .work
-            .front()
-            .expect("accepted NVN fragment")
-            .end()
-            .trace_key();
         platform::frame_trace::event(
             "nvn_prefix_accepted",
             format_args!(
-                "queue={} reservation={reservation} fragment={fragment} ordinal={} head={head} programs={programs} points={points} worker_wait={word_wait} after_reservation={}",
-                self.address,
-                self.fragments,
-                queue.work.len() - at - 2
+                "queue={} reservation={reservation} fragment={fragment} ordinal={} programs={programs} points={points} publication=inbox queued_fragments={queued}",
+                self.address, self.fragments,
             ),
         );
-        // A suffix cannot satisfy the guest word at the head. The queue
-        // worker already owns the signal wake and bounded native-store recheck.
-        // The first blocked observation and reservation close still wake it.
-        if word_wait {
-            return Ok(());
-        }
-        let mut gpu = Gpu {
-            demand: &state.render_demand,
-            device,
-            resources,
-            scene,
-            space: &self.space,
-            progress: &self.progress,
-            wake: &state.wake,
-            recording_pool: state.recording_pool.as_deref(),
-            issued_programs: 0,
-        };
-        let result = gpu.advance(queue);
-        if let Ok(Some(block)) = &result {
-            use super::super::schedule::Block;
-            let (kind, dependency) = match block {
-                Block::Issue(kind, dependency) => (*kind, *dependency),
-                Block::GuestWord(word) => ("guest-word", *word),
-                Block::Physical(receipt) => ("physical", receipt.value()),
-                Block::Publish(word) => ("cpu-publication", *word),
-            };
-            let head = queue
-                .work
-                .front()
-                .expect("blocked NVN queue")
-                .end()
-                .trace_key();
-            platform::frame_trace::event(
-                "nvn_prefix_block",
-                format_args!(
-                    "queue={} reservation={reservation} fragment={fragment} ordinal={} head={head} kind={kind} dependency={dependency} issued_programs={}",
-                    self.address, self.fragments, gpu.issued_programs
-                ),
-            );
-        }
-        self.issued_programs += gpu.issued_programs;
-        if gpu.issued_programs != 0 && self.first_issue_after_programs.is_none() {
-            self.first_issue_after_programs = Some(self.native_programs);
-            platform::frame_trace::event(
-                "nvn_submit_first_prefix",
-                format_args!(
-                    "queue={} fragments={} prepared_programs={} issued_programs={}",
-                    self.address, self.fragments, self.native_programs, self.issued_programs,
-                ),
-            );
-        }
-        // The reservation remains pending even when the ready prefix drained.
-        // Both the next publication and final close notify the existing worker.
-        state.wake.notify();
-        result.map(|_| ())
+        Ok(())
     }
 }
 
@@ -165,6 +76,7 @@ pub(in crate::graphics) struct Accepted {
     reservation: Arc<Reservation>,
     syncs: SyncPlan,
     modes: crate::graphics::native_backend::DeviceModes,
+    check_closing: bool,
 }
 
 pub(super) fn admit(
@@ -177,6 +89,8 @@ pub(super) fn admit(
     let mut guest = lock_device(shared)?;
     let buffers = guest.resources.buffer_snapshot()?;
     let resources = guest.resources.read_owners()?;
+    let check_closing = guest.resources.has_closing_pools();
+    let wake = guest.commands.wake.clone();
     let queue = guest
         .commands
         .queues
@@ -194,7 +108,7 @@ pub(super) fn admit(
     }
     let control = add(queue.control_bytes, prepared.lists.len() as u64 * 64)?;
     let syncs = SyncPlan::capture(&prepared.lists)?;
-    let reservation = Reservation::new();
+    let reservation = Reservation::new(wake);
     queue.command_bytes = bytes;
     queue.control_bytes = control;
     queue.work.push_back(Work::Preparing(reservation.clone()));
@@ -217,6 +131,7 @@ pub(super) fn admit(
         reservation,
         syncs,
         modes,
+        check_closing,
     })
 }
 
@@ -235,13 +150,12 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
         reservation,
         syncs,
         modes,
+        check_closing,
     } = accepted;
     let _realize = platform::frame_trace::Span::begin(
         "nvn_submit_realize",
         format_args!("queue={address} lists={}", prepared.lists.len()),
     );
-    let (space, progress) =
-        active::with_rest(|rest| (rest.space.clone(), rest.workers.graphics_progress().clone()));
     let (mut loan, mut context, samples, identity, scene_enabled, records, native) = {
         let mut guest = super::admission::lock_preparation_device(&shared, "prepare_open")?;
         let scene_enabled = guest.scene.is_some();
@@ -281,8 +195,7 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
         address,
         reservation,
         syncs,
-        space,
-        progress,
+        check_closing,
         fragments: 0,
         native_programs: 0,
         issued_programs: 0,

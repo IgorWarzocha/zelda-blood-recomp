@@ -4,26 +4,6 @@
 use super::*;
 pub(super) use crate::graphics::native_backend::lock_preparation_device;
 use crate::graphics::{guest_shaders, native_backend::SharedDevice};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-pub(in crate::graphics::guest_commands) struct Reservation {
-    pub end: Issue,
-    ready: AtomicBool,
-}
-
-impl Reservation {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            end: Issue::pending(),
-            ready: AtomicBool::new(false),
-        })
-    }
-
-    pub(in crate::graphics::guest_commands) fn ready(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
-    }
-}
-
 pub(super) struct Caches {
     pub render: super::super::render::Cache,
     pub shaders: guest_shaders::State,
@@ -34,7 +14,6 @@ pub(super) struct Caches {
 pub(super) struct Loan {
     owner: SharedDevice,
     reservation: Arc<Reservation>,
-    wake: Arc<crate::native_threads::Wake>,
     caches: Option<Caches>,
 }
 
@@ -53,7 +32,6 @@ impl Loan {
         Ok(Self {
             owner,
             reservation,
-            wake: guest.commands.wake.clone(),
             caches: Some(caches),
         })
     }
@@ -70,9 +48,8 @@ impl Loan {
             guest.commands.render = caches.render;
             guest.shaders.restore_preparation(caches.shaders);
         });
-        self.reservation.ready.store(true, Ordering::Release);
-        self.wake.notify();
-        restored
+        let closed = self.reservation.close();
+        restored.and(closed)
     }
 }
 

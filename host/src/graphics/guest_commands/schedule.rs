@@ -332,17 +332,23 @@ impl Gpu<'_> {
                         Some(Block::Issue("queue-sync", source.trace_key() as u64))
                     }
                 }
-                Work::Preparing(reservation) => {
-                    if reservation.ready() {
+                Work::Preparing(reservation) => match reservation.next()? {
+                    super::queue::Fragment::Batch(batch) => {
+                        // The reservation remains after every published prefix.
+                        // Later queue work cannot pass its unfinished suffix.
+                        queue.work.push_front(work);
+                        queue.work.push_front(Work::Batch(batch));
+                        continue;
+                    }
+                    super::queue::Fragment::Closed => {
                         self.publish(&reservation.end, queue.tail.clone())?;
                         None
-                    } else {
-                        Some(Block::Issue(
-                            "reservation",
-                            reservation.end.trace_key() as u64,
-                        ))
                     }
-                }
+                    super::queue::Fragment::Waiting => Some(Block::Issue(
+                        "reservation",
+                        reservation.end.trace_key() as u64,
+                    )),
+                },
             };
             if blocked.is_some() {
                 queue.waiting_word = matches!(blocked, Some(Block::GuestWord(_)));

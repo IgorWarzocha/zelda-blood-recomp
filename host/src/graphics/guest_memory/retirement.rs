@@ -84,6 +84,11 @@ impl nvn::ResourceQuery for PoolUse<'_> {
 }
 
 impl Resources {
+    /// Only an admitted metadata reader may retain this empty-set proof.
+    pub(in crate::graphics) fn has_closing_pools(&self) -> bool {
+        !self.pools.closing.is_empty()
+    }
+
     fn pool_use<'a>(&'a self, pool: &'a Pool) -> Result<PoolUse<'a>, BootFault> {
         Ok(PoolUse {
             pool,

@@ -7,8 +7,9 @@ use super::{
 use crate::active;
 use std::{collections::VecDeque, sync::Arc};
 mod admission;
+mod fragments;
 mod stream;
-pub(super) use admission::Reservation;
+pub(super) use fragments::{Fragment, Reservation};
 pub(in crate::graphics) use stream::Accepted;
 
 pub(super) struct Queue {
