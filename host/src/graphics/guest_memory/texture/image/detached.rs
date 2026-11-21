@@ -24,7 +24,7 @@ impl PreparedTextureView {
                 return Ok(());
             }
         }
-        let captured = device.cold_image(|native| {
+        let captured = device.cold_image("image_seed", |native| {
             let mut image = owner.image.lock().map_err(fault)?;
             self.binding.capture_cpu(native, &mut image)
         })?;
@@ -72,7 +72,9 @@ impl PreparedTextureView {
                 return Ok(true);
             }
         }
-        device.cold_image(|native| self.prepare_ordered_sampled(native))
+        device.cold_image("image_sampled", |native| {
+            self.prepare_ordered_sampled(native)
+        })
     }
 }
 
@@ -87,7 +89,7 @@ impl TextureBinding {
         if let Some(surface) = self.owner.image.lock().map_err(fault)?.surface.clone() {
             return Ok(surface);
         }
-        device.cold_image(|native| self.surface(native))
+        device.cold_image("image_surface", |native| self.surface(native))
     }
 
     fn view_prepared(
@@ -110,7 +112,9 @@ impl TextureBinding {
         let Some(surface) = surface else {
             // Never acquire Device while retaining an image-state lock: issue
             // holds Device before visiting the same image incarnation.
-            return device.cold_image(|native| self.realize_view(native, usage, info));
+            return device.cold_image("image_view", |native| {
+                self.realize_view(native, usage, info)
+            });
         };
         let view = device.texture_view(&surface, info.clone()).map_err(fault)?;
         let mut image = self.owner.image.lock().map_err(fault)?;
