@@ -9,6 +9,11 @@ correctness and benchmark wins are not game acceptance.
   interfaces the fix needs. Spend memory and concurrency where they help. Name the guest
   semantics the experiment must preserve and keep a fallback for unsupported
   cases. A useful local cut is no substitute for fixing what still limits throughput.
+- Repeated substantial subsystem savings with flat displayed FPS require a
+  central-path reassessment. Stop isolated tweaks, separate stable command and
+  resource plans from per-execution operands and completion lifetimes, and
+  replace the redundant preparation passes across owners. A new cache or adapter
+  that still walks the old path is not the architecture replacement.
 - A requested architecture refactor replaces the superseded path. Use game runs
   to find defects and remaining costs, not to vote on keeping the refactor.
 - Distinguish guest requirements from host policy. If a host policy blocks

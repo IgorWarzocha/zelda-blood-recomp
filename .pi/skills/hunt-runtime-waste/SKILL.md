@@ -75,7 +75,13 @@ Compare operations and bytes per equivalent completed frame or guest job.
 Also check the next owner for equivalent work displaced by the change. Match
 scene, cache state and loaded product identity. Keep diagnostics separate
 from acceptance, especially when instrumentation changes the execution path.
-If work disappears but frame time does not change, follow the remaining delay.
+Repeated substantial subsystem reductions with little displayed-FPS improvement
+call for reassessing the central architecture and critical path. Stop the queue
+of isolated tweaks, map one whole frame across owners, separate immutable
+command structure from changing operands, and replace the repeated preparation
+passes together. A retained plan must bypass the superseded work rather than
+wrap it in another cache. Keep measured work reductions and their evidence,
+but do not count them as progress towards 60 FPS while throughput stays flat.
 Reidentify the actual releasing producer and its CPU after each dependency
 change. Recheck detailed-probe eligibility when grouping changes what a probe
 can instrument, even with identical flags. Use independent genuine completion
