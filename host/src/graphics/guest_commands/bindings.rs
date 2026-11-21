@@ -6,7 +6,9 @@ use crate::graphics::guest_shaders::{self, Bindings, Range};
 use shader::native::Source;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+mod projection;
 mod slots;
+pub(in crate::graphics) use projection::{BindingProjection, OutputBindings};
 use slots::Mask;
 pub(super) use slots::ShaderNeeds;
 

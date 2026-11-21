@@ -112,7 +112,9 @@ impl List {
                         cursor.advance(native);
                     }
                 }
-                Part::Launch { operation, prefix } => {
+                Part::Launch {
+                    operation, prefix, ..
+                } => {
                     let context = match resolve(prefix) {
                         Ok(context) => context,
                         Err(error) => {

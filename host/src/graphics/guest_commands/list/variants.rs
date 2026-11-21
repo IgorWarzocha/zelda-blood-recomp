@@ -17,6 +17,11 @@ impl List {
         owner: &mut Realize<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
+        if self.has_draw
+            && let Some(plan) = self.plan.get_or_init(|| plan::ExecutionPlan::compile(self))
+        {
+            return plan.execute(incoming, owner, output);
+        }
         let cached = {
             let mut variants = self
                 .variants

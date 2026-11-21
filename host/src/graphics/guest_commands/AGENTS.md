@@ -15,3 +15,19 @@
 - A called list whose sealed state-only proof has no engine transition consumes no pending draw inputs. Preserve the caller's draw-planning window across it; retain original outgoing symbolic-binding validation, and drain the earlier draws before propagating a later resolution failure. Real engine, native, event, observer and CPU-operand boundaries still drain normally.
 
 - SDK command buffers own separate mutable recorder incarnations. The shared book only selects original owners and publishes or revokes handles/control ranges; no book guard may wait for a recorder. Hold the recorder across child-handle selection, context append, immutable Draft summarization and handle publication. A thread may retain one weak current-recorder selection qualified by the original book allocation and guest address. The registration bit belongs to that original recorder owner; Finalize revokes it and tombstones the recorder under the same buffer/book transaction before removing its lookup. A racing admitted selection still locks the old owner and observes its tombstone; it must not retry against a newly initialized incarnation. Weak selections retain no book contents or native recording graph, and no TLS borrow crosses a wait or callback. Retired sealed-list storage drops after the book guard; submitted and admitted Arcs retain their work. Contention still uses the original vCPU release/checkpoint path. Recorder counters accumulate inside existing owners and are sampled only at submission capture.
+
+
+- Contextual draw execution uses a sealed execution plan. Compile call topology,
+  local state composition and final outgoing writes once per List; draw execution
+  borrows consumed local/inherited slots instead of merging Contexts. The original
+  recorder incarnation lends reusable DrawTemplate procedure cells by draw ordinal
+  across Begin/End generations. A cell never grants authority to an old operand:
+  each generation owns its actual Draw and local state, each invocation captures
+  current admitted dependencies, and source/static-shape changes select qualified
+  stage/native products. Called lists retain their original cells when linked.
+  Finalize releases the recorder's cells while admitted List owners remain valid.
+  Keep deferred reads at submission, pointer/image acquisition in ordered capture,
+  earlier packet-failure precedence and original predicate/event/fence cuts.
+  Non-graphics launches and opaque call boundaries retain their explicit encoder
+  fallback; a supported warm draw must not return through Context::applied,
+  encode_parts, global recipe selection or fresh source-planning nomination.

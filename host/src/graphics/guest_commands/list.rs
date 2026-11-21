@@ -5,6 +5,8 @@ mod draws;
 mod encode;
 mod native;
 mod pending;
+mod plan;
+pub(in crate::graphics::guest_commands) use plan::{DrawOperands, OwnedGraphicsProjection};
 mod stream;
 mod syncs;
 mod variants;
@@ -88,8 +90,15 @@ pub(super) struct Draft {
 pub(super) enum Part {
     Barrier,
     Native(nvn::Program),
-    Call { list: Arc<List>, prefix: Context },
-    Launch { operation: Launch, prefix: Context },
+    Call {
+        list: Arc<List>,
+        prefix: Context,
+    },
+    Launch {
+        operation: Launch,
+        prefix: Context,
+        site: Option<Arc<render::DrawTemplate>>,
+    },
     Point(Point),
 }
 
@@ -107,10 +116,12 @@ pub(super) struct List {
     pub command_bytes: u64,
     pub control: Option<u64>,
     pub patch: Context,
-    parts: Box<[Part]>,
+    parts: Arc<[Part]>,
+    plan: std::sync::OnceLock<Option<Arc<plan::ExecutionPlan>>>,
     syncs: syncs::Sequence,
     state_only: Option<Option<u8>>,
     inline_launches: bool,
+    has_draw: bool,
     inputs: Inputs,
     // Hold the incoming context with a variant so identity comparisons cannot
     // confuse a retired allocation with a new SDK state at the same address.
@@ -197,6 +208,7 @@ pub(super) struct Summary {
     inputs: Inputs,
     state_only: Option<Option<u8>>,
     inline_launches: bool,
+    has_draw: bool,
 }
 
 impl Draft {
@@ -206,10 +218,18 @@ impl Draft {
         let mut inputs = Inputs::default();
         let mut state_only = Some(None);
         let mut has_launch = false;
+        let mut has_draw = false;
         let mut straight_line = true;
         let mut fixed = HashSet::new();
         let mut programmable = HashSet::new();
         for part in &self.parts {
+            has_draw |= matches!(
+                part,
+                Part::Launch {
+                    operation: Launch::Draw(_),
+                    ..
+                }
+            ) || matches!(part, Part::Call { list, .. } if list.has_draw);
             match part {
                 Part::Launch { .. } => has_launch = true,
                 Part::Call { list, .. } if list.inline_launches => has_launch = true,
@@ -226,7 +246,9 @@ impl Draft {
                 (prior.is_none() || engine.is_none() || prior == engine).then_some(prior.or(engine))
             });
             match part {
-                Part::Launch { operation, prefix } => {
+                Part::Launch {
+                    operation, prefix, ..
+                } => {
                     let (draw, clear, stages) = match operation {
                         Launch::Samples(_) => (false, false, 0),
                         Launch::Draw(d) if d.topology.is_none() => (true, false, 0xc2),
@@ -260,6 +282,7 @@ impl Draft {
             inputs,
             state_only,
             inline_launches: straight_line && has_launch,
+            has_draw,
         }
     }
 
@@ -270,10 +293,12 @@ impl Draft {
             control,
             command_bytes: self.command_bytes,
             patch: self.context,
-            parts: self.parts.into_boxed_slice(),
+            parts: self.parts.into(),
+            plan: Default::default(),
             syncs: summary.syncs,
             state_only: summary.state_only,
             inline_launches: summary.inline_launches,
+            has_draw: summary.has_draw,
             inputs: summary.inputs,
             variants: Default::default(),
         }
