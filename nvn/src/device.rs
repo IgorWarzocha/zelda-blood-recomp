@@ -14,7 +14,6 @@ mod submit;
 pub struct Device {
     samples: crate::samples::Ledger,
     retirement: crate::retirement::Retirement,
-    barrier: Option<Program>,
     pub(crate) preparation: Preparation,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
     ctx: Arc<Context>,
@@ -47,11 +46,10 @@ impl Device {
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
         let maps = Maps::default();
-        let preparation = Preparation::new(ctx.clone(), maps.epoch.clone())?;
+        let preparation = Preparation::new(ctx.clone(), maps.clone())?;
         Ok(Self {
             samples: Default::default(),
             retirement: crate::retirement::Retirement::start()?,
-            barrier: None,
             preparation,
             timestamps: None,
             faults: Default::default(),
@@ -111,14 +109,7 @@ impl Device {
         self.finish(owned)
     }
     pub fn barrier_program(&mut self) -> Result<Program, Error> {
-        if let Some(program) = &self.barrier {
-            return Ok(program.clone());
-        }
-        let mut recording = self.begin_recording();
-        recording.barrier();
-        let program = self.finish(recording)?;
-        self.barrier = Some(program.clone());
-        Ok(program)
+        self.preparation.barrier_program()
     }
     pub fn begin_recording(&self) -> Recording {
         self.preparation.begin_recording()

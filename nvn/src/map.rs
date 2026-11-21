@@ -1,5 +1,8 @@
 //! Guest VA is not a buffer identity. A compiled list holds exactly the mappings it consumed.
 use crate::{Error, Pool, allocation::Span};
+
+mod shared;
+pub(crate) use shared::Maps;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -79,7 +82,7 @@ impl Epoch {
 }
 
 #[derive(Default)]
-pub(crate) struct Maps {
+pub(crate) struct Index {
     rows: BTreeMap<u64, Arc<Mapping>>,
     holes: BTreeMap<u64, (u64, MapVacancy)>,
     pub revision: u64,
@@ -98,7 +101,7 @@ impl MapVacancy {
         Arc::as_ptr(&self.0) as usize
     }
 }
-impl Maps {
+impl Index {
     pub fn map(&mut self, start: u64, pool: &Pool, offset: u64, len: u64) -> Result<(), Error> {
         let end = start.checked_add(len).ok_or(Error::Address(start))?;
         if len == 0
@@ -214,9 +217,6 @@ impl Maps {
             }
         }
         Ok(result)
-    }
-    pub fn current(&self, receipt: &Arc<Mapping>) -> bool {
-        receipt.current()
     }
     pub fn tail(&self, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
         let row = self

@@ -3,6 +3,23 @@ use crate::{Error, Program, Recorder, Recording, map::Maps, program::Compiled};
 use std::sync::atomic::Ordering;
 
 impl Preparation {
+    /// The queue-wide dependency has no guest addresses or mapping owner.
+    pub fn barrier_program(&self) -> Result<Program, Error> {
+        let mut cached = self
+            .0
+            .barrier
+            .lock()
+            .map_err(|_| Error::Invalid("native barrier program cache poisoned"))?;
+        if let Some(program) = &*cached {
+            return Ok(program.clone());
+        }
+        let mut recording = self.begin_recording();
+        recording.barrier();
+        let program = self.finish(recording)?;
+        *cached = Some(program.clone());
+        Ok(program)
+    }
+
     pub fn begin_recording(&self) -> Recording {
         Recording {
             timestamp_count: 0,

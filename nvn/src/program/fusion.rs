@@ -97,7 +97,7 @@ impl<'a> OrderedBatch<'a> {
                 return Err(Error::WrongDevice);
             }
             // The whole alias selection belongs to the same live map cut.
-            if revision != device.maps.revision {
+            if revision != device.maps.revision() {
                 return Err(Error::StaleMapping);
             }
         }
@@ -118,7 +118,7 @@ impl<'a> OrderedBatch<'a> {
             .filter(|_| index >= self.next)
             .ok_or(Error::Invalid("ordered batch index"))?;
         let linked = device.link_ordered(original, transfers, launches)?;
-        self.cut.get_or_insert((index, device.maps.revision));
+        self.cut.get_or_insert((index, device.maps.revision()));
         if self.next != index {
             self.flush(device)?;
             self.selected
@@ -174,7 +174,7 @@ impl<'a> OrderedBatch<'a> {
             first.bridges,
             first.launches,
             tail,
-            device.maps.revision,
+            device.maps.revision(),
             device.timestamps.as_ref().map(|clock| &clock.engine),
         )?;
         if let Some(key) = self.first_key.take()

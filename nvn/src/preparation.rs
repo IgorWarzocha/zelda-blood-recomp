@@ -1,12 +1,18 @@
-//! Resource construction and physical command preparation retain the device,
-//! not the live guest mapping index or the queue's submission owner.
-use crate::{Error, context::Context, fault::Bank, map::Epoch};
+//! Resource construction and command preparation share narrow allocation and
+//! mapping capabilities, independently of the queue's submission owner.
+use crate::{
+    Error,
+    context::Context,
+    fault::Bank,
+    map::{Epoch, Maps},
+};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
 mod data;
+mod mappings;
 mod recording;
 
 /// Cloneable preparation capability. Every clone uses the same arenas and
@@ -17,6 +23,8 @@ pub struct Preparation(pub(crate) Arc<Shared>);
 pub(crate) struct Shared {
     pub ctx: Arc<Context>,
     pub mappings: Epoch,
+    pub maps: Maps,
+    pub barrier: Mutex<Option<crate::Program>>,
     pub uploads: crate::upload_arena::Uploads,
     pub shader_data: crate::upload_arena::Uploads,
     pub fault: Arc<Bank>,
@@ -29,11 +37,13 @@ pub(crate) struct Shared {
 }
 
 impl Preparation {
-    pub(crate) fn new(ctx: Arc<Context>, mappings: Epoch) -> Result<Self, Error> {
+    pub(crate) fn new(ctx: Arc<Context>, maps: Maps) -> Result<Self, Error> {
         let fault = Bank::new(&ctx)?;
         Ok(Self(Arc::new(Shared {
             ctx,
-            mappings,
+            mappings: maps.epoch.clone(),
+            maps,
+            barrier: Default::default(),
             fault,
             uploads: Default::default(),
             shader_data: crate::upload_arena::Uploads::shader_data(),

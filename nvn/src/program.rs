@@ -189,7 +189,8 @@ impl Compiled {
     }
 
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
-        if self.checked.load(Ordering::Relaxed) != maps.revision {
+        let revision = maps.revision();
+        if self.checked.load(Ordering::Relaxed) != revision {
             if std::iter::once(&*self.source)
                 .chain(self.tail.iter().map(|f| &*f.source))
                 .flat_map(|source| &source.mappings)
@@ -197,7 +198,7 @@ impl Compiled {
             {
                 return Err(Error::StaleMapping);
             }
-            self.checked.store(maps.revision, Ordering::Relaxed);
+            self.checked.store(revision, Ordering::Relaxed);
         }
         Ok(())
     }

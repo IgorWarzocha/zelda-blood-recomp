@@ -1,5 +1,5 @@
-//! Detached native preparation owns no queue, mapping table or device guard.
-//! Guest addresses are admitted briefly under the original mapping owner;
+//! Detached native preparation owns no queue or broad device guard.
+//! Guest addresses are admitted briefly under the original shared mapping owner;
 //! every returned slice retains its full origin and holes retain vacancies.
 use super::*;
 use std::{cell::Cell, ops::Deref};
@@ -25,12 +25,10 @@ impl Preparation {
 
     fn mapped<T>(
         &self,
-        admit: impl FnOnce(&mut nvn::Device) -> Result<T, nvn::Error>,
+        admit: impl FnOnce(&nvn::Preparation) -> Result<T, nvn::Error>,
     ) -> Result<T, nvn::Error> {
         self.mappings.set(self.mappings.get() + 1);
-        let mut guest = lock_preparation_device(&self.owner, "mapping")
-            .map_err(|e| nvn::Error::Resource(format!("{e:?}")))?;
-        admit(&mut guest.device)
+        admit(&self.native)
     }
 
     pub(in crate::graphics) fn cold_image<T>(
@@ -74,7 +72,7 @@ impl Preparation {
     }
 
     pub fn barrier_program(&self) -> Result<nvn::Program, nvn::Error> {
-        self.mapped(nvn::Device::barrier_program)
+        self.native.barrier_program()
     }
 }
 

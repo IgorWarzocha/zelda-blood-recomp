@@ -1,6 +1,6 @@
 //! Retained device addresses. A guest-derived address carries its original mapping incarnation.
 use crate::{Device, Error, Pool, Recorder, allocation::Span, map::Owners};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 struct Origin {
     va: u64,
     offset: u64,
@@ -16,6 +16,21 @@ pub struct PhysicalSlice {
     prepared: Option<Arc<crate::program::shader_data::Receipt>>,
 }
 impl PhysicalSlice {
+    pub(crate) fn bound(guest: u64, span: Span, owners: Owners, revision: u64) -> Self {
+        Self {
+            origin: Some(Arc::new(Origin {
+                va: guest,
+                offset: span.offset,
+                revision,
+                owners,
+            })),
+            span,
+            private_data: false,
+            writable: true,
+            prepared: None,
+        }
+    }
+
     /// All original mapping owners survive even when this slice narrows the
     /// physical read footprint of a larger declared guest binding.
     pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
@@ -117,54 +132,24 @@ impl Pool {
 }
 impl Device {
     pub fn binding_tail(&self, guest: u64) -> Result<PhysicalSlice, Error> {
-        let (row, span) = self.maps.tail(guest)?;
-        Ok(self.bound(guest, span, Owners::One(row)))
+        self.preparation.binding_tail(guest)
     }
 
-    fn bound(&self, guest: u64, span: Span, owners: Owners) -> PhysicalSlice {
-        let origin = Arc::new(Origin {
-            va: guest,
-            offset: span.offset,
-            revision: self.maps.revision,
-            owners,
-        });
-        PhysicalSlice {
-            span,
-            origin: Some(origin),
-            private_data: false,
-            writable: true,
-            prepared: None,
-        }
-    }
     pub fn mapping_revision(&self) -> u64 {
-        self.maps.revision
+        self.maps.revision()
     }
-    /// Resident pieces of a declared shader aperture, with lifetime receipts
-    /// for the holes. An aperture does not prove the guest will access it.
+
     pub fn binding_parts(
         &mut self,
         guest: u64,
         size: u64,
         missing: &mut Vec<crate::MapVacancy>,
     ) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
-        Ok(self
-            .maps
-            .covered(guest, size, missing)?
-            .into_iter()
-            .map(|r| (r.guest, self.bound(r.guest, r.span, r.owners)))
-            .collect())
+        self.preparation.binding_parts(guest, size, missing)
     }
+
     pub fn binding(&self, guest: u64, size: u64) -> Result<PhysicalSlice, Error> {
-        if size != 0 {
-            let (row, span) = self.maps.tail(guest)?;
-            if size <= span.len {
-                return Ok(self.bound(guest, span.slice(0, size), Owners::One(row)));
-            }
-        }
-        let mut used = BTreeMap::new();
-        let spans = self.maps.resolve(guest, size, &mut used)?;
-        let [span]: [Span; 1] = spans.try_into().map_err(|_| Error::DiscontiguousBinding)?;
-        Ok(self.bound(guest, span, Owners::Run(used.into_values().collect())))
+        self.preparation.binding(guest, size)
     }
     pub fn constant(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
         self.preparation.constant(bytes)
