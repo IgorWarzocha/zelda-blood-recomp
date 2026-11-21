@@ -9,9 +9,8 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 pub(super) struct Job {
-    prepared: guest_commands::Prepared,
-    address: u64,
-    accepted: SyncSender<Result<(), BootFault>>,
+    accepted: guest_commands::Accepted,
+    _metadata: metadata::Read,
 }
 
 pub(crate) struct Worker {
@@ -30,7 +29,7 @@ impl Worker {
             )
         });
         let boot = active::fork(thread);
-        let (sender, receiver) = mpsc::sync_channel(1);
+        let (sender, receiver) = mpsc::sync_channel(64);
         let failure = workers.failure.clone();
         let thread_failure = failure.clone();
         let progress = workers.graphics_progress().clone();
@@ -92,24 +91,22 @@ pub(super) fn accept(
         .get()
         .ok_or_else(|| fault("native NVN preparation worker is not installed"))?;
     let workers = active::with_rest(|rest| rest.workers.clone());
-    let (accepted, receiver) = mpsc::sync_channel(1);
-    // A bounded inbox retains at most one waiting submit. Waiting is only for
-    // authoritative admission, with no guest execution grant or SDK guard.
     workers.wait_host_once(cpu, || {
+        let metadata = device.metadata.read()?;
+        // Queue reservations and the worker inbox share one authoritative
+        // order. The owner is held only across short admission, not realization.
+        let _admitting = device
+            .admitting
+            .lock()
+            .map_err(|_| fault("NVN submission admission poisoned"))?;
+        let accepted = prepared.admit(device, address)?;
         sender
             .send(Some(Job {
-                prepared,
-                address,
                 accepted,
+                _metadata: metadata,
             }))
             .map_err(fault)?;
-        receiver.recv().map_err(|_| {
-            workers
-                .failure
-                .get()
-                .cloned()
-                .unwrap_or_else(|| fault("native NVN preparation admission stopped"))
-        })?
+        Ok(())
     })
 }
 
@@ -120,29 +117,13 @@ fn drive(
 ) -> Result<(), BootFault> {
     let _active = active::install(&mut boot);
     while let Ok(Some(job)) = receiver.recv() {
-        let accepted = job.accepted;
-        let result = (|| {
-            // This worker owns the lease, so no non-Send guard crosses a
-            // thread boundary. A later SDK mutation cannot retire or remap the
-            // retained submission while its realization is still using it.
-            let _metadata = device
-                .metadata
-                .read()
-                .map_err(|_| fault("poisoned NVN metadata admission"))?;
-            job.prepared.issue(device.clone(), job.address, || {
-                platform::frame_trace::event(
-                    "nvn_submit_admitted",
-                    format_args!("queue={}", job.address),
-                );
-                accepted.send(Ok(())).map_err(fault)
-            })
-        })();
-        if let Err(error) = result {
-            // Before admission the SDK receives the error. After admission
-            // the shared failure owner stops guests and keeps it observable.
-            let _ = accepted.try_send(Err(error.clone()));
-            return Err(error);
-        }
+        let Job {
+            accepted,
+            _metadata,
+        } = job;
+        // The owned lease was acquired before reservation and guest return.
+        // Its drop permits metadata mutation only after all retained readers.
+        accepted.issue(device.clone())?;
     }
     Ok(())
 }

@@ -37,8 +37,8 @@ pub(super) fn invoke(
     name: &str,
     can_retry: bool,
 ) -> Result<Option<Deferred>, BootFault> {
-    match device.metadata.try_write() {
-        Ok(metadata) => {
+    match device.metadata.try_write()? {
+        Some(metadata) => {
             return admit(
                 cpu,
                 &device.gpu,
@@ -54,12 +54,7 @@ pub(super) fn invoke(
                 },
             );
         }
-        Err(TryLockError::Poisoned(_)) => {
-            return Err(BootFault::Poisoned {
-                what: "native NVN metadata",
-            });
-        }
-        Err(TryLockError::WouldBlock) => {}
+        None => {}
     }
     // Only the ABI register payload crosses the wait. Copying Cpu ownership
     // links would alias the live thread/fiber state used by wait_host_once.
@@ -68,9 +63,10 @@ pub(super) fn invoke(
     registers.v = cpu.v;
     let workers = active::with_rest(|rest| rest.workers.clone());
     let result = workers.wait_host_once(cpu, || {
-        let _metadata = device.metadata.write().map_err(|_| BootFault::Poisoned {
-            what: "native NVN metadata",
-        })?;
+        let waiting =
+            platform::frame_trace::Span::begin("nvn_metadata_wait", format_args!("name={name}"));
+        let _metadata = device.metadata.write()?;
+        drop(waiting);
         // This lock order is shared with preparation: no caller waits for
         // metadata while holding GuestDevice. The GPU worker takes no lease.
         let mut gpu = lock_device(device)?;

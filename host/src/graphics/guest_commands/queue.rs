@@ -9,6 +9,7 @@ use std::{collections::VecDeque, sync::Arc};
 mod admission;
 mod stream;
 pub(super) use admission::Reservation;
+pub(in crate::graphics) use stream::Accepted;
 
 pub(super) struct Queue {
     samples: Option<nvn::Samples>,
@@ -339,13 +340,12 @@ impl Prepared {
         Ok(())
     }
 
-    pub(in crate::graphics) fn issue(
+    pub(in crate::graphics) fn admit(
         self,
-        owner: crate::graphics::native_backend::SharedDevice,
+        owner: &crate::graphics::native_backend::SharedDevice,
         address: u64,
-        accepted: impl FnOnce() -> Result<(), BootFault>,
-    ) -> Result<(), BootFault> {
-        stream::submit(self, owner, address, accepted)
+    ) -> Result<Accepted, BootFault> {
+        stream::admit(self, owner, address)
     }
 }
 

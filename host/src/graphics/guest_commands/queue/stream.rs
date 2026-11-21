@@ -157,22 +157,79 @@ impl Drop for Stream {
     }
 }
 
-pub(super) fn submit(
+pub(in crate::graphics) struct Accepted {
     prepared: Prepared,
-    shared: SharedDevice,
     address: u64,
-    accepted: impl FnOnce() -> Result<(), BootFault>,
-) -> Result<(), BootFault> {
+    reservation: Arc<Reservation>,
+    syncs: SyncPlan,
+    modes: crate::graphics::native_backend::DeviceModes,
+}
+
+pub(super) fn admit(
+    prepared: Prepared,
+    shared: &SharedDevice,
+    address: u64,
+) -> Result<Accepted, BootFault> {
+    let _admit =
+        platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
+    let mut guest = lock_device(shared)?;
+    let queue = guest
+        .commands
+        .queues
+        .get_mut(&address)
+        .ok_or_else(|| fault(("invalid NVN queue", address)))?;
+    let modes = queue.device.modes()?;
+    let mut bytes = queue.command_bytes;
+    for list in &prepared.lists {
+        if !queue.device.same_device(&list.device) {
+            return Err(fault(
+                "submitted NVN command list belongs to another device",
+            ));
+        }
+        bytes = add(bytes, list.command_bytes)?;
+    }
+    let control = add(queue.control_bytes, prepared.lists.len() as u64 * 64)?;
+    let syncs = SyncPlan::capture(&prepared.lists)?;
+    let reservation = Reservation::new();
+    queue.command_bytes = bytes;
+    queue.control_bytes = control;
+    queue.work.push_back(Work::Preparing(reservation.clone()));
+    guest.commands.pending.insert(address);
+    guest.commands.wake.notify();
+    platform::frame_trace::event(
+        "nvn_submit_admitted",
+        format_args!("queue={address} lists={}", prepared.lists.len()),
+    );
+    Ok(Accepted {
+        prepared,
+        address,
+        reservation,
+        syncs,
+        modes,
+    })
+}
+
+impl Accepted {
+    pub(in crate::graphics) fn issue(self, shared: SharedDevice) -> Result<(), BootFault> {
+        submit(self, shared)
+    }
+}
+
+fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
+    let Accepted {
+        prepared,
+        address,
+        reservation,
+        syncs,
+        modes,
+    } = accepted;
     let _realize = platform::frame_trace::Span::begin(
         "nvn_submit_realize",
         format_args!("queue={address} lists={}", prepared.lists.len()),
     );
     let (space, progress) =
         active::with_rest(|rest| (rest.space.clone(), rest.workers.graphics_progress().clone()));
-    let reservation = Reservation::new();
-    let (mut loan, mut context, samples, identity, modes, scene_enabled, records, native, syncs) = {
-        let _admit =
-            platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
+    let (mut loan, mut context, samples, identity, scene_enabled, records, native) = {
         let mut guest = lock_device(&shared)?;
         let scene_enabled = guest.scene.is_some();
         let native = guest.device.preparation();
@@ -186,40 +243,22 @@ pub(super) fn submit(
         let records = state.recording_pool.as_ref().unwrap().clone();
         let queue = state
             .queues
-            .get_mut(&address)
-            .ok_or_else(|| fault(("invalid NVN queue", address)))?;
-        let modes = queue.device.modes()?;
-        let mut bytes = queue.command_bytes;
-        for list in &prepared.lists {
-            if !queue.device.same_device(&list.device) {
-                return Err(fault(
-                    "submitted NVN command list belongs to another device",
-                ));
-            }
-            bytes = add(bytes, list.command_bytes)?;
-        }
-        let control_bytes = add(queue.control_bytes, prepared.lists.len() as u64 * 64)?;
-        let syncs = SyncPlan::capture(&prepared.lists)?;
+            .get(&address)
+            .ok_or_else(|| fault("accepted NVN queue retired before preparation"))?;
+        // The worker processes accepted submissions in admission order. The
+        // incoming context is the previous submission's completed context,
+        // never a stale snapshot taken while that predecessor was preparing.
         let (context, samples, identity) =
             (queue.context.clone(), queue.samples.clone(), queue.identity);
-        // Logical accounting is visible when SubmitCommands returns. Physical
-        // issue remains represented by the reserved end and its own receipt.
-        queue.command_bytes = bytes;
-        queue.control_bytes = control_bytes;
-        queue.work.push_back(Work::Preparing(reservation.clone()));
-        state.pending.insert(address);
-        state.wake.notify();
         let loan = admission::Loan::new(shared.clone(), &mut guest, reservation.clone());
         (
             loan,
             context,
             samples,
             identity,
-            modes,
             scene_enabled,
             records,
             native,
-            syncs,
         )
     };
     let mut device = Preparation::new(shared.clone(), native);
@@ -237,10 +276,6 @@ pub(super) fn submit(
         first_issue_after_programs: None,
         complete: false,
     };
-    // All caller-owned handles, observed values, sync order and queue lifetime
-    // are retained. The worker keeps the metadata lease until realization ends.
-    // Guest event producers can now run while the native suffix is prepared.
-    accepted()?;
     let result = {
         let _detached = platform::frame_trace::Span::begin(
             "nvn_submit_detached",

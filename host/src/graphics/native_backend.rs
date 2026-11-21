@@ -4,6 +4,7 @@ mod devices;
 mod operand;
 mod preparation;
 pub(in crate::graphics) use preparation::Preparation;
+mod metadata;
 mod mutation;
 mod submission;
 pub(crate) use operand::try_zero_pair;
@@ -28,7 +29,8 @@ pub(crate) struct Owners {
     // The preparation worker owns the metadata read lease from accepted
     // reservation through realization. Visibility and queue progress stay free.
     submissions: std::sync::OnceLock<std::sync::mpsc::SyncSender<Option<submission::Job>>>,
-    metadata: std::sync::RwLock<()>,
+    metadata: Arc<metadata::Metadata>,
+    admitting: Mutex<()>,
 }
 
 impl Owners {
@@ -38,7 +40,8 @@ impl Owners {
             recorders: gpu.commands.recorders.clone(),
             gpu: Mutex::new(gpu),
             submissions: std::sync::OnceLock::new(),
-            metadata: std::sync::RwLock::new(()),
+            metadata: Arc::default(),
+            admitting: Mutex::new(()),
         }))
     }
 }
