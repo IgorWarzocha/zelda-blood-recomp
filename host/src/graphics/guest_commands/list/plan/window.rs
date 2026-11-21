@@ -14,6 +14,10 @@ enum Entry {
         invocation: render::DrawInvocation,
         stages: [bool; 4],
     },
+    Samples {
+        samples: nvn::Samples,
+        destination: Option<nvn::PhysicalSlice>,
+    },
     Barrier {
         standalone: bool,
     },
@@ -47,6 +51,32 @@ impl Window {
             self.draws += 1;
         }
         if self.draws >= WINDOW {
+            self.drain(owner, native, pending, output, cursor)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn samples(
+        &mut self,
+        destination: Option<&nvn::PhysicalSlice>,
+        owner: &mut Realize<'_>,
+        native: &mut Native,
+        pending: &mut Option<nvn::Recording>,
+        output: &mut Output<'_>,
+        cursor: &mut Cursor,
+    ) -> Result<(), BootFault> {
+        let Some(samples) = owner.samples else {
+            // An earlier draw's packet/recording failure wins over this missing
+            // capability, just as it did before the sample operation was typed.
+            self.drain(owner, native, pending, output, cursor)?;
+            return Err(fault("NVN samples passed needs precise occlusion queries"));
+        };
+        native.requirements.contextual();
+        self.entries.push(Entry::Samples {
+            samples: samples.clone(),
+            destination: destination.cloned(),
+        });
+        if self.entries.len() >= 128 {
             self.drain(owner, native, pending, output, cursor)?;
         }
         Ok(())
@@ -88,7 +118,7 @@ impl Window {
             .iter_mut()
             .filter_map(|entry| match entry {
                 Entry::Draw { invocation, .. } => Some(invocation),
-                Entry::Barrier { .. } => None,
+                Entry::Barrier { .. } | Entry::Samples { .. } => None,
             })
             .flat_map(|invocation| invocation.stages.iter_mut().filter_map(Option::take))
             .collect();
@@ -102,6 +132,23 @@ impl Window {
                 output.ready(native, cursor, owner)?;
             }
             match entry {
+                Entry::Samples {
+                    samples,
+                    destination,
+                } => {
+                    // Append the original reset/report between its draws. The
+                    // exact destination write remains in this native operation;
+                    // physical encoding resolves it before an actual observer.
+                    // Recording this operation never grants CPU byte authority.
+                    let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+                    owner
+                        .device
+                        .record(recording, |record| match &destination {
+                            Some(destination) => samples.report(record, destination),
+                            None => samples.reset(record),
+                        })
+                        .map_err(fault)?;
+                }
                 Entry::Barrier { standalone } => {
                     if pending.is_none() && standalone {
                         native

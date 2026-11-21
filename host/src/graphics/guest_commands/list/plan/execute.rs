@@ -12,12 +12,13 @@ impl ExecutionPlan {
         platform::frame_trace::event(
             "nvn_execution_plan",
             format_args!(
-                "plan={} steps={} draws={} other_launches={} boundary_calls={}",
+                "plan={} steps={} draws={} other_launches={} boundary_calls={} sample_operations={}",
                 self as *const Self as usize,
                 self.steps.len(),
                 self.draws,
                 self.other_launches,
                 self.boundary_calls,
+                self.sample_operations,
             ),
         );
         let mut native = Native::default();
@@ -111,6 +112,16 @@ impl ExecutionPlan {
                         }
                     }
                 }
+                Step::Samples { destination } => {
+                    window.samples(
+                        destination.as_ref(),
+                        owner,
+                        &mut native,
+                        &mut pending,
+                        output,
+                        &mut cursor,
+                    )?;
+                }
                 Step::Barrier { standalone } => {
                     if window.barrier(
                         *standalone,
@@ -157,7 +168,7 @@ impl ExecutionPlan {
                     window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
                     native.flush(owner, &mut pending)?;
                     output.drain(&native, &mut cursor, owner)?;
-                    let context = incoming.applied(local, owner.values)?;
+                    let context = local.materialize(incoming, owner.values)?;
                     let (child, _) = list.realize_to(&context, owner, output)?;
                     native.append(&child)?;
                     if output.enabled() {
@@ -173,7 +184,7 @@ impl ExecutionPlan {
                     let Part::Launch { operation, .. } = &source[*index] else {
                         unreachable!("compiled non-draw launch")
                     };
-                    let context = incoming.applied(local, owner.values)?;
+                    let context = local.materialize(incoming, owner.values)?;
                     encode_other(operation, &context, owner, &mut native, &mut pending)?;
                 }
             }

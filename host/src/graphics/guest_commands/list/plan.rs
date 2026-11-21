@@ -5,17 +5,20 @@ mod execute;
 mod graphics;
 mod operands;
 mod outgoing;
+mod owners;
 mod window;
 use super::*;
 pub(in crate::graphics::guest_commands) use graphics::OwnedGraphicsProjection;
 pub(in crate::graphics::guest_commands) use operands::DrawOperands;
 use outgoing::Outgoing;
+use owners::LocalOwners;
 
 pub(super) struct ExecutionPlan {
     steps: Box<[Step]>,
     outgoing: Outgoing,
     draws: usize,
     other_launches: usize,
+    sample_operations: usize,
     boundary_calls: usize,
 }
 
@@ -24,7 +27,10 @@ enum Step {
     Draw {
         draw: Draw,
         site: Arc<render::DrawTemplate>,
-        local: Arc<Context>,
+        local: Arc<LocalOwners>,
+    },
+    Samples {
+        destination: Option<nvn::PhysicalSlice>,
     },
     Barrier {
         standalone: bool,
@@ -37,12 +43,12 @@ enum Step {
     // Real observation boundaries retain the existing child-list transaction.
     Call {
         list: Arc<List>,
-        local: Arc<Context>,
+        local: Arc<LocalOwners>,
     },
-    // Non-graphics launch kinds keep their already qualified encoder.
+    // Clear, Dispatch and Texture retain their qualified state-consuming encoder.
     Launch {
         source: Arc<[Part]>,
         index: usize,
-        local: Arc<Context>,
+        local: Arc<LocalOwners>,
     },
 }

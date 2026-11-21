@@ -4,17 +4,18 @@ use super::*;
 #[derive(Default)]
 struct Compiler {
     steps: Vec<Step>,
-    locals: HashMap<(ContextKey, ContextKey), Arc<Context>>,
+    locals: HashMap<(usize, ContextKey), Arc<LocalOwners>>,
     checked: BTreeSet<u64>,
     draws: usize,
     other_launches: usize,
+    sample_operations: usize,
     boundary_calls: usize,
 }
 
 impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Option<Arc<Self>> {
         let mut compiler = Compiler::default();
-        compiler.append(list, &Context::default());
+        compiler.append(list, &Arc::new(LocalOwners::default()));
         if compiler.draws == 0 {
             // Static native lists already replay their retained Program owner.
             return None;
@@ -24,23 +25,23 @@ impl ExecutionPlan {
             outgoing: Outgoing::new(&list.patch),
             draws: compiler.draws,
             other_launches: compiler.other_launches,
+            sample_operations: compiler.sample_operations,
             boundary_calls: compiler.boundary_calls,
         }))
     }
 }
 
 impl Compiler {
-    fn local(&mut self, base: &Context, prefix: &Context) -> Arc<Context> {
+    fn local(&mut self, base: &Arc<LocalOwners>, prefix: &Context) -> Arc<LocalOwners> {
         self.locals
-            .entry((base.identity(), prefix.identity()))
-            .or_insert_with(|| Arc::new(base.apply(prefix)))
+            .entry((Arc::as_ptr(base) as usize, prefix.identity()))
+            .or_insert_with(|| Arc::new(LocalOwners::append(base, prefix)))
             .clone()
     }
 
-    fn inputs(&mut self, local: &Context) {
-        let missing: Box<[_]> = local
-            .registers
-            .deferred_addresses()
+    fn inputs(&mut self, local: &LocalOwners) {
+        let missing: Box<[_]> = Registers::deferred_projection_addresses(&local.patches)
+            .into_iter()
             .filter(|address| self.checked.insert(*address))
             .collect();
         if !missing.is_empty() {
@@ -48,7 +49,7 @@ impl Compiler {
         }
     }
 
-    fn append(&mut self, list: &List, base: &Context) {
+    fn append(&mut self, list: &List, base: &Arc<LocalOwners>) {
         for (index, part) in list.parts.iter().enumerate() {
             match part {
                 Part::Barrier => {
@@ -73,6 +74,21 @@ impl Compiler {
                         local,
                     });
                     self.draws += 1;
+                }
+                Part::Launch {
+                    operation: Launch::Samples(destination),
+                    prefix,
+                    ..
+                } => {
+                    // Original symbolic-binding failures retain their source
+                    // position, but the operation itself consumes no Context.
+                    let local = self.local(base, prefix);
+                    self.inputs(&local);
+                    self.steps.push(Step::Samples {
+                        destination: destination.clone(),
+                    });
+                    self.other_launches += 1;
+                    self.sample_operations += 1;
                 }
                 Part::Launch { prefix, .. } => {
                     let local = self.local(base, prefix);

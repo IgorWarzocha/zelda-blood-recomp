@@ -1,5 +1,6 @@
-//! Borrow only the consumed binding slots from a compiled local/inherited pair.
+//! Read consumed slots from original local owners and the incoming owner.
 use super::{Registers, Slot, Stage, Value};
+use crate::graphics::guest_commands::list::Context;
 use crate::{
     fault::BootFault,
     graphics::{
@@ -11,7 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics) struct BindingProjection<'a> {
-    local: &'a Registers,
+    local: &'a [Context],
     incoming: &'a Registers,
     values: &'a BTreeMap<u64, u64>,
     stage: usize,
@@ -19,7 +20,7 @@ pub(in crate::graphics) struct BindingProjection<'a> {
 
 impl<'a> BindingProjection<'a> {
     pub(in crate::graphics::guest_commands) fn new(
-        local: &'a Registers,
+        local: &'a [Context],
         incoming: &'a Registers,
         values: &'a BTreeMap<u64, u64>,
         stage: usize,
@@ -33,14 +34,18 @@ impl<'a> BindingProjection<'a> {
     }
 
     fn owner(&self, slot: Slot) -> &'a Stage {
-        if self.local.patch.writes[self.stage]
-            .as_ref()
-            .is_some_and(|writes| writes.contains(slot))
-        {
-            &self.local.stages[self.stage]
-        } else {
-            &self.incoming.stages[self.stage]
-        }
+        self.local
+            .iter()
+            .rev()
+            .map(|patch| &patch.registers)
+            .find(|owner| {
+                owner.patch.writes[self.stage]
+                    .as_ref()
+                    .is_some_and(|writes| writes.contains(slot))
+            })
+            .map_or(&self.incoming.stages[self.stage], |owner| {
+                &owner.stages[self.stage]
+            })
     }
 
     pub(in crate::graphics::guest_commands) fn source(
@@ -150,14 +155,25 @@ impl OutputBindings {
 }
 
 impl Registers {
-    pub(in crate::graphics::guest_commands) fn deferred_addresses(
-        &self,
-    ) -> impl Iterator<Item = u64> + '_ {
-        self.stages.iter().flat_map(|stage| {
-            stage
-                .deferred
-                .iter()
-                .flat_map(|symbols| symbols.values().copied())
-        })
+    /// Check only symbols selected by the original overlay. A later explicit
+    /// write masks an earlier deferred value, even if that value is unavailable.
+    pub(in crate::graphics::guest_commands) fn deferred_projection_addresses(
+        owners: &[Context],
+    ) -> Vec<u64> {
+        let mut addresses = Vec::new();
+        for (index, owner) in owners.iter().enumerate() {
+            for (stage, values) in owner.registers.stages.iter().enumerate() {
+                for (slot, address) in values.deferred.iter().flat_map(|symbols| symbols.iter()) {
+                    if !owners[index + 1..].iter().any(|later| {
+                        later.registers.patch.writes[stage]
+                            .as_ref()
+                            .is_some_and(|writes| writes.contains(*slot))
+                    }) {
+                        addresses.push(*address);
+                    }
+                }
+            }
+        }
+        addresses
     }
 }

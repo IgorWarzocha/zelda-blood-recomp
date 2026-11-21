@@ -1,6 +1,7 @@
 //! A draw invocation borrows the compiled local state and the original caller.
 use super::super::Context;
 use super::graphics::{GraphicsProjection, OwnedGraphicsProjection};
+use super::owners::LocalOwners;
 use crate::graphics::{
     guest_commands::{bindings::BindingProjection, graphics::GraphicsRead},
     guest_memory::DescriptorPool,
@@ -8,7 +9,7 @@ use crate::graphics::{
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(in crate::graphics::guest_commands) struct DrawOperands<'a> {
-    local: &'a Context,
+    local: &'a LocalOwners,
     incoming: &'a Context,
     values: &'a BTreeMap<u64, u64>,
     graphics: GraphicsProjection<'a>,
@@ -16,7 +17,7 @@ pub(in crate::graphics::guest_commands) struct DrawOperands<'a> {
 
 impl<'a> DrawOperands<'a> {
     pub(super) fn new(
-        local: &'a Context,
+        local: &'a LocalOwners,
         incoming: &'a Context,
         values: &'a BTreeMap<u64, u64>,
     ) -> Self {
@@ -44,7 +45,7 @@ impl<'a> DrawOperands<'a> {
         stage: usize,
     ) -> BindingProjection<'a> {
         BindingProjection::new(
-            &self.local.registers,
+            &self.local.patches,
             &self.incoming.registers,
             self.values,
             stage,
@@ -59,20 +60,20 @@ impl<'a> DrawOperands<'a> {
     }
 
     pub(in crate::graphics::guest_commands) fn textures(&self) -> Option<&'a DescriptorPool> {
-        self.local.registers.patch.texture_pool.as_ref().or(self
-            .incoming
-            .registers
-            .patch
-            .texture_pool
-            .as_ref())
+        self.local
+            .patches
+            .iter()
+            .rev()
+            .find_map(|patch| patch.registers.patch.texture_pool.as_ref())
+            .or(self.incoming.registers.patch.texture_pool.as_ref())
     }
 
     pub(in crate::graphics::guest_commands) fn samplers(&self) -> Option<&'a DescriptorPool> {
-        self.local.registers.patch.sampler_pool.as_ref().or(self
-            .incoming
-            .registers
-            .patch
-            .sampler_pool
-            .as_ref())
+        self.local
+            .patches
+            .iter()
+            .rev()
+            .find_map(|patch| patch.registers.patch.sampler_pool.as_ref())
+            .or(self.incoming.registers.patch.sampler_pool.as_ref())
     }
 }
