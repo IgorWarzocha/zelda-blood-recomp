@@ -60,7 +60,23 @@ impl Starts {
             return Active::Retained(hit);
         }
         let mut activation = Activation::default();
-        Owner::activate(&mut activation.plan, source, &mut activation.mapping, root);
+        let local = Owner::activate(&mut activation.plan, source, &mut activation.mapping, root);
+        // Only the reached query owns translated dependency arrays. No unseen
+        // node is activated and callback replay remains evaluator-private.
+        let record = &mut activation.plan.nodes[local];
+        record.words = source.nodes[root]
+            .words
+            .iter()
+            .map(|id| activation.mapping.words[id])
+            .collect();
+        record.variables = source.nodes[root]
+            .variables
+            .iter()
+            .map(|id| activation.mapping.variables[id])
+            .collect();
+        record.words.sort_unstable();
+        record.variables.sort_unstable();
+        activation.dependencies = Some(local);
         BUILDS.fetch_add(1, Ordering::Relaxed);
         BUILT_NODES.fetch_add(activation.plan.nodes.len() as u64, Ordering::Relaxed);
         let bytes = charge(&activation);
@@ -107,8 +123,12 @@ fn map_charge<K, V>(map: &HashMap<K, V>) -> usize {
 fn charge(value: &Activation) -> usize {
     let plan = &value.plan;
     let mapping = &value.mapping;
-    // Dependency vectors and compiler indices are empty in this first-root
-    // form. Source expression allocations remain owned/charged by Program.
+    // Only the first queried root owns translated dependency arrays. Compiler
+    // indices stay empty; expression allocations remain owned by Program.
+    let dependencies = value.dependencies.map_or(0, |root| {
+        let record = &plan.nodes[root];
+        (record.words.capacity() + record.variables.capacity()) * size_of::<usize>()
+    });
     size_of::<Retained>()
         + 2 * size_of::<usize>()
         + PER_SOURCE_STARTS * size_of::<(usize, Arc<Retained>)>()
@@ -116,6 +136,7 @@ fn charge(value: &Activation) -> usize {
         + plan.words.capacity() * size_of::<(u8, u32)>()
         + plan.variables.capacity() * size_of::<super::Variable>()
         + mapping.sources.capacity() * size_of::<usize>()
+        + dependencies
         + map_charge(&mapping.nodes)
         + map_charge(&mapping.words)
         + map_charge(&mapping.variables)

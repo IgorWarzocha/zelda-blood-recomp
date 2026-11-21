@@ -107,6 +107,7 @@ struct Mapping {
 struct Activation {
     plan: Plan,
     mapping: Mapping,
+    dependencies: Option<usize>,
 }
 
 enum Active {
@@ -282,6 +283,13 @@ impl Owner {
 
     fn dependencies(&self, root: usize, variables: bool) -> Cow<'_, [usize]> {
         let node = &self.live.plan.nodes[root];
+        if self.live.dependencies == Some(root) {
+            return Cow::Borrowed(if variables {
+                &node.variables
+            } else {
+                &node.words
+            });
+        }
         if let Some(source) = &self.shared {
             let node = &source.nodes[self.live.mapping.sources[root]];
             let (original, mapping) = if variables {
