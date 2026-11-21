@@ -1,7 +1,8 @@
-//! Forward exits belong to their explicit single-entry reconvergence token.
+//! Forward exits belong to their exact, properly nested reconvergence tokens.
 use super::{
     Inst, Island, IslandBody,
     reconvergence::{barrier, token},
+    tokens,
 };
 use crate::{blocks::edges::Edges, instruction::Word};
 use std::collections::BTreeMap;
@@ -31,34 +32,26 @@ pub(in crate::emit) fn prove(
         })
         .collect();
     let edges = Edges::new(branches.iter().map(|(&from, &to)| (from, to)));
-    let mut tokens = Vec::new();
+    let mut scopes = Vec::new();
     for start in 0..words.len() {
         if words[start].opcode() == 0x945 {
             let Some(scope) = token(words, start) else {
                 return result;
             };
-            tokens.push((start, scope));
+            scopes.push((start, scope));
         }
     }
-    for &(start, scope) in &tokens {
+    let mut admitted = Vec::new();
+    for &(start, scope) in &scopes {
         let end = scope.sync + 1;
-        // An enclosing token must stay live through this scope and use a
-        // distinct slot. Crossing or overwritten token ownership is unknown.
-        let bad_parent = tokens.iter().any(|&(other, parent)| {
-            other < start
-                && parent.sync >= start
-                && (parent.sync <= scope.sync || parent.slot == scope.slot)
-        });
-        if bad_parent
-            || edges.incoming.query(start + 1..end).outside(start..end)
-            || islands
-                .iter()
-                .any(|(&at, island)| start < island.end && at < end)
+        if !tokens::closed(words, &edges, start, scope)
+            || islands.iter().any(|(&at, island)| {
+                start < island.end && at < end && !(start < at && island.end < end)
+            })
             || (start + 1..scope.sync).any(|at| {
                 let word = words[at];
                 let inst = &instructions[at];
                 barrier(inst, word)
-                    || matches!(word.opcode(), 0x941 | 0x942 | 0x945)
                     || match *inst {
                         Inst::Branch { target, .. } => {
                             word.opcode() != 0x947
@@ -73,15 +66,22 @@ pub(in crate::emit) fn prove(
         {
             continue;
         }
-        // Ordinary nested skips need no new scope. Recover only a crossing
-        // forward edge whose early exit is owned by this exact token join.
         let crossing = branches.range(start + 1..scope.sync).any(|(&at, &target)| {
             target < scope.sync
                 && branches
                     .range(at + 1..target)
                     .any(|(_, &exit)| exit == scope.sync)
         });
-        if crossing {
+        admitted.push((start, end, crossing));
+    }
+    // Retain each nested token as its own scope when its enclosing recovery
+    // needs one. No child may accidentally use the outer loop's exit label.
+    for &(start, end, crossing) in &admitted {
+        if crossing
+            || admitted
+                .iter()
+                .any(|&(outer, stop, recover)| recover && outer < start && end < stop)
+        {
             result.insert(
                 start,
                 Island {

@@ -6,6 +6,7 @@ pub(super) struct LoopExits {
     continued: Option<u32>,
     // OpPhi pairs: which tail to run, and the actual predecessor label.
     selection: Option<Vec<u32>>,
+    epilogue: Option<Epilogue>,
 }
 
 impl LoopExits {
@@ -40,6 +41,7 @@ impl Gen {
             merge,
             continued: None,
             selection: None,
+            epilogue: None,
         };
         self.forward_nodes(flow, body, Some(&mut exits))?;
         if falls {
@@ -60,6 +62,7 @@ impl Gen {
         body: &[Node],
         falls: bool,
         select_tail: bool,
+        epilogue: Option<Epilogue>,
     ) -> Result<Option<u32>, Error> {
         let header = self.module.id();
         let run = self.module.id();
@@ -74,6 +77,7 @@ impl Gen {
             merge,
             continued: None,
             selection: select_tail.then(Vec::new),
+            epilogue,
         };
         self.forward_nodes(flow, body, Some(&mut exits))?;
         if falls {
@@ -121,6 +125,7 @@ impl Gen {
             merge,
             continued: Some(continued),
             selection: select_tail.then(Vec::new),
+            epilogue: None,
         };
         // Each original backedge evaluates its own predicate and barrier in
         // the body. An early continue must not execute the final guest latch.
@@ -193,17 +198,19 @@ impl Gen {
 
     pub(super) fn natural_loop_break(
         &mut self,
+        flow: &Flow<'_>,
         index: usize,
         guard: BranchGuard,
         alternate: bool,
         exits: &mut LoopExits,
-    ) {
+    ) -> Result<(), Error> {
         if self.shared_branch_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        if guard.is_always() && exits.selection.is_none() {
+        if guard.is_always() && exits.selection.is_none() && (alternate || exits.epilogue.is_none())
+        {
             self.module.branch(exits.merge);
-            return;
+            return Ok(());
         }
         let run = self.module.id();
         let keep = if guard.is_always() {
@@ -217,6 +224,9 @@ impl Gen {
             Some(keep)
         };
         self.module.label_id(run);
+        if !alternate && let Some(tail) = exits.epilogue {
+            self.guest_span(flow.guest, flow.instructions, tail.start, tail.end)?;
+        }
         exits.record(
             if alternate {
                 self.true_id
@@ -229,5 +239,36 @@ impl Gen {
         if let Some(keep) = keep {
             self.module.label_id(keep);
         }
+        Ok(())
+    }
+
+    pub(super) fn terminal_tail(
+        &mut self,
+        flow: &Flow<'_>,
+        index: usize,
+        guard: BranchGuard,
+        start: usize,
+        exit: usize,
+    ) -> Result<(), Error> {
+        if self.shared_branch_barrier.contains(&index) {
+            self.subgroup_shared_barrier();
+        }
+        let merge = if guard.is_always() {
+            None
+        } else {
+            let condition = self.branch_guard(guard);
+            let run = self.module.id();
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
+            self.module.branch_cond(condition, run, merge);
+            self.module.label_id(run);
+            Some(merge)
+        };
+        self.guest_span(flow.guest, flow.instructions, start, exit)?;
+        self.native_return();
+        if let Some(merge) = merge {
+            self.module.label_id(merge);
+        }
+        Ok(())
     }
 }

@@ -7,6 +7,7 @@ mod qualified;
 mod reconvergence;
 mod scopes;
 mod table;
+mod tokens;
 pub(super) use closed::prove as closed_regions;
 pub(super) use planner::{plan, qualified as qualified_plan};
 pub(super) use qualified::scopes as qualified_scopes;
@@ -24,6 +25,12 @@ pub(super) enum IslandBody {
     Guarded { split: usize, straight: bool },
     Closed,
     Forward,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Epilogue {
+    pub(super) start: usize,
+    pub(super) end: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +52,12 @@ pub(super) enum Node {
         cases: Vec<Case>,
     },
     Instruction(usize),
+    Terminal {
+        index: usize,
+        guard: BranchGuard,
+        start: usize,
+        exit: usize,
+    },
     Island {
         start: usize,
         island: Island,
@@ -87,6 +100,7 @@ pub(super) enum Node {
         body: Vec<Node>,
         falls: bool,
         tails: Option<ExitTails>,
+        epilogue: Option<Epilogue>,
     },
     Break {
         index: usize,
@@ -178,6 +192,14 @@ impl Gen {
                     let available = instruction_ends[cursor - 1] - index;
                     cursor += self.guest_sequence(guest, instructions, *index, available)? - 1;
                 }
+                Node::Terminal {
+                    index,
+                    guard,
+                    start,
+                    exit,
+                } => {
+                    self.terminal_tail(flow, *index, *guard, *start, *exit)?;
+                }
                 Node::Island { start, island } => {
                     self.dispatch_island(guest, instructions, flow.dispatch, *start, island)?;
                 }
@@ -218,12 +240,13 @@ impl Gen {
                     body,
                     falls,
                     tails,
+                    epilogue,
                     ..
                 } => {
                     let selection = if *continues {
                         self.continue_loop(flow, body, *falls, tails.is_some())?
                     } else {
-                        self.natural_loop(flow, *latch, body, *falls, tails.is_some())?
+                        self.natural_loop(flow, *latch, body, *falls, tails.is_some(), *epilogue)?
                     };
                     if let Some(tails) = tails {
                         self.loop_exit_tails(guest, instructions, *latch + 1, selection, *tails)?;
@@ -272,7 +295,7 @@ impl Gen {
                     alternate,
                 } => {
                     let target = exits.as_deref_mut().ok_or(Error::Code)?;
-                    self.natural_loop_break(*index, *guard, *alternate, target);
+                    self.natural_loop_break(flow, *index, *guard, *alternate, target)?;
                 }
                 Node::Continue { index, guard } => {
                     let target = exits.as_deref_mut().ok_or(Error::Code)?;

@@ -146,9 +146,13 @@ fn shared_continuation(
             latch,
             continues,
             body,
+            epilogue,
             ..
         } => {
-            (*continues
+            epilogue.is_some_and(|tail| {
+                barriers.0.intersects(tail.start, tail.end - 1)
+                    || barriers.1.intersects(tail.start, tail.end - 1)
+            }) || (*continues
                 && (barriers.0.intersects(*header, *latch)
                     || barriers.1.intersects(*header, *latch)))
                 || shared_continuation(body, barriers, seen)
@@ -169,6 +173,9 @@ fn shared_continuation(
                 barriers.0.intersects(*index, end - 1) || barriers.1.intersects(*index, end - 1)
             }) || shared_continuation(left, barriers, seen)
                 || shared_continuation(right, barriers, seen)
+        }
+        Node::Terminal { start, exit, .. } => {
+            barriers.0.intersects(*start, *exit) || barriers.1.intersects(*start, *exit)
         }
         Node::Call { body, .. } => {
             seen.insert(Arc::as_ptr(body) as usize) && shared_continuation(body, barriers, seen)
