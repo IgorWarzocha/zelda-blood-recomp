@@ -129,8 +129,8 @@ correctness and benchmark wins are not game acceptance.
   Keep implementation agents through build and real-game
   acceptance; return failures to the same owner and close only after acceptance.
 - Use `tools/AGENTS.md` for background execution and owner-specific reporting.
-  Store validation beside its timestamped captures, with exact source, executable,
-  compiler and input identities. Publish relevant bounded logs and metadata, not a
+  Keep validation with its capture. Do not log the Rust toolchain per run or
+  maintain a run chronology. Publish decision-relevant evidence, not a
   parallel running evidence diary. Keep game inputs, binary caches, raw sampled
   stack bytes and private visibility data private.
 - Curate root and nested `AGENTS.md` as you work. When local evidence contradicts
