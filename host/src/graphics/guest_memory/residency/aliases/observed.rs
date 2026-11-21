@@ -49,6 +49,18 @@ impl Observed {
             }
         }
     }
+
+    pub(super) fn invalidate_image(&mut self, image: &AliasGeometry) {
+        for slot in &mut self.0 {
+            if slot.value.is_some()
+                && slot
+                    .ranges()
+                    .any(|range| replicas::geometry_intersects(image, &range))
+            {
+                slot.value = None;
+            }
+        }
+    }
 }
 
 impl Aliases {

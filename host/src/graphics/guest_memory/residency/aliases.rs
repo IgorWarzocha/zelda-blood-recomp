@@ -2,12 +2,14 @@
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
 mod observed;
+mod operation;
 mod points;
 mod preflight;
 mod publication;
 pub(super) use points::MaterialPlans;
 mod replicas;
 mod selection;
+mod writes;
 pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages};
 
 #[derive(Clone)]
@@ -39,6 +41,7 @@ pub(in crate::graphics::guest_memory) struct Aliases {
     host_visible: Intervals<HostVisible>,
     observed: observed::Observed,
     replicas: replicas::Replicas,
+    image_writes: writes::Journal,
     words: Words,
     reported: u8,
 }
@@ -47,6 +50,10 @@ pub(super) struct Cut<'a> {
     accepted: &'a Aliases,
     pending: Aliases,
     saved_probes: usize,
+    producer_hits: usize,
+    producer_misses: usize,
+    producer_ranges_saved: usize,
+    producer_ranges_written: usize,
 }
 
 pub(super) struct Access {
@@ -120,6 +127,10 @@ impl Aliases {
                 ..Default::default()
             },
             saved_probes: 0,
+            producer_hits: 0,
+            producer_misses: 0,
+            producer_ranges_saved: 0,
+            producer_ranges_written: 0,
         }
     }
 
@@ -141,6 +152,11 @@ impl Aliases {
                 self.host_visible.remove(range);
             }
         }
+        // The producer plane can stay the same while its contents change.
+        // Invalidate those writes even when no byte-ledger update was needed.
+        pending
+            .image_writes
+            .invalidate(&mut self.observed, &mut self.host_visible);
         self.current.commit(pending.current);
         self.words.commit(pending.words);
         self.replicas = pending.replicas;
@@ -270,9 +286,14 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={}",
+                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={}",
                 programs.len(),
-                cut.saved_probes
+                cut.saved_probes,
+                cut.producer_hits,
+                cut.producer_misses,
+                cut.producer_ranges_saved,
+                cut.producer_ranges_written,
+                cut.pending.image_writes.len(),
             ),
         );
         Ok(AliasBatch {
@@ -281,106 +302,6 @@ impl Aliases {
             bridges: bridge_count,
             bytes,
         })
-    }
-}
-
-impl Cut<'_> {
-    pub fn finish(self) -> Aliases {
-        self.pending
-    }
-
-    fn operation<'a, const AUDIT: bool>(
-        &mut self,
-        raw: &[nvn::PhysicalAccess],
-        images: impl Iterator<Item = &'a Access> + Clone,
-        source_visits: &mut [u64; 4],
-    ) -> Result<Copies, BootFault> {
-        let mut work = Copies::default();
-        replicas::check_writers(raw, images.clone())?;
-        for bytes in raw {
-            let span = bytes.address..bytes.address + bytes.size;
-            if bytes.read || (bytes.write && !bytes.overwrite) {
-                self.visit(span, |part, source| {
-                    if let OwnerPlane::Image(image) = source {
-                        group(&mut work.to_raw, image, part);
-                    }
-                });
-            }
-        }
-        for access in images.clone().filter(|a| a.read) {
-            let image = &access.image;
-            if self.pending.replicas.has(image) {
-                self.saved_probes += image.geometry.ranges.len();
-                continue;
-            }
-            self.accepted.current.visible_ranges(
-                &self.pending.current,
-                &image.geometry.ranges,
-                |part, source| {
-                    match source {
-                        OwnerPlane::Image(prior)
-                            if prior.surface.identity() == image.surface.identity() =>
-                        {
-                            return;
-                        }
-                        OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => return,
-                        OwnerPlane::Image(prior) => {
-                            group(&mut work.to_raw, prior, part.clone());
-                        }
-                        _ => {}
-                    }
-                    if AUDIT {
-                        let index = match source {
-                            OwnerPlane::CpuSeed => 0,
-                            OwnerPlane::Raw => 1,
-                            OwnerPlane::Image(_) => 2,
-                            OwnerPlane::Mirrored(_) => 3,
-                        };
-                        source_visits[index] += part.end - part.start;
-                    }
-                    group(&mut work.to_image, image, part);
-                },
-            );
-        }
-        // Both transfer directions see the original operation cut. Publish
-        // their replicas before applying the ordinary operation's writes.
-        for (_, spans) in work.to_raw.values() {
-            for span in spans {
-                self.pending.words.invalidate(span.clone());
-            }
-        }
-        for (image, spans) in work.to_raw.values().chain(work.to_image.values()) {
-            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
-            for span in spans {
-                self.pending.current.set(span.clone(), mirror.clone());
-            }
-        }
-        for access in images.clone().filter(|a| a.read || a.write) {
-            self.pending.replicas.admit(&access.image);
-        }
-        for bytes in raw.iter().filter(|bytes| bytes.write) {
-            let range = bytes.address..bytes.address + bytes.size;
-            self.pending.write_raw_plane(range, OwnerPlane::Raw);
-        }
-        for access in images.filter(|a| a.write) {
-            let bounds = replicas::bounds(&access.image);
-            self.pending.words.invalidate(bounds.clone());
-            self.pending
-                .replicas
-                .invalidate(&bounds, Some(access.image.surface.identity()));
-            for span in &access.image.geometry.ranges {
-                self.pending
-                    .current
-                    .set(span.clone(), OwnerPlane::Image(access.image.clone()));
-            }
-        }
-        Ok(work)
-    }
-
-    fn visit(&self, range: Range<u64>, f: impl FnMut(Range<u64>, &OwnerPlane)) {
-        self.accepted
-            .current
-            .visible(&self.pending.current, range, f);
     }
 }
 

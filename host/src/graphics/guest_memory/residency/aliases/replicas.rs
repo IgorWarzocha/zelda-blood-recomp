@@ -5,6 +5,9 @@ struct Ready {
     geometry: Weak<AliasGeometry>,
     surface: u64,
     bounds: Range<u64>,
+    /// Every exact geometry run is currently owned by this Image plane.
+    /// Matching contents alone, including a mirror, never proves this.
+    producer: bool,
 }
 
 /// The image already represents these bytes; this does not grant raw authority.
@@ -33,6 +36,21 @@ impl Replicas {
             .is_some_and(|r| r.surface == image.surface.identity())
     }
 
+    pub(super) fn owns(&self, image: &Image) -> bool {
+        self.ready
+            .get(&(Arc::as_ptr(&image.geometry) as usize))
+            .is_some_and(|r| r.producer && r.surface == image.surface.identity())
+    }
+
+    pub(super) fn produced(&mut self, image: &Image) {
+        self.admit(image);
+        if let Some(ready) = self.ready.get_mut(&(Arc::as_ptr(&image.geometry) as usize))
+            && ready.surface == image.surface.identity()
+        {
+            ready.producer = true;
+        }
+    }
+
     pub(super) fn admit(&mut self, image: &Image) {
         let id = Arc::as_ptr(&image.geometry) as usize;
         let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(id) else {
@@ -47,6 +65,7 @@ impl Replicas {
             geometry: Arc::downgrade(&image.geometry),
             surface: image.surface.identity(),
             bounds: span,
+            producer: false,
         });
         self.admissions += 1;
         if self.admissions >= self.ready.len().max(4096) as u64 {
@@ -62,20 +81,47 @@ impl Replicas {
         }
     }
 
-    pub(super) fn invalidate(&mut self, range: &Range<u64>, writer: Option<u64>) {
+    pub(super) fn invalidate(&mut self, range: &Range<u64>, writer: Option<&Image>) {
         let mut stale = Vec::new();
+        let writing = writer.map(|image| {
+            (
+                image.surface.identity(),
+                Arc::as_ptr(&image.geometry) as usize,
+            )
+        });
         for (&power, starts) in &self.starts {
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
             let first = range.start.saturating_sub(max - 1);
             for &(_, id) in starts.range((first, 0)..(range.end, 0)) {
-                let r = &self.ready[&id];
-                if Some(r.surface) != writer && overlap(&r.bounds, range) {
-                    stale.push(id);
+                let r = self.ready.get_mut(&id).unwrap();
+                if overlap(&r.bounds, range) {
+                    if Some(r.surface) != writing.map(|(surface, _)| surface) {
+                        stale.push(id);
+                    } else if writing != Some((r.surface, id)) {
+                        // Another view of this same surface still represents
+                        // its bytes, but has changed the exact producer plane.
+                        r.producer = false;
+                    }
                 }
             }
         }
         for id in stale {
             self.remove(id);
+        }
+    }
+
+    /// Transfers preserve image replicas but change the raw/image owner plane.
+    /// Their envelope may conservatively revoke proofs in untouched holes.
+    pub(super) fn mirrored(&mut self, range: &Range<u64>) {
+        for (&power, starts) in &self.starts {
+            let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
+            let first = range.start.saturating_sub(max - 1);
+            for &(_, id) in starts.range((first, 0)..(range.end, 0)) {
+                let ready = self.ready.get_mut(&id).unwrap();
+                if overlap(&ready.bounds, range) {
+                    ready.producer = false;
+                }
+            }
         }
     }
 
@@ -96,7 +142,11 @@ pub(super) fn bounds(image: &Image) -> Range<u64> {
 }
 
 pub(super) fn intersects(image: &Image, span: &Range<u64>) -> bool {
-    let ranges = &image.geometry.ranges;
+    geometry_intersects(&image.geometry, span)
+}
+
+pub(super) fn geometry_intersects(image: &AliasGeometry, span: &Range<u64>) -> bool {
+    let ranges = &image.ranges;
     let i = ranges.partition_point(|r| r.end <= span.start);
     ranges.get(i).is_some_and(|r| r.start < span.end)
 }
