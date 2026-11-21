@@ -156,15 +156,41 @@ pub(crate) fn barrier(
         .dst_access_mask(dst.access)
 }
 
-pub(crate) fn entry(uses: &[Use]) -> Vec<vk::BufferMemoryBarrier2<'static>> {
-    let unknown = Scope::new(P::ALL_COMMANDS, A::MEMORY_READ | A::MEMORY_WRITE, true);
+pub(crate) fn entry(uses: &[Use], caps: &crate::GpuCaps) -> Vec<vk::BufferMemoryBarrier2<'static>> {
+    let mut shaders = P::VERTEX_SHADER | P::FRAGMENT_SHADER | P::COMPUTE_SHADER;
+    if caps.core.geometry_shader != 0 {
+        shaders |= P::GEOMETRY_SHADER;
+    }
+    if caps.core.tessellation_shader != 0 {
+        shaders |= P::TESSELLATION_CONTROL_SHADER | P::TESSELLATION_EVALUATION_SHADER;
+    }
+    if caps.mesh_shader {
+        shaders |= P::MESH_SHADER_EXT;
+    }
+    if caps.task_shader {
+        shaders |= P::TASK_SHADER_EXT;
+    }
+    // Buffers cannot be attachment or rasterisation outputs. An external
+    // buffer writer is a shader or transfer; only a new writer additionally
+    // needs earlier index, vertex and indirect reads to finish. Host writes
+    // are published by queue submission after the retained upload receipt.
+    let writers = shaders | P::ALL_TRANSFER;
+    let readers = writers | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
     uses.iter()
         .map(|use_| {
             barrier(
                 use_.span.buffer.handle,
                 use_.span.offset,
                 use_.span.offset + use_.span.len,
-                unknown,
+                Scope::new(
+                    if use_.scope.write { readers } else { writers },
+                    if use_.scope.write {
+                        A::MEMORY_READ | A::MEMORY_WRITE
+                    } else {
+                        A::MEMORY_WRITE
+                    },
+                    true,
+                ),
                 use_.scope,
             )
         })

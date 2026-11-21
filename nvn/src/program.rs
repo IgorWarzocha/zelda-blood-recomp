@@ -275,12 +275,11 @@ impl Compiled {
         };
         let slot = ctx.program_storage()?;
         let stream = Stream {
-            ctx,
             source: &source,
             bridges: &bridges,
             launches: &replacements,
         };
-        let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream(ctx)));
+        let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
         let recorded = match slot
             .record(|cmd| stream::record(ctx, streams, cmd, timestamps.as_ref(), None, None))
         {
@@ -316,12 +315,11 @@ impl Compiled {
 
     fn streams(&self) -> impl Iterator<Item = Stream<'_>> + Clone {
         std::iter::once(Stream {
-            ctx: &self.ctx,
             source: &self.source,
             bridges: &self._bridges,
             launches: &self._launches,
         })
-        .chain(self.tail.iter().map(|fragment| fragment.stream(&self.ctx)))
+        .chain(self.tail.iter().map(|fragment| fragment.stream()))
     }
 
     fn ops(&self) -> impl Iterator<Item = &Op> {

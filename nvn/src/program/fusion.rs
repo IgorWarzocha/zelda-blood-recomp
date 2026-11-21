@@ -1,8 +1,6 @@
 //! Physical grouping of already linked fragments within one issue cut.
 use super::{Compiled, Product, Source, stream::Stream};
-use crate::{
-    Device, Error, PhysicalSlice, Program, Readback, Submission, commands::Op, context::Context,
-};
+use crate::{Device, Error, PhysicalSlice, Program, Readback, Submission, commands::Op};
 use std::{borrow::Cow, sync::Arc};
 
 const MAX_FRAGMENTS: usize = 32;
@@ -15,9 +13,8 @@ pub(super) struct Fragment {
 }
 
 impl Fragment {
-    pub fn stream<'a>(&'a self, ctx: &'a Context) -> Stream<'a> {
+    pub fn stream(&self) -> Stream<'_> {
         Stream {
-            ctx,
             source: &self.source,
             bridges: &self.bridges,
             launches: &self.launches,
