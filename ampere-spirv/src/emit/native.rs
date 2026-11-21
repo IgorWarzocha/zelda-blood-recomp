@@ -63,6 +63,7 @@ pub(super) struct State {
     pub cb_result: u32,
     user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 3],
+    constant_domain: Option<[u32; CBUF_COUNT]>,
     matrix_loads: [Option<matrix_load::Load>; 2],
     outlined_spans: Option<outlined_spans::Lookup>,
     pub stage: usize,
@@ -217,6 +218,7 @@ impl State {
                 _ => 3,
             },
             constant_loads: [None; 3],
+            constant_domain: None,
             matrix_loads: [None; 2],
             outlined_spans: match span_strategy {
                 span_policy::Strategy::Inline => None,

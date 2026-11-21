@@ -153,7 +153,14 @@ fn module_inner(
             code.module.ret();
         }
     } else if let Some(qualified) = &prepared.flow.2 {
-        code.qualified_source_flow(guest, insts, dispatch, qualified, &prepared.flow.1)?;
+        code.qualified_source_flow(
+            guest,
+            insts,
+            dispatch,
+            qualified,
+            &prepared.flow.1,
+            &analysis.constants,
+        )?;
     } else {
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
     }

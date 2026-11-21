@@ -236,30 +236,33 @@ impl super::Gen {
         dispatch: &crate::blocks::Plan,
         qualified: &QualifiedFlow,
         fallback: &BTreeMap<usize, Island>,
+        constants: &[crate::interface::ConstantUse],
     ) -> Result<(), crate::error::Error> {
         if self.native.is_none() {
             return self.dispatch_flow(guest, instructions, dispatch, fallback);
         }
-        // The push-constant root and its immutable C1 descriptor are shared by
+        // The push-constant root and its immutable bank descriptors are shared by
         // all invocations of this draw. This guard is dynamically uniform in
         // every fragment derivative group, including helper invocations.
         // It qualifies a domain; it performs no guest load or early fault.
-        let valid = self.native_source_extent(qualified.bytes);
+        let proof = self.native_constant_domain(qualified.bytes, constants);
         let fast = self.module.id();
         let slow = self.module.id();
         let merge = self.module.id();
         self.module.selection_merge(merge);
-        self.module.branch_cond(valid, fast, slow);
+        self.module.branch_cond(proof.valid, fast, slow);
         self.module.label_id(fast);
+        self.native_constant_domain_enter(proof);
         self.forward_flow(guest, instructions, dispatch, &qualified.nodes)?;
         if qualified.falls {
             let address = self.native_u64(instructions.len() as u64 * 16);
             self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
             self.module.ret();
         }
+        self.native_constant_domain_leave();
         self.module.label_id(slow);
-        // Missing/short C1 retains the original load, its exact fault PC, zero
-        // result and every original indirect continuation, including PC zero.
+        // Any missing/short bank retains all original reached loads and faults.
+        // In particular, C1 keeps its zero-result indirect edge to PC zero.
         self.dispatch_flow(guest, instructions, dispatch, fallback)?;
         self.module.label_id(merge);
         self.module.code(255, &[]);
