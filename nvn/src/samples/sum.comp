@@ -4,7 +4,17 @@
 layout(local_size_x = 1) in;
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer Count {
     uint64_t total;
-    uint64_t segment;
 };
-layout(push_constant) uniform Params { Count count; } p;
-void main() { p.count.total += p.count.segment; }
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Segments {
+    uint64_t values[];
+};
+layout(push_constant) uniform Params {
+    Count count;
+    Segments segments;
+    uint query_count;
+} p;
+void main() {
+    uint64_t total = p.count.total;
+    for (uint i = 0; i < p.query_count; ++i) total += p.segments.values[i];
+    p.count.total = total;
+}

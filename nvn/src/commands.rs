@@ -22,6 +22,8 @@ pub(crate) enum Op {
     Clear(Arc<crate::clear::Clear>),
     ClearTexture(crate::clear::TextureClear),
     Launch(Arc<crate::execute::Launch>),
+    SampleBoundary(crate::Samples, crate::samples::Boundary),
+    SampleReduce(Arc<crate::samples::Reduction>),
     Copy { src: Span, dst: Span },
     Fill { dst: Span, word: u32 },
     Image(ImageCopy),

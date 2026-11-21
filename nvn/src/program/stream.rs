@@ -20,6 +20,7 @@ pub(super) struct Stream<'a> {
 }
 
 pub(super) struct Recorded {
+    pub samples: crate::samples::Effects,
     pub writes: Vec<Surface>,
     pub has_shaders: bool,
     pub scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -49,6 +50,7 @@ pub(super) fn record<'a>(
     cmd: vk::CommandBuffer,
     timestamps: Option<&crate::timestamp::Batch>,
     marks: Option<Marks>,
+    query_slots: Option<&[crate::samples::query::Query]>,
 ) -> Result<Recorded, Error> {
     let one_time = marks.is_some() || streams.clone().any(|s| s.source.metadata().has_scene);
     unsafe {
@@ -66,11 +68,21 @@ pub(super) fn record<'a>(
     }
     let mut summary = Summary::default();
     let mut mark_index = 0;
+    let mut samples = crate::samples::Recording::new(query_slots);
     for stream in streams {
-        stream.record_fragment(cmd, timestamps, marks, &mut mark_index, &mut summary)?;
+        stream.record_fragment(
+            cmd,
+            timestamps,
+            marks,
+            &mut mark_index,
+            &mut summary,
+            &mut samples,
+        )?;
     }
+    let samples = samples.finish(cmd)?;
     unsafe { ctx.vk.end_command_buffer(cmd) }?;
     Ok(Recorded {
+        samples,
         writes: summary.writes.into_values().collect(),
         has_shaders: summary.has_shaders,
         scene: summary.scene,
@@ -92,6 +104,7 @@ impl<'a> Stream<'a> {
         marks: Option<Marks>,
         mark_index: &mut u32,
         summary: &mut Summary,
+        samples: &mut crate::samples::Recording<'_>,
     ) -> Result<(), Error> {
         let Self { ctx, source, .. } = self;
         let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
@@ -187,7 +200,7 @@ impl<'a> Stream<'a> {
                             .or_insert_with(|| copy.surface.clone());
                     }
                 }
-                Op::Barrier => {}
+                Op::Barrier | Op::SampleBoundary(..) | Op::SampleReduce(_) => {}
             }
         }
         let mut entry = Vec::new();
@@ -233,24 +246,8 @@ impl<'a> Stream<'a> {
         if let Some(batch) = &timestamps {
             batch.begin(cmd);
         }
-        let mut active: Option<&crate::Samples> = None;
         for op in self.ops() {
-            let next = match op {
-                Op::Launch(l) => l.samples.as_ref(),
-                _ => None,
-            };
-            if let Some(prior) = active
-                && !next.is_some_and(|s| s.same(prior))
-            {
-                prior.end(cmd);
-                active = None;
-            }
-            if let Some(samples) = next
-                && active.is_none()
-            {
-                samples.begin(cmd);
-                active = Some(samples);
-            }
+            samples.before(cmd, op)?;
             record_op(
                 ctx,
                 cmd,
@@ -269,9 +266,6 @@ impl<'a> Stream<'a> {
                 *mark_index += 2;
                 marks.mark(ctx, cmd, *mark_index);
             }
-        }
-        if let Some(prior) = active {
-            prior.end(cmd);
         }
         // Fused fragments preserve original queue entry dependencies. A
         // preceding fragment in this same command buffer has not reached the

@@ -103,6 +103,8 @@ pub(super) fn record_op(
     }
     before_execute();
     match op {
+        Op::SampleBoundary(..) => {}
+        Op::SampleReduce(reduction) => reduction.record(cmd),
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {
