@@ -248,6 +248,11 @@ def main():
                     if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
                         ready_at = time.monotonic() + args.after_present
             time.sleep(0.05)
+        # perf was attached disabled before late driver dlopen. Retain the
+        # actual loaded owners now, before enabling the measured interval.
+        from profile_maps import capture as capture_maps
+        evidence["maps_at_trigger"] = capture_maps(args.pid, output)
+        save()
         if pressure and not args.whole_run:
             pressure.start()
         # Enable scheduler and wait evidence before CPU sampling and the trigger.
