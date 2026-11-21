@@ -13,6 +13,7 @@ mod scene;
 mod stages;
 mod startup;
 mod startup_graphics;
+mod startup_inventory;
 mod startup_work;
 
 use super::native_backend::{Call, GuestDevice};
@@ -48,6 +49,7 @@ struct Compilation {
     startup_compute: Vec<Arc<n::Artifact>>,
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
     startup_graphics_checked: std::collections::HashSet<[u8; 32]>,
+    startup_inventory: Option<startup_inventory::Inventory>,
     material_link_hits: u64,
     material_link_builds: u64,
 }
@@ -155,6 +157,53 @@ impl Compilation {
         device: &nvn::GpuCaps,
     ) -> Result<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>), BootFault> {
         let identity = source.identity();
+        if let Some(hit) = self.cached(source, specialization)? {
+            return Ok(hit);
+        }
+        let stage = source.info().map_err(fault)?.stage;
+        let (_priority, prepared) = match &self.startup_inventory {
+            Some(inventory) => {
+                let key = (stage != n::Stage::Compute)
+                    .then(|| n::GraphicsRequest::key(identity, specialization));
+                let (priority, prepared) = inventory.demand(key)?;
+                (Some(priority), prepared)
+            }
+            None => (None, None),
+        };
+        if let Some(prepared) = prepared {
+            self.install_startup(prepared.source, prepared.spec, prepared.artifact);
+            if let Some(hit) = self.cached(source, specialization)? {
+                return Ok(hit);
+            }
+        }
+        if stage == n::Stage::Compute {
+            self.compiler.remember(source).map_err(fault)?;
+            if let Some(root) = self.compiler.source_directory() {
+                shader::compute_requests::record(root, identity, specialization).map_err(fault)?;
+            }
+        }
+        let (artifact_use, artifact) = self
+            .compiler
+            .compile_live(source, specialization)
+            .map_err(|error| fault(format!("native Ampere source={identity:02x?}: {error}")))?;
+        graphics::qualify(&artifact, device)?;
+        let link = StageLink::new(identity, artifact.stage, specialization);
+        self.products.entry(identity).or_default().push(Product {
+            specialization: specialization.clone(),
+            artifact: Arc::downgrade(&artifact),
+            artifact_use: Some(artifact_use),
+            link: Some(link.clone()),
+            from_startup: false,
+        });
+        Ok((artifact, link, Some(artifact_use)))
+    }
+
+    fn cached(
+        &mut self,
+        source: &n::Source,
+        specialization: &n::Specialization,
+    ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>)>, BootFault> {
+        let identity = source.identity();
         let products = self.products.entry(identity).or_default();
         products.retain(|product| product.artifact.strong_count() != 0);
         for product in products
@@ -180,7 +229,7 @@ impl Compilation {
                     .link
                     .get_or_insert_with(|| StageLink::new(identity, hit.stage, specialization))
                     .clone();
-                return Ok((hit, link, product.artifact_use));
+                return Ok(Some((hit, link, product.artifact_use)));
             }
         }
         if specialization.runtime_image_directory()
@@ -208,28 +257,9 @@ impl Compilation {
                 link: Some(link.clone()),
                 from_startup: false,
             });
-            return Ok((hit, link, artifact_use));
+            return Ok(Some((hit, link, artifact_use)));
         }
-        if source.info().map_err(fault)?.stage == n::Stage::Compute {
-            self.compiler.remember(source).map_err(fault)?;
-            if let Some(root) = self.compiler.source_directory() {
-                shader::compute_requests::record(root, identity, specialization).map_err(fault)?;
-            }
-        }
-        let (artifact_use, artifact) = self
-            .compiler
-            .compile_live(source, specialization)
-            .map_err(|error| fault(format!("native Ampere source={identity:02x?}: {error}")))?;
-        graphics::qualify(&artifact, device)?;
-        let link = StageLink::new(identity, artifact.stage, specialization);
-        products.push(Product {
-            specialization: specialization.clone(),
-            artifact: Arc::downgrade(&artifact),
-            artifact_use: Some(artifact_use),
-            link: Some(link.clone()),
-            from_startup: false,
-        });
-        Ok((artifact, link, Some(artifact_use)))
+        Ok(None)
     }
 }
 
