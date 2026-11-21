@@ -42,6 +42,7 @@ pub(super) enum VariableKey {
     Select(ScalarExpr),
 }
 
+#[derive(Clone)]
 pub(super) struct Record {
     pub operation: Operation,
     pub variables: Vec<usize>,
@@ -51,7 +52,7 @@ pub(super) struct Record {
     pub expression: ScalarExpr,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Plan {
     pub nodes: Vec<Record>,
     pub variables: Vec<Variable>,

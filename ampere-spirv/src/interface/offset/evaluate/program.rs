@@ -1,6 +1,7 @@
 //! Source structure is shared. Numeric inputs and first-use order stay local.
 use super::{Node, Operation, Plan, ScalarEvaluator, ScalarExpr, Variable, plan::Record};
 use std::{borrow::Cow, collections::HashMap, ops::Deref, sync::Arc};
+mod retention;
 
 /// Immutable scalar structure with no queued bytes, geometry or numeric facts.
 #[derive(Clone, Default)]
@@ -10,6 +11,7 @@ pub struct ScalarProgram(Arc<Program>);
 struct Program {
     plan: Plan,
     introductions: Vec<Introduction>,
+    starts: retention::Starts,
 }
 
 impl Deref for Program {
@@ -69,15 +71,18 @@ impl ScalarProgram {
         Self(Arc::new(Program {
             plan,
             introductions,
+            starts: Default::default(),
         }))
+    }
+
+    /// Cumulative immutable activation work; numeric facts are never counted as reuse.
+    pub fn retention_totals() -> (u64, u64, u64, u64, u64, u64) {
+        retention::totals()
     }
 
     pub fn evaluator(&self, groups: [u32; 3], local: [u32; 3]) -> ScalarEvaluator {
         let mut evaluator = ScalarEvaluator::new(groups, local);
-        evaluator.plan.shared = Some(Shared {
-            source: self.0.clone(),
-            mapping: Mapping::default(),
-        });
+        evaluator.plan.shared = Some(self.0.clone());
         evaluator.plan.tracked = true;
         evaluator
     }
@@ -90,7 +95,7 @@ pub struct ScalarProgramWork {
     pub private_nodes: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Mapping {
     nodes: HashMap<usize, usize>,
     sources: Vec<usize>,
@@ -98,16 +103,50 @@ struct Mapping {
     variables: HashMap<usize, usize>,
 }
 
-struct Shared {
-    source: Arc<Program>,
+#[derive(Clone, Default)]
+struct Activation {
+    plan: Plan,
     mapping: Mapping,
+}
+
+enum Active {
+    Private(Activation),
+    Retained(Arc<retention::Retained>),
+}
+
+impl Default for Active {
+    fn default() -> Self {
+        Self::Private(Activation::default())
+    }
+}
+
+impl Deref for Active {
+    type Target = Activation;
+    fn deref(&self) -> &Activation {
+        match self {
+            Self::Private(value) => value,
+            Self::Retained(value) => &value.activation,
+        }
+    }
+}
+
+impl Active {
+    fn make_mut(&mut self) -> &mut Activation {
+        if let Self::Retained(value) = self {
+            *self = Self::Private(value.activation.clone());
+        }
+        let Self::Private(value) = self else {
+            unreachable!()
+        };
+        value
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Owner {
-    live: Plan,
+    live: Active,
     // Private evaluators, including temporary replacements, build no mapping.
-    shared: Option<Shared>,
+    shared: Option<Arc<Program>>,
     work: ScalarProgramWork,
     tracked: bool,
 }
@@ -115,30 +154,41 @@ pub(super) struct Owner {
 impl Deref for Owner {
     type Target = Plan;
     fn deref(&self) -> &Plan {
-        &self.live
+        &self.live.plan
     }
 }
 
 impl Owner {
     pub(super) fn compile(&mut self, expression: &ScalarExpr) -> usize {
         self.work.roots += u64::from(self.tracked);
-        if let Some(shared) = &mut self.shared {
-            if let Some(root) = shared.source.existing(expression) {
-                let before = self.live.nodes.len();
-                let root =
-                    Self::activate(&mut self.live, &shared.source, &mut shared.mapping, root);
-                self.work.source_nodes += (self.live.nodes.len() - before) as u64;
+        if let Some(source) = &self.shared {
+            if let Some(root) = source.existing(expression) {
+                let before = self.live.plan.nodes.len();
+                let root = if before == 0 {
+                    self.live = source.starts.activate(source, root);
+                    self.live.mapping.nodes[&root]
+                } else if let Some(&root) = self.live.mapping.nodes.get(&root) {
+                    root
+                } else {
+                    // A different query extends the exact prefix privately.
+                    // Earlier numeric arrays keep their original dense IDs.
+                    let live = self.live.make_mut();
+                    Self::activate(&mut live.plan, source, &mut live.mapping, root)
+                };
+                self.work.source_nodes += (self.live.plan.nodes.len() - before) as u64;
                 return root;
             }
             // An unseen expression keeps the original private compiler. Only
             // reached records are materialised, with their original dense IDs.
-            Self::materialise(&mut self.live, &shared.source, &shared.mapping);
+            let live = self.live.make_mut();
+            Self::materialise(&mut live.plan, source, &live.mapping);
             self.shared = None;
         }
-        let before = self.live.nodes.len();
-        let root = self.live.compile(expression);
+        let live = &mut self.live.make_mut().plan;
+        let before = live.nodes.len();
+        let root = live.compile(expression);
         if self.tracked {
-            self.work.private_nodes += (self.live.nodes.len() - before) as u64;
+            self.work.private_nodes += (live.nodes.len() - before) as u64;
         }
         root
     }
@@ -231,13 +281,13 @@ impl Owner {
     }
 
     fn dependencies(&self, root: usize, variables: bool) -> Cow<'_, [usize]> {
-        let node = &self.live.nodes[root];
-        if let Some(shared) = &self.shared {
-            let node = &shared.source.nodes[shared.mapping.sources[root]];
+        let node = &self.live.plan.nodes[root];
+        if let Some(source) = &self.shared {
+            let node = &source.nodes[self.live.mapping.sources[root]];
             let (original, mapping) = if variables {
-                (&node.variables, &shared.mapping.variables)
+                (&node.variables, &self.live.mapping.variables)
             } else {
-                (&node.words, &shared.mapping.words)
+                (&node.words, &self.live.mapping.words)
             };
             let mut indices: Vec<_> = original.iter().map(|id| mapping[id]).collect();
             indices.sort_unstable();
