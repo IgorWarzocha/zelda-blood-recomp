@@ -13,7 +13,7 @@ pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
     packed: Arc<PackedRows>,
     pub native: std::sync::OnceLock<Arc<nvn::SampledRows>>,
     pub admitted_inputs: std::sync::OnceLock<()>,
-    pub native_build: Mutex<()>,
+    pub native_build: std::sync::Mutex<()>,
 }
 
 impl<V> CatalogueRows<V> {
