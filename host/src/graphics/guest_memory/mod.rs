@@ -10,7 +10,7 @@ mod preparation;
 mod raw_words;
 pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::{Operand, PredicatePrefix};
-pub(in crate::graphics) use preparation::ReadResources;
+pub(in crate::graphics) use preparation::{PointerRange, ReadResources};
 mod residency;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolUse;

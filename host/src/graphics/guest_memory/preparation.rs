@@ -9,6 +9,15 @@ pub(in crate::graphics) struct ReadResources {
     captures: Cell<usize>,
 }
 
+/// A nominated pointer and its original SDK buffer bounds. Retained candidates
+/// still carry read-only status; this is not renewed CPU authority.
+pub(in crate::graphics) struct PointerRange {
+    pub(in crate::graphics) pointer: u64,
+    pub(in crate::graphics) base: u64,
+    pub(in crate::graphics) size: u64,
+    pub(in crate::graphics) retained: bool,
+}
+
 impl ReadResources {
     pub(in crate::graphics) fn new(owner: SharedDevice) -> Self {
         Self {
@@ -116,5 +125,47 @@ impl ReadResources {
         fresh: Option<u64>,
     ) -> Result<Option<(u64, bool)>, BootFault> {
         self.capture(|r| Ok(history.select(r, at, fresh)))
+    }
+
+    /// Only direct tables may batch selection: a chained consumer can update
+    /// the history between rows, so batching it would change FIFO semantics.
+    pub fn direct_pointers(
+        &self,
+        history: &mut PointerHistory,
+        rows: &[(u64, Option<u64>)],
+        witness: &mut PointerWitness,
+    ) -> Result<Vec<PointerRange>, BootFault> {
+        if rows.len() > 64 {
+            return Err(fault((
+                "NVN direct pointer admission exceeds 64 rows",
+                rows.len(),
+            )));
+        }
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.capture(|r| {
+            let mut admitted = Vec::with_capacity(rows.len());
+            for &(at, fresh) in rows {
+                let Some((pointer, retained)) = history.select(r, at, fresh) else {
+                    continue;
+                };
+                if pointer == 0 {
+                    continue;
+                }
+                // Preserve original owner lookup and witness effects even for
+                // missing buffers. Window expansion happens after this visit.
+                let Some((base, size)) = r.buffer_owner(pointer, witness) else {
+                    continue;
+                };
+                admitted.push(PointerRange {
+                    pointer,
+                    base,
+                    size,
+                    retained,
+                });
+            }
+            Ok(admitted)
+        })
     }
 }

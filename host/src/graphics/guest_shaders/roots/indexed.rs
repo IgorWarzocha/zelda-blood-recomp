@@ -2,9 +2,14 @@
 //! live NVN buffers, never substitute for a GPU table load. Unknown selections
 //! stay guarded; an unresolved displacement stays inside its candidate object.
 use super::*;
-use crate::graphics::guest_memory::{PointerHistory, PointerWitness, ReadResources as Resources};
+use crate::graphics::guest_memory::{
+    PointerHistory, PointerRange, PointerWitness, ReadResources as Resources,
+};
 use crate::graphics::guest_shaders::banks::Bank;
+mod captures;
+use captures::Captures;
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
+type Consumers = BTreeSet<(Vec<i32>, u32, Extent)>;
 
 pub(in crate::graphics::guest_shaders) fn append(
     analysis: &n::Analysis,
@@ -16,7 +21,7 @@ pub(in crate::graphics::guest_shaders) fn append(
     windows: &mut Vec<Window>,
     trace: bool,
 ) -> Result<Option<Arc<PointerWitness>>, BootFault> {
-    let mut tables = BTreeMap::<(u8, u64, u32, u32), BTreeSet<(Vec<i32>, u32, Extent)>>::new();
+    let mut tables = BTreeMap::<(u8, u64, u32, u32), Consumers>::new();
     let origins = analysis
         .global_roots
         .iter()
@@ -67,29 +72,57 @@ pub(in crate::graphics::guest_shaders) fn append(
     }
     let tag = trace.then(|| super::super::startup::hex(source.identity()));
     let mut witness = resources.pointer_witness()?;
-    let mut reads = BTreeMap::<(u64, usize), Option<Vec<u8>>>::new();
-    let mut word = |address: u64,
-                    size: usize,
-                    at: usize,
-                    witness: &mut PointerWitness|
-     -> Result<Option<(u64, bool)>, BootFault> {
-        let data = match reads.entry((address, size)) {
-            std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(resources.pointer_capture(address, size, witness)?)
-            }
-            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-        };
-        let fresh = data
-            .as_deref()
-            .and_then(|d| d.get(at..at + 8))
-            .map(|p| u64::from_le_bytes(p.try_into().unwrap()));
-        resources.select_pointer(history, address + at as u64, fresh)
-    };
+    let mut reads = Captures::default();
     let mut extra = BTreeSet::new();
     for ((bank, size, byte, stride), consumers) in tables {
+        if consumers.iter().all(|(hops, _, _)| hops.is_empty())
+            && let Bank::Guest(range) = banks.banks[usize::from(bank)]
+        {
+            // Keep the exact original byte capture and stamp. A bounded owner
+            // visit selects rows in the same history order as the scalar path;
+            // all range expansion remains outside GuestDevice. Chained tables
+            // retain their interleaved guarded observations below.
+            let data = reads.read(resources, range.address, size as usize, &mut witness)?;
+            let mut rows = [(0, None); 64];
+            let mut count = 0;
+            for index in (byte as usize..=size as usize - 8).step_by(stride as usize) {
+                let fresh = data
+                    .and_then(|data| data.get(index..index + 8))
+                    .map(|p| u64::from_le_bytes(p.try_into().unwrap()));
+                rows[count] = (range.address + index as u64, fresh);
+                count += 1;
+                if count == rows.len() {
+                    direct(
+                        resources,
+                        history,
+                        &rows,
+                        &mut witness,
+                        &consumers,
+                        &mut extra,
+                    )?;
+                    count = 0;
+                }
+            }
+            direct(
+                resources,
+                history,
+                &rows[..count],
+                &mut witness,
+                &consumers,
+                &mut extra,
+            )?;
+            continue;
+        }
         for index in (byte as usize..=size as usize - 8).step_by(stride as usize) {
             let value = if let Bank::Guest(range) = banks.banks[usize::from(bank)] {
-                word(range.address, size as usize, index, &mut witness)?
+                reads.word(
+                    resources,
+                    history,
+                    range.address,
+                    size as usize,
+                    index,
+                    &mut witness,
+                )?
             } else {
                 let at = index as u32;
                 banks
@@ -122,7 +155,7 @@ pub(in crate::graphics::guest_shaders) fn append(
                         continue 'consumer;
                     }
                     extra.insert((at, 8, n::ACCESS_READ));
-                    let value = word(at, 8, 0, &mut witness)?;
+                    let value = reads.word(resources, history, at, 8, 0, &mut witness)?;
                     if let Some(tag) = &tag {
                         eprintln!(
                             "nvn.pointer_hop source={tag} bank={bank} byte={index:x} parent={ptr:x} at={at:x} nominee_and_retained={value:x?}"
@@ -142,26 +175,7 @@ pub(in crate::graphics::guest_shaders) fn append(
                     }
                     continue;
                 };
-                let (start, end) = match extent {
-                    Some((min, max)) => {
-                        let Some((start, end)) = ptr
-                            .checked_add_signed(*min)
-                            .zip(ptr.checked_add_signed(*max))
-                        else {
-                            continue;
-                        };
-                        (start.max(base), end.min(base + size))
-                    }
-                    None => (base, base + size),
-                };
-                let permission = if opaque {
-                    *access & n::ACCESS_READ
-                } else {
-                    *access
-                };
-                if end > start && permission != 0 {
-                    extra.insert((start, end - start, permission));
-                }
+                window(ptr, (base, size), opaque, *access, *extent, &mut extra);
             }
         }
     }
@@ -178,4 +192,57 @@ pub(in crate::graphics::guest_shaders) fn append(
         }
     }
     Ok(Some(Arc::new(witness)))
+}
+
+fn direct(
+    resources: &Resources,
+    history: &mut PointerHistory,
+    rows: &[(u64, Option<u64>)],
+    witness: &mut PointerWitness,
+    consumers: &Consumers,
+    extra: &mut BTreeSet<(u64, u64, u32)>,
+) -> Result<(), BootFault> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    for PointerRange {
+        pointer,
+        base,
+        size,
+        retained,
+    } in resources.direct_pointers(history, rows, witness)?
+    {
+        for (_, access, extent) in consumers {
+            window(pointer, (base, size), retained, *access, *extent, extra);
+        }
+    }
+    Ok(())
+}
+
+fn window(
+    ptr: u64,
+    (base, size): (u64, u64),
+    retained: bool,
+    access: u32,
+    extent: Extent,
+    extra: &mut BTreeSet<(u64, u64, u32)>,
+) {
+    let (start, end) = match extent {
+        Some((min, max)) => {
+            let Some((start, end)) = ptr.checked_add_signed(min).zip(ptr.checked_add_signed(max))
+            else {
+                return;
+            };
+            (start.max(base), end.min(base + size))
+        }
+        None => (base, base + size),
+    };
+    let permission = if retained {
+        access & n::ACCESS_READ
+    } else {
+        access
+    };
+    if end > start && permission != 0 {
+        extra.insert((start, end - start, permission));
+    }
 }
