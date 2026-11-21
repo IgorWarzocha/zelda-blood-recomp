@@ -139,9 +139,12 @@ fn install(fd: RawFd, address: u64, len: u64, protected: bool) -> io::Result<u64
         mapped: 0,
     };
     let number = ((3u64 << 30) | (32 << 16) | (0xaa << 8) | 7) as c_ulong;
-    if unsafe { ioctl(fd, number, &mut request) } < 0 {
+    let result = unsafe { ioctl(fd, number, &mut request) };
+    if result < 0 && request.mapped <= 0 {
         return Err(io::Error::last_os_error());
     }
+    // CONTINUE reports a successfully installed prefix in mapped even when
+    // EAGAIN says the full range could not be installed. Preserve that progress.
     let mapped = request.mapped as u64;
     if mapped == 0 || mapped > len || mapped % super::PAGE_SIZE != 0 {
         return Err(io::Error::other("invalid UFFDIO_CONTINUE byte count"));

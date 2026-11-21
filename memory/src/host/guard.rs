@@ -17,6 +17,10 @@ pub struct CpuGuardFault {
     pub address: u64,
     pub generation: u64,
     pub write: bool,
+    /// Optional CPU observation limit within the original guard run, clipped
+    /// before queued neighbouring events. This is no publication proof: the
+    /// callback must also clip it to the same current physical producer.
+    pub max_bytes: u64,
 }
 
 struct View {
@@ -167,8 +171,11 @@ impl CpuGuard {
     pub fn release(&self, address: u64, size: u64, generation: u64) -> io::Result<bool> {
         let (start, end) = span(address, size)?;
         let mut state = self.state()?;
-        if end - start > PAGE_SIZE && state.pages.generation_run(start)
-            .is_some_and(|(_, limit, active)| active == generation && limit >= end)
+        if end - start > PAGE_SIZE
+            && state
+                .pages
+                .generation_run(start)
+                .is_some_and(|(_, limit, active)| active == generation && limit >= end)
         {
             for (mut at, limit, sync) in state.sync.spans(start, end) {
                 while at < limit {
