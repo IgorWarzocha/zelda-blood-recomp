@@ -47,7 +47,9 @@ impl Publisher for Stream {
         // Establish the insertion point before accepting any sync publication.
         // Device ownership keeps this queue and marker fixed through insertion.
         let programs = native.programs.len();
+        let points = native.points.len();
         let batch = Batch::new(vec![native], &mut self.syncs)?;
+        let fragment = batch.end.trace_key();
         let GuestDevice {
             commands: state,
             device,
@@ -63,6 +65,20 @@ impl Publisher for Stream {
         state.pending.insert(self.address);
         self.fragments += 1;
         self.native_programs += programs;
+        let reservation = self.reservation.end.trace_key();
+        let head = queue
+            .work
+            .front()
+            .expect("accepted NVN fragment")
+            .end()
+            .trace_key();
+        platform::frame_trace::event(
+            "nvn_prefix_accepted",
+            format_args!(
+                "queue={} reservation={reservation} fragment={fragment} ordinal={} head={head} programs={programs} points={points}",
+                self.address, self.fragments
+            ),
+        );
         let mut gpu = Gpu {
             demand: &state.render_demand,
             device,
@@ -75,6 +91,28 @@ impl Publisher for Stream {
             issued_programs: 0,
         };
         let result = gpu.advance(queue);
+        if let Ok(Some(block)) = &result {
+            use super::super::schedule::Block;
+            let (kind, dependency) = match block {
+                Block::Issue(kind, dependency) => (*kind, *dependency),
+                Block::GuestWord => ("guest-word", 0),
+                Block::Physical(receipt) => ("physical", receipt.value()),
+                Block::Publish(word) => ("cpu-publication", *word),
+            };
+            let head = queue
+                .work
+                .front()
+                .expect("blocked NVN queue")
+                .end()
+                .trace_key();
+            platform::frame_trace::event(
+                "nvn_prefix_block",
+                format_args!(
+                    "queue={} reservation={reservation} fragment={fragment} ordinal={} head={head} kind={kind} dependency={dependency} issued_programs={}",
+                    self.address, self.fragments, gpu.issued_programs
+                ),
+            );
+        }
         self.issued_programs += gpu.issued_programs;
         if gpu.issued_programs != 0 && self.first_issue_after_programs.is_none() {
             self.first_issue_after_programs = Some(self.native_programs);

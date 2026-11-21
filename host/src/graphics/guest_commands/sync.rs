@@ -21,6 +21,10 @@ pub(super) enum Kind {
 pub(super) struct Issue(Arc<Mutex<Option<Option<nvn::Submission>>>>);
 
 impl Issue {
+    pub(super) fn trace_key(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn pending() -> Self {
         Self(Arc::new(Mutex::new(None)))
     }

@@ -11,7 +11,7 @@ mod retirement;
 pub(in crate::graphics) use retirement::PoolIssue;
 
 pub(super) enum Block {
-    Issue,
+    Issue(&'static str, u64),
     GuestWord,
     Physical(nvn::Submission),
     Publish(u64),
@@ -89,8 +89,10 @@ impl Batch {
         let mut prefix = crate::graphics::guest_memory::PredicatePrefix::default();
         while let Some(list) = self.lists.get(self.list) {
             while let Some((end, point)) = list.points.get(self.point) {
-                if !ready_prefix(list, &mut self.program, *end, &mut native, queue, gpu)? {
-                    return Ok(Some(Block::Issue));
+                if let Some(block) =
+                    ready_prefix(list, &mut self.program, *end, &mut native, queue, gpu)?
+                {
+                    return Ok(Some(block));
                 }
                 self.retiring
                     .publish(self.list, self.point, queue, gpu, &mut native)?;
@@ -157,7 +159,10 @@ impl Batch {
                             }
                             Ok(None) => {
                                 flush(queue, gpu, &mut native, "pipeline-pending")?;
-                                Some(Block::Issue)
+                                Some(Block::Issue(
+                                    "pipeline",
+                                    Arc::as_ptr(recording) as usize as u64,
+                                ))
                             }
                             Err(error) => {
                                 flush(queue, gpu, &mut native, "pipeline-error")?;
@@ -186,7 +191,14 @@ impl Batch {
                         if ready {
                             self.syncs.pop_front();
                         }
-                        (!ready).then_some(Block::Issue)
+                        if ready {
+                            None
+                        } else {
+                            let Some(SyncAction::Wait(Some(receipt))) = self.syncs.front() else {
+                                unreachable!("blocked NVN sync wait");
+                            };
+                            Some(Block::Issue("embedded-sync", receipt.trace_key() as u64))
+                        }
                     }
                     Point::Engine(engine) => {
                         if *engine != queue.engine {
@@ -259,7 +271,7 @@ impl Batch {
                 }
                 self.point += 1;
             }
-            if !ready_prefix(
+            if let Some(block) = ready_prefix(
                 list,
                 &mut self.program,
                 list.programs.len(),
@@ -267,7 +279,7 @@ impl Batch {
                 queue,
                 gpu,
             )? {
-                return Ok(Some(Block::Issue));
+                return Ok(Some(block));
             }
             self.retiring
                 .publish(self.list, self.point, queue, gpu, &mut native)?;
@@ -295,7 +307,13 @@ pub(super) struct Gpu<'a> {
 
 impl Gpu<'_> {
     fn publish(&self, issue: &Issue, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
-        if issue.publish(receipt)? {
+        let value = receipt.as_ref().map(nvn::Submission::value);
+        let observers = issue.publish(receipt)?;
+        platform::frame_trace::event(
+            "nvn_issue_receipt",
+            format_args!("issue={} submission={value:?}", issue.trace_key()),
+        );
+        if observers {
             self.progress.guest.notify();
             self.wake.notify();
         }
@@ -311,7 +329,7 @@ impl Gpu<'_> {
                         self.publish(end, queue.tail.clone())?;
                         None
                     } else {
-                        Some(Block::Issue)
+                        Some(Block::Issue("queue-sync", source.trace_key() as u64))
                     }
                 }
                 Work::Preparing(reservation) => {
@@ -319,7 +337,10 @@ impl Gpu<'_> {
                         self.publish(&reservation.end, queue.tail.clone())?;
                         None
                     } else {
-                        Some(Block::Issue)
+                        Some(Block::Issue(
+                            "reservation",
+                            reservation.end.trace_key() as u64,
+                        ))
                     }
                 }
             };
@@ -403,7 +424,7 @@ fn ready_prefix<'a>(
     batch: &mut Cow<'a, [nvn::Program]>,
     queue: &mut Queue,
     gpu: &mut Gpu<'_>,
-) -> Result<bool, BootFault> {
+) -> Result<Option<Block>, BootFault> {
     while *program < end {
         let start = *program;
         *program += list.programs[start..end]
@@ -421,7 +442,10 @@ fn ready_prefix<'a>(
             }
             Ok(None) => {
                 flush(queue, gpu, batch, "recording-pending")?;
-                return Ok(false);
+                return Ok(Some(Block::Issue(
+                    "retained-recording",
+                    list.programs[*program].lifetime_key().0,
+                )));
             }
             Err(error) => {
                 flush(queue, gpu, batch, "recording-error")?;
@@ -429,7 +453,7 @@ fn ready_prefix<'a>(
             }
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn flush(
