@@ -120,22 +120,38 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   releasing signal just as late. Join exact event values to the physical
   producer, attribute its remaining callers, and close this item when that
   producer reaches its signal sooner with visibility and write history intact.
-- **Broad device ownership.** SDK recorders already own independent mutable
-  incarnations. Follow remaining waits at the native-device owner through the
-  queue advance that holds it. Separate immutable resource acquisition, ordered
-  alias qualification, physical recording and committed publication. Release
-  only at a completed transaction, or carry an explicit in-flight owner that
-  CPU observers and retirement can recognise. Releasing between queues does
-  not prove that a long advance within one queue permits useful overlap.
-  Measure the actual holder and caller, keeping same-buffer, registry and
-  native-device contention distinct.
-- **GPU descriptor ownership.** Shader directory lookup already exists. Trace
-  whether selected materials still rebuild physical descriptor snapshots or
-  repeatedly rebind heaps. Separate catalogue/view-owned descriptor storage
-  from current invocation indices and exact selected alias effects. Retain
-  in-flight cells and tables, current null/fault guards and capability fallbacks.
-  Count publication, reuse, heap binds and actual CPU/device costs independently;
-  sparse backing allocation is not a measure of upload bandwidth.
+- **Broad device ownership.** Queue progress releases the SDK owner at complete
+  physical issue cuts and immediately resumes runnable continuations. Pending
+  CPU publications keep their original receipts and are polled fairly before
+  the worker parks. Attribute remaining waits inside a single transaction,
+  especially image-view acquisition, separately from scheduling delay. A smaller
+  acquisition count or release between queues does not prove shorter ownership.
+  The next cut must retain exact alias, registry and completion ownership while
+  exposing independent work inside long transactions.
+- **GPU descriptor ownership.** Stable descriptor heaps and original scalar
+  owners now provide shared ordinal tables with sparse pages and adjacent-word
+  upload batching. Count successful selected-row reuse separately from owner
+  nominations. New table generations and descriptor-cell leases still require
+  construction even when upload calls collapse. Measure that construction and
+  retained metadata before extending retention. Close this boundary when the
+  actual original catalogue survives wrapper churn and selected descriptors
+  reuse immutable words with current resource and alias qualification intact.
+- **Query report amplification.** Samples reports already defer result work to
+  a real observation cut, but that flush expands each report into separate
+  timestamp copies, conversions, precise occlusion reductions and count writes.
+  Batch compatible work at the existing cut while retaining original query
+  leases, exact destinations, reset order and cumulative counts. Do not sweep
+  uninitialised query slots into a copy or move a promised writer past physical
+  completion. Count physical copies, helper dispatches and scope breaks, then
+  measure the completed programs and displays that contain them.
+- **Native rendering coverage.** Audit issued recipes and exact shader products
+  against the actual device, including render/upscale extents, compression,
+  shading-rate output values and arithmetic precision. Keep the requested
+  anisotropy quality policy. Declared selector alternatives can overstate a
+  shader's dynamic output, but only a changed executed native rate establishes
+  an opportunity. Read graphics/memory clocks and power during the same display
+  interval. Aggregate activity and program envelopes do not establish shader
+  occupancy or the cost of one helper inside a mixed program.
 - **Executed shader path.** Join the exact optimized product to the issued
   operation and follow the guard edge that selects its normal arm. A large
   dispatcher may be a complete cold fallback placed first by the optimizer.

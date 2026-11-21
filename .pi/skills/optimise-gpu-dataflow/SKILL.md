@@ -5,9 +5,15 @@ description: "Use for GPU submission gaps, repeated uploads or readbacks, broad 
 
 Follow one delayed draw, copy or presentation through its actual producer. A gap before enqueue belongs to the supply path. A queued gap needs dependency or execution evidence. Completion envelopes are not GPU busy time.
 
+Read actual graphics and memory clocks, power policy and power limits during the same workload. Join those samples to displayed intervals. Firmware activity, device timestamp envelopes and shader occupancy measure different things. Low wattage alone does not establish inactive graphics execution.
+
+Audit actual guest work against native feature coverage. Check render and upscale extents, sampled mips, compression, shading-rate combinations, arithmetic widths and subgroups against primary hardware/API documentation. Join differences to issued recipes and completed programs. Preserve deliberate user quality settings. Trace values reaching an executed output rather than counting declared alternatives. A refined rate palette is not measured pixel coverage, and a decode fallback is not evidence of repeated steady-state decoding.
+
 Follow the bytes and challenge each representation change. Try an existing resident source before forcing a CPU round trip. Different layouts, partial overwrites and a busy renderer do not themselves require CPU materialisation. Name the consumer or hardware constraint that does. A copy can still be worthwhile when it releases a more expensive dependency.
 
 GPU indexing does not by itself make descriptor storage persistent. Check whether draws still reconstruct snapshots or allocate descriptor-sized holes around a sparse selection. Let the original catalogue, view or sampler own stable storage where the native mapping permits it. Keep per-invocation indices and exact selected access effects separate. Publish real changes and retain every consumed cell and index-table version until physical completion. Preserve the current directory, null/fault guards, resource admission and alias authority; an earlier published cell grants none of these. Use actual capability limits and move the consumer to the resident product, without adding another handle directory or synchronous GPU-to-CPU request.
+
+Let an original scalar-layout owner nominate one current ordinal-table generation beyond short-lived wrappers. Qualify selected descriptor cells separately and retain consumed versions until completion. Keep sparse metadata local to changed pages and batch adjacent new words without rewriting published values or untouched holes. Count successful reuse separately from nomination loans, and compare actual CPU service and retained metadata with publication counts.
 
 When an operation is proven read-only and alias-free, consider binding its
 complete immutable captured input directly instead of seeding a mutable pool.
@@ -32,6 +38,8 @@ For a small result the CPU must read, try recording its copy with the GPU produc
 When a native guest store faults on a page with pending GPU results, compare its exact byte range with the pending ranges through the canonical backing. A disjoint store can proceed through a checked store path while the page stays guarded. Keep overlapping or unproven accesses on the coherency path. Compare publications and wait time per completed submission.
 
 Capture dependencies when work seals. Later unrelated submissions must not widen an earlier receipt. Batch host calls while preserving each producer's completion and failure boundary.
+
+Release broad ownership at completed transaction boundaries. Retain runnable continuations and resweep them immediately. Poll owned pending CPU publications against their original submitted receipts while other work is runnable, and commit ready publications fairly. A blocking branch before the runnable check can defeat the release.
 
 Before fusing recordings, count logical sources, sources still eligible for
 linking, physical programs and retained replays at the issue cut. Eager physical
