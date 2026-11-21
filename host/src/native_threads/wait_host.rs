@@ -25,6 +25,10 @@ impl Workers {
         let thread = active::with_rest(|rest| rest.thread);
         let failure = |detail| BootFault::Kernel { pc: cpu.pc, detail };
         let away = active::with_kernel(|kernel| kernel.host_work_away(thread).map_err(failure))?;
+        platform::frame_trace::event(
+            "guest_host_work_loan",
+            format_args!("guest={} pc={} lent={away}", thread.raw(), cpu.pc),
+        );
         if !away {
             return work();
         }
