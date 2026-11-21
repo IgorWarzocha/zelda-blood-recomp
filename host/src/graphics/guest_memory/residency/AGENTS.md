@@ -20,3 +20,7 @@
 - One accepted submission may bulk-publish its exact coalesced Raw host-release
   spans and page guard scopes under the original authority owner. Keep the
   original receipt, independent guard generations and every unmodified hole.
+- Seal each operation's alias-transfer footprint once as sorted disjoint runs.
+  The same owned footprint drives Mirrored authority and physical bridge masks.
+  Keep raw-to-image group order, sparse holes and source image identities intact;
+  same-owner bulk publication does not reorder different producers or writes.

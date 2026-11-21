@@ -1,6 +1,8 @@
 //! Resolve only mismatched live backing bytes in the native command order.
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
+mod copies;
+use copies::{Copies, SealedCopies};
 mod observed;
 mod operation;
 mod points;
@@ -75,6 +77,12 @@ pub(super) struct Cut<'a> {
     authority_splice_inserted: usize,
     raw_plane_reuses: usize,
     raw_plane_updates: usize,
+    raw_work_wall_ns: [u64; 4],
+    mirror_source_ranges: usize,
+    mirror_ranges: usize,
+    mirror_splice_calls: usize,
+    mirror_splice_removed: usize,
+    mirror_splice_inserted: usize,
 }
 
 pub(super) struct Access {
@@ -119,12 +127,6 @@ impl Resources {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Copies {
-    to_raw: Groups,
-    to_image: Groups,
-}
-
 #[derive(Clone)]
 struct HostVisible(nvn::Submission);
 
@@ -133,8 +135,6 @@ impl PartialEq for HostVisible {
         self.0.value() == other.0.value()
     }
 }
-
-type Groups = BTreeMap<usize, (Image, Vec<Range<u64>>)>;
 
 impl Aliases {
     fn cut(&mut self) -> Cut<'_> {
@@ -159,6 +159,12 @@ impl Aliases {
             authority_splice_inserted: 0,
             raw_plane_reuses: 0,
             raw_plane_updates: 0,
+            raw_work_wall_ns: [0; 4],
+            mirror_source_ranges: 0,
+            mirror_ranges: 0,
+            mirror_splice_calls: 0,
+            mirror_splice_removed: 0,
+            mirror_splice_inserted: 0,
         }
     }
 
@@ -323,7 +329,7 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={}",
+                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={}",
                 programs.len(),
                 cut.saved_probes,
                 cut.producer_hits,
@@ -339,6 +345,15 @@ impl Aliases {
                 cut.raw_plane_reuses,
                 cut.raw_plane_updates,
                 cut.pending.raw_writes.len(),
+                cut.raw_work_wall_ns[0],
+                cut.raw_work_wall_ns[1],
+                cut.raw_work_wall_ns[2],
+                cut.raw_work_wall_ns[3],
+                cut.mirror_source_ranges,
+                cut.mirror_ranges,
+                cut.mirror_splice_calls,
+                cut.mirror_splice_removed,
+                cut.mirror_splice_inserted,
             ),
         );
         Ok(AliasBatch {
@@ -350,60 +365,11 @@ impl Aliases {
     }
 }
 
-impl Copies {
-    pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
-        for (direction, groups) in [(true, self.to_raw), (false, self.to_image)] {
-            let start = out.len();
-            for (_, (image, mut ranges)) in groups {
-                if let Err(reason) = &image.geometry.region {
-                    return Err(unsupported("NVN GPU image alias", reason));
-                }
-                let base = image.geometry.backing.address();
-                ranges.sort_unstable_by_key(|r| r.start);
-                let mut mask: Vec<Range<u64>> = Vec::new();
-                for r in ranges {
-                    let relative = r.start - base..r.end - base;
-                    if let Some(prev) = mask.last_mut().filter(|p| p.end >= relative.start) {
-                        prev.end = prev.end.max(relative.end);
-                    } else {
-                        mask.push(relative);
-                    }
-                }
-                out.push(Bridge {
-                    index,
-                    image,
-                    mask,
-                    to_raw: direction,
-                });
-            }
-            // These acquisitions all read the raw plane at the same cut.
-            // Keep the original order within each destination subresource.
-            if !direction {
-                out[start..].sort_by_key(|b| {
-                    (
-                        b.image.surface.identity(),
-                        b.image.geometry.region.as_ref().unwrap().subresource(),
-                    )
-                });
-            }
-        }
-        Ok(())
-    }
-}
-
 pub(super) struct Bridge {
     pub index: usize,
     pub image: Image,
     pub mask: Vec<Range<u64>>,
     pub to_raw: bool,
-}
-
-fn group(groups: &mut Groups, image: &Image, part: Range<u64>) {
-    groups
-        .entry(Arc::as_ptr(&image.geometry) as usize)
-        .or_insert_with(|| (image.clone(), Vec::new()))
-        .1
-        .push(part);
 }
 
 fn overlap(a: &Range<u64>, b: &Range<u64>) -> bool {

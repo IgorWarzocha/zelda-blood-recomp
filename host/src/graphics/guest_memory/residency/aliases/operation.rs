@@ -18,6 +18,7 @@ impl Cut<'_> {
         if range.is_empty() {
             return;
         }
+        let mut phase = Phase::begin();
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers.
@@ -28,8 +29,10 @@ impl Cut<'_> {
                 .overlaps(range.clone())
                 .next()
                 .is_none();
+        self.raw_work_wall_ns[0] += phase.lap();
         self.pending.words.invalidate(range.clone());
         self.pending.replicas.invalidate(&range, None);
+        self.raw_work_wall_ns[1] += phase.lap();
         if retained {
             // Equal ownership does not establish equal content. Keep the write
             // for CPU visibility and observed-result refresh at submission.
@@ -39,6 +42,7 @@ impl Cut<'_> {
             self.pending.current.set(range, plane);
             self.raw_plane_updates += 1;
         }
+        self.raw_work_wall_ns[if retained { 2 } else { 3 }] += phase.lap();
     }
 
     pub(super) fn operation<'a, const AUDIT: bool>(
@@ -47,7 +51,7 @@ impl Cut<'_> {
         images: impl Iterator<Item = &'a Access> + Clone,
         writers: Option<&replicas::WriterProof>,
         source_visits: &mut [u64; 4],
-    ) -> Result<Copies, BootFault> {
+    ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::default();
         if writers.is_some() {
             self.writer_proof_hits += 1;
@@ -60,7 +64,7 @@ impl Cut<'_> {
             if bytes.read || (bytes.write && !bytes.overwrite) {
                 self.visit(span, |part, source| {
                     if let OwnerPlane::Image(image) = source {
-                        group(&mut work.to_raw, image, part);
+                        work.raw(image, part);
                     }
                 });
             }
@@ -83,7 +87,7 @@ impl Cut<'_> {
                         }
                         OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => return,
                         OwnerPlane::Image(prior) => {
-                            group(&mut work.to_raw, prior, part.clone());
+                            work.raw(prior, part.clone());
                         }
                         _ => {}
                     }
@@ -96,26 +100,26 @@ impl Cut<'_> {
                         };
                         source_visits[index] += part.end - part.start;
                     }
-                    group(&mut work.to_image, image, part);
+                    work.image(image, part);
                 },
             );
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
-        for (_, spans) in work.to_raw.values() {
-            for span in spans {
-                self.pending.words.invalidate(span.clone());
-            }
+        let work = work.seal();
+        self.mirror_source_ranges += work.source_ranges();
+        for span in work.raw_ranges() {
+            self.pending.words.invalidate(span.clone());
         }
-        for (image, spans) in work.to_raw.values().chain(work.to_image.values()) {
+        for (image, spans) in work.groups() {
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
-            if let Some(start) = spans.iter().map(|s| s.start).min() {
-                let end = spans.iter().map(|s| s.end).max().unwrap();
-                self.pending.replicas.mirrored(&(start..end));
-            }
-            for span in spans {
-                self.pending.current.set(span.clone(), mirror.clone());
-            }
+            let bounds = spans.first().unwrap().start..spans.last().unwrap().end;
+            self.pending.replicas.mirrored(&bounds);
+            let (removed, inserted) = self.pending.current.set_disjoint(spans, mirror);
+            self.mirror_ranges += spans.len();
+            self.mirror_splice_calls += usize::from(spans.len() > 1);
+            self.mirror_splice_removed += removed;
+            self.mirror_splice_inserted += inserted;
         }
         for access in images.clone().filter(|a| a.read || a.write) {
             self.pending.replicas.admit(&access.image);
@@ -161,5 +165,22 @@ impl Cut<'_> {
         self.accepted
             .current
             .visible(&self.pending.current, range, f);
+    }
+}
+
+/// Aggregate only the real Raw service phases; no per-write trace records.
+/// Clocks are off when frame tracing is disabled; values are wall durations.
+struct Phase(Option<u64>);
+
+impl Phase {
+    fn begin() -> Self {
+        Self(platform::frame_trace::configured().then(platform::frame_trace::now_ns))
+    }
+
+    fn lap(&mut self) -> u64 {
+        let Some(previous) = self.0 else { return 0 };
+        let now = platform::frame_trace::now_ns();
+        self.0 = Some(now);
+        now.saturating_sub(previous)
     }
 }
