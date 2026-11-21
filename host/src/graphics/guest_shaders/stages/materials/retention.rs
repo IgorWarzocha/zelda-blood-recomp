@@ -61,6 +61,20 @@ pub(super) struct Charge {
 }
 
 impl Charge {
+    pub(super) fn retired(key: &Key, cached_bytes: usize) -> Self {
+        Self {
+            private_rows: 0,
+            parts: [0; 5],
+            shared: Vec::new(),
+            private_bytes: key_bytes(key) + cached_bytes,
+            cached_bytes,
+            storage: Vec::new(),
+            owner: Weak::new(),
+            revision: 0,
+            witnesses: 0,
+        }
+    }
+
     pub(super) fn new(descriptors: &Descriptors<CheckedView>, words: usize) -> Self {
         let mut parts = [words, 0, 0, 0, 0];
         let mut shared: Vec<Shared> = Vec::new();
@@ -122,9 +136,7 @@ impl Charge {
         charge.witnesses = witnesses;
         charge.cached_bytes = cached_bytes;
         charge.private_bytes = material.private_bytes()
-            + size_of::<Key>()
-            + 2 * size_of::<usize>()
-            + key.words.capacity() * size_of::<Option<u32>>()
+            + key_bytes(key)
             + witnesses * size_of::<crate::graphics::guest_memory::DescriptorWitness>()
             + 2 * size_of::<usize>()
             + cached_bytes
@@ -142,6 +154,10 @@ impl Charge {
         self.private_bytes + self.shared.iter().map(|s| s.bytes).sum::<usize>() > METADATA_BYTES
             || self.storage.iter().map(|s| s.bytes()).sum::<u64>() > STORAGE_BYTES
     }
+}
+
+fn key_bytes(key: &Key) -> usize {
+    size_of::<Key>() + 2 * size_of::<usize>() + key.words.capacity() * size_of::<Option<u32>>()
 }
 
 #[derive(Default)]

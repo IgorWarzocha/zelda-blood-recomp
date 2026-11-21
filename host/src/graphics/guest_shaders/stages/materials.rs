@@ -7,6 +7,7 @@ mod diagnostics;
 mod footprint;
 mod history;
 mod retention;
+mod retired;
 use retention::{Charge, Retention};
 
 // Legacy row units remain diagnostic only; retention uses allocation bytes.
@@ -27,12 +28,26 @@ struct Entry {
     exact: bool,
 }
 
-#[derive(Clone)]
 pub(super) struct Selected {
     pub cache_key: Arc<Key>,
     pub material: Arc<resident::Material>,
     pub witnesses: Arc<[DescriptorWitness]>,
     exact: bool,
+    // Only the cached copy owns this token. Issued packets own their resources
+    // independently and cannot extend optional cache accounting.
+    _retirement: Option<retired::Token>,
+}
+
+impl Clone for Selected {
+    fn clone(&self) -> Self {
+        Self {
+            cache_key: self.cache_key.clone(),
+            material: self.material.clone(),
+            witnesses: self.witnesses.clone(),
+            exact: self.exact,
+            _retirement: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -40,6 +55,8 @@ pub(super) struct Selections {
     entries: HashMap<Arc<Key>, Entry>,
     order: VecDeque<Arc<Key>>,
     retained: Retention,
+    retirements: retired::Inbox,
+    retired: Vec<retired::Product>,
     hits: u64,
     builds: u64,
     built_rows: u64,
@@ -140,8 +157,11 @@ impl Selections {
             material,
             witnesses: witnesses.into(),
             exact,
+            _retirement: None,
         };
-        let cached = DescriptorCached::new(selected.clone(), &*selected.witnesses, scope);
+        let mut cached = selected.clone();
+        cached._retirement = Some(self.retirements.watch(&key, &selected.material));
+        let cached = DescriptorCached::new(cached, &*selected.witnesses, scope);
         let charge = Charge::from_material(
             &selected.material,
             &key,
@@ -173,6 +193,7 @@ impl Selections {
     }
 
     pub fn retention_totals(&mut self) -> diagnostics::Snapshot<'_> {
+        self.release_retired();
         let footprint = self.measure();
         diagnostics::Snapshot {
             totals: &self.retention_totals,

@@ -3,6 +3,36 @@ use super::*;
 use std::mem::size_of;
 
 impl Selections {
+    // Descriptor revocation drops the cache-owned Selected independently of
+    // in-flight packet clones. Retire only that exact product's charge, leaving
+    // its small key/cell shell in the original clock order.
+    pub(super) fn release_retired(&mut self) {
+        self.retirements.drain_into(&mut self.retired);
+        for retired in self.retired.drain(..) {
+            let Some(key) = retired.key.upgrade() else {
+                continue;
+            };
+            let Some(entry) = self.entries.get_mut(&key) else {
+                continue;
+            };
+            if entry.charge.owner.as_ptr() != retired.material.as_ptr() {
+                continue;
+            }
+            let metadata = self.retained.byte_parts().into_iter().sum::<usize>();
+            let storage = self.retained.storage_bytes();
+            let charge = Charge::retired(&key, entry.material.retained_metadata_bytes());
+            self.retained.retain(&charge);
+            self.retained.release(&entry.charge);
+            entry.charge = charge;
+            self.retention_totals.released_products += 1;
+            self.retention_totals.released_metadata_bytes += metadata
+                .saturating_sub(self.retained.byte_parts().into_iter().sum::<usize>())
+                as u64;
+            self.retention_totals.released_storage_bytes +=
+                storage.saturating_sub(self.retained.storage_bytes());
+        }
+    }
+
     // Shared catalogue publication and per-material lazy allocations advance
     // this cheap revision. Unchanged recipes need no allocation walk.
     pub fn finish(
@@ -42,7 +72,9 @@ impl Selections {
         let index =
             2 * self.entries.capacity() * (size_of::<(Arc<Key>, Entry)>() + size_of::<usize>())
                 + self.order.capacity() * size_of::<Arc<Key>>()
-                + self.retained.index_bytes();
+                + self.retained.index_bytes()
+                + self.retirements.retained_bytes()
+                + self.retired.capacity() * size_of::<retired::Product>();
         let [private, shared] = self.retained.byte_parts();
         [private, shared, index]
     }
@@ -53,6 +85,7 @@ impl Selections {
     }
 
     pub(super) fn trim(&mut self, scope: &DescriptorScope) {
+        self.release_retired();
         while self.over_budget() {
             let Some(key) = self.order.pop_front() else {
                 // Empty indexes must not preserve a former peak allocation.

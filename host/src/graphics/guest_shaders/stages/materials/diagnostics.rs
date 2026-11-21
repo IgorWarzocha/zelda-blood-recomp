@@ -8,6 +8,9 @@ pub(super) struct RetentionTotals {
     pub directory_revoked: u64,
     pub oversized: u64,
     pub evictions: u64,
+    pub released_products: u64,
+    pub released_metadata_bytes: u64,
+    pub released_storage_bytes: u64,
 }
 
 pub(in crate::graphics::guest_shaders::stages) struct Snapshot<'a> {
@@ -30,6 +33,9 @@ impl fmt::Display for Snapshot<'_> {
             directory_revoked,
             oversized,
             evictions,
+            released_products,
+            released_metadata_bytes,
+            released_storage_bytes,
         } = self.totals;
         let Self {
             entries,
@@ -52,7 +58,7 @@ impl fmt::Display for Snapshot<'_> {
         let [private_bytes, shared_bytes, index_bytes] = self.bytes;
         write!(
             f,
-            "material_key_misses={key_misses} material_slot_revoked={slot_revoked} material_directory_revoked={directory_revoked} material_oversized={oversized} material_evictions={evictions} material_entries={entries} material_retained_rows={rows} material_word_rows={words} material_direct_rows={direct} material_declaration_rows={declarations} material_sampler_rows={samplers} material_floor_rows={floor} material_shared_rows={shared} material_shared_catalogues={catalogues} material_cache_private_bytes={private_bytes} material_cache_shared_bytes={shared_bytes} material_cache_index_bytes={index_bytes} material_cache_storage_bytes={storage_bytes} material_evicted_storage_live_bytes={evicted_storage_live_bytes} {history} {footprint}"
+            "material_key_misses={key_misses} material_slot_revoked={slot_revoked} material_directory_revoked={directory_revoked} material_oversized={oversized} material_evictions={evictions} material_scope_released_products={released_products} material_scope_released_metadata_bytes={released_metadata_bytes} material_scope_released_storage_bytes={released_storage_bytes} material_entries={entries} material_retained_rows={rows} material_word_rows={words} material_direct_rows={direct} material_declaration_rows={declarations} material_sampler_rows={samplers} material_floor_rows={floor} material_shared_rows={shared} material_shared_catalogues={catalogues} material_cache_private_bytes={private_bytes} material_cache_shared_bytes={shared_bytes} material_cache_index_bytes={index_bytes} material_cache_storage_bytes={storage_bytes} material_evicted_storage_live_bytes={evicted_storage_live_bytes} {history} {footprint}"
         )
     }
 }
