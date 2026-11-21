@@ -14,8 +14,16 @@ use std::{
 const PER_SOURCE_BYTES: usize = 256 * 1024;
 const PER_SOURCE_STARTS: usize = 8;
 const PER_SOURCE_CONTINUATIONS: usize = 8;
-const RETAINED_BYTES: usize = 16 * 1024 * 1024;
-static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+// Later-query products must never consume the first-root cache's allowance.
+const START_BYTES: usize = 16 * 1024 * 1024;
+const CONTINUATION_BYTES: usize = 32 * 1024 * 1024;
+static LIVE_START_BYTES: AtomicUsize = AtomicUsize::new(0);
+static LIVE_CONTINUATION_BYTES: AtomicUsize = AtomicUsize::new(0);
+static START_EVICTIONS: AtomicU64 = AtomicU64::new(0);
+static START_GLOBAL_REFUSED: AtomicU64 = AtomicU64::new(0);
+static CONTINUATION_GLOBAL_REFUSED: AtomicU64 = AtomicU64::new(0);
+static START_SOURCE_REFUSED: AtomicU64 = AtomicU64::new(0);
+static CONTINUATION_SOURCE_REFUSED: AtomicU64 = AtomicU64::new(0);
 static BUILDS: AtomicU64 = AtomicU64::new(0);
 static HITS: AtomicU64 = AtomicU64::new(0);
 static BUILT_NODES: AtomicU64 = AtomicU64::new(0);
@@ -40,12 +48,18 @@ pub(super) struct Retained {
     id: u64,
     pub(super) root: usize,
     bytes: usize,
+    continuation: bool,
 }
 
 impl Drop for Retained {
     fn drop(&mut self) {
         // Readers can outlive eviction; keep charging their actual allocation.
-        LIVE_BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
+        let live = if self.continuation {
+            &LIVE_CONTINUATION_BYTES
+        } else {
+            &LIVE_START_BYTES
+        };
+        live.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
@@ -124,6 +138,7 @@ impl Cache {
         if prefix == 0 {
             while self.starts.len() >= PER_SOURCE_STARTS {
                 self.bytes -= self.starts.pop_back().unwrap().1.bytes;
+                START_EVICTIONS.fetch_add(1, Ordering::Relaxed);
             }
         } else {
             while self.continuations.len() >= PER_SOURCE_CONTINUATIONS {
@@ -143,6 +158,7 @@ impl Cache {
                 return false;
             };
             self.bytes -= old.bytes;
+            START_EVICTIONS.fetch_add(1, Ordering::Relaxed);
         }
         true
     }
@@ -220,7 +236,23 @@ impl Activations {
             EXT_MAX_BYTES.fetch_max(bytes, Ordering::Relaxed);
             &EXT_REFUSED
         };
+        let (live, limit, global_refused, source_refused) = if prefix == 0 {
+            (
+                &LIVE_START_BYTES,
+                START_BYTES,
+                &START_GLOBAL_REFUSED,
+                &START_SOURCE_REFUSED,
+            )
+        } else {
+            (
+                &LIVE_CONTINUATION_BYTES,
+                CONTINUATION_BYTES,
+                &CONTINUATION_GLOBAL_REFUSED,
+                &CONTINUATION_SOURCE_REFUSED,
+            )
+        };
         if bytes > PER_SOURCE_BYTES {
+            source_refused.fetch_add(1, Ordering::Relaxed);
             refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         }
@@ -233,14 +265,18 @@ impl Activations {
             refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         };
-        if !cache.make_room(prefix, bytes)
-            || LIVE_BYTES
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
-                    live.checked_add(bytes)
-                        .filter(|&next| next <= RETAINED_BYTES)
-                })
-                .is_err()
+        if !cache.make_room(prefix, bytes) {
+            source_refused.fetch_add(1, Ordering::Relaxed);
+            refused.fetch_add(1, Ordering::Relaxed);
+            return Active::Private(activation);
+        }
+        if live
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes).filter(|&next| next <= limit)
+            })
+            .is_err()
         {
+            global_refused.fetch_add(1, Ordering::Relaxed);
             refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         }
@@ -251,6 +287,7 @@ impl Activations {
             id,
             root: local,
             bytes,
+            continuation: prefix != 0,
         });
         cache.bytes += bytes;
         if prefix == 0 {
@@ -329,26 +366,38 @@ pub(super) fn totals() -> (u64, u64, u64, u64, u64, u64) {
         HITS.load(Ordering::Relaxed),
         BUILT_NODES.load(Ordering::Relaxed),
         LENT_NODES.load(Ordering::Relaxed),
-        LIVE_BYTES.load(Ordering::Relaxed) as u64,
+        (LIVE_START_BYTES.load(Ordering::Relaxed) + LIVE_CONTINUATION_BYTES.load(Ordering::Relaxed))
+            as u64,
         REFUSED.load(Ordering::Relaxed),
     )
 }
 
-pub(super) struct ContinuationTotals([u64; 11]);
+pub(super) struct ContinuationTotals([u64; 11], [u64; 7]);
 pub(super) fn continuation_totals() -> ContinuationTotals {
-    ContinuationTotals([
-        EXT_BUILDS.load(Ordering::Relaxed),
-        EXT_HITS.load(Ordering::Relaxed),
-        EXT_BUILT_NODES.load(Ordering::Relaxed),
-        EXT_COPIED_NODES.load(Ordering::Relaxed),
-        EXT_LENT_NODES.load(Ordering::Relaxed),
-        EXT_LENT_PREFIX_NODES.load(Ordering::Relaxed),
-        EXT_EVICTIONS.load(Ordering::Relaxed),
-        EXT_REFUSED.load(Ordering::Relaxed),
-        EXT_MAX_BYTES.load(Ordering::Relaxed) as u64,
-        PRIVATE_GROWTH.load(Ordering::Relaxed),
-        PRIVATE_NODES.load(Ordering::Relaxed),
-    ])
+    ContinuationTotals(
+        [
+            EXT_BUILDS.load(Ordering::Relaxed),
+            EXT_HITS.load(Ordering::Relaxed),
+            EXT_BUILT_NODES.load(Ordering::Relaxed),
+            EXT_COPIED_NODES.load(Ordering::Relaxed),
+            EXT_LENT_NODES.load(Ordering::Relaxed),
+            EXT_LENT_PREFIX_NODES.load(Ordering::Relaxed),
+            EXT_EVICTIONS.load(Ordering::Relaxed),
+            EXT_REFUSED.load(Ordering::Relaxed),
+            EXT_MAX_BYTES.load(Ordering::Relaxed) as u64,
+            PRIVATE_GROWTH.load(Ordering::Relaxed),
+            PRIVATE_NODES.load(Ordering::Relaxed),
+        ],
+        [
+            LIVE_START_BYTES.load(Ordering::Relaxed) as u64,
+            LIVE_CONTINUATION_BYTES.load(Ordering::Relaxed) as u64,
+            START_EVICTIONS.load(Ordering::Relaxed),
+            START_GLOBAL_REFUSED.load(Ordering::Relaxed),
+            CONTINUATION_GLOBAL_REFUSED.load(Ordering::Relaxed),
+            START_SOURCE_REFUSED.load(Ordering::Relaxed),
+            CONTINUATION_SOURCE_REFUSED.load(Ordering::Relaxed),
+        ],
+    )
 }
 impl fmt::Display for ContinuationTotals {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -366,10 +415,19 @@ impl fmt::Display for ContinuationTotals {
                 private,
                 private_nodes,
             ],
+            [
+                start_live,
+                continuation_live,
+                start_evictions,
+                start_global_refused,
+                continuation_global_refused,
+                start_source_refused,
+                continuation_source_refused,
+            ],
         ) = self;
         write!(
             out,
-            "scalar_continuation_builds={builds} scalar_continuation_hits={hits} scalar_continuation_built_nodes={built} scalar_continuation_copied_nodes={copied} scalar_continuation_lent_nodes={lent} scalar_continuation_lent_prefix_nodes={lent_prefix} scalar_continuation_evictions={evictions} scalar_continuation_refused={refused} scalar_continuation_max_bytes={largest} scalar_private_extensions={private} scalar_private_extension_nodes={private_nodes}"
+            "scalar_continuation_builds={builds} scalar_continuation_hits={hits} scalar_continuation_built_nodes={built} scalar_continuation_copied_nodes={copied} scalar_continuation_lent_nodes={lent} scalar_continuation_lent_prefix_nodes={lent_prefix} scalar_continuation_evictions={evictions} scalar_continuation_refused={refused} scalar_continuation_max_bytes={largest} scalar_private_extensions={private} scalar_private_extension_nodes={private_nodes} scalar_start_retained_bytes={start_live} scalar_continuation_retained_bytes={continuation_live} scalar_start_limit_bytes={START_BYTES} scalar_continuation_limit_bytes={CONTINUATION_BYTES} scalar_start_evictions={start_evictions} scalar_start_global_refused={start_global_refused} scalar_continuation_global_refused={continuation_global_refused} scalar_start_source_refused={start_source_refused} scalar_continuation_source_refused={continuation_source_refused}"
         )
     }
 }
