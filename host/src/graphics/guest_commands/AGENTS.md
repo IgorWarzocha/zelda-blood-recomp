@@ -28,7 +28,13 @@
 
 - Contextual draw execution uses a sealed execution plan. Compile call topology,
   references to original local/prefix owners and final outgoing writes once per
-  List. Select only the consumed binding/graphics slot from those owners and the
+  List. Binding routes stay with those original owners and directly select
+  each consumed slot. Build stage routing only when that stage is used; uniform
+  and two-owner mask words need no dense leaf. Later prefix writes choose new
+  routes, and an unmarked slot still reads the current incoming owner. Preserve
+  the first symbolic-input validation step for each immutable local; cumulative
+  overwrite masks exclude shadowed values without searching every later layer.
+  Select only the consumed binding/graphics slot from those owners and the
   incoming owner; compilation and supported execution do not merge Contexts or
   reconstruct binding tables. An owned graphics projection retains the original
   graphics owners through invocation completion. Deferred validation follows the

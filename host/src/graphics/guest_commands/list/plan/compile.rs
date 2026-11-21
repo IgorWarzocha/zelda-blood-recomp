@@ -6,6 +6,7 @@ struct Compiler {
     steps: Vec<Step>,
     locals: HashMap<(usize, ContextKey), Arc<LocalOwners>>,
     checked: BTreeSet<u64>,
+    inputs_checked: Vec<bool>,
     draws: usize,
     other_launches: usize,
     sample_operations: usize,
@@ -35,11 +36,21 @@ impl Compiler {
     fn local(&mut self, base: &Arc<LocalOwners>, prefix: &Context) -> Arc<LocalOwners> {
         self.locals
             .entry((Arc::as_ptr(base) as usize, prefix.identity()))
-            .or_insert_with(|| Arc::new(LocalOwners::append(base, prefix)))
+            .or_insert_with(|| {
+                let index = self.inputs_checked.len();
+                self.inputs_checked.push(false);
+                Arc::new(LocalOwners::append(base, prefix, index))
+            })
             .clone()
     }
 
     fn inputs(&mut self, local: &LocalOwners) {
+        // Every local has one compilation-owned dense ordinal. A later draw or
+        // Samples step selects the same symbols; their first failure position
+        // is already represented by its original Inputs step.
+        if std::mem::replace(&mut self.inputs_checked[local.inputs_index], true) {
+            return;
+        }
         let missing: Box<[_]> = Registers::deferred_projection_addresses(&local.patches)
             .into_iter()
             .filter(|address| self.checked.insert(*address))

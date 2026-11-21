@@ -45,7 +45,7 @@ impl<'a> DrawOperands<'a> {
         stage: usize,
     ) -> BindingProjection<'a> {
         BindingProjection::new(
-            &self.local.patches,
+            &self.local.bindings,
             &self.incoming.registers,
             self.values,
             stage,
@@ -60,20 +60,28 @@ impl<'a> DrawOperands<'a> {
     }
 
     pub(in crate::graphics::guest_commands) fn textures(&self) -> Option<&'a DescriptorPool> {
-        self.local
-            .patches
-            .iter()
-            .rev()
-            .find_map(|patch| patch.registers.patch.texture_pool.as_ref())
-            .or(self.incoming.registers.patch.texture_pool.as_ref())
+        self.local.bindings.texture_owner().map_or(
+            self.incoming.registers.patch.texture_pool.as_ref(),
+            |index| {
+                self.local.patches[index]
+                    .registers
+                    .patch
+                    .texture_pool
+                    .as_ref()
+            },
+        )
     }
 
     pub(in crate::graphics::guest_commands) fn samplers(&self) -> Option<&'a DescriptorPool> {
-        self.local
-            .patches
-            .iter()
-            .rev()
-            .find_map(|patch| patch.registers.patch.sampler_pool.as_ref())
-            .or(self.incoming.registers.patch.sampler_pool.as_ref())
+        self.local.bindings.sampler_owner().map_or(
+            self.incoming.registers.patch.sampler_pool.as_ref(),
+            |index| {
+                self.local.patches[index]
+                    .registers
+                    .patch
+                    .sampler_pool
+                    .as_ref()
+            },
+        )
     }
 }

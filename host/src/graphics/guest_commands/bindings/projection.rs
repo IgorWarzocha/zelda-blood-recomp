@@ -1,5 +1,5 @@
 //! Read consumed slots from original local owners and the incoming owner.
-use super::{Registers, Slot, Stage, Value};
+use super::{Mask, Registers, Slot, Stage, Value};
 use crate::graphics::guest_commands::list::Context;
 use crate::{
     fault::BootFault,
@@ -9,10 +9,13 @@ use crate::{
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
+mod owners;
+pub(in crate::graphics::guest_commands) use owners::BindingOwners;
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics) struct BindingProjection<'a> {
     local: &'a [Context],
+    owners: &'a owners::StageOwners,
     incoming: &'a Registers,
     values: &'a BTreeMap<u64, u64>,
     stage: usize,
@@ -20,13 +23,14 @@ pub(in crate::graphics) struct BindingProjection<'a> {
 
 impl<'a> BindingProjection<'a> {
     pub(in crate::graphics::guest_commands) fn new(
-        local: &'a [Context],
+        owners: &'a BindingOwners,
         incoming: &'a Registers,
         values: &'a BTreeMap<u64, u64>,
         stage: usize,
     ) -> Self {
         Self {
-            local,
+            local: &owners.local,
+            owners: owners.stage(stage),
             incoming,
             values,
             stage,
@@ -34,17 +38,10 @@ impl<'a> BindingProjection<'a> {
     }
 
     fn owner(&self, slot: Slot) -> &'a Stage {
-        self.local
-            .iter()
-            .rev()
-            .map(|patch| &patch.registers)
-            .find(|owner| {
-                owner.patch.writes[self.stage]
-                    .as_ref()
-                    .is_some_and(|writes| writes.contains(slot))
-            })
-            .map_or(&self.incoming.stages[self.stage], |owner| {
-                &owner.stages[self.stage]
+        self.owners
+            .owner(slot)
+            .map_or(&self.incoming.stages[self.stage], |index| {
+                &self.local[index].registers.stages[self.stage]
             })
     }
 
@@ -161,19 +158,32 @@ impl Registers {
         owners: &[Context],
     ) -> Vec<u64> {
         let mut addresses = Vec::new();
-        for (index, owner) in owners.iter().enumerate() {
-            for (stage, values) in owner.registers.stages.iter().enumerate() {
-                for (slot, address) in values.deferred.iter().flat_map(|symbols| symbols.iter()) {
-                    if !owners[index + 1..].iter().any(|later| {
-                        later.registers.patch.writes[stage]
-                            .as_ref()
-                            .is_some_and(|writes| writes.contains(*slot))
-                    }) {
-                        addresses.push(*address);
+        let active = std::array::from_fn::<_, 8, _>(|stage| {
+            owners
+                .iter()
+                .any(|owner| owner.registers.stages[stage].deferred.is_some())
+        });
+        let mut overwritten = [Mask::EMPTY; 8];
+        // Visit in reverse source order and restore the original order below.
+        // One cumulative mask replaces a later-layer search for every symbol.
+        for owner in owners.iter().rev() {
+            for (stage, values) in owner.registers.stages.iter().enumerate().rev() {
+                if !active[stage] {
+                    continue;
+                }
+                if let Some(symbols) = &values.deferred {
+                    for (slot, address) in symbols.iter().rev() {
+                        if !overwritten[stage].contains(*slot) {
+                            addresses.push(*address);
+                        }
                     }
+                }
+                if let Some(writes) = &owner.registers.patch.writes[stage] {
+                    overwritten[stage] = overwritten[stage].union(writes);
                 }
             }
         }
+        addresses.reverse();
         addresses
     }
 }
