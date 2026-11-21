@@ -176,6 +176,45 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
     }
 
+    /// Subtract an immutable sorted write footprint from existing observations.
+    /// Visit each affected tree node once and retain every unwritten hole.
+    pub fn remove_disjoint(&mut self, ranges: &[Range<u64>]) {
+        let Some(first) = ranges.first() else { return };
+        let end = ranges.last().unwrap().end;
+        let start = self
+            .0
+            .range(..first.start)
+            .next_back()
+            .filter(|(_, (last, _))| *last > first.start)
+            .map_or(first.start, |(&start, _)| start);
+        let mut survivors = Vec::new();
+        self.0
+            .extract_if(start..end, |&start, (end, value)| {
+                let first = ranges.partition_point(|r| r.end <= start);
+                let Some(write) = ranges.get(first).filter(|r| r.start < *end) else {
+                    return false;
+                };
+                let mut at = start;
+                for write in std::iter::once(write)
+                    .chain(ranges[first + 1..].iter().take_while(|r| r.start < *end))
+                {
+                    if at < write.start {
+                        survivors.push((at, (write.start, value.clone())));
+                    }
+                    at = write.end.min(*end);
+                    if at == *end {
+                        break;
+                    }
+                }
+                if at < *end {
+                    survivors.push((at, (*end, value.clone())));
+                }
+                true
+            })
+            .for_each(drop);
+        self.0.extend(survivors);
+    }
+
     /// Revoke only the existing receipts intersected by this cut. A tiled
     /// image can contribute thousands of runs while the CPU has observed
     /// only a handful of spans. Search from those observers and replace each

@@ -26,23 +26,7 @@ impl Journal {
             if !releases.any() {
                 continue;
             }
-            let ranges = &geometry.ranges;
-            let Some(first) = ranges.first() else {
-                continue;
-            };
-            let envelope = first.start..ranges.last().unwrap().end;
-            // Search the existing observations, not every texel run. The
-            // envelope only selects candidates; exact intersections revoke.
-            let candidates: Vec<_> = releases.overlaps(envelope).map(|(r, _)| r).collect();
-            for candidate in candidates {
-                let first = ranges.partition_point(|r| r.end <= candidate.start);
-                for range in ranges[first..]
-                    .iter()
-                    .take_while(|r| r.start < candidate.end)
-                {
-                    releases.remove(range.start.max(candidate.start)..range.end.min(candidate.end));
-                }
-            }
+            releases.remove_disjoint(&geometry.ranges);
         }
     }
 }
