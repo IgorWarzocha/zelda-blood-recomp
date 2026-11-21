@@ -121,11 +121,21 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         start,
         &[u64::from(handle), 0, rtld.ready, rtld.inits, rtld.finis],
     );
+    let shutdown = std::time::Instant::now();
+    eprintln!("host.shutdown phase=guest-main-returned");
     let joined = workers.join();
+    eprintln!(
+        "host.shutdown phase=guest-workers-joined elapsed_ms={}",
+        shutdown.elapsed().as_millis(),
+    );
     // No native instruction can fault after the main call and workers return.
     // Accepted preparation may still publish a retained native suffix. Join it
     // before queue issue and CPU publication lose their progress services.
     drop(preparation);
+    eprintln!(
+        "host.shutdown phase=preparation-drained elapsed_ms={}",
+        shutdown.elapsed().as_millis(),
+    );
     drop(native_queue);
     drop(page_broker);
     // Service destruction joins audio producers. Keep the kernel alive, but
