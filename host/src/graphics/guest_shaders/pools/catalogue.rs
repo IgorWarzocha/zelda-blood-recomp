@@ -2,10 +2,7 @@
 use super::super::descriptors::SamplerRows;
 use super::*;
 use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::OnceLock,
-};
+use std::{collections::VecDeque, sync::OnceLock};
 
 mod preparation;
 
@@ -14,66 +11,34 @@ pub(in crate::graphics::guest_shaders) struct WideGroup {
     pub rows: Arc<super::super::descriptors::CatalogueRows<CheckedView>>,
 }
 
-struct Row {
-    binding: TextureBinding,
-    sampled: OnceLock<Candidate>,
-    sampled_array: OnceLock<Candidate>,
-}
-
-impl Row {
-    fn view(&self, request: ViewRequest) -> Result<Candidate, BootFault> {
-        if request == ViewRequest::Storage {
-            return checked_image(&self.binding, n::ImageKind::Storage);
-        }
-        if request == ViewRequest::SampledArray2D {
-            if let Some(value) = self.sampled_array.get() {
-                return Ok(value.clone());
-            }
-            let value = request.adapt(self.view(ViewRequest::Sampled)?);
-            return Ok(self.sampled_array.get_or_init(|| value).clone());
-        }
-        if let Some(value) = self.sampled.get() {
-            return Ok(value.clone());
-        }
-        let value = checked_image(&self.binding, n::ImageKind::Sampled)?;
-        Ok(self.sampled.get_or_init(|| value).clone())
-    }
-}
-
 pub(super) struct Catalogue {
-    rows: Arc<BTreeMap<u32, Row>>,
+    rows: Arc<Vec<(u32, DescriptorTexture)>>,
     wide: [OnceLock<Arc<[WideGroup]>>; 2],
 }
 
 impl Catalogue {
     fn new(resources: &Resources, pool: &DescriptorPool) -> Result<Self, BootFault> {
+        // The admitted registry walks ascending logical pages and physical
+        // slots. Their mapped logical IDs are unique and already ordered.
+        let rows = resources.texture_descriptors(pool)?;
+        debug_assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0));
         Ok(Self {
-            rows: Arc::new(
-                resources
-                    .texture_descriptors(pool)?
-                    .into_iter()
-                    .map(|(id, binding)| {
-                        (
-                            id,
-                            Row {
-                                binding,
-                                sampled: OnceLock::new(),
-                                sampled_array: OnceLock::new(),
-                            },
-                        )
-                    })
-                    .collect(),
-            ),
+            rows: Arc::new(rows),
             wide: Default::default(),
         })
     }
 
     pub fn ids(&self) -> Vec<u32> {
-        self.rows.keys().copied().collect()
+        self.rows.iter().map(|(id, _)| *id).collect()
     }
 
     pub fn view(&self, id: u32, request: ViewRequest) -> Result<Candidate, BootFault> {
-        self.rows.get(&id).map_or(Ok(None), |row| row.view(request))
+        self.rows
+            .binary_search_by_key(&id, |(id, _)| *id)
+            .ok()
+            .map_or(Ok(None), |index| {
+                checked_image(&self.rows[index].1, request)
+            })
     }
 
     pub fn wide(
@@ -92,8 +57,8 @@ impl Catalogue {
         // and the declared auxiliary format, just as the slot walk did.
         let mut groups: Vec<(ImageClass, Vec<(u32, (CheckedView, u32))>)> = Vec::new();
         let mut checked = 0;
-        for (&id, row) in self.rows.iter() {
-            let Some((class, view)) = row.view(request)? else {
+        for (id, texture) in self.rows.iter() {
+            let Some((class, view)) = checked_image(texture, request)? else {
                 continue;
             };
             if array && !(class.shape == n::ImageShape::D2 && class.arrayed) {
@@ -108,7 +73,7 @@ impl Catalogue {
                     groups.push((class, Vec::new()));
                     groups.len() - 1
                 });
-            groups[index].1.push((id, (view, n::ACCESS_READ)));
+            groups[index].1.push((*id, (view, n::ACCESS_READ)));
             checked += 1;
         }
         let groups = groups

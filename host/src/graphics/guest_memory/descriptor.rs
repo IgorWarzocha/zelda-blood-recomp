@@ -4,9 +4,11 @@ use std::{collections::BTreeMap, sync::Arc};
 mod book;
 mod cache;
 mod receipt;
+mod texture;
 pub(in crate::graphics) use cache::{Cached, Scope};
 pub(super) use cache::{Generation, Stamp as GenerationStamp};
 pub(in crate::graphics) use receipt::{DescriptorIdentity, DescriptorStamp, DescriptorWitness};
+pub(in crate::graphics) use texture::DescriptorTexture;
 
 type Slot = (u64, u64);
 
@@ -31,6 +33,7 @@ enum Registered {
 struct RegisteredSlot {
     value: Registered,
     generation: Generation,
+    views: texture::Views,
 }
 
 impl Registered {
@@ -132,8 +135,14 @@ impl Descriptors {
         let book = Arc::make_mut(&mut self.book);
         book.physical.insert(slot.0, self.physical[&slot.0].stamp());
         book.virtual_slots = self.virtual_slots.stamp();
-        book.slots
-            .insert(slot, Arc::new(RegisteredSlot { value, generation }));
+        book.slots.insert(
+            slot,
+            Arc::new(RegisteredSlot {
+                value,
+                generation,
+                views: Default::default(),
+            }),
+        );
         Ok(())
     }
 }
@@ -187,14 +196,13 @@ impl ReadOwners {
         pool: &DescriptorPool,
         slot: u32,
         _image: bool,
-    ) -> Result<Option<TextureBinding>, BootFault> {
+    ) -> Result<Option<DescriptorTexture>, BootFault> {
         let slot = self.descriptor_slot(pool, slot)?;
-        Ok(
-            match self.descriptors.slots.get(&slot).map(|entry| &entry.value) {
-                Some(Registered::Texture(texture)) => Some(texture.clone()),
-                _ => None,
-            },
-        )
+        Ok(self
+            .descriptors
+            .slots
+            .get(&slot)
+            .and_then(DescriptorTexture::from_slot))
     }
 
     pub(in crate::graphics) fn unregistered_tic_zero(
@@ -223,7 +231,10 @@ impl ReadOwners {
         )
     }
 
-    fn registered_slots(&self, pool: &DescriptorPool) -> impl Iterator<Item = (u32, &Registered)> {
+    fn registered_slots(
+        &self,
+        pool: &DescriptorPool,
+    ) -> impl Iterator<Item = (u32, &Arc<RegisteredSlot>)> {
         let d = &pool.0;
         let start = d.pool.address + d.offset;
         self.pools
@@ -232,24 +243,19 @@ impl ReadOwners {
             .flat_map(move |(address, serial, offset, size)| {
                 self.descriptors.slots.range(serial, offset, size).map(
                     move |(&(_, slot), entry)| {
-                        (
-                            ((address - start + slot - offset) / 32) as u32,
-                            &entry.value,
-                        )
+                        (((address - start + slot - offset) / 32) as u32, entry)
                     },
                 )
             })
     }
 
+    /// Registered physical slots map to unique ascending logical descriptor IDs.
     pub(in crate::graphics) fn texture_descriptors(
         &self,
         pool: &DescriptorPool,
-    ) -> Vec<(u32, TextureBinding)> {
+    ) -> Vec<(u32, DescriptorTexture)> {
         self.registered_slots(pool)
-            .filter_map(|(i, v)| match v {
-                Registered::Texture(t) => Some((i, t.clone())),
-                _ => None,
-            })
+            .filter_map(|(i, slot)| DescriptorTexture::from_slot(slot).map(|texture| (i, texture)))
             .collect()
     }
 
@@ -258,7 +264,7 @@ impl ReadOwners {
         pool: &DescriptorPool,
     ) -> Vec<(u32, Sampler)> {
         self.registered_slots(pool)
-            .filter_map(|(i, v)| match v {
+            .filter_map(|(i, v)| match &v.value {
                 Registered::Sampler(t) => Some((i, *t)),
                 _ => None,
             })

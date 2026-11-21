@@ -94,6 +94,8 @@ impl Cache {
             let (slot_receipts, directory_receipts, exact_material_hits, directory_material_hits) =
                 self.selections.receipt_totals();
             let (classified, lent) = self.catalogues.row_totals();
+            let (view_builds, view_lends) =
+                crate::graphics::guest_memory::DescriptorTexture::totals();
             let (map_reused, map_bytes) = stable.native.directories.lock().map_err(fault)?.totals();
             let (native_classified, native_lent, native_expanded) =
                 stable.native.native_rows.totals();
@@ -117,7 +119,7 @@ impl Cache {
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits} {misses} {material_retention} recipe_entries={recipe_entries} recipe_source_evictions={recipe_source_evictions} recipe_stage_evictions={recipe_stage_evictions} scalar_activation_builds={scalar_builds} scalar_activation_hits={scalar_hits} scalar_built_nodes={scalar_built_nodes} scalar_lent_nodes={scalar_lent_nodes} scalar_retained_bytes={scalar_retained_bytes} scalar_retention_refused={scalar_refused} recipe_ubo_ignored_candidates={ubo_ignored} recipe_ubo_projected_hits={ubo_projected_hits}",
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} descriptor_view_builds={view_builds} descriptor_view_lends={view_lends} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits} {misses} {material_retention} recipe_entries={recipe_entries} recipe_source_evictions={recipe_source_evictions} recipe_stage_evictions={recipe_stage_evictions} scalar_activation_builds={scalar_builds} scalar_activation_hits={scalar_hits} scalar_built_nodes={scalar_built_nodes} scalar_lent_nodes={scalar_lent_nodes} scalar_retained_bytes={scalar_retained_bytes} scalar_retention_refused={scalar_refused} recipe_ubo_ignored_candidates={ubo_ignored} recipe_ubo_projected_hits={ubo_projected_hits}",
                     self.requests - 1,
                     self.recipe_hits,
                     compilation.material_link_hits,

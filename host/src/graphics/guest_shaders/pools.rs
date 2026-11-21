@@ -4,8 +4,8 @@ use super::{
     *,
 };
 use crate::graphics::guest_memory::{
-    DescriptorPool, DescriptorStamp, DescriptorWitness, PreparedTextureView,
-    ReadResources as Resources, TextureBinding, TextureUsage,
+    DescriptorPool, DescriptorStamp, DescriptorTexture, DescriptorWitness, PreparedTextureView,
+    ReadResources as Resources, TextureUsage,
 };
 use nvn::abi as vk;
 use std::cell::OnceCell;
@@ -46,19 +46,6 @@ impl ViewRequest {
             n::ImageKind::Sampled => Self::Sampled,
             n::ImageKind::Storage => Self::Storage,
         }
-    }
-
-    fn adapt(self, view: Candidate) -> Candidate {
-        let (mut class, view) = view?;
-        if self != Self::SampledArray2D || class.arrayed || class.shape != n::ImageShape::D2 {
-            return Some((class, view));
-        }
-        let CheckedView::Image(view) = view else {
-            return None;
-        };
-        let view = view.sampled_array_view()?;
-        class.arrayed = true;
-        Some((class, CheckedView::Image(Arc::new(view))))
     }
 }
 
@@ -113,18 +100,13 @@ impl<'a> Pools<'a> {
         if let Some(directory) = self.opaque_images.get() {
             return directory.view(id, request);
         }
-        let kind = if request == ViewRequest::Storage {
-            n::ImageKind::Storage
-        } else {
-            n::ImageKind::Sampled
-        };
         let Some(texture) =
             self.resources
-                .texture_descriptor(pool, id, kind == n::ImageKind::Storage)?
+                .texture_descriptor(pool, id, request == ViewRequest::Storage)?
         else {
             return Ok(None);
         };
-        Ok(request.adapt(checked_image(&texture, kind)?))
+        checked_image(&texture, request)
     }
 
     pub fn null_sample(
@@ -221,19 +203,26 @@ impl<'a> Pools<'a> {
 }
 
 fn checked_image(
-    texture: &TextureBinding,
-    kind: n::ImageKind,
+    texture: &DescriptorTexture,
+    request: ViewRequest,
 ) -> Result<Option<(ImageClass, CheckedView)>, BootFault> {
     if texture.descriptor_target() == 10 {
         // Texel-buffer TIC cannot name a VkImageView.
         return Ok(None);
     }
-    let usage = if kind == n::ImageKind::Storage {
+    let usage = if request == ViewRequest::Storage {
         TextureUsage::Storage
     } else {
         TextureUsage::Sampled
     };
-    let view = texture.prepare_view(usage)?;
+    let view = if request == ViewRequest::SampledArray2D {
+        let Some(view) = texture.sampled_array_view()? else {
+            return Ok(None);
+        };
+        view
+    } else {
+        texture.prepare_view(usage)?
+    };
     let info = view.info();
     use n::ImageShape as I;
     use vk::ImageViewType as V;
@@ -262,5 +251,5 @@ fn checked_image(
         format: info.format.as_raw() as u32,
         texel_swizzle: [2, 3, 4, 5],
     };
-    Ok(Some((class, CheckedView::Image(Arc::new(view)))))
+    Ok(Some((class, CheckedView::Image(view))))
 }

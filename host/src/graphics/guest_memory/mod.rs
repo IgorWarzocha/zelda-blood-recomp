@@ -59,7 +59,7 @@ impl Resources {
 pub(in crate::graphics) use coherency::Sample;
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,
-    DescriptorWitness, Scope as DescriptorScope,
+    DescriptorTexture, DescriptorWitness, Scope as DescriptorScope,
 };
 pub(in crate::graphics) use pool::BufferDirectory;
 pub(super) use pool::EventWord;

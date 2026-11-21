@@ -67,7 +67,7 @@ impl ReadResources {
         pool: &DescriptorPool,
         index: u32,
         image: bool,
-    ) -> Result<Option<TextureBinding>, BootFault> {
+    ) -> Result<Option<DescriptorTexture>, BootFault> {
         self.capture(|r| r.texture_descriptor(pool, index, image))
     }
 
@@ -82,7 +82,7 @@ impl ReadResources {
     pub fn texture_descriptors(
         &self,
         pool: &DescriptorPool,
-    ) -> Result<Vec<(u32, TextureBinding)>, BootFault> {
+    ) -> Result<Vec<(u32, DescriptorTexture)>, BootFault> {
         self.capture(|r| Ok(r.texture_descriptors(pool)))
     }
 
