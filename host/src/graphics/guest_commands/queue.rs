@@ -30,6 +30,20 @@ pub(super) struct Queue {
     pub(super) waiting_word: bool,
 }
 
+/// A weak original context owner distinguishes queue incarnations without
+/// retaining the queued work or treating a diagnostic number as permission.
+pub(super) struct SelectedQueue(std::sync::Weak<Mutex<Context>>);
+
+impl Queue {
+    pub(super) fn selection(&self) -> SelectedQueue {
+        SelectedQueue(Arc::downgrade(&self.context))
+    }
+
+    pub(super) fn selected_by(&self, selected: &SelectedQueue) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.context), selected.0.as_ptr())
+    }
+}
+
 impl State {
     fn queue(&self, queue: u64) -> Result<&Queue, BootFault> {
         self.queues

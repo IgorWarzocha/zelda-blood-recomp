@@ -12,6 +12,16 @@
   Incremental predicate proofs belong to that same unsubmitted prefix and SDK
   owner interval, and restart when the physical queue tail changes.
 
+- The issue worker releases the SDK device owner after each complete queue
+  advance. Every Ready accumulator, alias delta, armed-guard transaction and
+  physical receipt must be committed before that release. Sweep selections retain
+  weak original queue context owners; recheck pending membership and that owner
+  after reacquisition, so a reused guest address cannot inherit an old selection.
+  A delayed CPU-publication request is requalified under the device owner. A
+  completed guard may make it stale, but a still-armed word without a publication
+  owner remains a fault. Re-observe stale requests before parking; keep physical
+  waits and publication completion outside the SDK owner.
+
 - A called list whose sealed state-only proof has no engine transition consumes no pending draw inputs. Preserve the caller's draw-invocation window across it; retain original outgoing symbolic-binding validation, and drain the earlier draws before propagating a later resolution failure. Real engine, native, event, observer and CPU-operand boundaries still drain normally.
 
 - SDK command buffers own separate mutable recorder incarnations. The shared book only selects original owners and publishes or revokes handles/control ranges; no book guard may wait for a recorder. Hold the recorder across child-handle selection, context append, immutable Draft summarization and handle publication. A thread may retain one weak current-recorder selection qualified by the original book allocation and guest address. The registration bit belongs to that original recorder owner; Finalize revokes it and tombstones the recorder under the same buffer/book transaction before removing its lookup. A racing admitted selection still locks the old owner and observes its tombstone; it must not retry against a newly initialized incarnation. Weak selections retain no book contents or native recording graph, and no TLS borrow crosses a wait or callback. Retired sealed-list storage drops after the book guard; submitted and admitted Arcs retain their work. Contention still uses the original vCPU release/checkpoint path. Recorder counters accumulate inside existing owners and are sampled only at submission capture.
