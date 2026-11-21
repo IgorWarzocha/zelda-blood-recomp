@@ -97,6 +97,13 @@ impl Preparation {
     }
 }
 impl NullCheck {
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        self.packet
+            .uses
+            .iter()
+            .flat_map(|usage| usage.range.mapping_witnesses())
+    }
+
     pub(crate) fn record(&self, r: &mut Recorder<'_>) -> Result<(), Error> {
         r.dispatch(&self.pipeline, &self.packet, [1; 3])
     }

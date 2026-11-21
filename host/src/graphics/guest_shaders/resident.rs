@@ -136,7 +136,7 @@ pub(crate) struct StagePacket {
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
     pub holes: Vec<nvn::MapVacancy>,
-    has_guest_mappings: bool,
+    mappings: Box<[nvn::MapWitness]>,
     witnesses: Arc<[DescriptorWitness]>,
     pub pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     pub(super) scene: Option<Box<scene::Original>>,
@@ -190,11 +190,24 @@ impl Recipe {
         records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let revision = device.mapping_revision();
-        if let Some((bound, packet)) = &self.resident
-            && (*bound == revision || !packet.has_guest_mappings)
-            && packet.holes.iter().all(nvn::MapVacancy::current)
-        {
-            return Ok(Arc::clone(packet));
+        if let Some((bound, packet)) = &mut self.resident {
+            let current =
+                *bound == revision || packet.mappings.iter().all(nvn::MapWitness::current);
+            let holes = packet.holes.iter().all(nvn::MapVacancy::current);
+            if *bound != revision {
+                platform::frame_trace::event(
+                    "nvn_stage_mapping_revision",
+                    format_args!(
+                        "packet={} previous={bound} revision={revision} current={current} holes={holes} owners={}",
+                        Arc::as_ptr(packet) as usize,
+                        packet.mappings.len(),
+                    ),
+                );
+            }
+            if current && holes {
+                *bound = revision;
+                return Ok(Arc::clone(packet));
+            }
         }
         let packet = Arc::new(self.materialize(cache, device, records)?);
         self.resident = Some((revision, Arc::clone(&packet)));
@@ -213,7 +226,6 @@ impl Recipe {
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut indirect_driver = None;
         let mut embedded = Vec::new();
-        let mut has_guest_mappings = !self.windows.is_empty();
         let diagnostic_source = device
             .scene_window_trace_enabled()
             .then(|| self.source.identity());
@@ -224,7 +236,6 @@ impl Recipe {
                 Bank::Empty => continue,
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => continue,
                 Bank::Guest(range) => {
-                    has_guest_mappings = true;
                     let Some(slice) = constants::binding(device, slot, *range, &mut holes)? else {
                         continue;
                     };
@@ -312,7 +323,6 @@ impl Recipe {
             &mut uses,
             &mut null_checks,
         )?;
-        has_guest_mappings |= !null_checks.is_empty();
         let stage = graphics::stage_flags(self.artifact.stage);
         let (fault_address, tagged) = device.fault_lane(&self.source.identity()).map_err(fault)?;
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
@@ -408,6 +418,17 @@ impl Recipe {
         });
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
+        let mut mappings: Vec<_> = uses
+            .iter()
+            .flat_map(|usage| usage.range.mapping_witnesses())
+            .chain(
+                null_checks
+                    .iter()
+                    .flat_map(|check| check.mapping_witnesses()),
+            )
+            .collect();
+        mappings.sort_unstable_by_key(nvn::MapWitness::identity);
+        mappings.dedup_by_key(|witness| witness.identity());
         Ok(StagePacket {
             null_checks: null_checks.into(),
             holes,
@@ -421,7 +442,7 @@ impl Recipe {
             indirect_driver,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),
-            has_guest_mappings,
+            mappings: mappings.into_boxed_slice(),
             witnesses: Arc::clone(&self.witnesses),
             pointers: self.pointer_witness.clone(),
             scene,
