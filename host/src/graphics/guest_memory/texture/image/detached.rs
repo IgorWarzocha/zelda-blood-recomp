@@ -88,14 +88,18 @@ impl TextureBinding {
         }
         {
             let mut image = self.owner.image.lock().map_err(fault)?;
-            if let Some(surface) = self.retained_surface(&mut image)? {
+            if let Some(surface) = self.retained_surface(device, &mut image)? {
                 return Ok(surface);
             }
         }
         device.cold_image("image_surface", |native| self.surface(native))
     }
 
-    fn retained_surface(&self, image: &mut State) -> Result<Option<nvn::Surface>, BootFault> {
+    fn retained_surface(
+        &self,
+        device: &Preparation,
+        image: &mut State,
+    ) -> Result<Option<nvn::Surface>, BootFault> {
         if let Some(surface) = &image.surface {
             return Ok(Some(surface.clone()));
         }
@@ -105,7 +109,7 @@ impl TextureBinding {
         // Follow the existing image -> shared-cache lock order. The metadata
         // lease excludes packaged initialization and pool retirement; the cache
         // still qualifies its external epoch and original weak surface owner.
-        let surface = self.lend_device_surface()?;
+        let surface = self.lend_device_surface(device)?;
         image.surface = surface.clone();
         Ok(surface)
     }
@@ -125,7 +129,7 @@ impl TextureBinding {
             if let Some(view) = image.views.get(&key) {
                 return Ok(view.clone());
             }
-            self.retained_surface(&mut image)?
+            self.retained_surface(device, &mut image)?
         };
         let Some(surface) = surface else {
             // Never acquire Device while retaining an image-state lock: issue

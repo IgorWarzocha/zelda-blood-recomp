@@ -27,17 +27,30 @@ impl TextureBinding {
         Ok(Some(self.storage_key(mapping)))
     }
 
-    /// The admitted preparation lease keeps this physical pool and external
+    /// The admitted preparation lease keeps this original pool and external
     /// initializer epoch fixed. This lends storage, never current byte authority.
-    pub(super) fn lend_device_surface(&self) -> Result<Option<nvn::Surface>, BootFault> {
-        if self.owner.pool.is_virtual() || self.owner.pool.source.is_some() {
+    pub(super) fn lend_device_surface(
+        &self,
+        device: &nvn::Preparation,
+    ) -> Result<Option<nvn::Surface>, BootFault> {
+        if self.owner.pool.source.is_some() {
             return Ok(None);
         }
+        let virtual_pool = self.owner.pool.is_virtual();
+        // A matching virtual entry was published only after share_key proved
+        // the complete canonical binding. New mappings cannot replace those
+        // rows; removal advances this original epoch. The admitted metadata
+        // lease excludes removal until the detached readers finish.
+        let mapping = if virtual_pool {
+            device.mapping_revision()
+        } else {
+            0
+        };
         self.owner
             .shared
             .lock()
             .map_err(fault)?
-            .lend_device(self.storage_key(0))
+            .lend_device(self.storage_key(mapping), virtual_pool)
     }
 
     fn storage_key(&self, mapping: u64) -> Key {
@@ -85,6 +98,8 @@ pub(super) struct Cache {
     bytes: u64,
     loan_requests: u64,
     loan_hits: u64,
+    virtual_requests: u64,
+    virtual_hits: u64,
 }
 
 impl Cache {
@@ -153,17 +168,31 @@ impl Cache {
         Ok(Some(Shared::Surface(surface)))
     }
 
-    fn lend_device(&mut self, key: Key) -> Result<Option<nvn::Surface>, BootFault> {
+    fn lend_device(
+        &mut self,
+        key: Key,
+        virtual_pool: bool,
+    ) -> Result<Option<nvn::Surface>, BootFault> {
         let surface = match self.reuse(key, None)? {
             Some(Shared::Surface(surface)) => Some(surface),
             _ => None,
         };
         self.loan_requests += 1;
         self.loan_hits += u64::from(surface.is_some());
+        self.virtual_requests += u64::from(virtual_pool);
+        self.virtual_hits += u64::from(virtual_pool && surface.is_some());
         if self.loan_requests.is_power_of_two() || self.loan_requests % 64 == 0 {
             platform::frame_trace::event(
                 "nvn_shared_image_loan",
-                format_args!("requests={} hits={}", self.loan_requests, self.loan_hits),
+                format_args!(
+                    "requests={} hits={} physical_requests={} physical_hits={} virtual_requests={} virtual_hits={}",
+                    self.loan_requests,
+                    self.loan_hits,
+                    self.loan_requests - self.virtual_requests,
+                    self.loan_hits - self.virtual_hits,
+                    self.virtual_requests,
+                    self.virtual_hits,
+                ),
             );
         }
         Ok(surface)
