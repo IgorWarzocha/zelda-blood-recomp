@@ -63,6 +63,7 @@ struct Callbacks {
     workers: std::sync::Arc<crate::native_threads::Workers>,
     registry: std::sync::Arc<host_cb::HostRegistry>,
     covered_until: Instant,
+    lease_services: lease::Pending,
 }
 
 impl Callbacks {
@@ -73,6 +74,7 @@ impl Callbacks {
             workers,
             registry,
             covered_until: Instant::now(),
+            lease_services: lease::Pending::default(),
         }
     }
 
@@ -158,6 +160,7 @@ impl Host for Callbacks {
     }
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
+        self.lease_services.report();
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
