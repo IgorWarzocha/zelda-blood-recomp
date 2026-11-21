@@ -154,6 +154,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_launch_plan"
             | "nvn_stage_template"
             | "nvn_view_effects"
+            | "nvn_alias_geometry"
+            | "nvn_resident_heap"
             | "nvn_parallel_preparation_summary"
             | "nvn_list_mapping_revision"
             | "nvn_stage_mapping_revision"
