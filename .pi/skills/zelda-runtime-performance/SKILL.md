@@ -33,12 +33,18 @@ machine-routing skill before offloading builds or accessing another machine.
   perf control acknowledgement precedes the causal trigger. Verify actual sample
   overlap and lost-event counts before joining tickets to stacks. Parent tool
   round trips and manually relayed paths previously missed the entire window.
-- If a driver or libc leaf hides its caller, check the exported callchain before
-  collecting again. For older desktop DWARF captures, re-export the existing
-  `perf.data` with `perf script --unwind-style libdw`; the default unwinder
-  can omit callers. For unresolved copies, match the exact ELF and libc, prove
-  return slots from disassembly and check DWARF type sizes, not nearby symbols
-  or arbitrary stack words.
+- If a driver or libc leaf hides its caller, resolve the direct IP against the
+  captured loaded ELF identity before choosing an optimisation. Check exported
+  callchains and the installed perf unwinder support before collecting again.
+  Preserve decoder failures such as overlapping-module errors with the capture;
+  empty chains do not prove stack truncation, and a resolved leaf does not prove
+  its caller. A separate live-map receipt repairs direct-IP attribution without
+  repairing perf's internal module state. Bounded Load captures attach at the
+  sampling edge and retain ping/enable acknowledgements before the causal trigger.
+  Validate recovered callers in that same real capture rather than assuming the
+  attachment change fixes an unwinder error. For unresolved copies, match the
+  exact ELF and libc, prove return slots from disassembly and check DWARF type
+  sizes, not nearby symbols or arbitrary stack words.
 
 ## Change the owning path
 
