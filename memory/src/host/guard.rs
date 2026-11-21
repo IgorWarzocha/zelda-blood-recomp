@@ -167,6 +167,18 @@ impl CpuGuard {
     pub fn release(&self, address: u64, size: u64, generation: u64) -> io::Result<bool> {
         let (start, end) = span(address, size)?;
         let mut state = self.state()?;
+        if end - start > PAGE_SIZE && state.pages.generation_run(start)
+            .is_some_and(|(_, limit, active)| active == generation && limit >= end)
+        {
+            for (mut at, limit, sync) in state.sync.spans(start, end) {
+                while at < limit {
+                    let mapped = super::guard_linux::resume_run(self.fd(sync), at, limit - at)?;
+                    state.pages.remove(at, at + mapped);
+                    at += mapped;
+                }
+            }
+            return Ok(true);
+        }
         let mut complete = true;
         for page in (start..end).step_by(PAGE_SIZE as usize) {
             match state.pages.generation(page) {

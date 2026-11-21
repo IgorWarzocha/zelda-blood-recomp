@@ -149,6 +149,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "native_shader_store_load"
             | "nvn_pool_issue_retirement"
             | "nvn_publication_bytes"
+            | "nvn_cpu_bulk_commit"
             | "nvn_queue_submit"
             | "nvn_issue_cut"
             | "nvn_retirement"

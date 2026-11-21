@@ -4,6 +4,7 @@ use super::{
 };
 use std::collections::HashMap;
 mod direct;
+mod bulk;
 use direct::{DirectPatch, publish_direct};
 
 struct PendingPage {
@@ -335,7 +336,17 @@ impl Coherence {
             .cpu_guard()
             .ok_or_else(|| fault("missing armed NVN CPU guard"))?;
         let mut complete = true;
-        for page in ready.pages {
+        let (mut runs, mut joined) = (0, 0);
+        let mut pages = ready.pages.as_slice();
+        while let Some((page, rest)) = pages.split_first() {
+            let n = self.publish_run(&mut memory, aliases, &guard, &ready.source, pages)?;
+            if n != 0 {
+                runs += 1;
+                joined += n;
+                pages = &pages[n..];
+                continue;
+            }
+            pages = rest;
             let address = page.work.address;
             let Some(&generation) = self.guards.at(address) else {
                 continue;
@@ -372,18 +383,7 @@ impl Coherence {
             {
                 return Err(fault(("NVN CPU guard changed before publication", address)));
             }
-            let span = address..address + PAGE_SIZE;
-            self.guards.remove(span.clone());
-            self.versions.remove(span.clone());
-            for (range, owner) in self.raw.overlaps(span.clone()) {
-                if owner.0.has_mapped_raw() {
-                    aliases.discard_host_release(
-                        &owner.0.cpu_slice(range.start, range.end - range.start)?,
-                    );
-                }
-            }
-            self.raw.remove(span);
-            self.images.remove(&address);
+            self.published_range(aliases, address..address + PAGE_SIZE)?;
             if !page.work.direct.is_empty()
                 && platform::frame_trace::event_enabled("nvn_cpu_direct_raw")
             {
@@ -401,6 +401,9 @@ impl Coherence {
                     ),
                 );
             }
+        }
+        if runs > 0 && platform::frame_trace::event_enabled("nvn_cpu_bulk_commit") {
+            platform::frame_trace::event("nvn_cpu_bulk_commit", format_args!("runs={runs} pages={joined}"));
         }
         Ok(complete
             && ready
