@@ -6,8 +6,9 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
 };
+mod linked;
 mod sampled;
 pub use sampled::{SampledGroup, SampledRow, SampledRows};
 
@@ -65,7 +66,7 @@ struct Ordered {
     count: usize,
     deferred: usize,
     mandatory_surfaces: Arc<[Surface]>,
-    resolved: Mutex<HashMap<Vec<usize>, Weak<Material>>>,
+    resolved: Mutex<linked::Selections>,
 }
 
 impl DescriptorMaterial {
@@ -301,7 +302,7 @@ impl DescriptorMaterial {
             .resolved
             .lock()
             .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?;
-        let (resolved, reused) = if let Some(hit) = cache.get(&key).and_then(Weak::upgrade) {
+        let (resolved, reused) = if let Some(hit) = cache.get(&key) {
             (DescriptorMaterial(hit), true)
         } else {
             let mut left = plan.counts.clone();
@@ -351,10 +352,7 @@ impl DescriptorMaterial {
                 Some(ordinals.into_boxed_slice()),
                 Vec::new(),
             );
-            if cache.len() >= 32 {
-                cache.retain(|_, entry| entry.strong_count() != 0);
-            }
-            cache.insert(key, Arc::downgrade(&material.0));
+            cache.insert(key, &material.0);
             (material, false)
         };
         Ok(MaterialBinding {
