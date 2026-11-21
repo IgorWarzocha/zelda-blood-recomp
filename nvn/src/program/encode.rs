@@ -45,10 +45,12 @@ pub(super) fn record_op<'a>(
     if let Op::Timestamp(report) = op {
         before_execute();
         // Sample TOP before synchronization for the destination write.
-        timestamps
-            .expect("retained timestamp batch")
-            .report(cmd, report);
-        seen.released(&uses);
+        let batch = timestamps.expect("retained timestamp batch");
+        batch.sample(cmd, report);
+        let dependencies = seen.dependencies(&uses);
+        synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+        seen.record(&uses);
+        batch.resolve(cmd, report);
         return Ok(());
     }
     let dependencies = seen.dependencies(&uses);
@@ -57,17 +59,7 @@ pub(super) fn record_op<'a>(
     if !continue_rendering {
         rendering.end(ctx, cmd);
     }
-    if !dependencies.is_empty() {
-        buffer_work[1] += 1;
-        buffer_work[2] += dependencies.len() as u64;
-        buffer_work[3] += dependencies.iter().map(|b| b.size).sum::<u64>();
-        unsafe {
-            ctx.vk.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().buffer_memory_barriers(&dependencies),
-            );
-        }
-    }
+    synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
     seen.record(&uses);
     if let Op::Launch(l) = op {
         let [published, scoped, removed] = images.launch(cmd, l.image_uses(), continue_rendering);
@@ -183,4 +175,24 @@ pub(super) fn record_op<'a>(
         Op::HostRaw(spans) => crate::readback::raw_visibility(ctx, cmd, spans),
     }
     Ok(())
+}
+
+fn synchronize_buffers(
+    ctx: &Context,
+    cmd: vk::CommandBuffer,
+    dependencies: &[vk::BufferMemoryBarrier2<'_>],
+    work: &mut [u64; 4],
+) {
+    if dependencies.is_empty() {
+        return;
+    }
+    work[1] += 1;
+    work[2] += dependencies.len() as u64;
+    work[3] += dependencies.iter().map(|b| b.size).sum::<u64>();
+    unsafe {
+        ctx.vk.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().buffer_memory_barriers(dependencies),
+        );
+    }
 }

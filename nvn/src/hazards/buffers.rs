@@ -102,15 +102,6 @@ impl Hazards {
         }
     }
 
-    /// A helper's full release dominates only its own exact ranges.
-    pub(crate) fn released(&mut self, uses: &[Use]) {
-        for use_ in uses {
-            if let Some(prior) = self.0.get_mut(&use_.span.buffer.handle) {
-                prior.discard(use_.span.offset, use_.span.offset + use_.span.len);
-            }
-        }
-    }
-
     pub(crate) fn clear(&mut self) {
         self.0.clear();
     }

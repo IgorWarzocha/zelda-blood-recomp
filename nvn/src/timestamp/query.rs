@@ -34,34 +34,40 @@ impl Batch {
         }
     }
 
-    pub fn report(&self, cmd: vk::CommandBuffer, op: &Report) {
+    pub fn sample(&self, cmd: vk::CommandBuffer, op: &Report) {
+        unsafe {
+            self.engine.ctx.vk.cmd_write_timestamp2(
+                cmd,
+                if op.top {
+                    P::TOP_OF_PIPE
+                } else {
+                    P::BOTTOM_OF_PIPE
+                },
+                self.lease.page.pool,
+                self.lease.first + op.slot,
+            );
+        }
+    }
+
+    // Destination hazards belong to the recording's exact buffer tracker.
+    // The helper owns only query-result scratch and its compute read.
+    pub fn resolve(&self, cmd: vk::CommandBuffer, op: &Report) {
         let e = &self.engine;
         let d = &e.ctx.vk;
         let slot = self.lease.first + op.slot;
         let page = &self.lease.page;
         let offset = u64::from(slot) * 8;
         let raw = buffer_barrier(page.raw.handle, offset, 8);
-        let dst = buffer_barrier(op.dst.buffer.handle, op.dst.offset, op.dst.len);
         let reuse = [raw
             .src_stage_mask(P::COMPUTE_SHADER)
             .src_access_mask(A::SHADER_STORAGE_READ)
-            .dst_stage_mask(P::ALL_TRANSFER)
+            .dst_stage_mask(P::COPY)
             .dst_access_mask(A::TRANSFER_WRITE)];
-        let ready = [
-            raw.src_stage_mask(P::ALL_TRANSFER)
-                .src_access_mask(A::TRANSFER_WRITE)
-                .dst_stage_mask(P::COMPUTE_SHADER)
-                .dst_access_mask(A::SHADER_STORAGE_READ),
-            dst.src_stage_mask(P::ALL_COMMANDS)
-                .src_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
-                .dst_stage_mask(P::COMPUTE_SHADER)
-                .dst_access_mask(A::SHADER_STORAGE_WRITE),
-        ];
-        let release = [dst
-            .src_stage_mask(P::COMPUTE_SHADER)
-            .src_access_mask(A::SHADER_STORAGE_WRITE)
-            .dst_stage_mask(P::ALL_COMMANDS)
-            .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)];
+        let ready = [raw
+            .src_stage_mask(P::COPY)
+            .src_access_mask(A::TRANSFER_WRITE)
+            .dst_stage_mask(P::COMPUTE_SHADER)
+            .dst_access_mask(A::SHADER_STORAGE_READ)];
         let addresses = [
             e.epoch.address,
             page.raw.address + offset,
@@ -69,16 +75,6 @@ impl Batch {
         ];
         let push: [u8; 24] = std::array::from_fn(|i| addresses[i / 8].to_ne_bytes()[i % 8]);
         unsafe {
-            d.cmd_write_timestamp2(
-                cmd,
-                if op.top {
-                    P::TOP_OF_PIPE
-                } else {
-                    P::BOTTOM_OF_PIPE
-                },
-                page.pool,
-                slot,
-            );
             d.cmd_pipeline_barrier2(
                 cmd,
                 &vk::DependencyInfo::default().buffer_memory_barriers(&reuse),
@@ -100,10 +96,6 @@ impl Batch {
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, e.pipeline);
             d.cmd_push_constants(cmd, e.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
             d.cmd_dispatch(cmd, 1, 1, 1);
-            d.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().buffer_memory_barriers(&release),
-            );
         }
     }
 }
