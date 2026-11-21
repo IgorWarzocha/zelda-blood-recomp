@@ -47,6 +47,12 @@ impl Issue {
         // that owner held, an issue with no outside owner cannot have a waiter.
         Ok(Arc::strong_count(&self.0) > 1)
     }
+    /// Called under the SDK owner, which excludes new observers while ready
+    /// prefixes are combined. Existing external ownership keeps its exact cut.
+    pub(super) fn has_observers(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     pub fn defer_issue(&self, call: &mut Call<'_>) -> Result<(), BootFault> {
         let issue = self.clone();
         call.defer_poll(move || Ok(issue.receipt()?.map(|_| None)), None, true)

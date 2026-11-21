@@ -29,7 +29,7 @@ impl Cuts {
         point: usize,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
-        native: &mut Cow<'_, [nvn::Program]>,
+        native: &mut Ready,
     ) -> Result<(), BootFault> {
         while self
             .0

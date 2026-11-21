@@ -4,3 +4,10 @@
 - A sealed call tree containing contextual launches, plain GPU barriers, engine points and state-only calls can append to the caller's recording. Launch count and call nesting alone do not create an observation cut. Preserve explicit points, conditional branches, native-program boundaries, incoming-context qualification and the bounded recording seal while composing the original source order.
 - A bounded draw window captures context, source operands, pointer/descriptor receipts and texture inputs in guest order. Only owned native packet products fan out; completed draws and plain barriers return to their original recording positions, with the same seal limit and real ordering points. Inlined call trees share the window. Join every admitted job before closing its reservation or releasing metadata/source owners.
 - SDK native chunks retain sealed logical NVN sources until ordered issue chooses physical grouping. Chunk sealing and list composition preserve command order and original mapped owners without forcing one Vulkan command buffer per small chunk. Events, fences, CPU operands and engine observation points retain their actual queue cuts.
+- Issue owns one bounded accumulator across immediately available Native
+  prefixes. Retain every original fragment end and admitted Native owner until
+  the real physical receipt is published. Existing observers, guest byte reads,
+  predicates, events, fences, scene cuts and pool retirement retain their cuts;
+  an unavailable next prefix flushes immediately instead of waiting to batch.
+  Incremental predicate proofs belong to that same unsubmitted prefix and SDK
+  owner interval, and restart when the physical queue tail changes.
