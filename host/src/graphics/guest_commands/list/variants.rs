@@ -66,7 +66,7 @@ impl List {
         if native.programs.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some()
         {
             let mut kinds = [0usize; 6];
-            for part in &self.parts {
+            for part in self.parts.iter() {
                 kinds[match part {
                     Part::Barrier => 0,
                     Part::Native(_) => 1,
