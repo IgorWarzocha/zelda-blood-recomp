@@ -58,6 +58,7 @@ impl Entry {
         &self,
         input: &StageRequest<'_>,
         descriptor_pools: [u64; 2],
+        ignored_ubo: &mut u64,
     ) -> Option<Miss> {
         if self.launch != input.launch {
             return Some(Miss::Launch);
@@ -68,11 +69,18 @@ impl Entry {
         if self.descriptor_pools != descriptor_pools {
             return Some(Miss::Directories);
         }
-        // Preserve Bindings' derived field order and identity shortcuts. The
-        // first unequal table is the existing comparison's stopping point.
+        // Keep field order and identity shortcuts. UBO ranges outside the
+        // produced Banks/global-bound footprint cannot affect this recipe.
         if !Arc::ptr_eq(&self.bindings, input.bindings) {
             if self.bindings.ubo != input.bindings.ubo {
-                return Some(Miss::Ubo);
+                if !self
+                    .bindings
+                    .ubo
+                    .selected_equal(&input.bindings.ubo, self.ubo_inputs)
+                {
+                    return Some(Miss::Ubo);
+                }
+                *ignored_ubo += 1;
             }
             if self.bindings.ssbo != input.bindings.ssbo {
                 return Some(Miss::Ssbo);
