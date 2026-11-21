@@ -93,14 +93,19 @@ impl Cut<'_> {
             let retained = self.pending.replicas.owns(&access.image);
             let bounds = replicas::bounds(&access.image);
             self.pending.words.invalidate(bounds.clone());
-            self.pending
-                .replicas
-                .invalidate(&bounds, Some(&access.image));
             if retained {
+                // Foreign reads first mirror their bytes, revoking this exact
+                // producer proof. Raw writes revoke it too. Other-surface
+                // writers cannot overlap by the preceding writer proof, and
+                // same-surface views observe the same write. No replica of the
+                // written bytes can have become stale while this proof holds.
                 self.producer_hits += 1;
                 self.producer_ranges_saved += access.image.geometry.ranges.len();
                 self.pending.image_writes.record(&access.image.geometry);
             } else {
+                self.pending
+                    .replicas
+                    .invalidate(&bounds, Some(&access.image));
                 self.producer_misses += 1;
                 self.producer_ranges_written += access.image.geometry.ranges.len();
                 for span in &access.image.geometry.ranges {

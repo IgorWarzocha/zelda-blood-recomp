@@ -7,6 +7,8 @@ struct Ready {
     bounds: Range<u64>,
     /// Every exact geometry run is currently owned by this Image plane.
     /// Matching contents alone, including a mirror, never proves this.
+    /// A foreign read acquisition must revoke this through `mirrored` before
+    /// admitting its replica, so a retained producer has no stale read aliases.
     producer: bool,
 }
 
