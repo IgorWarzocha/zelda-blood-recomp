@@ -67,6 +67,7 @@ pub(super) struct Pools<'a> {
     textures: Option<&'a DescriptorPool>,
     samplers: Option<&'a DescriptorPool>,
     opaque_images: OnceCell<Arc<Catalogue>>,
+    records: &'a nvn::RecordingPool,
 }
 
 impl<'a> Pools<'a> {
@@ -74,12 +75,14 @@ impl<'a> Pools<'a> {
         resources: &'a Resources,
         textures: Option<&'a DescriptorPool>,
         samplers: Option<&'a DescriptorPool>,
+        records: &'a nvn::RecordingPool,
     ) -> Self {
         Self {
             resources,
             textures,
             samplers,
             opaque_images: OnceCell::new(),
+            records,
         }
     }
 
@@ -183,7 +186,7 @@ impl<'a> Pools<'a> {
         let Some(catalogue) = self.catalogue(cache, witness)? else {
             return Ok(Arc::default());
         };
-        let (groups, checked) = catalogue.wide(request)?;
+        let (groups, checked) = catalogue.wide(request, self.records)?;
         cache.record(checked);
         Ok(groups)
     }

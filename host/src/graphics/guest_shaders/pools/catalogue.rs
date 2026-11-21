@@ -7,6 +7,8 @@ use std::{
     sync::OnceLock,
 };
 
+mod preparation;
+
 pub(in crate::graphics::guest_shaders) struct WideGroup {
     pub class: ImageClass,
     pub rows: Arc<super::super::descriptors::CatalogueRows<CheckedView>>,
@@ -39,27 +41,29 @@ impl Row {
 }
 
 pub(super) struct Catalogue {
-    rows: BTreeMap<u32, Row>,
+    rows: Arc<BTreeMap<u32, Row>>,
     wide: [OnceLock<Arc<[WideGroup]>>; 2],
 }
 
 impl Catalogue {
     fn new(resources: &Resources, pool: &DescriptorPool) -> Result<Self, BootFault> {
         Ok(Self {
-            rows: resources
-                .texture_descriptors(pool)?
-                .into_iter()
-                .map(|(id, binding)| {
-                    (
-                        id,
-                        Row {
-                            binding,
-                            sampled: OnceLock::new(),
-                            sampled_array: OnceLock::new(),
-                        },
-                    )
-                })
-                .collect(),
+            rows: Arc::new(
+                resources
+                    .texture_descriptors(pool)?
+                    .into_iter()
+                    .map(|(id, binding)| {
+                        (
+                            id,
+                            Row {
+                                binding,
+                                sampled: OnceLock::new(),
+                                sampled_array: OnceLock::new(),
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
             wide: Default::default(),
         })
     }
@@ -72,18 +76,23 @@ impl Catalogue {
         self.rows.get(&id).map_or(Ok(None), |row| row.view(request))
     }
 
-    pub fn wide(&self, request: ViewRequest) -> Result<(Arc<[WideGroup]>, usize), BootFault> {
+    pub fn wide(
+        &self,
+        request: ViewRequest,
+        records: &nvn::RecordingPool,
+    ) -> Result<(Arc<[WideGroup]>, usize), BootFault> {
         use super::super::descriptors::{CatalogueRows, Entries};
         let array = request == ViewRequest::SampledArray2D;
         let wide = &self.wide[usize::from(array)];
         if let Some(groups) = wide.get() {
             return Ok((groups.clone(), 0));
         }
+        preparation::prepare(&self.rows, request, records)?;
         // The first accepted row of each class fixes its relative group order
         // and the declared auxiliary format, just as the slot walk did.
         let mut groups: Vec<(ImageClass, Entries<CheckedView>)> = Vec::new();
         let mut checked = 0;
-        for (&id, row) in &self.rows {
+        for (&id, row) in self.rows.iter() {
             let Some((class, view)) = row.view(request)? else {
                 continue;
             };

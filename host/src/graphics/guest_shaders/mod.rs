@@ -140,7 +140,7 @@ impl State {
         request: StageRequest<'_>,
         records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
-        let pools = pools::Pools::new(resources, request.textures, request.samplers);
+        let pools = pools::Pools::new(resources, request.textures, request.samplers, records);
         self.recipes.prepare(
             &mut self.compilation,
             request,
