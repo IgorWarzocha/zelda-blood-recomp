@@ -176,6 +176,21 @@ impl Cache {
                 &witnesses,
                 device.caps().null_descriptor,
             )?;
+            static TRACE_WIDE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
+            });
+            if *TRACE_WIDE {
+                let elements = descriptors.images.iter().map(|g| g.elements.len()).sum::<usize>();
+                if elements >= 64 {
+                    let unknown = analysis.images.iter().zip(words)
+                        .filter(|(_, w)| w.is_none()).map(|(u, _)| (u.instruction, u.handle,
+                            analysis.image_handle_sources.iter().find(|s| s.instruction == u.instruction)
+                                .map(|s| match &s.value { n::ImageHandleValue::Loaded(_) => "loaded", n::ImageHandleValue::Scalar(_) => "scalar" })))
+                        .collect::<Vec<_>>();
+                    eprintln!("nvn: wide texture selection source={} stage={:?} elements={elements} unknown={unknown:?}",
+                        super::startup::hex(input.source.identity()), info.stage);
+                }
+            }
             Ok(resident::Material::new(descriptors, &analysis, words))
         })?;
         let mut specialization = n::Specialization::default();

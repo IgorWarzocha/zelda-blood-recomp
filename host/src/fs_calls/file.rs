@@ -7,6 +7,12 @@ binding!(open, a, {
     let path = mem::string(a[1])?;
     let handle = files(|fs| fs.open_file(&path, a[2] as u32))?;
     mem::write(a[0], &handle.raw().to_le_bytes())?;
+    static TRACE_ASSETS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("ZELDA_TRACE_AREA_ASSETS").as_deref() == Some("1".as_ref())
+    });
+    if *TRACE_ASSETS && handle.is_romfs_file() {
+        eprintln!("area.asset_open path={path:?}");
+    }
     Ok(0)
 });
 binding!(size, a, {
