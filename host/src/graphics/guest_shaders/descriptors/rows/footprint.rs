@@ -8,7 +8,7 @@ impl<V> CatalogueRows<V> {
         if !out.shared(
             self as *const Self as usize,
             size_of::<Self>() + ARC,
-            self.entries.len() * size_of::<(u32, (V, u32))>(),
+            self.entries.len() * (size_of::<u32>() + size_of::<(V, u32)>()),
         ) {
             return;
         }
@@ -37,7 +37,7 @@ impl SamplerRows {
         if !out.shared(
             self as *const Self as usize,
             size_of::<Self>() + ARC + self.modes.capacity() * size_of::<[u8; 3]>(),
-            self.entries.len() * size_of::<(u32, [u8; 44])>(),
+            self.entries.len() * (size_of::<u32>() + size_of::<[u8; 44]>()),
         ) {
             return;
         }
@@ -60,7 +60,7 @@ impl Descriptors<CheckedView> {
             out.private += group.declaration.instructions.capacity() * size_of::<u32>();
             match &group.elements {
                 Rows::Direct(rows) => {
-                    out.opaque += rows.len() * size_of::<(u32, (CheckedView, u32))>()
+                    out.opaque += rows.len() * (size_of::<u32>() + size_of::<(CheckedView, u32)>())
                 }
                 Rows::Catalogue(rows) => rows.measure(out),
             }

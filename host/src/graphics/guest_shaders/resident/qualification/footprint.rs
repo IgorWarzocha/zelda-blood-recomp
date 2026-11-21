@@ -16,7 +16,7 @@ impl Plan {
                 .sum::<usize>();
         out.opaque += self.whole.len() * size_of::<usize>()
             + self.dependencies.len() * size_of::<BankWord>()
-            + self.fixed.len() * size_of::<(usize, BTreeSet<u32>)>()
+            + self.fixed.len() * (size_of::<usize>() + size_of::<BTreeSet<u32>>())
             + self
                 .fixed
                 .values()

@@ -43,7 +43,7 @@ pub(super) fn material(value: &Arc<Material>, visit: &mut impl FnMut(usize, usiz
         visit(
             ordered.as_ref() as *const Ordered as usize,
             bytes,
-            cache_payload + ordered.counts.len() * size_of::<(u32, usize)>(),
+            cache_payload + ordered.counts.len() * (size_of::<u32>() + size_of::<usize>()),
         );
         visit(
             ordered.mandatory_surfaces.as_ptr() as usize,
