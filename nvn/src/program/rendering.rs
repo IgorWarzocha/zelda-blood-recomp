@@ -27,6 +27,10 @@ fn view(a: &Option<TextureView>, b: &Option<TextureView>) -> bool {
 }
 
 impl<'a> Rendering<'a> {
+    pub(super) fn active(&self) -> bool {
+        self.current.is_some()
+    }
+
     pub(super) fn continuation(&self, launch: &Launch, images: &Images) -> Result<(), Cut> {
         let (Some(prior), Some(next)) = (self.current, launch.draw()) else {
             return Err(Cut::Target);

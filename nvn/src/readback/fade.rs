@@ -113,6 +113,7 @@ impl FadeRead {
             for ((_, s), (_, range)) in sources.into_iter().zip(&ranges) {
                 r.attach(&s.data, true, false, false)?;
                 r.ops.push(Op::Copy {
+                    origin: crate::commands::CopyOrigin::Helper,
                     src: s.data.span.clone(),
                     dst: target.slice(range.offset, range.size),
                 });

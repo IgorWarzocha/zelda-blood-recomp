@@ -1,6 +1,6 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
 use super::{
-    Source, buffers,
+    Source, buffers, dependencies,
     encode::record_op,
     images::Images,
     ordered, outputs,
@@ -30,6 +30,8 @@ pub(super) struct Recorded {
     pub rendering_work: [u64; 4],
     pub rendering_cuts: [u64; 6],
     pub query_work: [u64; 5],
+    pub dependency_work: [u64; 12],
+    pub copy_work: [u64; 5],
     pub buffer_work: [u64; 4],
     pub writes: Vec<Surface>,
     pub has_shaders: bool,
@@ -42,6 +44,7 @@ pub(super) struct Recorded {
 #[derive(Default)]
 struct Summary {
     query_owners: Vec<crate::Samples>,
+    copy_work: [u64; 5],
     buffer_work: [u64; 4],
     writes: HashMap<vk::Image, Surface>,
     published_reads: u64,
@@ -94,6 +97,7 @@ pub(super) fn record<'a>(
     let mut mark_index = 0;
     let mut samples = crate::samples::Recording::new(&summary.query_owners, query_slots)?;
     let mut outputs = outputs::Pending::default();
+    let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::default();
     let mut images = Images::default();
     let mut rendering = Rendering::default();
@@ -108,7 +112,21 @@ pub(super) fn record<'a>(
                 op,
                 Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..)
             );
-            if semantic {
+            if let Op::Barrier(barrier) = op {
+                if barrier.global_scope() {
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut seen,
+                        &mut rendering,
+                        &mut summary.buffer_work,
+                    );
+                }
+                if let Some(marks) = marks {
+                    marks.mark(ctx, cmd, mark_index + 1);
+                }
+                dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
+            } else if semantic {
                 if let Some(marks) = marks {
                     marks.mark(ctx, cmd, mark_index + 1);
                 }
@@ -123,6 +141,7 @@ pub(super) fn record<'a>(
                         &mut summary.buffer_work,
                     );
                 }
+                dependencies.before(op, ctx, cmd, &mut rendering);
                 record_op(
                     ctx,
                     cmd,
@@ -139,6 +158,7 @@ pub(super) fn record<'a>(
                         }
                     },
                 )?;
+                dependencies.record(op);
             }
             if let Some(marks) = marks {
                 mark_index += 2;
@@ -153,6 +173,7 @@ pub(super) fn record<'a>(
         &mut rendering,
         &mut summary.buffer_work,
     );
+    dependencies.finish(ctx, cmd, &mut rendering);
     rendering.end(ctx, cmd, Cut::Finish);
     let releases = summary
         .writes
@@ -175,6 +196,8 @@ pub(super) fn record<'a>(
         rendering_work: rendering.work,
         rendering_cuts: rendering.cuts,
         query_work: outputs.work,
+        dependency_work: dependencies.work,
+        copy_work: summary.copy_work,
         buffer_work: summary.buffer_work,
         writes: summary.writes.into_values().collect(),
         has_shaders: summary.has_shaders,
@@ -251,7 +274,8 @@ impl Summary {
                     });
                     self.has_shaders = true;
                 }
-                Op::Copy { .. } | Op::Fill { .. } | Op::HostRead(_) | Op::HostRaw(_) => {}
+                Op::Copy { origin, .. } => self.copy_work[*origin as usize] += 1,
+                Op::Fill { .. } | Op::HostRead(_) | Op::HostRaw(_) => {}
                 Op::InitializeImage(image) => {
                     writes
                         .entry(image.0.handle)
@@ -269,7 +293,7 @@ impl Summary {
                             .or_insert_with(|| copy.surface.clone());
                     }
                 }
-                Op::Barrier | Op::SampleBoundary(..) | Op::SampleReduce(_) => {}
+                Op::Barrier(_) | Op::SampleBoundary(..) | Op::SampleReduce(_) => {}
             }
         }
     }

@@ -4,11 +4,11 @@ use super::*;
 use crate::graphics::guest_commands::{Recorders, bindings};
 
 impl Buffer {
-    fn ordered_barrier(&mut self) -> Result<(), BootFault> {
+    fn ordered_barrier(&mut self, barrier: nvn::Barrier) -> Result<(), BootFault> {
         if let Some(recording) = self.recording.as_mut() {
-            recording.barrier();
+            recording.barrier_scoped(barrier);
         } else {
-            self.list()?.parts.push(Part::Barrier);
+            self.list()?.parts.push(Part::Barrier(barrier));
         }
         Ok(())
     }
@@ -69,27 +69,21 @@ pub(in crate::graphics) fn record_local(
             }
             buffer.charge(32)?;
             if x[1] as u32 != 0 {
-                buffer.ordered_barrier()?;
+                buffer.ordered_barrier(nvn::Barrier::guest(x[1] as u32))?;
             }
             None
         }
         "nvnCommandBufferSetTiledCacheAction" | "nvnCommandBufferSetTiledCacheTileSize" => {
-            let flush = if name.ends_with("Action") {
-                match x[1] as u32 {
-                    // Vulkan controls tile allocation and render-target binning.
-                    1 | 5 | 6 => false,
-                    2..=4 => true,
-                    action => return Err(fault(("invalid NVN tiled-cache action", action))),
-                }
-            } else {
-                false
-            };
+            let action = name
+                .ends_with("Action")
+                .then(|| nvn::Barrier::tiled_cache(x[1] as u32).map_err(fault))
+                .transpose()?;
             if !buffer.can_charge(8) {
                 return buffer.refill_command(call, 8);
             }
             buffer.charge(8)?;
-            if flush {
-                buffer.ordered_barrier()?;
+            if let Some(action) = action {
+                buffer.ordered_barrier(action)?;
             }
             None
         }

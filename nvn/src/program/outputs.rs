@@ -1,7 +1,8 @@
 //! Query samples stay at their source positions. Their private resolve/copy
-//! implementations execute before the first overlapping buffer consumer, real
-//! outside command or physical completion. Queue events and host observations
-//! are physical cuts, so no unresolved guest output escapes a recording.
+//! implementations execute before the first overlapping buffer consumer, alias
+//! or opaque effect, or physical completion. Disjoint buffer transfers and known
+//! dependency domains do not observe them. Queue/host observations are physical
+//! cuts, so no unresolved guest output escapes a recording.
 use super::{
     buffers,
     encode::synchronize_buffers,
@@ -93,6 +94,19 @@ impl<'a, 'b> Pending<'a, 'b> {
                         ranges.overlaps(u.span.offset, u.span.offset + u.span.len)
                     })
             });
+        }
+        if matches!(op, Op::Copy { .. } | Op::Fill { .. }) {
+            let mut overlap = false;
+            buffers::visit(op, |span, _| {
+                overlap |= self
+                    .writes
+                    .get(&span.buffer.handle)
+                    .is_some_and(|ranges| ranges.overlaps(span.offset, span.offset + span.len));
+            });
+            return overlap;
+        }
+        if let Op::Barrier(barrier) = op {
+            return barrier.global_scope();
         }
         // Includes alias representation transfers: if a deferred raw output
         // is consumed through an image, its original ordered alias bridge

@@ -1,4 +1,5 @@
 mod buffers;
+mod dependencies;
 mod encode;
 mod fusion;
 mod images;
@@ -127,6 +128,8 @@ pub(crate) struct Encoding {
     pub(crate) rendering_work: [u64; 4],
     pub(crate) rendering_cuts: [u64; 6],
     pub(crate) query_work: [u64; 5],
+    pub(crate) dependency_work: [u64; 12],
+    pub(crate) copy_work: [u64; 5],
     pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -320,6 +323,8 @@ impl Compiled {
                 rendering_work: recorded.rendering_work,
                 rendering_cuts: recorded.rendering_cuts,
                 query_work: recorded.query_work,
+                dependency_work: recorded.dependency_work,
+                copy_work: recorded.copy_work,
                 buffer_work: recorded.buffer_work,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,

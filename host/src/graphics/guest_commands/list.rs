@@ -88,7 +88,7 @@ pub(super) struct Draft {
 }
 
 pub(super) enum Part {
-    Barrier,
+    Barrier(nvn::Barrier),
     Native(nvn::Program),
     Call {
         list: Arc<List>,
@@ -233,7 +233,7 @@ impl Draft {
             match part {
                 Part::Launch { .. } => has_launch = true,
                 Part::Call { list, .. } if list.inline_launches => has_launch = true,
-                Part::Point(Point::Engine(_)) | Part::Barrier => {}
+                Part::Point(Point::Engine(_)) | Part::Barrier(_) => {}
                 Part::Call { list, .. } if list.state_only.is_some() => {}
                 _ => straight_line = false,
             }

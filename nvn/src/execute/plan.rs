@@ -46,6 +46,7 @@ pub(super) struct Binding {
     local: Arc<Local>,
     pub bound: Option<Arc<Bound>>,
     pub images: Arc<[ImageUse]>,
+    shader_writes: bool,
 }
 
 impl LaunchPlan {
@@ -202,12 +203,15 @@ impl Binding {
         action: &Action,
         local: Arc<Local>,
     ) -> Result<Self, Error> {
+        let images = images::collect(p, packet, action);
+        let shader_writes = images.iter().any(|u| u.writes() && !u.attachment_only);
         Ok(Self {
             pipeline: p.clone(),
             materials: packet.materials.clone(),
             layouts: action.binding_layouts().cloned(),
             bound: p.bind(&packet.materials, action.binding_layouts())?,
-            images: images::collect(p, packet, action),
+            images,
+            shader_writes,
             local,
         })
     }
@@ -281,6 +285,9 @@ impl Invocation {
     }
     pub(super) fn images(&self) -> &[ImageUse] {
         self.binding.as_ref().map_or(&[], |b| &b.images)
+    }
+    pub(super) fn shader_writes(&self) -> bool {
+        self.inputs.shader_writes || self.binding.as_ref().is_none_or(|b| b.shader_writes)
     }
     pub(super) fn bound(&self) -> Option<&Arc<Bound>> {
         self.binding.as_ref().and_then(|b| b.bound.as_ref())

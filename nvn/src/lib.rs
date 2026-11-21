@@ -1,6 +1,8 @@
 //! Native lists for Zelda. Compilation owns address resolution and Vulkan encoding.
 #![deny(unsafe_op_in_unsafe_fn)]
 mod allocation;
+mod barrier;
+pub use barrier::Barrier;
 mod astc;
 pub mod tiling;
 pub use native_vk::graphics::GpuCaps;

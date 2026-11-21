@@ -133,6 +133,7 @@ impl Device {
                     Planned::Buffer(s) => {
                         r.attach(s, true, false, false)?;
                         r.ops.push(Op::Copy {
+                            origin: crate::commands::CopyOrigin::Helper,
                             src: s.span.clone(),
                             dst: target.slice(*offset, *n),
                         });
@@ -162,6 +163,7 @@ impl Device {
             if let Some(scratch) = &scratch {
                 for (_, offset, output, n) in rows {
                     r.ops.push(Op::Copy {
+                        origin: crate::commands::CopyOrigin::Helper,
                         src: scratch.slice(offset, n),
                         dst: dst.slice(output, n),
                     })

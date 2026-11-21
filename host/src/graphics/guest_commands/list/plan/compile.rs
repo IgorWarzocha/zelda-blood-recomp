@@ -52,12 +52,15 @@ impl Compiler {
     fn append(&mut self, list: &List, base: &Arc<LocalOwners>) {
         for (index, part) in list.parts.iter().enumerate() {
             match part {
-                Part::Barrier => {
+                Part::Barrier(barrier) => {
                     let standalone = !matches!(
                         list.parts.get(index + 1),
-                        Some(Part::Launch { .. } | Part::Barrier)
+                        Some(Part::Launch { .. } | Part::Barrier(_))
                     );
-                    self.steps.push(Step::Barrier { standalone });
+                    self.steps.push(Step::Barrier {
+                        barrier: *barrier,
+                        standalone,
+                    });
                 }
                 Part::Native(program) => self.steps.push(Step::Native(program.clone())),
                 Part::Point(point) => self.steps.push(Step::Point(point.clone())),

@@ -276,12 +276,20 @@ impl LinkedBatch<'_> {
             let mut rendering = [0u64; 4];
             let mut cuts = [0u64; 6];
             let mut query = [0u64; 5];
+            let mut dependencies = [0u64; 12];
+            let mut copies = [0u64; 5];
             for program in self.programs.iter() {
                 let encoding = program.0.encoding().unwrap();
                 for (sum, value) in rendering.iter_mut().zip(encoding.rendering_work) {
                     *sum += value;
                 }
                 for (sum, value) in cuts.iter_mut().zip(encoding.rendering_cuts) {
+                    *sum += value;
+                }
+                for (sum, value) in dependencies.iter_mut().zip(encoding.dependency_work) {
+                    *sum += value;
+                }
+                for (sum, value) in copies.iter_mut().zip(encoding.copy_work) {
                     *sum += value;
                 }
                 for (at, value) in encoding.query_work.into_iter().enumerate() {
@@ -295,7 +303,7 @@ impl LinkedBatch<'_> {
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} native_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_draw_continuations={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -329,6 +337,23 @@ impl LinkedBatch<'_> {
                     query[2],
                     query[3],
                     query[4],
+                    dependencies[0],
+                    dependencies[1],
+                    dependencies[2],
+                    dependencies[3],
+                    dependencies[4],
+                    dependencies[5],
+                    dependencies[6],
+                    dependencies[7],
+                    dependencies[8],
+                    dependencies[9],
+                    dependencies[10],
+                    dependencies[11],
+                    copies[0],
+                    copies[1],
+                    copies[2],
+                    copies[3],
+                    copies[4],
                 ),
             );
         }

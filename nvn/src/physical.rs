@@ -225,6 +225,7 @@ impl Recorder<'_> {
         let dst = destination.slice(0, bytes.len() as u64)?;
         self.attach(&dst, false, true, true)?;
         self.ops.push(crate::commands::Op::Copy {
+            origin: crate::commands::CopyOrigin::Upload,
             src: self.uploads.capture(self.ctx, bytes)?,
             dst: dst.span,
         });
@@ -293,6 +294,7 @@ impl Recorder<'_> {
         self.ops.push(crate::commands::Op::Copy {
             src: src.span,
             dst: dst.span,
+            origin: crate::commands::CopyOrigin::Operand,
         });
         Ok(())
     }

@@ -24,6 +24,30 @@ impl Preparation {
         Ok(program)
     }
 
+    /// Pure dependency sources stay unencoded so ordered issue can carry the
+    /// original domain across neighboring source and draw boundaries.
+    pub fn barrier_program_scoped(&self, barrier: crate::Barrier) -> Result<Program, Error> {
+        let mut cached = self
+            .0
+            .scoped_barriers
+            .lock()
+            .map_err(|_| Error::Invalid("native dependency cache poisoned"))?;
+        if let Some(at) = cached.iter().position(|(key, _)| *key == barrier) {
+            let entry = cached.remove(at).unwrap();
+            let result = entry.1.clone();
+            cached.push_back(entry);
+            return Ok(result);
+        }
+        let mut recording = self.begin_recording();
+        recording.barrier_scoped(barrier);
+        let program = self.finish_linkable(recording)?;
+        if cached.len() == 32 {
+            cached.pop_front();
+        }
+        cached.push_back((barrier, program.clone()));
+        Ok(program)
+    }
+
     pub fn begin_recording(&self) -> Recording {
         Recording {
             timestamp_count: 0,

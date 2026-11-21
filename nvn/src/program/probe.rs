@@ -311,6 +311,19 @@ fn label(p: &Compiled) -> String {
                 ops.insert(name, count as usize);
             }
         }
+        for (name, count) in super::dependencies::WORK_NAMES
+            .into_iter()
+            .zip(encoding.dependency_work)
+            .chain(
+                crate::commands::CopyOrigin::NAMES
+                    .into_iter()
+                    .zip(encoding.copy_work),
+            )
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
         let (local_queries, local_batches) = encoding.samples.resolved_work();
         resolved += local_queries;
         batches += local_batches;
@@ -347,7 +360,7 @@ fn kind(op: &Op) -> &'static str {
         Op::Image(_) => "image",
         Op::InitializeImage(_) => "init",
         Op::UploadImage(_) => "upload_image",
-        Op::Barrier => "barrier",
+        Op::Barrier(_) => "barrier",
         Op::HostRead(_) => "host_read",
         Op::HostRaw(_) => "host_raw",
     }

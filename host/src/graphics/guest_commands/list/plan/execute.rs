@@ -122,8 +122,12 @@ impl ExecutionPlan {
                         &mut cursor,
                     )?;
                 }
-                Step::Barrier { standalone } => {
+                Step::Barrier {
+                    barrier,
+                    standalone,
+                } => {
                     if window.barrier(
+                        *barrier,
                         *standalone,
                         owner,
                         &mut native,
@@ -134,13 +138,16 @@ impl ExecutionPlan {
                         continue;
                     }
                     if pending.is_none() && *standalone {
-                        native
-                            .programs
-                            .push(owner.device.barrier_program().map_err(fault)?);
+                        native.programs.push(
+                            owner
+                                .device
+                                .barrier_program_scoped(*barrier)
+                                .map_err(fault)?,
+                        );
                     } else {
                         pending
                             .get_or_insert_with(|| owner.device.begin_recording())
-                            .barrier();
+                            .barrier_scoped(*barrier);
                     }
                 }
                 Step::Native(program) => {

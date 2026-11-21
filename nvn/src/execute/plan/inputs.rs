@@ -9,19 +9,23 @@ use crate::{
 pub(super) struct Inputs {
     pub(super) rows: Vec<(PhysicalSlice, Scope)>,
     pub uses: Arc<[crate::hazards::Use]>,
+    pub shader_writes: bool,
 }
 
 impl Inputs {
     pub fn new(p: &Pipeline, packet: &ShaderPacket, action: &Action) -> Self {
         let mut rows = Vec::new();
         let mut uses = Uses::default();
+        let mut shader_writes = false;
         buffers::visit(p, packet, action, |slice, scope| {
             rows.push((slice.clone(), scope));
+            shader_writes |= scope.write;
             uses.add(&slice.span, scope);
         });
         Self {
             rows,
             uses: uses.finish().into(),
+            shader_writes,
         }
     }
 

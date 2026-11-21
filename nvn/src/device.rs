@@ -111,6 +111,10 @@ impl Device {
     pub fn barrier_program(&mut self) -> Result<Program, Error> {
         self.preparation.barrier_program()
     }
+    pub fn barrier_program_scoped(&self, barrier: crate::Barrier) -> Result<Program, Error> {
+        self.preparation.barrier_program_scoped(barrier)
+    }
+
     pub fn begin_recording(&self) -> Recording {
         self.preparation.begin_recording()
     }

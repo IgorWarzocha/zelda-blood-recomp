@@ -7,27 +7,6 @@ use super::{
 use crate::{Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer};
 use ash::vk;
 
-fn dependency(
-    ctx: &Context,
-    cmd: vk::CommandBuffer,
-    src: vk::PipelineStageFlags2,
-    dst: vk::PipelineStageFlags2,
-    src_access: vk::AccessFlags2,
-    dst_access: vk::AccessFlags2,
-) {
-    let barrier = [vk::MemoryBarrier2::default()
-        .src_stage_mask(src)
-        .dst_stage_mask(dst)
-        .src_access_mask(src_access)
-        .dst_access_mask(dst_access)];
-    unsafe {
-        ctx.vk.cmd_pipeline_barrier2(
-            cmd,
-            &vk::DependencyInfo::default().memory_barriers(&barrier),
-        )
-    }
-}
-
 pub(super) fn record_op<'a>(
     ctx: &Context,
     cmd: vk::CommandBuffer,
@@ -153,7 +132,7 @@ pub(super) fn record_op<'a>(
                 images.write(copy.surface.0.handle);
             }
         }
-        Op::Copy { src, dst } => {
+        Op::Copy { src, dst, .. } => {
             let region = [vk::BufferCopy {
                 src_offset: src.offset,
                 dst_offset: dst.offset,
@@ -168,12 +147,7 @@ pub(super) fn record_op<'a>(
             ctx.vk
                 .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)
         },
-        Op::Barrier => {
-            let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
-            let access = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
-            dependency(ctx, cmd, stages, stages, access, access);
-            seen.clear()
-        }
+        Op::Barrier(_) => unreachable!("semantic dependency is scheduled"),
         Op::HostRead(s) => crate::readback::host_visibility(ctx, cmd, s.span()),
         Op::HostRaw(spans) => crate::readback::raw_visibility(ctx, cmd, spans),
     }

@@ -68,7 +68,7 @@ impl List {
             let mut kinds = [0usize; 6];
             for part in self.parts.iter() {
                 kinds[match part {
-                    Part::Barrier => 0,
+                    Part::Barrier(_) => 0,
                     Part::Native(_) => 1,
                     Part::Call { list, .. } if list.state_only.is_some() => 2,
                     Part::Call { .. } => 3,

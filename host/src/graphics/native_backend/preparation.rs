@@ -80,6 +80,13 @@ impl Preparation {
             .null_check_physical(self.binding(at, 32)?, element)
     }
 
+    pub fn barrier_program_scoped(
+        &self,
+        barrier: nvn::Barrier,
+    ) -> Result<nvn::Program, nvn::Error> {
+        self.native.barrier_program_scoped(barrier)
+    }
+
     pub fn barrier_program(&self) -> Result<nvn::Program, nvn::Error> {
         self.native.barrier_program()
     }

@@ -65,7 +65,7 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
             )
         }),
         Op::Regions(regions) => add(&regions.buffer, if regions.read { write } else { read }),
-        Op::Copy { src, dst } => {
+        Op::Copy { src, dst, .. } => {
             add(src, read);
             add(dst, write);
         }
@@ -84,7 +84,7 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         | Op::ClearTexture(_)
         | Op::CopyImage(_)
         | Op::InitializeImage(_)
-        | Op::Barrier
+        | Op::Barrier(_)
         | Op::HostRead(_)
         | Op::HostRaw(_)
         | Op::SampleReduce(_) => {}

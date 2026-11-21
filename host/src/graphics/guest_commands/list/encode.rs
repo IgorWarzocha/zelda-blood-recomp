@@ -31,20 +31,25 @@ impl List {
                 output.ready(native, cursor, owner)?;
             }
             match part {
-                Part::Barrier => {
+                Part::Barrier(barrier) => {
                     let standalone =
-                        !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier));
-                    if draws.barrier(standalone, owner, native, pending, output, cursor)? {
+                        !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier(_)));
+                    if draws
+                        .barrier(*barrier, standalone, owner, native, pending, output, cursor)?
+                    {
                         continue;
                     }
                     if pending.is_none() && standalone {
-                        native
-                            .programs
-                            .push(owner.device.barrier_program().map_err(fault)?);
+                        native.programs.push(
+                            owner
+                                .device
+                                .barrier_program_scoped(*barrier)
+                                .map_err(fault)?,
+                        );
                     } else {
                         pending
                             .get_or_insert_with(|| owner.device.begin_recording())
-                            .barrier();
+                            .barrier_scoped(*barrier);
                     }
                 }
                 Part::Native(program) => {

@@ -33,6 +33,7 @@ enum Step {
         destination: Option<nvn::PhysicalSlice>,
     },
     Barrier {
+        barrier: nvn::Barrier,
         standalone: bool,
     },
     Native(nvn::Program),

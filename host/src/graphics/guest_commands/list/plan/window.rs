@@ -19,6 +19,7 @@ enum Entry {
         destination: Option<nvn::PhysicalSlice>,
     },
     Barrier {
+        barrier: nvn::Barrier,
         standalone: bool,
     },
 }
@@ -84,6 +85,7 @@ impl Window {
 
     pub(super) fn barrier(
         &mut self,
+        barrier: nvn::Barrier,
         standalone: bool,
         owner: &mut Realize<'_>,
         native: &mut Native,
@@ -94,7 +96,10 @@ impl Window {
         if self.entries.is_empty() {
             return Ok(false);
         }
-        self.entries.push(Entry::Barrier { standalone });
+        self.entries.push(Entry::Barrier {
+            barrier,
+            standalone,
+        });
         if self.entries.len() >= 128 {
             self.drain(owner, native, pending, output, cursor)?;
         }
@@ -149,15 +154,21 @@ impl Window {
                         })
                         .map_err(fault)?;
                 }
-                Entry::Barrier { standalone } => {
+                Entry::Barrier {
+                    barrier,
+                    standalone,
+                } => {
                     if pending.is_none() && standalone {
-                        native
-                            .programs
-                            .push(owner.device.barrier_program().map_err(fault)?);
+                        native.programs.push(
+                            owner
+                                .device
+                                .barrier_program_scoped(barrier)
+                                .map_err(fault)?,
+                        );
                     } else {
                         pending
                             .get_or_insert_with(|| owner.device.begin_recording())
-                            .barrier();
+                            .barrier_scoped(barrier);
                     }
                 }
                 Entry::Draw {

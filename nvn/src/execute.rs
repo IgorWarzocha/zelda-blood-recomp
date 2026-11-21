@@ -138,6 +138,10 @@ impl Launch {
         let _ = write!(label, " image_reads={} image_writes={}", count[0], count[1]);
         label
     }
+    pub(crate) fn shader_storage_writes(&self) -> bool {
+        self.resources.shader_writes()
+    }
+
     pub(crate) fn materials(&self) -> &Arc<[DescriptorMaterial]> {
         &self.packet.materials
     }
