@@ -54,6 +54,8 @@ pub(super) struct Cut<'a> {
     producer_misses: usize,
     producer_ranges_saved: usize,
     producer_ranges_written: usize,
+    writer_proof_hits: usize,
+    writer_checks: usize,
 }
 
 pub(super) struct Access {
@@ -131,6 +133,8 @@ impl Aliases {
             producer_misses: 0,
             producer_ranges_saved: 0,
             producer_ranges_written: 0,
+            writer_proof_hits: 0,
+            writer_checks: 0,
         }
     }
 
@@ -229,9 +233,19 @@ impl Aliases {
                 let slices = prepared.as_ref().map(|p| point.slices(p));
                 let operands = point.operands(slices.as_deref());
                 let copies = if let Some(audit) = &mut audit {
-                    cut.operation::<true>(&point.raw, operands, &mut audit.source_visits)?
+                    cut.operation::<true>(
+                        &point.raw,
+                        operands,
+                        point.writers.as_ref(),
+                        &mut audit.source_visits,
+                    )?
                 } else {
-                    cut.operation::<false>(&point.raw, operands, &mut [0; 4])?
+                    cut.operation::<false>(
+                        &point.raw,
+                        operands,
+                        point.writers.as_ref(),
+                        &mut [0; 4],
+                    )?
                 };
                 if let Some(prepared) = prepared
                     && !prepared.bindings.is_empty()
@@ -286,7 +300,7 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={}",
+                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={}",
                 programs.len(),
                 cut.saved_probes,
                 cut.producer_hits,
@@ -294,6 +308,8 @@ impl Aliases {
                 cut.producer_ranges_saved,
                 cut.producer_ranges_written,
                 cut.pending.image_writes.len(),
+                cut.writer_proof_hits,
+                cut.writer_checks,
             ),
         );
         Ok(AliasBatch {

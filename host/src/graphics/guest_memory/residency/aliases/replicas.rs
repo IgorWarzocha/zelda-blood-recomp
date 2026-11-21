@@ -151,10 +151,14 @@ pub(super) fn geometry_intersects(image: &AliasGeometry, span: &Range<u64>) -> b
     ranges.get(i).is_some_and(|r| r.start < span.end)
 }
 
+/// Positive proof over a retained operation's complete potential writer set.
+/// A later sampled-material selection may remove writers, never add them.
+pub(super) struct WriterProof(());
+
 pub(super) fn check_writers<'a>(
     raw: &[nvn::PhysicalAccess],
     images: impl Iterator<Item = &'a Access>,
-) -> Result<(), BootFault> {
+) -> Result<WriterProof, BootFault> {
     let mut prior: Vec<&Image> = Vec::new();
     for access in images.filter(|a| a.write) {
         let image = &access.image;
@@ -181,5 +185,5 @@ pub(super) fn check_writers<'a>(
         }
         prior.push(image);
     }
-    Ok(())
+    Ok(WriterProof(()))
 }

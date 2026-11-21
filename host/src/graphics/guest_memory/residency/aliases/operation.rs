@@ -10,10 +10,16 @@ impl Cut<'_> {
         &mut self,
         raw: &[nvn::PhysicalAccess],
         images: impl Iterator<Item = &'a Access> + Clone,
+        writers: Option<&replicas::WriterProof>,
         source_visits: &mut [u64; 4],
     ) -> Result<Copies, BootFault> {
         let mut work = Copies::default();
-        replicas::check_writers(raw, images.clone())?;
+        if writers.is_some() {
+            self.writer_proof_hits += 1;
+        } else {
+            self.writer_checks += 1;
+            replicas::check_writers(raw, images.clone())?;
+        }
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
             if bytes.read || (bytes.write && !bytes.overwrite) {

@@ -46,6 +46,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) raw: Vec<nvn::PhysicalAccess>,
     pub(super) images: Vec<Access>,
     pub(super) materials: Vec<Bound>,
+    pub(super) writers: Option<replicas::WriterProof>,
 }
 
 pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
