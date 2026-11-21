@@ -23,8 +23,13 @@
   after reacquisition, so a reused guest address cannot inherit an old selection.
   A delayed CPU-publication request is requalified under the device owner. A
   completed guard may make it stale, but a still-armed word without a publication
-  owner remains a fault. Re-observe stale requests before parking; keep physical
-  waits and publication completion outside the SDK owner.
+  owner remains a fault. Retain one admitted CPU publication across sweeps and
+  poll its original physical receipts even when other queues are Runnable.
+  Commit ready bytes once under the original generation/receipt checks; a stale
+  commit returns through queue qualification rather than a blocking retry loop.
+  Only park on its interruptible physical receipt when no Runnable work remains.
+  Re-observe stale requests before parking; keep physical waits and publication
+  decoding outside the SDK owner.
 
 - A called list whose sealed state-only proof has no engine transition consumes no pending draw inputs. Preserve the caller's draw-invocation window across it; retain original outgoing symbolic-binding validation, and drain the earlier draws before propagating a later resolution failure. Real engine, native, event, observer and CPU-operand boundaries still drain normally.
 

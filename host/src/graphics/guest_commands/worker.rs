@@ -7,7 +7,7 @@ use super::{
 use crate::{
     graphics::{
         Progress,
-        guest_memory::Resources,
+        guest_memory::PagePublication,
         native_backend::{SharedDevice, lock_device},
     },
     map::SharedSpace,
@@ -87,6 +87,7 @@ fn drive(
     stop: &AtomicBool,
 ) -> Result<(), BootFault> {
     let mut addresses = Vec::new();
+    let mut publication: Option<PagePublication> = None;
     let gate = Arc::new(lock_device(owner)?.device.progress_wait().map_err(fault)?);
     let interrupt = gate.clone();
     let _subscription = wake.subscribe_callback(move || interrupt.interrupt());
@@ -146,8 +147,10 @@ fn drive(
                 _ => {}
             }
         }
-        if let Some((index, address)) = publish {
-            let publication = {
+        if publication.is_none()
+            && let Some((index, address)) = publish
+        {
+            publication = {
                 let mut guest = lock_device(owner)?;
                 let (queue_address, selected) = &addresses[index];
                 if !guest.commands.pending.contains(queue_address)
@@ -180,12 +183,32 @@ fn drive(
                     work
                 }
             };
-            if let Some(publication) = publication {
-                Resources::finish_cpu_publication(publication, owner, space, address, 4)?;
+            if publication.is_none() {
+                // Re-observe a retired request instead of parking on its old
+                // queue snapshot. An armed ownerless word was rejected above.
+                continue;
             }
-            // Re-observe a completed or retired publication request instead of
-            // sleeping on the pre-release queue snapshot.
-            continue;
+        }
+        if let Some(pending) = publication.as_ref() {
+            if let Some(receipt) = pending.pending_receipt()? {
+                if physical
+                    .as_ref()
+                    .is_none_or(|prior| receipt.value() < prior.value())
+                {
+                    physical = Some(receipt);
+                }
+            } else {
+                // Every receipt is already complete. Never enter the blocking
+                // finish_scopes retry loop while another queue is Runnable.
+                let ready = publication.take().unwrap().finish()?;
+                lock_device(owner)?
+                    .resources
+                    .commit_cpu_page(space, ready)?;
+                // A changed generation retries only after the original queue
+                // and word qualify again. Poll once every sweep so continuous
+                // Runnable work cannot starve a ready publication either.
+                continue;
+            }
         }
         if runnable {
             // A completed physical cut released SDK ownership, not readiness.

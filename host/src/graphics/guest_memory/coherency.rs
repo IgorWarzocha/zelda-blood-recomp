@@ -20,7 +20,8 @@ use super::{
 };
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
-use publication::{PagePublication, ReadyPage};
+pub(in crate::graphics) use publication::PagePublication;
+use publication::ReadyPage;
 use staging::Staging;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 

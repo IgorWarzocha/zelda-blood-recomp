@@ -5,6 +5,7 @@ use super::{
 use std::collections::HashMap;
 mod bulk;
 mod direct;
+mod readiness;
 use direct::{DirectPatch, publish_direct};
 
 struct PendingPage {
