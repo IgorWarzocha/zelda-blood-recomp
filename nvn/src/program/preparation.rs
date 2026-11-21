@@ -87,9 +87,8 @@ enum Work {
 
 impl RecordingPool {
     pub fn start(notify: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
-        let available = thread::available_parallelism().map_or(1, usize::from);
-        let count = available.min(4);
-        eprintln!("nvn: retained recording workers={count} available={available}");
+        let count = thread::available_parallelism().map_or(1, usize::from);
+        eprintln!("nvn: retained recording workers={count}");
         let (send, recv) = mpsc::channel::<Work>();
         let recv = Arc::new(Mutex::new(recv));
         let mut pool = Self {
