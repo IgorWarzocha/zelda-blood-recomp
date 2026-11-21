@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use nvn::abi as vk;
-use platform::memory::CompilationPermit;
+use platform::memory::{CompilationPermit, IsolatedAdmissionRequest};
 use std::{
     ffi::{OsStr, OsString},
     path::PathBuf,
@@ -55,7 +55,9 @@ pub(super) fn product(
     for (attempt, requested) in [initial, retry].into_iter().enumerate() {
         // A background request may acquire an exact live consumer while
         // running. It cannot wait for that consumer's retained work to retire.
-        let permit = if wait_for_memory {
+        let permit = if attempt != 0 {
+            IsolatedAdmissionRequest::retry(requested).acquire(wait_for_memory, cancel)
+        } else if wait_for_memory {
             CompilationPermit::acquire_isolated(requested, false, cancel)
         } else {
             CompilationPermit::try_acquire_isolated(requested, cancel)
@@ -70,6 +72,11 @@ pub(super) fn product(
             2
         };
         previous_budget = budget;
+        if attempt != 0 {
+            eprintln!(
+                "native.startup compiler retry admitted kind={kind} preferred_bytes={requested} held_bytes={budget} mode={mode}; enforced child ceiling, checked fallback on allocation failure"
+            );
+        }
         let mut command = Command::new(&executable);
         command
             .arg(COMMAND)
