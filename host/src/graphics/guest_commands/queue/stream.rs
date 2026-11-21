@@ -250,7 +250,7 @@ fn submit(accepted: Accepted, shared: SharedDevice) -> Result<(), BootFault> {
         // never a stale snapshot taken while that predecessor was preparing.
         let (context, samples, identity) =
             (queue.context.clone(), queue.samples.clone(), queue.identity);
-        let loan = admission::Loan::new(shared.clone(), &mut guest, reservation.clone());
+        let loan = admission::Loan::new(shared.clone(), &mut guest, reservation.clone())?;
         (
             loan,
             context,

@@ -37,6 +37,7 @@ pub(super) use startup_work::startup_workers;
 pub(crate) struct State {
     programs: HashMap<u64, Arc<Program>>,
     compilation: Compilation,
+    preparation_priority: Option<startup_inventory::Demand>,
     recipes: stages::Cache,
     stable: resident::StableCache,
     mesh_pairs: HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>,
@@ -82,14 +83,24 @@ impl StageLink {
 }
 
 impl State {
-    pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
+    pub(in crate::graphics) fn take_preparation(&mut self) -> Result<Self, BootFault> {
+        // Optional inventory must yield during live packet/material work as
+        // well as cold compilation. The existing cache loan owns this demand.
+        let priority = self
+            .compilation
+            .startup_inventory
+            .as_ref()
+            .map(|inventory| inventory.demand(None).map(|(priority, _)| priority))
+            .transpose()?;
         let programs = std::mem::take(&mut self.programs);
-        let preparation = std::mem::take(self);
+        let mut preparation = std::mem::take(self);
+        preparation.preparation_priority = priority;
         self.programs = programs;
-        preparation
+        Ok(preparation)
     }
 
     pub(in crate::graphics) fn restore_preparation(&mut self, mut preparation: Self) {
+        drop(preparation.preparation_priority.take());
         std::mem::swap(&mut self.programs, &mut preparation.programs);
         *self = preparation;
     }

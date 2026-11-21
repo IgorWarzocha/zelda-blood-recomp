@@ -45,18 +45,19 @@ impl Loan {
         owner: SharedDevice,
         guest: &mut GuestDevice,
         reservation: Arc<Reservation>,
-    ) -> Self {
+    ) -> Result<Self, BootFault> {
+        let shaders = guest.shaders.take_preparation()?;
         guest.commands.render_demand = guest.commands.render.demand();
         let caches = Caches {
             render: std::mem::take(&mut guest.commands.render),
-            shaders: guest.shaders.take_preparation(),
+            shaders,
         };
-        Self {
+        Ok(Self {
             owner,
             reservation,
             wake: guest.commands.wake.clone(),
             caches: Some(caches),
-        }
+        })
     }
 
     pub(super) fn caches(&mut self) -> &mut Caches {
