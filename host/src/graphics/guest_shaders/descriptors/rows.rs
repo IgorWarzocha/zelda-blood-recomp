@@ -12,6 +12,8 @@ pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
     keys: Arc<[u32]>,
     packed: Arc<PackedRows>,
     pub native: std::sync::OnceLock<Arc<nvn::SampledRows>>,
+    pub admitted_inputs: std::sync::OnceLock<()>,
+    pub native_build: Mutex<()>,
 }
 
 impl<V> CatalogueRows<V> {
@@ -22,6 +24,8 @@ impl<V> CatalogueRows<V> {
             entries,
             packed,
             native: Default::default(),
+            admitted_inputs: Default::default(),
+            native_build: Default::default(),
         }
     }
 

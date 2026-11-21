@@ -11,6 +11,7 @@ impl List {
         pending: &mut Option<nvn::Recording>,
         output: &mut Output<'_>,
         cursor: &mut Cursor,
+        draws: &mut draws::Draws,
     ) -> Result<(), BootFault> {
         let mut resolved = HashMap::new();
         let mut resolve = |prefix: &Context| -> Result<Context, BootFault> {
@@ -31,9 +32,12 @@ impl List {
             }
             match part {
                 Part::Barrier => {
-                    if pending.is_none()
-                        && !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier))
-                    {
+                    let standalone =
+                        !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier));
+                    if draws.barrier(standalone, owner, native, pending, output, cursor)? {
+                        continue;
+                    }
+                    if pending.is_none() && standalone {
                         native
                             .programs
                             .push(owner.device.barrier_program().map_err(fault)?);
@@ -44,6 +48,7 @@ impl List {
                     }
                 }
                 Part::Native(program) => {
+                    draws.drain(owner, native, pending, output, cursor)?;
                     native.flush(owner, pending)?;
                     native.requirements.mappings(program.mapping_witnesses());
                     native.programs.push(program.clone());
@@ -52,6 +57,7 @@ impl List {
                     if matches!(point, Point::Engine(engine) if native.engine == Some(*engine)) {
                         continue;
                     }
+                    draws.drain(owner, native, pending, output, cursor)?;
                     native.flush(owner, pending)?;
                     native.point(native.programs.len(), point);
                 }
@@ -67,9 +73,11 @@ impl List {
                             pending,
                             output,
                             cursor,
+                            draws,
                         )?;
                         continue;
                     }
+                    draws.drain(owner, native, pending, output, cursor)?;
                     // A state-only call with no ordering transition does not end
                     // its caller's Vulkan recording. The following launch already
                     // carries the called list's outgoing graphics/register state.
@@ -96,6 +104,9 @@ impl List {
                     let scene_window_reference = owner.device.scene_window_trace_enabled()
                         && matches!(operation, Launch::Draw(_))
                         && reference_window_stages(context);
+                    if scene_window_reference {
+                        draws.drain(owner, native, pending, output, cursor)?;
+                    }
                     if scene_window_reference && context.graphics.render_enable == Some(false) {
                         native.point(native.programs.len(), &Point::SceneWindowDisabled);
                     }
@@ -107,6 +118,32 @@ impl List {
                                 _ => false,
                             }
                     });
+                    let scene_boundary =
+                        if owner.scene_enabled && matches!(operation, Launch::Draw(_)) {
+                            match guest_shaders::scene_boundary(
+                                context.registers.stages[1].source.as_ref(),
+                            ) {
+                                Ok(boundary) => boundary,
+                                Err(error) => {
+                                    draws.drain(owner, native, pending, output, cursor)?;
+                                    return Err(error);
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                    let batchable = condition.is_none()
+                        && matches!(operation, Launch::Draw(_))
+                        && !scene_window_reference
+                        && !scene_boundary;
+                    if batchable {
+                        let Launch::Draw(draw) = operation else {
+                            unreachable!()
+                        };
+                        draws.push(*draw, context, owner, native, pending, output, cursor)?;
+                        continue;
+                    }
+                    draws.drain(owner, native, pending, output, cursor)?;
                     if let Some(test) = condition {
                         native.flush(owner, pending)?;
                         let mut body = Native::default();

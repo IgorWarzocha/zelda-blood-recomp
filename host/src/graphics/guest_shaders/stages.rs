@@ -8,7 +8,9 @@ use super::{
 };
 use crate::graphics::guest_memory::{DescriptorCached, DescriptorScope, DescriptorWitness};
 
+mod captured;
 mod diagnostics;
+pub(in crate::graphics) use captured::Captured;
 mod materials;
 mod recipes;
 mod scalars;
@@ -34,7 +36,7 @@ pub(super) struct Recipe {
     pub words: RootWords,
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
-    pub resident: Option<(u64, Arc<StagePacket>)>,
+    pub resident: std::sync::Mutex<Option<(u64, Arc<StagePacket>)>>,
     pub witnesses: Arc<[DescriptorWitness]>,
 }
 
@@ -60,7 +62,7 @@ struct Entry {
     // Executables can survive descriptor revisions; only the resource recipe
     // is revoked. Compilation's weak index can still reuse this artifact.
     _artifact: Arc<n::Artifact>,
-    recipe: DescriptorCached<Box<Recipe>>,
+    recipe: DescriptorCached<Arc<Recipe>>,
 }
 
 #[derive(Default)]
@@ -78,27 +80,23 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub fn prepare(
+    pub fn capture(
         &mut self,
         compilation: &mut Compilation,
         input: StageRequest<'_>,
         directory: &Pools<'_>,
-        stable: &mut StableCache,
+        stable: &StableCache,
         device: &mut crate::graphics::native_backend::Preparation,
-        records: &nvn::RecordingPool,
-    ) -> Result<Arc<StagePacket>, BootFault> {
+    ) -> Result<Captured, BootFault> {
         self.requests += 1;
         if self.requests % 1024 == 0 {
             let (selections, builds, rows) = self.selections.totals();
             let (slot_receipts, directory_receipts, exact_material_hits, directory_material_hits) =
                 self.selections.receipt_totals();
             let (classified, lent) = self.catalogues.row_totals();
-            let (map_reused, map_bytes) = stable.directories.totals();
-            let super::resident::NativeRows {
-                classified: native_classified,
-                lent: native_lent,
-                expanded: native_expanded,
-            } = &stable.native_rows;
+            let (map_reused, map_bytes) = stable.native.directories.lock().map_err(fault)?.totals();
+            let (native_classified, native_lent, native_expanded) =
+                stable.native.native_rows.totals();
             let (
                 scalar_builds,
                 scalar_hits,
@@ -174,7 +172,7 @@ impl Cache {
                             }
                             Some((
                                 i,
-                                recipe.packet(stable, device, records),
+                                Captured::new(recipe.clone(), None),
                                 self.ubo_ignored_candidates != before,
                             ))
                         })
@@ -185,7 +183,8 @@ impl Cache {
             self.ubo_projected_hits += u64::from(projected);
             let entry = entries.remove(hit).unwrap();
             entries.push_front(entry);
-            return packet;
+            packet.recipe.material.admit_inputs(device)?;
+            return Ok(packet);
         }
         self.misses.record(miss);
         let analysis = match analyzed {
@@ -262,7 +261,7 @@ impl Cache {
             device.trace_fault_source(&input.source.identity()),
         )?;
 
-        let mut recipe = Box::new(Recipe {
+        let recipe = Arc::new(Recipe {
             layout: link.layout.clone(),
             runtime_directory: link.runtime_directory,
             pointer_witness,
@@ -282,15 +281,10 @@ impl Cache {
                     ..
                 }
             ),
-            resident: None,
+            resident: Default::default(),
             witnesses: selected.witnesses,
         });
-        let packet = recipe.packet(stable, device, records);
-        self.selections.finish(
-            &cache_key,
-            &recipe.material,
-            directory.resources.descriptor_scope(),
-        );
+        let captured = Captured::new(recipe.clone(), Some(cache_key));
         let witnesses = recipe.witnesses.clone();
         recipes.install(
             source,
@@ -311,6 +305,7 @@ impl Cache {
                 ),
             },
         );
-        packet
+        captured.recipe.material.admit_inputs(device)?;
+        Ok(captured)
     }
 }

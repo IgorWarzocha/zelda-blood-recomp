@@ -21,6 +21,17 @@ impl Preparation {
         }
     }
 
+    pub(in crate::graphics) fn factory(&self) -> impl Fn() -> Self + Send + Sync + use<> {
+        let owner = self.owner.clone();
+        let native = self.native.clone();
+        move || Self::new(owner.clone(), native.clone())
+    }
+
+    pub(in crate::graphics) fn include_counters(&self, (mappings, images): (usize, usize)) {
+        self.mappings.set(self.mappings.get() + mappings);
+        self.cold_images.set(self.cold_images.get() + images);
+    }
+
     fn mapped<T>(
         &self,
         admit: impl FnOnce(&nvn::Preparation) -> Result<T, nvn::Error>,

@@ -1,6 +1,7 @@
 //! Sealed lists retain native chunks and context-sensitive launches, not a
 //! stream of SDK calls. An inherited suffix is realized once per compatible
 //! incoming state and reused by both CallCommands and queue submission.
+mod draws;
 mod encode;
 mod native;
 mod pending;

@@ -23,105 +23,8 @@ mod root_data;
 use mappings::resident_uses;
 pub(super) use material::Material;
 
-#[derive(Default)]
-pub(super) struct StableCache {
-    pub directories: super::descriptors::Directories,
-    pub native_rows: NativeRows,
-    constant_reads: constants::Counters,
-    constants: VecDeque<([u8; 32], PhysicalSlice)>,
-    samplers: VecDeque<([u8; 44], Sampler)>,
-    compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
-    installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
-}
-
-#[derive(Default)]
-pub(super) struct NativeRows {
-    pub classified: u64,
-    pub lent: u64,
-    pub expanded: u64,
-}
-
-struct InstalledCompute {
-    layout: Arc<[BindingLayout]>,
-    pipeline: Pipeline,
-    startup: bool,
-}
-
-impl StableCache {
-    pub(super) fn compute_pipeline(
-        &mut self,
-        device: &Device,
-        artifact: &n::Artifact,
-        stage_layout: &Arc<[BindingLayout]>,
-        stage: nvn::graphics::DeviceShaderStage<'_>,
-    ) -> Result<Pipeline, BootFault> {
-        let identity = artifact.fingerprint;
-        if let Some(installed) = self.compute.get_mut(&identity).and_then(|entries| {
-            entries.iter_mut().find(|entry| {
-                Arc::ptr_eq(&entry.layout, stage_layout) || &entry.layout == stage_layout
-            })
-        }) {
-            if std::mem::take(&mut installed.startup) {
-                eprintln!(
-                    "native.startup compute PSO consumed artifact={}",
-                    super::startup::hex(identity)
-                );
-            }
-            return Ok(installed.pipeline.clone());
-        }
-        let pipeline = device
-            .compute_artifact(&stage, stage_layout, &artifact.fingerprint)
-            .map_err(fault)?;
-        self.publish_compute(identity, Arc::clone(stage_layout), pipeline.clone(), false);
-        Ok(pipeline)
-    }
-
-    pub(super) fn publish_compute(
-        &mut self,
-        identity: [u8; 32],
-        layout: Arc<[BindingLayout]>,
-        pipeline: Pipeline,
-        startup: bool,
-    ) {
-        let entries = self.compute.entry(identity).or_default();
-        if entries.iter().any(|entry| entry.layout == layout) {
-            return;
-        }
-        entries.push(InstalledCompute {
-            layout: Arc::clone(&layout),
-            pipeline,
-            startup,
-        });
-        self.installed_compute.push_back((identity, layout));
-        if self.installed_compute.len() > CACHE_ENTRIES {
-            let (identity, layout) = self.installed_compute.pop_front().unwrap();
-            let entries = self.compute.get_mut(&identity).unwrap();
-            entries.retain(|entry| !Arc::ptr_eq(&entry.layout, &layout));
-            if entries.is_empty() {
-                self.compute.remove(&identity);
-            }
-        }
-    }
-}
-const CACHE_ENTRIES: usize = 256;
-
-fn cached<K: Eq, V: Clone>(
-    cache: &mut VecDeque<(K, V)>,
-    key: K,
-    create: impl FnOnce() -> Result<V, BootFault>,
-) -> Result<V, BootFault> {
-    let entry = if let Some(index) = cache.iter().position(|(candidate, _)| *candidate == key) {
-        cache.remove(index).unwrap()
-    } else {
-        (key, create()?)
-    };
-    let value = entry.1.clone();
-    cache.push_front(entry);
-    if cache.len() > CACHE_ENTRIES {
-        cache.pop_back();
-    }
-    Ok(value)
-}
+mod cache;
+pub(super) use cache::{NativeCache, NativeRows, StableCache};
 
 pub(crate) struct StagePacket {
     pub null_checks: Arc<[nvn::NullCheck]>,
@@ -184,13 +87,14 @@ impl StagePacket {
 
 impl Recipe {
     pub(super) fn packet(
-        &mut self,
-        cache: &mut StableCache,
+        &self,
+        cache: &NativeCache,
         device: &mut Device,
-        records: &nvn::RecordingPool,
+        records: Option<&nvn::RecordingPool>,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let revision = device.mapping_revision();
-        if let Some((bound, packet)) = &mut self.resident {
+        let mut resident = self.resident.lock().map_err(fault)?;
+        if let Some((bound, packet)) = &mut *resident {
             let current =
                 *bound == revision || packet.mappings.iter().all(nvn::MapWitness::current);
             let holes = packet.holes.iter().all(nvn::MapVacancy::current);
@@ -210,15 +114,15 @@ impl Recipe {
             }
         }
         let packet = Arc::new(self.materialize(cache, device, records)?);
-        self.resident = Some((revision, Arc::clone(&packet)));
+        *resident = Some((revision, Arc::clone(&packet)));
         Ok(packet)
     }
 
     fn materialize(
         &self,
-        cache: &mut StableCache,
+        cache: &NativeCache,
         device: &mut Device,
-        records: &nvn::RecordingPool,
+        records: Option<&nvn::RecordingPool>,
     ) -> Result<StagePacket, BootFault> {
         let mut uses = Vec::new();
         let mut guest_ranges = HashMap::new();
@@ -282,14 +186,7 @@ impl Recipe {
                     continue;
                 }
                 Bank::Source { offset, len } => {
-                    cached(&mut cache.constants, self.source.identity(), || {
-                        let data = self
-                            .source
-                            .code()
-                            .get(*offset..offset + len)
-                            .ok_or_else(|| fault("source constant-bank span"))?;
-                        device.constant(data).map_err(fault)
-                    })?
+                    cache.constant(&self.source, *offset, *len, device)?
                 }
             };
             constants[slot] = constant(slice.address(), slice.size())?;
@@ -318,7 +215,7 @@ impl Recipe {
         let mut null_checks = Vec::new();
         let image = self.material.lookup(
             self.runtime_directory,
-            &mut cache.directories,
+            &cache.directories,
             device,
             &mut uses,
             &mut null_checks,
@@ -346,7 +243,7 @@ impl Recipe {
             .prepare_shader_data(
                 capacity,
                 self.patch_first_group,
-                async_work.then_some(records),
+                async_work.then_some(records).flatten(),
                 move |address| {
                     let (bytes, state, spans) = layout.pack(address)?;
                     if let Some(scene) = publish_scene {

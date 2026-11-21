@@ -4,6 +4,37 @@ use super::*;
 use crate::graphics::native_backend::Preparation;
 
 impl PreparedTextureView {
+    /// Freeze CPU input on the ordered actor. Native view creation may move
+    /// only after the original seed/surface owns that observation.
+    pub(in crate::graphics) fn admit_preparation(
+        &self,
+        device: &Preparation,
+    ) -> Result<(), BootFault> {
+        let owner = &self.binding.owner;
+        if !owner.pool.is_live() {
+            return Err(fault("NVN texture backing has retired"));
+        }
+        {
+            let image = owner.image.lock().map_err(fault)?;
+            if image.surface.is_some()
+                || image.initial.is_some()
+                || image.captured.is_some()
+                || owner.pool.source.is_none()
+            {
+                return Ok(());
+            }
+        }
+        let captured = device.cold_image(|native| {
+            let mut image = owner.image.lock().map_err(fault)?;
+            self.binding.capture_cpu(native, &mut image)
+        })?;
+        if !captured {
+            // A GPU-owned input retains the original eager import transaction.
+            self.realize_prepared(device)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::graphics) fn realize_prepared(
         &self,
         device: &Preparation,

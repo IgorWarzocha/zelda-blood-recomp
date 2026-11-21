@@ -45,6 +45,7 @@ impl List {
         let mut native = Native::default();
         let mut pending = None;
         let mut cursor = Cursor::default();
+        let mut draws = draws::Draws::default();
         self.encode_parts(
             incoming,
             owner,
@@ -52,7 +53,9 @@ impl List {
             &mut pending,
             output,
             &mut cursor,
+            &mut draws,
         )?;
+        draws.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
         native.flush(owner, &mut pending)?;
         output.drain(&native, &mut cursor, owner)?;
         if native.programs.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some()

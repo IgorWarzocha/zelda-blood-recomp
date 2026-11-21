@@ -44,18 +44,7 @@ impl Native {
                     owner.samples,
                     owner.recording_pool,
                 )?;
-                match scene {
-                    Some(render::SceneDraw::Before { marker, draw }) => {
-                        self.flush(owner, pending)?;
-                        self.point(self.programs.len(), &Point::Scene(marker));
-                        *pending = Some(draw);
-                    }
-                    Some(render::SceneDraw::After(marker)) => {
-                        self.flush(owner, pending)?;
-                        self.point(self.programs.len(), &Point::Scene(marker));
-                    }
-                    None => {}
-                }
+                self.after_draw(scene, owner, pending)?;
             }
             Launch::Dispatch(dispatch) => {
                 let marker = dispatch.encode(
@@ -74,6 +63,27 @@ impl Native {
                 }
             }
             Launch::Texture(copy) => copy.encode(owner.device, recording, context.strides)?,
+        }
+        Ok(())
+    }
+
+    pub(super) fn after_draw(
+        &mut self,
+        scene: Option<render::SceneDraw>,
+        owner: &Realize<'_>,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<(), BootFault> {
+        match scene {
+            Some(render::SceneDraw::Before { marker, draw }) => {
+                self.flush(owner, pending)?;
+                self.point(self.programs.len(), &Point::Scene(marker));
+                *pending = Some(draw);
+            }
+            Some(render::SceneDraw::After(marker)) => {
+                self.flush(owner, pending)?;
+                self.point(self.programs.len(), &Point::Scene(marker));
+            }
+            None => {}
         }
         Ok(())
     }

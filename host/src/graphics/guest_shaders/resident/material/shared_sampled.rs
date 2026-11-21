@@ -8,7 +8,7 @@ pub(super) fn lend(
     first: usize,
     fixed: impl Iterator<Item = u32>,
     descriptors: &mut Vec<(usize, Descriptor)>,
-    stats: &mut NativeRows,
+    stats: &NativeRows,
     device: &mut Device,
 ) -> Result<Option<SampledGroup>, BootFault> {
     let Some(catalogue) = group.elements.catalogue() else {
@@ -23,6 +23,12 @@ pub(super) fn lend(
         return Ok(None);
     }
     let binding = group.declaration.binding;
+    let _build = catalogue
+        .native
+        .get()
+        .is_none()
+        .then(|| catalogue.native_build.lock().map_err(fault))
+        .transpose()?;
     let native = if let Some(native) = catalogue.native.get() {
         for &i in &fixed {
             let row = native.get(i).expect("checked sampled catalogue ordinal");
@@ -61,14 +67,14 @@ pub(super) fn lend(
             };
             rows.push(row);
         }
-        stats.classified += rows.len() as u64;
+        stats.classified(rows.len());
         catalogue
             .native
             .get_or_init(|| Arc::new(SampledRows::new(rows)))
             .clone()
     };
-    stats.lent += (keys.len() - fixed.len()) as u64;
-    stats.expanded += fixed.len() as u64;
+    stats.lent(keys.len() - fixed.len());
+    stats.expanded(fixed.len());
     Ok(Some(
         SampledGroup::new(native, binding, first, fixed).map_err(fault)?,
     ))

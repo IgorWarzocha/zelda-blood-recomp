@@ -5,6 +5,7 @@ mod cold_startup;
 mod descriptors;
 mod footprint;
 mod graphics;
+mod packets;
 mod pools;
 mod program;
 mod resident;
@@ -25,11 +26,12 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 pub(super) use banks::{Banks, Bindings, Launch, Range};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
+pub(super) use packets::scene_boundary;
 pub(super) use program::Program;
 pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
 pub(super) use scene::{SceneImage, ScenePatch, SceneSpan};
-pub(super) use stages::{RootWords, StageRequest};
+pub(super) use stages::{Captured, RootWords, StageRequest};
 pub(super) use startup::{device_stage, stage_layout};
 pub(super) use startup_graphics::GraphicsStartupProduct;
 pub(super) use startup_work::startup_workers;
@@ -135,24 +137,6 @@ impl State {
                 n::Source::shared(mesh.control(), mesh.code(), Some(Arc::clone(task)))
             })
             .clone()
-    }
-
-    pub(super) fn prepare_packet(
-        &mut self,
-        device: &mut super::native_backend::Preparation,
-        resources: &super::guest_memory::ReadResources,
-        request: StageRequest<'_>,
-        records: &nvn::RecordingPool,
-    ) -> Result<Arc<StagePacket>, BootFault> {
-        let pools = pools::Pools::new(resources, request.textures, request.samplers, records);
-        self.recipes.prepare(
-            &mut self.compilation,
-            request,
-            &pools,
-            &mut self.stable,
-            device,
-            records,
-        )
     }
 
     pub(super) fn compute_pipeline(

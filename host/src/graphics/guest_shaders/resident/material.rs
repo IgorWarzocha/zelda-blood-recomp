@@ -1,7 +1,7 @@
 //! One material owns its typed native descriptors and immutable lookup directory.
 use super::super::descriptors::{Descriptors, Directories};
 use super::*;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 mod charge;
 mod executable;
 mod footprint;
@@ -11,7 +11,10 @@ pub(in crate::graphics::guest_shaders) struct Material {
     pub(in crate::graphics::guest_shaders) descriptors: Descriptors<CheckedView>,
     qualify: Option<Arc<qualification::Plan>>,
     native: [OnceLock<Native>; 2],
+    native_build: [Mutex<()>; 2],
+    inputs: OnceLock<()>,
     directory: [OnceLock<Lookup>; 2],
+    directory_build: [Mutex<()>; 2],
     executables: executable::Executables,
     metadata_revision: std::sync::atomic::AtomicUsize,
 }
@@ -38,21 +41,58 @@ impl Material {
             descriptors,
             qualify,
             native: Default::default(),
+            native_build: Default::default(),
+            inputs: Default::default(),
             directory: Default::default(),
+            directory_build: Default::default(),
             executables: Default::default(),
             metadata_revision: Default::default(),
         }
     }
 
+    /// Preserve the ordered guest acquisition cut before native packet jobs.
+    pub(in crate::graphics::guest_shaders) fn admit_inputs(
+        &self,
+        device: &Device,
+    ) -> Result<(), BootFault> {
+        if self.inputs.get().is_none() {
+            for group in &self.descriptors.images {
+                let catalogue = group.elements.catalogue();
+                if catalogue.is_some_and(|rows| rows.admitted_inputs.get().is_some()) {
+                    continue;
+                }
+                for (view, _) in group.elements.values() {
+                    if let CheckedView::Image(image) = view {
+                        image.admit_preparation(device)?;
+                    }
+                }
+                if let Some(rows) = catalogue {
+                    let _ = rows.admitted_inputs.set(());
+                }
+            }
+            let _ = self.inputs.set(());
+        }
+        Ok(())
+    }
+
     pub(super) fn lookup(
         &self,
         runtime: bool,
-        directories: &mut Directories,
+        directories: &Mutex<Directories>,
         device: &mut Device,
         uses: &mut Vec<PhysicalUse>,
         checks: &mut Vec<nvn::NullCheck>,
     ) -> Result<(u64, u32), BootFault> {
         let cell = &self.directory[usize::from(runtime)];
+        let build = cell
+            .get()
+            .is_none()
+            .then(|| {
+                self.directory_build[usize::from(runtime)]
+                    .lock()
+                    .map_err(fault)
+            })
+            .transpose()?;
         if cell.get().is_none() {
             let (headers, map) = self.descriptors.directory_map(runtime)?;
             let mut guards = Vec::new();
@@ -68,7 +108,7 @@ impl Material {
                 first += group.elements.len();
             }
             let lookup = if guards.is_empty() {
-                let resident = directories.upload(map, device)?;
+                let resident = directories.lock().map_err(fault)?.upload(map, device)?;
                 Lookup {
                     resident,
                     template: Vec::new(),
@@ -85,6 +125,7 @@ impl Material {
                 self.metadata_changed();
             }
         }
+        drop(build);
         let lookup = cell.get().unwrap();
         let slice = if let Some(slice) = &lookup.resident {
             slice.clone()
@@ -112,11 +153,17 @@ impl Material {
 
     pub(super) fn native(
         &self,
-        cache: &mut StableCache,
+        cache: &NativeCache,
         device: &mut Device,
         defer: bool,
     ) -> Result<&Native, BootFault> {
         let native = &self.native[usize::from(defer)];
+        if let Some(entries) = native.get() {
+            return Ok(entries);
+        }
+        let _build = self.native_build[usize::from(defer)]
+            .lock()
+            .map_err(fault)?;
         if let Some(entries) = native.get() {
             return Ok(entries);
         }
@@ -137,7 +184,7 @@ impl Material {
                     first,
                     self.qualify.as_ref().unwrap().fixed_keys(index),
                     &mut descriptors,
-                    &mut cache.native_rows,
+                    &cache.native_rows,
                     device,
                 )?
             {
@@ -174,19 +221,14 @@ impl Material {
                 ));
             }
             first += group.elements.len();
-            cache.native_rows.expanded += group.elements.len() as u64;
+            cache.native_rows.expanded(group.elements.len());
         }
         if let Some((binding, rows)) = &self.descriptors.samplers {
             if rows.native.get().is_none() {
                 let samplers = rows
                     .entries
                     .values()
-                    .map(|&params| {
-                        cached(&mut cache.samplers, params, || {
-                            let info = sampler::native(&params, device.caps())?;
-                            device.sampler(&info).map_err(fault)
-                        })
-                    })
+                    .map(|&params| cache.sampler(params, device))
                     .collect::<Result<Arc<[Sampler]>, _>>()?;
                 let _ = rows.native.set(samplers);
             }
@@ -201,7 +243,7 @@ impl Material {
                     },
                 ));
             }
-            cache.native_rows.expanded += rows.entries.len() as u64;
+            cache.native_rows.expanded(rows.entries.len());
         }
         let installed = if descriptors.is_empty() && groups.is_empty() {
             Native {
