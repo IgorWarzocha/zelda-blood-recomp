@@ -72,7 +72,8 @@ pub struct CoreStats {
 pub struct VirtualCores {
     pub owners: [Option<ThreadId>; CORE_COUNT],
     /// Core-wait order (`cseq`).
-    pub wait: Vec<ThreadId>,
+    pub(crate) wait: Vec<ThreadId>,
+    eligible: [Vec<ThreadId>; CORE_COUNT],
     pub held_max: u32,
     /// `None` until `TOTK_FREE_CORES` is resolved.
     pub gate: Option<CoreGate>,
@@ -85,6 +86,7 @@ impl VirtualCores {
         Self {
             owners: [None; CORE_COUNT],
             wait: Vec::new(),
+            eligible: Default::default(),
             held_max: 0,
             gate: None,
             preempt: None,
@@ -124,12 +126,46 @@ impl VirtualCores {
         })
     }
 
-    pub(crate) fn enqueue(&mut self, thread: ThreadId) {
+    pub(crate) fn eligible(&self, core: CoreId) -> &[ThreadId] {
+        &self.eligible[core.index() as usize]
+    }
+
+    pub(crate) fn enqueue(&mut self, thread: ThreadId, mask: AffinityMask) {
         self.wait.insert(0, thread);
+        for (i, row) in self.eligible.iter_mut().enumerate() {
+            if mask.bits() & (1 << i) != 0 {
+                row.insert(0, thread);
+            }
+        }
+    }
+
+    // An affinity change does not re-enqueue a waiter or change its core_seq.
+    pub(crate) fn reindex(&mut self, thread: ThreadId, old: AffinityMask, new: AffinityMask) {
+        if old == new || !self.wait.contains(&thread) {
+            return;
+        }
+        for (i, row) in self.eligible.iter_mut().enumerate() {
+            let bit = 1 << i;
+            if (old.bits() ^ new.bits()) & bit == 0 {
+                continue;
+            }
+            if new.bits() & bit == 0 {
+                row.retain(|id| *id != thread);
+            } else {
+                let at = self.wait.iter().take_while(|id| **id != thread)
+                    .filter(|id| row.contains(id)).count();
+                row.insert(at, thread);
+            }
+        }
     }
 
     pub(crate) fn dequeue(&mut self, thread: ThreadId) {
-        self.wait.retain(|id| *id != thread);
+        if let Some(at) = self.wait.iter().position(|id| *id == thread) {
+            self.wait.remove(at);
+            for row in &mut self.eligible {
+                row.retain(|id| *id != thread);
+            }
+        }
     }
 }
 

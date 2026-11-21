@@ -49,16 +49,6 @@ impl crate::Kernel {
         self.seq
     }
 
-    pub(crate) fn core_waiters(&self, core: CoreId) -> Result<Vec<ThreadId>, KernelError> {
-        let mut waiters = Vec::new();
-        for &id in &self.cores.wait {
-            if self.thread(id)?.affinity.allows(core) {
-                waiters.push(id);
-            }
-        }
-        Ok(waiters)
-    }
-
     pub(crate) fn mark_running(&mut self, id: ThreadId) -> Result<(), KernelError> {
         if self.thread(id)?.phase != Phase::Running {
             if platform::frame_trace::active() {
@@ -99,29 +89,14 @@ impl crate::Kernel {
     }
 
     pub(crate) fn core_grant(&mut self, core: CoreId) -> Result<(), KernelError> {
-        let mut first = None;
-        let mut candidates = Vec::new();
-        for &id in &self.cores.wait {
-            if self.thread(id)?.affinity.allows(core) {
-                if let Some(first) = first {
-                    if candidates.is_empty() {
-                        candidates.push(first);
-                    }
-                    candidates.push(id);
-                } else {
-                    first = Some(id);
-                }
-            }
-        }
-        let Some(first) = first else { return Ok(()) };
-        // Donation can only rank alternatives. Retain no candidate vector for
-        // a single recipient, but validate every queued waiter before granting.
-        let id = if candidates.is_empty() {
+        let candidates = self.cores.eligible(core);
+        let Some(&first) = candidates.first() else { return Ok(()) };
+        let id = if candidates.len() == 1 {
             first
         } else {
             let priorities = self.priorities(candidates.iter().copied())?;
             let mut best: Option<(u8, u64, ThreadId)> = None;
-            for &id in &candidates {
+            for &id in candidates {
                 let prio = priorities.get(id)?;
                 let seq = self.thread(id)?.core_seq;
                 if best.is_none_or(|old| (prio, seq) < (old.0, old.1)) {
@@ -188,7 +163,7 @@ impl crate::Kernel {
             thread.prefix.preempt = 0;
             thread.waited_since = now;
         }
-        self.cores.enqueue(id);
+        self.cores.enqueue(id, self.thread(id)?.affinity);
         self.refresh_progress(id);
         self.core_kick()?;
         Ok(())

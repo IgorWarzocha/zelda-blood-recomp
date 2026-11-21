@@ -20,13 +20,13 @@ impl crate::Kernel {
 
     pub(crate) fn better_waiter(&self, id: ThreadId, core: CoreId) -> Result<bool, KernelError> {
         self.thread(id)?;
-        let waiters = self.core_waiters(core)?;
+        let waiters = self.cores.eligible(core);
         if waiters.is_empty() {
             return Ok(false);
         }
         let priorities = self.priorities(std::iter::once(id).chain(waiters.iter().copied()))?;
         let mine = priorities.get(id)?;
-        for waiter in waiters {
+        for &waiter in waiters {
             if priorities.get(waiter)? < mine {
                 return Ok(true);
             }

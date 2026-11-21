@@ -71,6 +71,7 @@ impl crate::Kernel {
             return Ok(Exec::Done(SvcHandled::Kernel));
         };
         let ideal = regs.x[1] as u32 as i32;
+        let before = self.thread(id)?.affinity;
         {
             let thread = self.thread_mut(id)?;
             if ideal >= 0 {
@@ -82,6 +83,7 @@ impl crate::Kernel {
                 thread.affinity = AffinityMask::new(regs.x[2]);
             }
         }
+        self.cores.reindex(id, before, self.thread(id)?.affinity);
         let migrate = {
             let thread = self.thread(id)?;
             id == caller
