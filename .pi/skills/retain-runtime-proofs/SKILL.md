@@ -29,7 +29,7 @@ range if its mapping generation still matches. Recompute source coverage and
 authority even on a match. Count actual second-pass uses separately from
 eligible pairs. For resumed plans, distinguish nonempty reuse from empty hits.
 
-When a hot path stops reusing a result, distinguish a changed dependency from a policy cutoff. Trace a recurring rejected request through its fallback to see which checks or rebuilds it repeats. A first-come cache can keep cold startup entries while rejecting the gameplay working set. Change capacity, replacement policy or proof lifetime to address the observed loss. Keep hard API limits and real invalidations intact.
+When a hot path stops reusing a result, classify misses at existing lookup decisions: absent or evicted key, exact input mismatch, witness revocation or oversized refusal. Trace the rejected request through its fallback and the cache that owns the reusable product. A small child cache can lose its products when its parent evicts, so its own retained bytes do not rule out capacity churn. Charge shared payloads once and distinguish current residency from cumulative admissions and outstanding consumers. Use the observed working set and reuse distance to choose capacity, replacement policy or proof lifetime. Keep hard API limits and real invalidations intact.
 
 Separate reusable immutable layout or source selection from live authority.
 For a mixed CPU/GPU input, retain only the proven copied intervals and their
