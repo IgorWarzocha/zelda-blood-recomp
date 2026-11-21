@@ -1,5 +1,5 @@
 //! Direct routes to original register owners; no binding values are copied.
-use super::super::Slot;
+use super::super::{Registers, Slot};
 use crate::graphics::guest_commands::list::Context;
 use std::sync::{Arc, OnceLock};
 
@@ -127,6 +127,7 @@ impl StageOwners {
 pub(in crate::graphics::guest_commands) struct BindingOwners {
     pub(super) local: Arc<[Context]>,
     stages: [OnceLock<Box<StageOwners>>; 8],
+    programs: OnceLock<[usize; 8]>,
     textures: OnceLock<Option<usize>>,
     samplers: OnceLock<Option<usize>>,
 }
@@ -136,9 +137,36 @@ impl BindingOwners {
         Self {
             local,
             stages: std::array::from_fn(|_| OnceLock::new()),
+            programs: OnceLock::new(),
             textures: OnceLock::new(),
             samplers: OnceLock::new(),
         }
+    }
+
+    /// Program probes select only that original slot. In particular, checking
+    /// whether an unused stage exists must not build its full binding routes.
+    pub(in crate::graphics::guest_commands) fn source<'a>(
+        &'a self,
+        incoming: &'a Registers,
+        stage: usize,
+    ) -> Option<&'a Arc<shader::native::Source>> {
+        let programs = self.programs.get_or_init(|| {
+            std::array::from_fn(|stage| {
+                self.local
+                    .iter()
+                    .rposition(|patch| {
+                        patch.registers.patch.writes[stage]
+                            .as_ref()
+                            .is_some_and(|mask| mask.contains(Slot::Program))
+                    })
+                    .map_or(0, |index| index + 1)
+            })
+        });
+        let registers = match programs[stage] {
+            0 => incoming,
+            owner => &self.local[owner - 1].registers,
+        };
+        registers.stages[stage].source.as_ref()
     }
 
     pub(super) fn stage(&self, stage: usize) -> &StageOwners {

@@ -29,7 +29,9 @@
 - Contextual draw execution uses a sealed execution plan. Compile call topology,
   references to original local/prefix owners and final outgoing writes once per
   List. Binding routes stay with those original owners and directly select
-  each consumed slot. Build stage routing only when that stage is used; uniform
+  each consumed slot. Program-only probes use the original Program route and
+  do not construct the remaining binding selectors. Build stage routing only
+  when binding values are consumed; uniform
   and two-owner mask words need no dense leaf. Later prefix writes choose new
   routes, and an unmarked slot still reads the current incoming owner. Preserve
   the first symbolic-input validation step for each immutable local; cumulative

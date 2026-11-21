@@ -45,12 +45,6 @@ impl<'a> BindingProjection<'a> {
             })
     }
 
-    pub(in crate::graphics::guest_commands) fn source(
-        &self,
-    ) -> Option<&'a Arc<shader::native::Source>> {
-        self.owner(Slot::Program).source.as_ref()
-    }
-
     fn handle(&self, slot: Slot) -> Result<u64, BootFault> {
         match self.owner(slot).value(slot) {
             Value::Handle(value) => Ok(value),

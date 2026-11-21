@@ -56,7 +56,7 @@ impl<'a> DrawOperands<'a> {
         &self,
         stage: usize,
     ) -> Option<&'a Arc<shader::native::Source>> {
-        self.bindings(stage).source()
+        self.local.bindings.source(&self.incoming.registers, stage)
     }
 
     pub(in crate::graphics::guest_commands) fn textures(&self) -> Option<&'a DescriptorPool> {
