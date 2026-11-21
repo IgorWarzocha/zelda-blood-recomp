@@ -6,7 +6,7 @@ use super::{
     roots::Window,
     *,
 };
-use crate::graphics::guest_memory::{DescriptorCached, DescriptorStamp, DescriptorWitness};
+use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness};
 
 mod materials;
 mod recipes;
@@ -51,7 +51,7 @@ struct Entry {
     bindings: Arc<Bindings>,
     launch: Launch,
     graphics: Option<Arc<GraphicsInterface>>,
-    descriptor_witness: [[u64; 3]; 2],
+    descriptor_pools: [u64; 2],
     descriptor_usage: [bool; 2],
     words: RootWords,
     // Executables can survive descriptor revisions; only the resource recipe
@@ -83,6 +83,8 @@ impl Cache {
         self.requests += 1;
         if self.requests % 1024 == 0 {
             let (selections, builds, rows) = self.selections.totals();
+            let (slot_receipts, directory_receipts, exact_material_hits, directory_material_hits) =
+                self.selections.receipt_totals();
             let (classified, lent) = self.catalogues.row_totals();
             let (map_reused, map_bytes) = stable.directories.totals();
             let super::resident::NativeRows {
@@ -93,9 +95,11 @@ impl Cache {
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded}",
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits}",
                     self.requests - 1,
                     self.recipe_hits,
+                    compilation.material_link_hits,
+                    compilation.material_link_builds,
                 ),
             );
         }
@@ -120,15 +124,12 @@ impl Cache {
             analyzed = Some(analysis);
             usage
         };
-        let stamps = directory.stamps(descriptor_usage);
-        let descriptor_witness = stamps
-            .each_ref()
-            .map(|stamp| stamp.as_ref().map_or([0; 3], DescriptorStamp::key));
+        let descriptor_pools = directory.identities(descriptor_usage);
         if let Some(entries) = entries
             && let Some((hit, packet)) = entries.iter_mut().enumerate().find_map(|(i, entry)| {
                 let matches = entry.launch == input.launch
                     && entry.words == input.words
-                    && entry.descriptor_witness == descriptor_witness
+                    && entry.descriptor_pools == descriptor_pools
                     && (Arc::ptr_eq(&entry.bindings, input.bindings)
                         || &entry.bindings == input.bindings)
                     && entry.graphics.as_ref() == input.graphics;
@@ -152,7 +153,6 @@ impl Cache {
             entries.push_front(entry);
             return packet;
         }
-        let witnesses = stamps.map(|stamp| stamp.map(|stamp| stamp.witness()));
         let analysis = match analyzed {
             Some(analysis) => analysis,
             None => input.source.analysis().map_err(fault)?,
@@ -162,12 +162,14 @@ impl Cache {
             Descriptors::<CheckedView>::handle_words(input.source, &analysis, &banks, input.launch);
         let key = materials::Key {
             source: input.source.identity(),
-            directories: descriptor_witness,
+            directories: descriptor_pools,
             words,
             null_descriptor: device.caps().null_descriptor,
         };
         let catalogues = &mut self.catalogues;
-        let material = self.selections.select(key, &witnesses, |words| {
+        let selected = self.selections.select(key, |words| {
+            let witnesses = directory.stamps(descriptor_usage)
+                .map(|stamp| stamp.map(|stamp| stamp.witness()));
             let descriptors = Descriptors::select(
                 &analysis,
                 words,
@@ -191,16 +193,12 @@ impl Cache {
                         super::startup::hex(input.source.identity()), info.stage);
                 }
             }
-            Ok(resident::Material::new(descriptors, &analysis, words))
+            let witnesses = directory.selection_witnesses(&analysis, words, &descriptors, &witnesses)?;
+            Ok((resident::Material::new(descriptors, &analysis, words), witnesses))
         })?;
-        let mut specialization = n::Specialization::default();
-        if let Some(graphics) = input.graphics {
-            graphics.specialize(info.stage, &mut specialization);
-        }
-        material.descriptors.specialize(&mut specialization);
-        let caps = device.caps();
-        let specialization = super::startup::capability_spec(input.source, specialization, caps)?;
-        let (artifact, link) = compilation.compile(input.source, &specialization, caps)?;
+        let material = selected.material;
+        let (artifact, link) =
+            material.executable(compilation, input.source, input.graphics, device.caps())?;
         let mut windows = roots::windows(
             &analysis,
             input.bindings,
@@ -240,7 +238,7 @@ impl Cache {
                 }
             ),
             resident: None,
-            witnesses: witnesses.into_iter().flatten().collect(),
+            witnesses: selected.witnesses,
         });
         let packet = recipe.packet(stable, device, records);
         let witnesses = recipe.witnesses.clone();
@@ -251,7 +249,7 @@ impl Cache {
                 bindings: Arc::clone(input.bindings),
                 launch: input.launch,
                 graphics: input.graphics.cloned(),
-                descriptor_witness,
+                descriptor_pools,
                 descriptor_usage,
                 words: input.words,
                 _artifact: recipe.artifact.clone(),

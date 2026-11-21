@@ -101,6 +101,7 @@ impl Registry {
         let mut virtual_owner = false;
         let mut entries = self.0.lock().map_err(fault)?;
         for point in program.access_points() {
+            let mut writers_complete = true;
             let raw: Vec<_> = point
                 .physical
                 .iter()
@@ -109,6 +110,8 @@ impl Registry {
                 .collect();
             let mut images = Vec::new();
             for texture in &point.images {
+                writers_complete &=
+                    !texture.write || entries.owners.contains_key(&texture.surface.identity());
                 virtual_owner |= entries.collect_use(pools, texture, &mut images)?;
             }
             let mut materials = Vec::new();
@@ -117,6 +120,9 @@ impl Registry {
                 .iter()
                 .filter(|dir| !dir.texture_accesses().is_empty() || dir.ordered_count() != 0)
             {
+                writers_complete &= dir
+                    .texture_writes()
+                    .all(|w| entries.owners.contains_key(&w.surface.identity()));
                 let (rows, mapped) = entries.material(pools, dir)?;
                 virtual_owner |= mapped;
                 if rows.is_some() || dir.ordered_count() != 0 {
@@ -141,12 +147,23 @@ impl Registry {
                 }
             }
             if !raw.is_empty() || !images.is_empty() || !materials.is_empty() {
-                rows.push(AliasPoint {
+                let mut point = AliasPoint {
                     index: point.index,
                     raw,
                     images,
                     materials,
-                });
+                    writers: None,
+                };
+                // Concrete writers are already retained in material rows.
+                // Ordered/deferred linking can add only read-only sampled
+                // views, and rejects an ordered writable descriptor. Prove
+                // the full writer set once, before any optional selection.
+                // A failed full proof is not a fault until the actual subset
+                // reaches issue; keep that existing operation-time check.
+                if writers_complete {
+                    point.writers = replicas::check_writers(&point.raw, point.operands(None)).ok();
+                }
+                rows.push(point);
             }
         }
         Ok((rows, virtual_owner))

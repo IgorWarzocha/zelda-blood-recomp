@@ -1,6 +1,7 @@
 //! Check each page head independently while owned materialisation runs elsewhere.
 use super::{
     CpuGuard, CpuGuardFault, CpuGuardProgress,
+    observation::Observations,
     progress::{Queue, Work},
 };
 use crate::host::guard_linux::Event;
@@ -20,6 +21,7 @@ const VISIBILITY_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Attempt {
     generation: Option<u64>,
+    max_bytes: u64,
     started: Instant,
 }
 
@@ -44,6 +46,7 @@ pub(super) fn run(
     work: mpsc::Sender<(u64, Work)>,
 ) -> io::Result<()> {
     let mut pages: BTreeMap<u64, VecDeque<Pending>> = BTreeMap::new();
+    let mut observations = Observations::default();
     while !stop.load(Ordering::Acquire) {
         // Snapshot before admission so source notifications racing a Pending
         // result cannot be lost between the check and the condvar wait.
@@ -71,7 +74,7 @@ pub(super) fn run(
             if pending.materialising {
                 continue;
             }
-            match poll(&guard, pending, &*callback)? {
+            match poll(&guard, &queue, &mut observations, pending, &*callback)? {
                 Progress::Complete => {
                     events.pop_front();
                     queue.finish(address)?;
@@ -107,10 +110,18 @@ pub(super) fn run(
     Ok(())
 }
 
-fn poll(guard: &CpuGuard, pending: &mut Pending, callback: &Callback) -> io::Result<Progress> {
+fn poll(
+    guard: &CpuGuard,
+    queue: &Queue,
+    observations: &mut Observations,
+    pending: &mut Pending,
+    callback: &Callback,
+) -> io::Result<Progress> {
     if pending.attempt.is_none() {
+        let (generation, max_bytes) = observations.select(guard, queue, &pending.event)?;
         pending.attempt = Some(Attempt {
-            generation: guard.state()?.pages.generation(pending.event.address),
+            generation,
+            max_bytes,
             started: Instant::now(),
         });
     }
@@ -123,6 +134,7 @@ fn poll(guard: &CpuGuard, pending: &mut Pending, callback: &Callback) -> io::Res
             address: pending.event.address,
             generation,
             write: pending.event.write,
+            max_bytes: attempt.max_bytes,
         };
         match callback(fault).map_err(io::Error::other)? {
             CpuGuardProgress::Ready => {}

@@ -1,9 +1,9 @@
 //! Encode ordered native Vulkan commands and their in-list dependencies.
+use super::{buffers, images::Images, rendering::Rendering};
 use crate::{
     Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer, timestamp::Batch,
 };
 use ash::vk;
-use std::collections::HashMap;
 
 fn dependency(
     ctx: &Context,
@@ -26,151 +26,116 @@ fn dependency(
     }
 }
 
-pub(super) fn record_op(
+pub(super) fn record_op<'a>(
     ctx: &Context,
     cmd: vk::CommandBuffer,
-    op: &Op,
+    op: &'a Op,
     seen: &mut Hazards,
-    images: &mut HashMap<vk::Image, Transfer>,
+    images: &mut Images,
+    rendering: &mut Rendering<'a>,
     published_reads: &mut u64,
+    buffer_work: &mut [u64; 4],
     timestamps: Option<&Batch>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
+    if !matches!(op, Op::Launch(launch) if launch.draw().is_some()) {
+        rendering.end(ctx, cmd);
+    }
+    let uses = buffers::uses(op);
     if let Op::Timestamp(report) = op {
         before_execute();
         // Sample TOP before synchronization for the destination write.
         timestamps
             .expect("retained timestamp batch")
             .report(cmd, report);
-        seen.record(&report.dst, true);
+        seen.released(&uses);
         return Ok(());
     }
-    let conflict = match op {
-        Op::ReadBlocks(r) => seen.conflicts(&r.target, true),
-        Op::Astc(d) => {
-            let mut hit = false;
-            d.spans(|s| hit |= seen.conflicts(s, false));
-            hit
-        }
-        Op::Regions(r) => seen.conflicts(&r.buffer, r.read),
-        Op::Launch(l) => {
-            let mut hit = false;
-            l.spans(|s, w| hit |= seen.conflicts(s, w));
-            hit
-        }
-        Op::Copy { src, dst } => seen.conflicts(src, false) || seen.conflicts(dst, true),
-        Op::Fill { dst, .. } => seen.conflicts(dst, true),
-        Op::Image(copy) => seen.conflicts(&copy.buffer, copy.transfer == Transfer::Read),
-        Op::UploadImage(up) => seen.conflicts(&up.source, false),
-        _ => false,
-    };
-    if conflict {
-        let all = vk::PipelineStageFlags2::ALL_COMMANDS;
-        let memory = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
-        dependency(ctx, cmd, all, all, memory, memory);
-        seen.clear()
+    let dependencies = seen.dependencies(&uses);
+    let continue_rendering = matches!(op, Op::Launch(launch)
+        if dependencies.is_empty() && rendering.continues(launch, images));
+    if !continue_rendering {
+        rendering.end(ctx, cmd);
     }
+    if !dependencies.is_empty() {
+        buffer_work[1] += 1;
+        buffer_work[2] += dependencies.len() as u64;
+        buffer_work[3] += dependencies.iter().map(|b| b.size).sum::<u64>();
+        unsafe {
+            ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&dependencies),
+            );
+        }
+    }
+    seen.record(&uses);
     if let Op::Launch(l) = op {
-        l.spans(|s, w| seen.record(s, w));
-        l.image_dependencies(|s, w, shader_read| {
-            let current = if w { Transfer::Write } else { Transfer::Read };
-            let prior = images.get(&s.0.handle).copied();
-            if shader_read && prior.is_none() {
-                // The preceding native program releases its produced images
-                // to shader reads on this single physical queue.
-                *published_reads += 1;
-                // Leave absent until a write or an explicit full acquire.
-                // A subsequent transfer/attachment reader still needs its
-                // own scope and cannot inherit shader-only visibility.
-                return;
-            }
-            if prior != Some(Transfer::Read) || w {
-                s.0.barrier(
-                    cmd,
-                    false,
-                    vk::PipelineStageFlags2::ALL_COMMANDS,
-                    if w {
-                        vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
-                    } else {
-                        vk::AccessFlags2::MEMORY_READ
-                    },
-                );
-            }
-            images.insert(s.0.handle, current);
-        });
+        let [published, scoped, removed] = images.launch(cmd, l.image_uses(), continue_rendering);
+        *published_reads += published;
+        rendering.work[2] += scoped;
+        rendering.work[3] += removed;
         before_execute();
-        return l.encode(cmd);
+        l.encode(cmd, continue_rendering)?;
+        if let Some(draw) = l.draw() {
+            rendering.accept(draw, continue_rendering);
+        }
+        return Ok(());
     }
     before_execute();
     match op {
+        Op::SampleBoundary(..) => {}
+        Op::SampleReduce(reduction) => reduction.record(cmd),
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {
             scene.record(cmd)?;
-            scene.spans(|span| seen.record(span, false));
             scene.images(|surface, _, write| {
-                images.insert(
-                    surface.0.handle,
-                    if write {
-                        Transfer::Write
-                    } else {
-                        Transfer::Read
-                    },
-                );
+                if write {
+                    images.write(surface.0.handle);
+                } else {
+                    images.other_read(surface.0.handle);
+                }
             });
         }
         Op::TileTransfer(t) => {
             t.record(cmd);
-            images.insert(
-                t.image().0.handle,
-                if t.to_image() {
-                    Transfer::Write
-                } else {
-                    Transfer::Read
-                },
-            );
+            if t.to_image() {
+                images.write(t.image().0.handle);
+            } else {
+                images.other_read(t.image().0.handle);
+            }
         }
         Op::ReadBlocks(r) => {
-            seen.record(&r.target, true);
             r.record(cmd);
-            images.insert(r.image.0.handle, Transfer::Read);
+            // This reads retained compressed blocks, not the decoded Vulkan image.
         }
         Op::Astc(d) => {
-            d.spans(|s| seen.record(s, false));
             d.record(cmd);
-            images.insert(d.image().0.handle, Transfer::Write);
+            images.write(d.image().0.handle);
         }
         Op::CopyImage(c) => {
             c.record(cmd);
-            images.insert(c.src.0.handle, Transfer::Read);
-            images.insert(c.dst.0.handle, Transfer::Write);
+            images.other_read(c.src.0.handle);
+            images.write(c.dst.0.handle);
         }
         Op::Regions(r) => {
-            seen.record(&r.buffer, r.read);
             r.record(cmd);
-            images.insert(
-                r.image.0.handle,
-                if r.read {
-                    Transfer::Read
-                } else {
-                    Transfer::Write
-                },
-            );
+            if r.read {
+                images.copy_read(r.image.0.handle);
+            } else {
+                images.write(r.image.0.handle);
+            }
         }
         Op::Clear(c) => {
             let s = c.view.surface();
-            s.0.barrier(
-                cmd,
-                false,
-                vk::PipelineStageFlags2::ALL_GRAPHICS,
-                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-            );
-            images.insert(s.0.handle, Transfer::Write);
+            let (stages, access) = c.destination();
+            s.0.barrier(cmd, false, stages, access);
+            images.write(s.0.handle);
             c.encode(cmd);
         }
         Op::ClearTexture(c) => {
             c.encode(cmd);
-            images.insert(c.surface.0.handle, Transfer::Write);
+            images.write(c.surface.0.handle);
         }
         Op::InitializeImage(surface) => {
             surface.0.barrier(
@@ -179,20 +144,21 @@ pub(super) fn record_op(
                 vk::PipelineStageFlags2::ALL_COMMANDS,
                 vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
             );
-            images.insert(surface.0.handle, Transfer::Write);
+            images.write(surface.0.handle);
         }
         Op::UploadImage(up) => {
-            seen.record(&up.source, false);
             up.record(cmd);
-            images.insert(up.target.0.handle, Transfer::Write);
+            images.write(up.target.0.handle);
         }
         Op::Image(copy) => {
-            seen.record(&copy.buffer, copy.transfer == Transfer::Read);
-            copy.record(cmd, images.insert(copy.surface.0.handle, copy.transfer));
+            copy.record(cmd, images.copied(copy.surface.0.handle));
+            if copy.transfer == Transfer::Read {
+                images.copy_read(copy.surface.0.handle);
+            } else {
+                images.write(copy.surface.0.handle);
+            }
         }
         Op::Copy { src, dst } => {
-            seen.record(src, false);
-            seen.record(dst, true);
             let region = [vk::BufferCopy {
                 src_offset: src.offset,
                 dst_offset: dst.offset,
@@ -203,13 +169,10 @@ pub(super) fn record_op(
                     .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &region)
             }
         }
-        Op::Fill { dst, word } => {
-            seen.record(dst, true);
-            unsafe {
-                ctx.vk
-                    .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)
-            }
-        }
+        Op::Fill { dst, word } => unsafe {
+            ctx.vk
+                .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)
+        },
         Op::Barrier => {
             let stages = vk::PipelineStageFlags2::ALL_COMMANDS;
             let access = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;

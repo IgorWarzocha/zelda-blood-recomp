@@ -40,6 +40,7 @@ impl Prepared {
             constant_targets.as_ref(),
         );
         let dispatch = crate::blocks::plan(
+            &guest.words,
             &instructions,
             calls.as_ref(),
             constant_targets,
@@ -70,6 +71,7 @@ impl Prepared {
         bytes = bytes.saturating_add(vector_bytes(&self.guest.words));
         bytes = bytes.saturating_add(vector_bytes(&self.instructions));
         bytes = bytes.saturating_add(vector_bytes(&self.dispatch.steps));
+        bytes = bytes.saturating_add(self.dispatch.chains.retained_bytes());
         bytes = bytes.saturating_add(
             self.dispatch
                 .constant_targets

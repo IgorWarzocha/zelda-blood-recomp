@@ -1,11 +1,12 @@
 use super::{
     BootFault, Call, DeviceRef, GuestDevice, List, State, add, fault,
-    list::{Context, Realize},
-    schedule::{self, Batch, Work},
+    list::Context,
+    schedule::{self, Work},
     sync::{self, Issue, SyncPoint},
 };
 use crate::active;
 use std::{collections::VecDeque, sync::Arc};
+mod stream;
 
 pub(super) struct Queue {
     samples: Option<nvn::Samples>,
@@ -306,34 +307,6 @@ fn builder(state: &State, call: &mut Call<'_>, name: &str) -> Result<bool, BootF
     Ok(true)
 }
 
-fn submit(
-    queue: &mut Queue,
-    owner: &mut Realize<'_>,
-    lists: &[Arc<List>],
-) -> Result<(), BootFault> {
-    let mut bytes = queue.command_bytes;
-    let mut context = queue.context.clone();
-    let mut realized = Vec::with_capacity(lists.len());
-    for list in lists {
-        if !queue.device.same_device(&list.device) {
-            return Err(fault(
-                "submitted NVN command list belongs to another device",
-            ));
-        }
-        bytes = add(bytes, list.command_bytes)?;
-        let (native, outgoing) = list.realize(&context, owner)?;
-        realized.push(native);
-        context = outgoing;
-    }
-    Batch::check_new(&realized, owner.resources)?;
-    let control_bytes = add(queue.control_bytes, lists.len() as u64 * 64)?;
-    queue.work.push_back(Work::Batch(Batch::new(realized)?));
-    queue.context = context;
-    queue.command_bytes = bytes;
-    queue.control_bytes = control_bytes;
-    Ok(())
-}
-
 pub(in crate::graphics) struct Prepared {
     lists: Vec<Arc<List>>,
     values: std::collections::BTreeMap<u64, u64>,
@@ -366,41 +339,7 @@ impl Prepared {
         guest: &mut GuestDevice,
         address: u64,
     ) -> Result<(), BootFault> {
-        let state = &mut guest.commands;
-        if state.recording_pool.is_none() {
-            let wake = state.wake.clone();
-            state.recording_pool =
-                Some(nvn::RecordingPool::start(move || wake.notify()).map_err(fault)?);
-        }
-        let queue = state
-            .queues
-            .get_mut(&address)
-            .ok_or_else(|| fault(("invalid NVN queue", address)))?;
-        let modes = queue.device.modes()?;
-        let samples = queue.samples.clone();
-        let identity = queue.identity;
-        let realize = platform::frame_trace::Span::begin(
-            "nvn_submit_realize",
-            format_args!("queue={address} lists={}", self.lists.len()),
-        );
-        submit(
-            queue,
-            &mut Realize {
-                queue: identity,
-                samples: samples.as_ref(),
-                values: &self.values,
-                device: &mut guest.device,
-                resources: &mut guest.resources,
-                shaders: &mut guest.shaders,
-                render: &mut state.render,
-                recording_pool: state.recording_pool.as_ref().unwrap(),
-                modes,
-                scene_enabled: guest.scene.is_some(),
-            },
-            &self.lists,
-        )?;
-        drop(realize);
-        wake_queue(guest, address)
+        stream::submit(self, guest, address)
     }
 }
 

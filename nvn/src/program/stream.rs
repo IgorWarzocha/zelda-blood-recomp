@@ -1,11 +1,13 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
-use super::{Source, encode::record_op, ordered, probe::Marks, window_trace};
+use super::{
+    Source, buffers, encode::record_op, images::Images, ordered, probe::Marks,
+    rendering::Rendering, window_trace,
+};
 use crate::{
     Error,
-    allocation::{Buffer, Span},
     commands::Op,
     context::Context,
-    hazards::{Hazards, Ranges},
+    hazards::{Hazards, Uses, access},
     surface::{Surface, Transfer},
 };
 use ash::vk;
@@ -20,6 +22,9 @@ pub(super) struct Stream<'a> {
 }
 
 pub(super) struct Recorded {
+    pub samples: crate::samples::Effects,
+    pub rendering_work: [u64; 4],
+    pub buffer_work: [u64; 4],
     pub writes: Vec<Surface>,
     pub has_shaders: bool,
     pub scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -28,13 +33,10 @@ pub(super) struct Recorded {
     pub reader_releases: u64,
 }
 
-const TRANSFER: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::ALL_TRANSFER;
-fn rw() -> vk::AccessFlags2 {
-    vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE
-}
-
 #[derive(Default)]
 struct Summary {
+    rendering_work: [u64; 4],
+    buffer_work: [u64; 4],
     writes: HashMap<vk::Image, Surface>,
     published_reads: u64,
     reader_releases: u64,
@@ -49,6 +51,7 @@ pub(super) fn record<'a>(
     cmd: vk::CommandBuffer,
     timestamps: Option<&crate::timestamp::Batch>,
     marks: Option<Marks>,
+    query_slots: Option<&[crate::samples::query::Query]>,
 ) -> Result<Recorded, Error> {
     let one_time = marks.is_some() || streams.clone().any(|s| s.source.metadata().has_scene);
     unsafe {
@@ -66,11 +69,23 @@ pub(super) fn record<'a>(
     }
     let mut summary = Summary::default();
     let mut mark_index = 0;
+    let mut samples = crate::samples::Recording::new(query_slots);
     for stream in streams {
-        stream.record_fragment(cmd, timestamps, marks, &mut mark_index, &mut summary)?;
+        stream.record_fragment(
+            cmd,
+            timestamps,
+            marks,
+            &mut mark_index,
+            &mut summary,
+            &mut samples,
+        )?;
     }
+    let samples = samples.finish(cmd)?;
     unsafe { ctx.vk.end_command_buffer(cmd) }?;
     Ok(Recorded {
+        samples,
+        rendering_work: summary.rendering_work,
+        buffer_work: summary.buffer_work,
         writes: summary.writes.into_values().collect(),
         has_shaders: summary.has_shaders,
         scene: summary.scene,
@@ -92,9 +107,10 @@ impl<'a> Stream<'a> {
         marks: Option<Marks>,
         mark_index: &mut u32,
         summary: &mut Summary,
+        samples: &mut crate::samples::Recording<'_>,
     ) -> Result<(), Error> {
         let Self { ctx, source, .. } = self;
-        let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
+        let mut buffer_uses = Uses::default();
         let mut fragment_writes = HashMap::new();
         let writes = &mut fragment_writes;
         let mut has_shaders = false;
@@ -102,17 +118,10 @@ impl<'a> Stream<'a> {
             if let Some(extent) = source.window_extent {
                 summary.window_writes.record(extent, seq, op);
             }
-            let mut add = |s: &Span| {
-                buffers
-                    .entry(s.buffer.handle)
-                    .or_insert_with(|| (s.buffer.clone(), Ranges::default()))
-                    .1
-                    .insert(s.offset, s.offset + s.len)
-            };
+            buffers::visit(op, |span, scope| buffer_uses.add(span, scope));
             match op {
-                Op::Timestamp(t) => add(&t.dst),
+                Op::Timestamp(_) => {}
                 Op::Scene(scene) => {
-                    scene.spans(add);
                     scene.images(|s, _, write| {
                         if write {
                             writes.entry(s.0.handle).or_insert_with(|| s.clone());
@@ -126,9 +135,8 @@ impl<'a> Stream<'a> {
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
                     }
                 }
-                Op::ReadBlocks(r) => add(&r.target),
+                Op::ReadBlocks(_) => {}
                 Op::Astc(d) => {
-                    d.spans(add);
                     writes
                         .entry(d.image().0.handle)
                         .or_insert_with(|| d.image().clone());
@@ -139,7 +147,6 @@ impl<'a> Stream<'a> {
                         .or_insert_with(|| c.dst.clone());
                 }
                 Op::Regions(r) => {
-                    add(&r.buffer);
                     if !r.read {
                         writes
                             .entry(r.image.0.handle)
@@ -155,68 +162,34 @@ impl<'a> Stream<'a> {
                     writes.entry(s.0.handle).or_insert_with(|| s.clone());
                 }
                 Op::Launch(l) => {
-                    l.spans(|s, _| add(s));
-                    l.written_images(|s| {
+                    l.physical_image_writes(|s| {
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
                     });
                     has_shaders = true;
                 }
-                Op::Copy { src, dst } => {
-                    add(src);
-                    add(dst)
-                }
-                Op::Fill { dst, .. } => add(dst),
-                Op::HostRead(dst) => add(dst.span()),
-                Op::HostRaw(_) => {}
+                Op::Copy { .. } | Op::Fill { .. } | Op::HostRead(_) | Op::HostRaw(_) => {}
                 Op::InitializeImage(image) => {
                     writes
                         .entry(image.0.handle)
                         .or_insert_with(|| image.clone());
                 }
                 Op::UploadImage(up) => {
-                    add(&up.source);
                     writes
                         .entry(up.target.0.handle)
                         .or_insert_with(|| up.target.clone());
                 }
                 Op::Image(copy) => {
-                    add(&copy.buffer);
                     if copy.transfer != Transfer::Read {
                         writes
                             .entry(copy.surface.0.handle)
                             .or_insert_with(|| copy.surface.clone());
                     }
                 }
-                Op::Barrier => {}
+                Op::Barrier | Op::SampleBoundary(..) | Op::SampleReduce(_) => {}
             }
         }
-        let mut entry = Vec::new();
-        for (_, (buffer, ranges)) in buffers {
-            for (a, b) in ranges.into_iter() {
-                entry.push(
-                    vk::BufferMemoryBarrier2::default()
-                        .buffer(buffer.handle)
-                        .offset(a)
-                        .size(b - a)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                        .src_access_mask(
-                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-                        )
-                        .dst_stage_mask(if !has_shaders {
-                            TRANSFER
-                        } else {
-                            vk::PipelineStageFlags2::ALL_COMMANDS
-                        })
-                        .dst_access_mask(if !has_shaders {
-                            rw()
-                        } else {
-                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
-                        }),
-                );
-            }
-        }
+        let entry = access::entry(&buffer_uses.finish());
+        summary.buffer_work[0] += entry.len() as u64;
         summary.has_shaders |= has_shaders;
         // Keep the original entry dependency and image/sampling state at
         // each fragment boundary even when Vulkan sees one command buffer.
@@ -229,35 +202,25 @@ impl<'a> Stream<'a> {
             }
         }
         let mut seen = Hazards::default();
-        let mut images = HashMap::new();
+        let mut images = Images::default();
+        let mut rendering = Rendering::default();
         if let Some(batch) = &timestamps {
             batch.begin(cmd);
         }
-        let mut active: Option<&crate::Samples> = None;
         for op in self.ops() {
-            let next = match op {
-                Op::Launch(l) => l.samples.as_ref(),
-                _ => None,
-            };
-            if let Some(prior) = active
-                && !next.is_some_and(|s| s.same(prior))
-            {
-                prior.end(cmd);
-                active = None;
+            if samples.needs_outside_rendering(op) {
+                rendering.end(ctx, cmd);
             }
-            if let Some(samples) = next
-                && active.is_none()
-            {
-                samples.begin(cmd);
-                active = Some(samples);
-            }
+            samples.before(cmd, op)?;
             record_op(
                 ctx,
                 cmd,
                 op,
                 &mut seen,
                 &mut images,
+                &mut rendering,
                 &mut summary.published_reads,
+                &mut summary.buffer_work,
                 timestamps,
                 || {
                     if let Some(marks) = marks {
@@ -270,8 +233,9 @@ impl<'a> Stream<'a> {
                 marks.mark(ctx, cmd, *mark_index);
             }
         }
-        if let Some(prior) = active {
-            prior.end(cmd);
+        rendering.end(ctx, cmd);
+        for (total, fragment) in summary.rendering_work.iter_mut().zip(rendering.work) {
+            *total += fragment;
         }
         // Fused fragments preserve original queue entry dependencies. A
         // preceding fragment in this same command buffer has not reached the

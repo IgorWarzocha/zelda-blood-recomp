@@ -1,4 +1,6 @@
 use crate::decode::{BranchGuard, Guard, Inst};
+mod chains;
+pub(crate) use chains::Chains;
 mod constant_targets;
 pub(crate) use constant_targets::ConstantTargets;
 mod returns;
@@ -42,17 +44,20 @@ pub(crate) struct Plan {
     pub steps: Vec<Step>,
     pub instruction_dispatch: bool,
     pub constant_targets: Option<ConstantTargets>,
+    pub chains: Chains,
 }
 
 pub(crate) fn plan(
+    words: &[crate::instruction::Word],
     insts: &[Inst],
     calls: Option<&std::collections::BTreeMap<usize, Call>>,
     constant_targets: Option<ConstantTargets>,
     extra_entries: impl Iterator<Item = usize>,
 ) -> Plan {
     let indirect = calls.is_none() && constant_targets.is_none();
+    let extra_entries: Vec<_> = extra_entries.collect();
     let mut leaders = std::collections::BTreeSet::from([0, insts.len()]);
-    leaders.extend(extra_entries);
+    leaders.extend(extra_entries.iter().copied());
     if let Some(targets) = &constant_targets {
         leaders.extend(targets.entries().iter().copied());
     }
@@ -75,7 +80,7 @@ pub(crate) fn plan(
         }
     }
     let leaders: Vec<_> = leaders.into_iter().filter(|&i| i <= insts.len()).collect();
-    let steps = leaders
+    let steps: Vec<_> = leaders
         .windows(2)
         .filter(|range| range[0] < range[1])
         .map(|range| {
@@ -137,10 +142,18 @@ pub(crate) fn plan(
             }
         })
         .collect();
+    let chains = Chains::prove(
+        words,
+        &steps,
+        calls,
+        constant_targets.as_ref(),
+        &extra_entries,
+    );
     Plan {
         steps,
         instruction_dispatch: indirect,
         constant_targets,
+        chains,
     }
 }
 

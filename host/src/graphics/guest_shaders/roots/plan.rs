@@ -1,0 +1,266 @@
+//! Replace whole-binding access with exhaustive, immutable consumer ranges.
+//! Unknown source alternatives and failed queued resolution retain their own
+//! access classes. Candidate discovery never establishes completeness.
+use super::*;
+
+const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
+
+#[derive(Clone, Copy)]
+enum Failure {
+    Authority,
+    Expression,
+    Boundary,
+}
+
+#[derive(Default)]
+struct Counts {
+    exact: [u64; 2],
+    authority: u32,
+    expression: u32,
+    boundary: u32,
+}
+
+impl Counts {
+    fn failed(&mut self, failure: Failure, access: u32) {
+        match failure {
+            Failure::Authority => self.authority |= access,
+            Failure::Expression => self.expression |= access,
+            Failure::Boundary => self.boundary |= access,
+        }
+    }
+
+    fn fallback(&self) -> u32 {
+        self.authority | self.expression | self.boundary
+    }
+}
+
+pub(in crate::graphics::guest_shaders) fn windows(
+    analysis: &n::Analysis,
+    bindings: &Bindings,
+    banks: &Banks,
+    source: &n::Source,
+    launch: Launch,
+) -> Vec<Window> {
+    let access = analysis.global_access & ACCESS;
+    if access == 0 {
+        return Vec::new();
+    }
+    let info = analysis.program;
+    let bound: Vec<_> = bindings.ubo[..usize::from(info.driver.uniform_buffers)]
+        .iter()
+        .map(|&range| Window {
+            range,
+            access: access & n::ACCESS_READ,
+        })
+        .chain(
+            bindings.ssbo[..usize::from(info.driver.storage_buffers)]
+                .iter()
+                .map(|&range| Window { range, access }),
+        )
+        .filter(|w| w.range.address != 0 && w.range.size != 0 && w.access != 0)
+        .collect();
+    // Missing geometry does not invent one invocation. Constant expressions
+    // and source-bounded scalar values still resolve without any builtin.
+    let (groups, local) = match launch {
+        Launch::Compute(groups) => (groups, info.local_size),
+        _ => ([0; 3], [0; 3]),
+    };
+    let mut evaluator = n::ScalarEvaluator::new(groups, local);
+    let mut windows = Vec::new();
+    let mut counts = Counts::default();
+    let mut represented = analysis.unresolved_global_access & ACCESS;
+    for root in &analysis.indexed_global_roots {
+        let permission = root.access & access;
+        if permission == 0 {
+            continue;
+        }
+        represented |= permission;
+        match admit(
+            root,
+            banks,
+            source,
+            launch,
+            &bound,
+            &mut evaluator,
+            &mut windows,
+        ) {
+            Ok(()) => {
+                for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
+                    counts.exact[i] += u64::from(permission & bit != 0);
+                }
+            }
+            Err(failure) => counts.failed(failure, permission),
+        }
+    }
+    // Only the converged indexed analysis proves coverage. The older roots
+    // are may-candidates, including consumers whose other producers are unknown.
+    let source_unknown = (analysis.unresolved_global_access | access & !represented) & access;
+    let fallback = source_unknown | counts.fallback();
+    windows.extend(bound.iter().filter_map(|window| {
+        let access = window.access & fallback;
+        (access != 0).then_some(Window { access, ..*window })
+    }));
+    candidates::append(analysis, banks, source, launch, &mut windows);
+    let windows = coalesce(windows);
+    trace(source, source_unknown, fallback, &counts, &bound, &windows);
+    windows
+}
+
+fn admit(
+    root: &n::IndexedGlobalRoot,
+    banks: &Banks,
+    source: &n::Source,
+    launch: Launch,
+    bound: &[Window],
+    evaluator: &mut n::ScalarEvaluator,
+    windows: &mut Vec<Window>,
+) -> Result<(), Failure> {
+    // GPU table loads and even currently CPU-readable guest bytes can change
+    // in an earlier queued command. They need an original queued authority
+    // witness, which candidate/history capture deliberately does not provide.
+    if root.path.depth != 0 {
+        return Err(Failure::Authority);
+    }
+    let len = match banks.banks.get(usize::from(root.bank)) {
+        Some(Bank::Bytes(bytes)) => bytes.len(),
+        Some(Bank::Source { len, .. }) => *len,
+        _ => return Err(Failure::Authority),
+    };
+    let byte = root.byte as usize;
+    if root.stride == 0 || !byte.is_multiple_of(4) || len < 8 || byte > len - 8 {
+        return Err(Failure::Boundary);
+    }
+    let mut word = |bank, byte| banks.word(source, launch, bank, byte);
+    let shape = &root.extent;
+    let extent = shape
+        .displacement
+        .as_ref()
+        .and_then(|d| d.evaluate_with(|term| evaluator.enclosing(term, &mut word)))
+        .ok_or(Failure::Expression)?;
+    // Driver/source/root banks fault on an out-of-range word. The guest
+    // uniform banks that can instead return partial zeros were excluded above.
+    for at in (byte..=len - 8).step_by(root.stride as usize) {
+        let at = u32::try_from(at).map_err(|_| Failure::Boundary)?;
+        let pointer = word(root.bank, at)
+            .zip(at.checked_add(4).and_then(|at| word(root.bank, at)))
+            .map(|(lo, hi)| u64::from(lo) | u64::from(hi) << 32)
+            .ok_or(Failure::Authority)?;
+        let (start, end) = pointer
+            .checked_add_signed(extent.min)
+            .zip(
+                pointer
+                    .checked_add_signed(extent.max)
+                    .and_then(|end| end.checked_add(u64::from(shape.bytes))),
+            )
+            .filter(|(start, end)| start < end)
+            .ok_or(Failure::Boundary)?;
+        // A complete consumer range must fit a queued logical binding. The
+        // resident owner resolves its actual mappings, preserving sparse holes
+        // and mapping incarnations. Unbound nominees retain ordinary fallback.
+        if !bound.iter().any(|window| {
+            window.range.address <= start
+                && window
+                    .range
+                    .address
+                    .checked_add(window.range.size)
+                    .is_some_and(|bound| end <= bound)
+        }) {
+            return Err(Failure::Boundary);
+        }
+        windows.push(Window {
+            range: Range {
+                address: start,
+                size: end - start,
+            },
+            access: root.access & ACCESS,
+        });
+    }
+    Ok(())
+}
+
+/// Coalesce logical declarations before acquiring physical owners. Interior
+/// READ/WRITE boundaries and holes survive; resident_uses proves each backing.
+fn coalesce(windows: Vec<Window>) -> Vec<Window> {
+    // Keep invalid declarations for the normal mapping fault path.
+    if windows
+        .iter()
+        .any(|w| w.range.address.checked_add(w.range.size).is_none())
+    {
+        return windows;
+    }
+    let mut edges = BTreeMap::<u64, [i64; 2]>::new();
+    for window in windows {
+        let end = window.range.address + window.range.size;
+        for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
+            if window.access & bit != 0 {
+                edges.entry(window.range.address).or_default()[i] += 1;
+                edges.entry(end).or_default()[i] -= 1;
+            }
+        }
+    }
+    let mut windows = Vec::<Window>::new();
+    let mut active = [0; 2];
+    let mut previous = 0;
+    for (address, delta) in edges {
+        let access = (if active[0] > 0 { n::ACCESS_READ } else { 0 })
+            | (if active[1] > 0 { n::ACCESS_WRITE } else { 0 });
+        if access != 0 {
+            if let Some(last) = windows.last_mut().filter(|window| {
+                window.access == access && window.range.address + window.range.size == previous
+            }) {
+                last.range.size += address - previous;
+            } else {
+                windows.push(Window {
+                    range: Range {
+                        address: previous,
+                        size: address - previous,
+                    },
+                    access,
+                });
+            }
+        }
+        previous = address;
+        for i in 0..2 {
+            active[i] += delta[i];
+        }
+    }
+    windows
+}
+
+fn trace(
+    source: &n::Source,
+    source_unknown: u32,
+    fallback: u32,
+    counts: &Counts,
+    bound: &[Window],
+    windows: &[Window],
+) {
+    if !platform::frame_trace::event_enabled("nvn_global_access_plan") {
+        return;
+    }
+    let bytes = |windows: &[Window], bit| {
+        windows
+            .iter()
+            .filter(|w| w.access & bit != 0)
+            .fold(0u64, |n, w| n.saturating_add(w.range.size))
+    };
+    platform::frame_trace::event(
+        "nvn_global_access_plan",
+        format_args!(
+            "scope=global_access_plan source={} exact_read_roots={} exact_write_roots={} read_fallback={} write_fallback={} source_unknown_access={source_unknown} queued_authority_access={} queued_expression_access={} queued_boundary_access={} declared_read_bytes={} declared_write_bytes={} planned_read_bytes={} planned_write_bytes={} planned_windows={}",
+            super::super::startup::hex(source.identity()),
+            counts.exact[0],
+            counts.exact[1],
+            u8::from(fallback & n::ACCESS_READ != 0),
+            u8::from(fallback & n::ACCESS_WRITE != 0),
+            counts.authority,
+            counts.expression,
+            counts.boundary,
+            bytes(bound, n::ACCESS_READ),
+            bytes(bound, n::ACCESS_WRITE),
+            bytes(windows, n::ACCESS_READ),
+            bytes(windows, n::ACCESS_WRITE),
+            windows.len(),
+        ),
+    );
+}

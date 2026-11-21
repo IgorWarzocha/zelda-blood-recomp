@@ -2,7 +2,10 @@
 //! stream of SDK calls. An inherited suffix is realized once per compatible
 //! incoming state and reused by both CallCommands and queue submission.
 mod encode;
+mod native;
 mod pending;
+mod stream;
+mod variants;
 use super::{
     BootFault, DeviceModes, DeviceRef, Point, bindings::Registers, clear::Clear, compute::Dispatch,
     context_inputs::Inputs, draw_args::Draw, fault, graphics::Graphics, render,
@@ -17,6 +20,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
+pub(super) use stream::Publisher;
+use stream::{Cursor, Output};
 
 #[derive(Clone)]
 pub(super) struct Context {
@@ -223,203 +228,5 @@ impl Draft {
             inputs,
             variants: Default::default(),
         }
-    }
-}
-
-impl Native {
-    fn encode(
-        &mut self,
-        operation: &Launch,
-        context: &Context,
-        owner: &mut Realize<'_>,
-        pending: &mut Option<nvn::Recording>,
-    ) -> Result<(), BootFault> {
-        let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
-        self.requirements.contextual();
-        match operation {
-            Launch::Samples(dst) => {
-                let samples = owner
-                    .samples
-                    .ok_or_else(|| fault("NVN samples passed needs precise occlusion queries"))?;
-                owner
-                    .device
-                    .record(recording, |r| match dst {
-                        Some(dst) => samples.report(r, dst),
-                        None => samples.reset(r),
-                    })
-                    .map_err(fault)?;
-            }
-            Launch::Clear(clear) => {
-                self.requirements.modes(owner.modes)?;
-                clear.record(&context.graphics, owner.modes, owner.device, recording)?;
-            }
-            Launch::Draw(draw) => {
-                self.requirements.modes(owner.modes)?;
-                let scene = owner.render.record(
-                    *draw,
-                    &context.graphics,
-                    &context.registers,
-                    owner.modes,
-                    owner.shaders,
-                    owner.resources,
-                    owner.device,
-                    recording,
-                    &mut self.requirements,
-                    owner.scene_enabled,
-                    owner.samples,
-                    owner.recording_pool,
-                )?;
-                match scene {
-                    Some(render::SceneDraw::Before { marker, draw }) => {
-                        self.flush(owner, pending)?;
-                        self.point(self.programs.len(), &Point::Scene(marker));
-                        *pending = Some(draw);
-                    }
-                    Some(render::SceneDraw::After(marker)) => {
-                        self.flush(owner, pending)?;
-                        self.point(self.programs.len(), &Point::Scene(marker));
-                    }
-                    None => {}
-                }
-            }
-            Launch::Dispatch(dispatch) => {
-                let marker = dispatch.encode(
-                    &context.registers,
-                    owner.shaders,
-                    owner.resources,
-                    owner.device,
-                    recording,
-                    &mut self.requirements,
-                    owner.scene_enabled,
-                    owner.recording_pool,
-                )?;
-                if let Some(marker) = marker {
-                    self.flush(owner, pending)?;
-                    self.point(self.programs.len(), &Point::Scene(marker));
-                }
-            }
-            Launch::Texture(copy) => copy.encode(owner.device, recording, context.strides)?,
-        }
-        Ok(())
-    }
-
-    fn append(&mut self, child: &Self) -> Result<(), BootFault> {
-        self.unstable |= child.unstable;
-        let offset = self.programs.len();
-        for (at, point) in &child.points {
-            self.point(at + offset, point);
-        }
-        self.programs.extend_from_slice(&child.programs);
-        self.requirements.include(&child.requirements)
-    }
-
-    fn point(&mut self, at: usize, point: &Point) {
-        if let Point::Engine(engine) = point {
-            if self.engine == Some(*engine) {
-                return;
-            }
-            self.engine = Some(*engine);
-        }
-        self.points.push((at, point.clone()));
-    }
-
-    fn flush(
-        &mut self,
-        owner: &Realize<'_>,
-        pending: &mut Option<nvn::Recording>,
-    ) -> Result<(), BootFault> {
-        if let Some(pending) = pending.take() {
-            if matches!(pending.pipelines_ready(), Ok(true)) {
-                let source = owner
-                    .device
-                    .finish_retained(pending, owner.recording_pool)
-                    .map_err(fault)?;
-                self.programs.push(source);
-            } else {
-                self.point(
-                    self.programs.len(),
-                    &Point::Pipeline(Arc::new(Pending::new(pending))),
-                );
-            }
-        }
-        Ok(())
-    }
-}
-
-impl List {
-    pub fn realize(
-        &self,
-        incoming: &Context,
-        owner: &mut Realize<'_>,
-    ) -> Result<(Arc<Native>, Context), BootFault> {
-        {
-            let mut variants = self
-                .variants
-                .lock()
-                .map_err(|_| fault("poisoned native list variants"))?;
-            for variant in &mut *variants {
-                let hit = variant.with_mut(|entry| {
-                    entry.matches(self, incoming, owner).then(|| {
-                        let outgoing = if incoming.identity() == entry.incoming.identity() {
-                            Ok(entry.outgoing.clone())
-                        } else {
-                            incoming.applied(&self.patch, owner.values)
-                        };
-                        outgoing.map(|outgoing| (entry.native.clone(), outgoing))
-                    })
-                });
-                if let Some(hit) = hit.flatten() {
-                    return hit;
-                }
-            }
-        }
-        let mut native = Native::default();
-        let mut pending = None;
-        self.encode_parts(incoming, owner, &mut native, &mut pending)?;
-        native.flush(owner, &mut pending)?;
-        if native.programs.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some()
-        {
-            let mut kinds = [0usize; 6];
-            for part in &self.parts {
-                kinds[match part {
-                    Part::Barrier => 0,
-                    Part::Native(_) => 1,
-                    Part::Call { list, .. } if list.state_only.is_some() => 2,
-                    Part::Call { .. } => 3,
-                    Part::Launch { .. } => 4,
-                    Part::Point(_) => 5,
-                }] += 1;
-            }
-            eprintln!(
-                "nvn.list_shape programs={} points={} barrier_native_statecall_call_launch_point={kinds:?}",
-                native.programs.len(),
-                native.points.len()
-            );
-        }
-        let modes = native.requirements.modes;
-        let native = Arc::new(native);
-        let outgoing = incoming.applied(&self.patch, owner.values)?;
-        if native.unstable {
-            return Ok((native, outgoing));
-        }
-        let mut variants = self
-            .variants
-            .lock()
-            .map_err(|_| fault("poisoned native list variants"))?;
-        let variant = Variant {
-            queue: owner.queue,
-            values: self.sources.iter().map(|a| owner.values[a]).collect(),
-            incoming: incoming.clone(),
-            outgoing: outgoing.clone(),
-            mapping: owner.device.mapping_revision(),
-            modes,
-            native: native.clone(),
-        };
-        variants.push_front(DescriptorCached::new(
-            variant,
-            native.requirements.descriptor_witnesses(),
-        ));
-        variants.truncate(4);
-        Ok((native, outgoing))
     }
 }

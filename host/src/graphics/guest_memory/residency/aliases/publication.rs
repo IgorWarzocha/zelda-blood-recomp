@@ -53,7 +53,7 @@ impl Resources {
         }
         let mut cut = self.aliases.cut();
         let mut bridges = Vec::new();
-        cut.operation::<false>(&raw, images.iter(), &mut [0; 4])?
+        cut.operation::<false>(&raw, images.iter(), None, &mut [0; 4])?
             .append(0, &mut bridges)?;
         if bridges.is_empty() {
             self.aliases.replicas = cut.finish().replicas;
@@ -87,7 +87,9 @@ impl Aliases {
         &self,
         range: Range<u64>,
     ) -> impl Iterator<Item = (Range<u64>, &nvn::Submission)> {
-        self.host_visible.overlaps(range).map(|(part, r)| (part, &r.0))
+        self.host_visible
+            .overlaps(range)
+            .map(|(part, r)| (part, &r.0))
     }
 
     pub(in crate::graphics::guest_memory) fn discard_host_release(

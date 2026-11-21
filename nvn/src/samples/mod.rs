@@ -1,8 +1,24 @@
-//! Precise occlusion deltas for original guest draws on one logical queue.
-use crate::{Device, Error, PhysicalSlice, Recorder, context::Context};
+//! Precise occlusion counts stay in query slots until an actual observer,
+//! query-slot reuse or bounded maintenance needs their sum.
+mod issue;
+pub(crate) mod query;
+mod recording;
+mod reduction;
+use crate::{Device, Error, PhysicalSlice, Recorder, commands::Op, context::Context};
 use ash::vk;
-use std::sync::Arc;
-use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
+pub(crate) use issue::Ledger;
+use query::{Query, Slots};
+pub(crate) use recording::{Effects, Recording};
+pub(crate) use reduction::Reduction;
+use std::sync::{Arc, Mutex};
+
+const BATCH_QUERIES: usize = 128;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Boundary {
+    Report,
+    Reset,
+}
 
 #[derive(Clone)]
 pub struct Samples(Arc<Inner>);
@@ -10,7 +26,8 @@ pub struct Samples(Arc<Inner>);
 struct Inner {
     ctx: Arc<Context>,
     words: PhysicalSlice,
-    pool: vk::QueryPool,
+    scratch: crate::allocation::Span,
+    slots: Mutex<Slots>,
     layout: vk::PipelineLayout,
     sum: vk::Pipeline,
 }
@@ -21,27 +38,22 @@ impl Device {
         if ctx.caps.core.occlusion_query_precise == 0 {
             return Ok(None);
         }
-        let words = self.pool(16, false)?.slice(0, 16)?;
-        let mut i = Inner {
+        let pool = self.pool((BATCH_QUERIES as u64 + 1) * 8, false)?;
+        let mut inner = Inner {
             ctx: ctx.clone(),
-            words,
-            pool: vk::QueryPool::null(),
+            words: pool.slice(0, 8)?,
+            scratch: pool.slice(8, BATCH_QUERIES as u64 * 8)?.span,
+            slots: Default::default(),
             sum: vk::Pipeline::null(),
             layout: vk::PipelineLayout::null(),
         };
         let push = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .size(8)];
+            .size(24)];
         let code = ash::util::read_spv(&mut std::io::Cursor::new(include_bytes!("sum.comp.spv")))
             .map_err(|_| Error::Invalid("invalid sample sum shader"))?;
         unsafe {
-            i.pool = ctx.vk.create_query_pool(
-                &vk::QueryPoolCreateInfo::default()
-                    .query_type(vk::QueryType::OCCLUSION)
-                    .query_count(1),
-                None,
-            )?;
-            i.layout = ctx.vk.create_pipeline_layout(
+            inner.layout = ctx.vk.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
                 None,
             )?;
@@ -52,108 +64,51 @@ impl Device {
                 subgroup32: false,
                 full_subgroups: false,
             };
-            i.sum = native_vk::graphics::create_device_compute(&ctx.vk, i.layout, &stage)?;
+            inner.sum = native_vk::graphics::create_device_compute(&ctx.vk, inner.layout, &stage)?;
         }
-        let init = self.compile(|r| r.clear_physical(&i.words, 0))?;
+        let init = self.compile(|r| r.clear_physical(&inner.words, 0))?;
         self.submit(&[init])?;
-        Ok(Some(Samples(Arc::new(i))))
+        Ok(Some(Samples(Arc::new(inner))))
     }
 }
+
 impl Drop for Inner {
     fn drop(&mut self) {
         unsafe {
             self.ctx.vk.destroy_pipeline(self.sum, None);
             self.ctx.vk.destroy_pipeline_layout(self.layout, None);
-            self.ctx.vk.destroy_query_pool(self.pool, None);
         }
     }
 }
+
 impl Samples {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub(crate) fn valid_on(&self, ctx: &Arc<Context>) -> bool {
         Arc::ptr_eq(ctx, &self.0.ctx)
     }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
-    fn barrier(&self, cmd: vk::CommandBuffer, src: P, src_access: A, dst: P, dst_access: A) {
-        let i = &self.0;
-        let barrier = [vk::BufferMemoryBarrier2::default()
-            .buffer(i.words.span.buffer.handle)
-            .offset(0)
-            .size(16)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .src_stage_mask(src)
-            .src_access_mask(src_access)
-            .dst_stage_mask(dst)
-            .dst_access_mask(dst_access)];
-        unsafe {
-            i.ctx.vk.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().buffer_memory_barriers(&barrier),
-            );
-        }
-    }
-    pub(crate) fn begin(&self, cmd: vk::CommandBuffer) {
-        let i = &self.0;
-        unsafe {
-            i.ctx.vk.cmd_reset_query_pool(cmd, i.pool, 0, 1);
-            i.ctx
-                .vk
-                .cmd_begin_query(cmd, i.pool, 0, vk::QueryControlFlags::PRECISE);
-        }
-    }
-    pub(crate) fn end(&self, cmd: vk::CommandBuffer) {
-        let i = &self.0;
-        let d = &i.ctx.vk;
-        unsafe {
-            d.cmd_end_query(cmd, i.pool, 0);
-            self.barrier(
-                cmd,
-                P::ALL_COMMANDS,
-                A::MEMORY_READ | A::MEMORY_WRITE,
-                P::ALL_TRANSFER,
-                A::TRANSFER_WRITE,
-            );
-            d.cmd_copy_query_pool_results(
-                cmd,
-                i.pool,
-                0,
-                1,
-                i.words.span.buffer.handle,
-                8,
-                8,
-                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-            );
-            self.barrier(
-                cmd,
-                P::ALL_COMMANDS,
-                A::MEMORY_READ | A::MEMORY_WRITE,
-                P::COMPUTE_SHADER,
-                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-            );
-            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, i.sum);
-            d.cmd_push_constants(
-                cmd,
-                i.layout,
-                vk::ShaderStageFlags::COMPUTE,
-                0,
-                &i.words.address().to_ne_bytes(),
-            );
-            d.cmd_dispatch(cmd, 1, 1, 1);
-            self.barrier(
-                cmd,
-                P::COMPUTE_SHADER,
-                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-                P::ALL_COMMANDS,
-                A::MEMORY_READ | A::MEMORY_WRITE,
-            );
-        }
-    }
+
     pub fn reset(&self, r: &mut Recorder<'_>) -> Result<(), Error> {
-        r.clear_physical(&self.0.words.slice(0, 8)?, 0)
+        if !self.valid_on(r.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        r.ops
+            .push(Op::SampleBoundary(self.clone(), Boundary::Reset));
+        r.clear_physical(&self.0.words, 0)
     }
+
     pub fn report(&self, r: &mut Recorder<'_>, dst: &PhysicalSlice) -> Result<(), Error> {
+        if !self.valid_on(r.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        r.ops
+            .push(Op::SampleBoundary(self.clone(), Boundary::Report));
         r.report_timestamp(dst, false)?;
         r.copy_physical(&self.0.words, dst, 8)
     }

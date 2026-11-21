@@ -1,12 +1,12 @@
 //! Only live mutations of inputs consumed by this sealed list can revoke it.
 use super::{BootFault, DeviceModes, fault};
-use crate::graphics::guest_memory::{DescriptorWitness, Resources};
+use crate::graphics::guest_memory::{DescriptorIdentity, DescriptorWitness, Resources};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Requirements {
     pub modes: Option<DeviceModes>,
-    pools: BTreeMap<u64, DescriptorWitness>,
+    pools: BTreeMap<DescriptorIdentity, DescriptorWitness>,
     holes: BTreeMap<usize, nvn::MapVacancy>,
     contextual: bool,
     pointers: BTreeMap<usize, std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
@@ -33,13 +33,13 @@ impl Requirements {
         for input in inputs {
             let key = input.key();
             use std::collections::btree_map::Entry;
-            match self.pools.entry(key[0]) {
+            match self.pools.entry(input.identity()) {
                 Entry::Vacant(entry) => {
                     entry.insert(input.clone());
                 }
                 Entry::Occupied(entry) if entry.get().key() != key => {
                     return Err(fault(
-                        "NVN descriptor directory changed while recording a list",
+                        "NVN descriptor dependency changed while recording a list",
                     ));
                 }
                 Entry::Occupied(_) => {}

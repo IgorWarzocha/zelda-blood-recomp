@@ -35,16 +35,16 @@ fn admit_native_page(
     let _admit = platform::frame_trace::Span::begin(
         "nvn_native_page_admit",
         format_args!(
-            "page={address} generation={} write={} fault_tid={}",
-            page.generation, page.write, page.tid
+            "page={address} generation={} write={} fault_tid={} max_bytes={}",
+            page.generation, page.write, page.tid, page.max_bytes
         ),
     );
-    let work = {
+    let (work, bytes) = {
         let mut guest = lock_device(native)?;
         let GuestDevice {
             device, resources, ..
         } = &mut *guest;
-        resources.begin_cpu_page(device, space, address)?
+        resources.begin_cpu_fault(device, page)?
     };
     let Some(work) = work else {
         return Ok(CpuGuardProgress::Ready);
@@ -73,10 +73,13 @@ fn admit_native_page(
         let _work = platform::frame_trace::Span::begin(
             "nvn_native_page_publish",
             format_args!(
-                "page={address} generation={} fault_tid={}",
+                "page={address} generation={} fault_tid={} bytes={bytes}",
                 page.generation, page.tid
             ),
         );
+        // Neighbouring pages are optional. Publish every still-current result,
+        // but a changed neighbour must not extend this instruction's mandatory
+        // wait: retry only the original faulting page if any receipt changed.
         Resources::finish_cpu_publication(work, &device, &space, address, 1)
             .map_err(|error| error.to_string())
     })))

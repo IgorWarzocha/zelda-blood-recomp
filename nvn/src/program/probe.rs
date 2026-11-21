@@ -244,8 +244,51 @@ impl Program {
 
 fn label(p: &Compiled) -> String {
     let mut ops = std::collections::BTreeMap::new();
+    let (mut resolved, mut batches) = (0, 0);
     for op in p.ops() {
         *ops.entry(kind(op)).or_insert(0) += 1;
+        if let Op::SampleReduce(reduction) = op {
+            resolved += reduction.query_count();
+            batches += reduction.batch_count();
+        }
+    }
+    if let Ok(encoding) = p.encoding() {
+        if !encoding.samples.slots.is_empty() {
+            ops.insert("sample_query", encoding.samples.slots.len());
+        }
+        for (name, count) in [
+            "render_scope",
+            "render_continued",
+            "image_scoped_acquire",
+            "attachment_acquire_removed",
+        ]
+        .into_iter()
+        .zip(encoding.rendering_work)
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
+        for (name, count) in [
+            "buffer_entry_ranges",
+            "buffer_dependency_points",
+            "buffer_dependency_ranges",
+            "buffer_dependency_bytes",
+        ]
+        .into_iter()
+        .zip(encoding.buffer_work)
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
+        let (local_queries, local_batches) = encoding.samples.resolved_work();
+        resolved += local_queries;
+        batches += local_batches;
+    }
+    if batches != 0 {
+        ops.insert("sample_results", resolved);
+        ops.insert("sample_sums", batches);
     }
     ops.into_iter()
         .map(|(k, n)| format!("{k}:{n}"))
@@ -255,6 +298,9 @@ fn label(p: &Compiled) -> String {
 
 fn kind(op: &Op) -> &'static str {
     match op {
+        Op::SampleBoundary(_, crate::samples::Boundary::Report) => "sample_report",
+        Op::SampleBoundary(_, crate::samples::Boundary::Reset) => "sample_reset",
+        Op::SampleReduce(_) => "sample_reduce",
         Op::Timestamp(_) => "timestamp",
         Op::Scene(_) => "scene",
         Op::TileTransfer(t) if t.to_image() => "detile",

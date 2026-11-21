@@ -1,9 +1,12 @@
+mod buffers;
 mod encode;
 mod fusion;
+mod images;
 mod ordered;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+mod rendering;
 pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;
@@ -103,6 +106,9 @@ enum Product {
 }
 
 pub(crate) struct Encoding {
+    pub(crate) samples: crate::samples::Effects,
+    pub(crate) rendering_work: [u64; 4],
+    pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: Option<crate::timestamp::Batch>,
@@ -281,20 +287,24 @@ impl Compiled {
             launches: &replacements,
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream(ctx)));
-        let recorded =
-            match slot.record(|cmd| stream::record(ctx, streams, cmd, timestamps.as_ref(), None)) {
-                Ok(body) => body,
-                Err(e) => {
-                    ctx.retire_program_storage(slot);
-                    return Err(e);
-                }
-            };
+        let recorded = match slot
+            .record(|cmd| stream::record(ctx, streams, cmd, timestamps.as_ref(), None, None))
+        {
+            Ok(body) => body,
+            Err(e) => {
+                ctx.retire_program_storage(slot);
+                return Err(e);
+            }
+        };
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,
             _launches: replacements,
             tail,
             product: Product::Ready(Encoding {
+                samples: recorded.samples,
+                rendering_work: recorded.rendering_work,
+                buffer_work: recorded.buffer_work,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
                 timestamps,

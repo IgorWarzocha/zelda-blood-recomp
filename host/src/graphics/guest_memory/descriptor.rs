@@ -1,55 +1,16 @@
 //! Descriptor identities follow the 32-byte physical slot, including aliases.
 use super::{pool::Pool, *};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Weak},
-};
+use std::{collections::BTreeMap, sync::Arc};
 mod cache;
+mod receipt;
 pub(in crate::graphics) use cache::Cached;
 pub(super) use cache::Generation;
+pub(in crate::graphics) use receipt::{DescriptorIdentity, DescriptorStamp, DescriptorWitness};
 
 type Slot = (u64, u64);
 
 #[derive(Clone)]
 pub(in crate::graphics) struct DescriptorPool(Arc<Directory>);
-
-/// A sealed packet names the generations it consulted without owning them.
-#[derive(Clone)]
-pub(in crate::graphics) struct DescriptorWitness {
-    key: [u64; 3],
-    indices: [Option<Weak<cache::Index>>; 3],
-}
-
-pub(in crate::graphics) struct DescriptorStamp<'a> {
-    pool: &'a DescriptorPool,
-    generations: [Option<&'a Generation>; 3],
-}
-
-impl DescriptorStamp<'_> {
-    pub fn key(&self) -> [u64; 3] {
-        let [backing, virtual_slots, virtual_map] = self.generations;
-        [
-            self.pool.identity(),
-            virtual_slots.or(backing).map_or(0, Generation::number),
-            virtual_map.map_or(0, Generation::number),
-        ]
-    }
-
-    pub fn witness(&self) -> DescriptorWitness {
-        DescriptorWitness {
-            key: self.key(),
-            indices: self
-                .generations
-                .map(|generation| generation.map(Generation::witness)),
-        }
-    }
-}
-
-impl DescriptorWitness {
-    pub fn key(&self) -> [u64; 3] {
-        self.key
-    }
-}
 
 struct Directory {
     pool: Arc<Pool>,
@@ -66,6 +27,11 @@ enum Registered {
     Sampler(Sampler),
 }
 
+struct RegisteredSlot {
+    value: Registered,
+    generation: Generation,
+}
+
 impl Registered {
     fn same_binding(&self, other: &Self) -> bool {
         match (self, other) {
@@ -79,7 +45,7 @@ impl Registered {
 #[derive(Default)]
 pub(super) struct Descriptors {
     objects: BTreeMap<u64, DescriptorPool>,
-    slots: BTreeMap<Slot, Registered>,
+    slots: BTreeMap<Slot, RegisteredSlot>,
     physical: BTreeMap<u64, Generation>,
     virtual_slots: Generation,
     next_pool: u64,
@@ -97,12 +63,14 @@ impl Descriptors {
         let mut external = 0;
         self.slots.retain(|&(directory, _), entry| {
             if directory == serial {
+                entry.generation.advance(next);
                 return false;
             }
-            if matches!(entry, Registered::Texture(t) if t.backing_serial() == serial) {
+            if matches!(&entry.value, Registered::Texture(t) if t.backing_serial() == serial) {
                 // The descriptor storage survived its target. Invalidate the
                 // owning directory, including sparse shader/list snapshots.
                 self.physical.get_mut(&directory).unwrap().advance(next);
+                entry.generation.advance(next);
                 external += 1;
                 return false;
             }
@@ -121,14 +89,22 @@ impl Descriptors {
         if self
             .slots
             .get(&slot)
-            .is_some_and(|current| current.same_binding(&value))
+            .is_some_and(|current| current.value.same_binding(&value))
         {
             return Ok(());
         }
         let next = add(self.virtual_slots.number(), 1)?;
         self.physical.get_mut(&slot.0).unwrap().advance(next);
         self.virtual_slots.advance(next);
-        self.slots.insert(slot, value);
+        if let Some(entry) = self.slots.get_mut(&slot) {
+            entry.generation.advance(next);
+            entry.value = value;
+        } else {
+            let mut generation = Generation::default();
+            generation.advance(next);
+            self.slots
+                .insert(slot, RegisteredSlot { value, generation });
+        }
         Ok(())
     }
 }
@@ -207,10 +183,12 @@ impl Resources {
         _image: bool,
     ) -> Result<Option<TextureBinding>, BootFault> {
         let slot = self.descriptor_slot(pool, slot)?;
-        Ok(match self.descriptors.slots.get(&slot) {
-            Some(Registered::Texture(texture)) => Some(texture.clone()),
-            _ => None,
-        })
+        Ok(
+            match self.descriptors.slots.get(&slot).map(|entry| &entry.value) {
+                Some(Registered::Texture(texture)) => Some(texture.clone()),
+                _ => None,
+            },
+        )
     }
 
     pub(in crate::graphics) fn unregistered_tic_zero(
@@ -231,10 +209,12 @@ impl Resources {
         slot: u32,
     ) -> Result<Option<Sampler>, BootFault> {
         let slot = self.descriptor_slot(pool, slot)?;
-        Ok(match self.descriptors.slots.get(&slot) {
-            Some(Registered::Sampler(sampler)) => Some(*sampler),
-            _ => None,
-        })
+        Ok(
+            match self.descriptors.slots.get(&slot).map(|entry| &entry.value) {
+                Some(Registered::Sampler(sampler)) => Some(*sampler),
+                _ => None,
+            },
+        )
     }
 
     fn registered_slots(&self, pool: &DescriptorPool) -> impl Iterator<Item = (u32, &Registered)> {
@@ -247,8 +227,11 @@ impl Resources {
                 self.descriptors
                     .slots
                     .range((serial, offset)..(serial, offset + size))
-                    .map(move |(&(_, slot), value)| {
-                        (((address - start + slot - offset) / 32) as u32, value)
+                    .map(move |(&(_, slot), entry)| {
+                        (
+                            ((address - start + slot - offset) / 32) as u32,
+                            &entry.value,
+                        )
                     })
             })
     }

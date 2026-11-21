@@ -2,7 +2,7 @@
 //! detaches the cache's product, never any clone held by a command consumer.
 use super::DescriptorWitness;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -121,12 +121,13 @@ impl<T: Send + 'static> Cached<T> {
         let id = Arc::as_ptr(&slot) as usize;
         let subscriber = Arc::downgrade(&(slot.clone() as Arc<dyn Revoke>));
         let mut links: Vec<Subscription> = Vec::new();
+        let mut subscribed = HashSet::new();
         for witness in witnesses {
             if witness.indices[0].is_none() {
                 return Self(Product::Retired);
             }
             for index in witness.indices.iter().flatten() {
-                if links.iter().any(|link| link.index.ptr_eq(index)) {
+                if !subscribed.insert(index.as_ptr()) {
                     continue;
                 }
                 let Some(owner) = index.upgrade() else {

@@ -1,5 +1,6 @@
 //! Unknown PCs retain every legal entry without merging every register at each one.
 use super::*;
+mod chains;
 
 struct Region<'a> {
     index: usize,
@@ -48,13 +49,7 @@ impl Gen {
         finish: Option<usize>,
     ) -> Result<(), Error> {
         let labels: Vec<_> = regions.iter().map(|_| self.module.id()).collect();
-        let case_labels: BTreeMap<_, _> = regions
-            .iter()
-            .zip(&labels)
-            .flat_map(|(region, &label)| {
-                (region.index..region.entry_end).map(move |index| (index, label))
-            })
-            .collect();
+        let direct = chains::Cases::new(regions, plan);
         let head = self.module.id();
         let dispatch = self.module.id();
         let after = self.module.id();
@@ -77,9 +72,16 @@ impl Gen {
         }
         self.module.label_id(dispatch);
         let pc = checked_pc.map_or_else(|| self.load(self.fn_uint, self.pc), |(pc, _)| pc);
-        let cases: Vec<_> = case_labels
+        // A case-to-case destination must immediately follow its predecessor
+        // in OpSwitch's operand order. Preserve every original selectable PC.
+        let cases: Vec<_> = direct
+            .order
             .iter()
-            .map(|(&index, &label)| (index as u32, label))
+            .flat_map(|&ordinal| {
+                let region = &regions[ordinal];
+                let label = labels[ordinal];
+                (region.index..region.entry_end).map(move |index| (index as u32, label))
+            })
             .collect();
         self.module.selection_merge(after);
         self.module.switch(pc, missing, &cases);
@@ -91,8 +93,9 @@ impl Gen {
             self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
         }
         self.module.ret();
-        for (region, &label) in regions.iter().zip(&labels) {
-            self.module.label_id(label);
+        for &ordinal in &direct.order {
+            let region = &regions[ordinal];
+            self.module.label_id(labels[ordinal]);
             if let Some(island) = region.island {
                 self.dispatch_island(guest, instructions, plan, region.index, island)?;
             } else if region.entry_end > region.index + 1 {
@@ -103,10 +106,8 @@ impl Gen {
             if self.shared_branch_barrier.contains(&region.body_end) {
                 self.subgroup_shared_barrier();
             }
-            if let Term::Fall(next) = region.term
-                && let Some(&label) = case_labels.get(&next)
-            {
-                self.module.branch(label);
+            if let Some(next) = direct.successor[ordinal] {
+                self.module.branch(labels[next]);
             } else {
                 self.term(&region.term, exit, after)?;
             }

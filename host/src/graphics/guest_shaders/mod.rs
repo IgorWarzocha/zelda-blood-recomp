@@ -48,6 +48,8 @@ struct Compilation {
     startup_compute: Vec<Arc<n::Artifact>>,
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
     startup_graphics_checked: std::collections::HashSet<[u8; 32]>,
+    material_link_hits: u64,
+    material_link_builds: u64,
 }
 
 struct Product {
@@ -139,7 +141,7 @@ impl Compilation {
         source: &n::Source,
         specialization: &n::Specialization,
         device: &nvn::GpuCaps,
-    ) -> Result<(Arc<n::Artifact>, Arc<StageLink>), BootFault> {
+    ) -> Result<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>), BootFault> {
         let identity = source.identity();
         let products = self.products.entry(identity).or_default();
         products.retain(|product| product.artifact.strong_count() != 0);
@@ -166,7 +168,7 @@ impl Compilation {
                     .link
                     .get_or_insert_with(|| StageLink::new(identity, hit.stage, specialization))
                     .clone();
-                return Ok((hit, link));
+                return Ok((hit, link, product.artifact_use));
             }
         }
         if specialization.runtime_image_directory()
@@ -194,7 +196,7 @@ impl Compilation {
                 link: Some(link.clone()),
                 from_startup: false,
             });
-            return Ok((hit, link));
+            return Ok((hit, link, artifact_use));
         }
         if source.info().map_err(fault)?.stage == n::Stage::Compute {
             self.compiler.remember(source).map_err(fault)?;
@@ -215,7 +217,7 @@ impl Compilation {
             link: Some(link.clone()),
             from_startup: false,
         });
-        Ok((artifact, link))
+        Ok((artifact, link, Some(artifact_use)))
     }
 }
 

@@ -14,7 +14,10 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod submit;
+
 pub struct Device {
+    samples: crate::samples::Ledger,
     retirement: crate::retirement::Retirement,
     barrier: Option<Program>,
     pub(crate) rates: crate::rate::Rates,
@@ -53,6 +56,7 @@ impl Device {
         let timeline = Timeline::new(&ctx)?;
         let fault = Bank::new(&ctx)?;
         Ok(Self {
+            samples: Default::default(),
             retirement: crate::retirement::Retirement::start()?,
             barrier: None,
             rates: Default::default(),
@@ -177,120 +181,6 @@ impl Device {
         let program = Compiled::finish(owned, self.timestamps.as_ref(), self.window_trace.extent)?;
         self.ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
         Ok(program)
-    }
-    /// Accept one or more native programs in one driver call. No guest opcode dispatch.
-    pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
-        if lists.is_empty() {
-            return Err(Error::Invalid("empty submission"));
-        }
-        self.timeline.check_alive()?;
-        let mut shaders = false;
-        let mut timestamps = false;
-        let mut scene = false;
-        self.ctx.preflight_memory(0)?;
-        for p in lists {
-            if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
-                return Err(Error::WrongDevice);
-            }
-            p.0.validate(&self.maps)?;
-            if !p.0.uploads_ready()? {
-                return Err(Error::Invalid("issuing uninitialized native shader data"));
-            }
-            let encoding = p.0.encoding()?;
-            shaders |= encoding.has_shaders;
-            timestamps |= encoding.has_timestamps();
-            scene |= encoding.has_scene();
-        }
-        let init = if self.new_images.is_empty() {
-            None
-        } else {
-            Some(self.compile(|r| {
-                r.ops.extend(
-                    self.new_images
-                        .iter()
-                        .filter_map(std::sync::Weak::upgrade)
-                        .map(|img| crate::commands::Op::InitializeImage(crate::Surface(img))),
-                );
-                Ok(())
-            })?)
-        };
-        let mut cuts = self.window_trace.prepare_cuts(self, lists);
-        let ordered = cuts.interleave(lists);
-        let mut buffers = Vec::with_capacity(
-            ordered.len()
-                + usize::from(init.is_some())
-                + usize::from(shaders)
-                + usize::from(timestamps),
-        );
-        buffers.extend(init.iter().chain(ordered.iter()).map(|p| {
-            vk::CommandBufferSubmitInfo::default().command_buffer(p.0.encoding().unwrap().cmd)
-        }));
-        let probe = if self.probe.generation.is_some() {
-            let mut sampled = Vec::new();
-            let lists = if let Some(init) = &init {
-                sampled.push(init.clone());
-                sampled.extend_from_slice(&ordered);
-                sampled.as_slice()
-            } else {
-                ordered.as_ref()
-            };
-            self.probe
-                .begin(&self.ctx, lists, self.submitted.saturating_add(1))?
-        } else {
-            None
-        };
-        if let Some(sample) = &probe {
-            sample.interleave(&mut buffers);
-        }
-        if scene {
-            for program in lists {
-                program.0.encoding()?.claim_scene()?;
-            }
-        }
-        let programs = ordered.len() + usize::from(init.is_some());
-        let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                self.probe.discard_lineage();
-                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                    self.pending.extend(
-                        init.iter()
-                            .chain(ordered.iter())
-                            .map(|p| (u64::MAX, p.clone())),
-                    );
-                    if let Some(sample) = probe {
-                        self.probe.retain(u64::MAX, sample);
-                    }
-                }
-                return Err(error);
-            }
-        };
-        if let Some(sample) = probe {
-            self.probe.retain(receipt.value, sample);
-        }
-        self.new_images.clear();
-        if let Some(init) = init {
-            self.pending.push_back((receipt.value, init));
-        }
-        self.pending
-            .extend(cuts.programs().map(|p| (receipt.value, p.clone())));
-        let window_trace = &mut self.window_trace;
-        let trace_active = window_trace.active();
-        self.pending
-            .extend(lists.iter().enumerate().map(|(index, p)| {
-                let encoding = p.0.encoding().unwrap();
-                encoding.accepted(receipt.value);
-                if trace_active {
-                    cuts.accepted(window_trace, receipt.value, index);
-                    window_trace.accepted(receipt.value, index, &encoding.window_writes);
-                }
-                (receipt.value, p.clone())
-            }));
-        self.ctx
-            .work
-            .programs
-            .fetch_add(programs as u64, Ordering::Relaxed);
-        Ok(receipt)
     }
     /// Order future accesses after this producer without parking the submitting CPU.
     pub fn queue_wait(&mut self, s: &Submission) -> Result<Submission, Error> {

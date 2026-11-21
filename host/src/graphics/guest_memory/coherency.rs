@@ -189,13 +189,33 @@ impl Resources {
         self.coherence.canonical_operand(address, size)
     }
 
-    pub(in crate::graphics) fn begin_cpu_page(
+    pub(in crate::graphics) fn begin_cpu_fault(
         &mut self,
         device: &mut nvn::Device,
-        _space: &SharedSpace,
-        address: u64,
-    ) -> Result<Option<PagePublication>, BootFault> {
-        self.begin_publication(device, address, 1)
+        page: memory::CpuGuardFault,
+    ) -> Result<(Option<PagePublication>, u64), BootFault> {
+        let address = page.address;
+        let first_end = add(address, PAGE_SIZE)?;
+        let mut end = first_end;
+        if page.max_bytes > PAGE_SIZE {
+            let limit = add(address, page.max_bytes)?;
+            if let Some((span, generation)) = self.coherence.guards.overlaps(address..limit).next()
+                && span.start == address
+                && *generation == page.generation
+            {
+                // A guard survives subsequent writes. Equal guard generations
+                // alone must not make this CPU fault wait for a later producer
+                // on a neighbouring page. Observe only one receipt's prefix.
+                if let Some((written, _)) =
+                    self.coherence.versions.overlaps(address..span.end).next()
+                    && written.start == address
+                {
+                    end = written.end;
+                }
+            }
+        }
+        let bytes = end - address;
+        Ok((self.begin_publication(device, address, bytes)?, bytes))
     }
 
     pub(in crate::graphics) fn begin_cpu_range(

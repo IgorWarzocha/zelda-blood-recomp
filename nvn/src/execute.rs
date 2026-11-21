@@ -1,10 +1,13 @@
 use crate::{
     DescriptorMaterial, Draw, Error, MaterialBinding, PhysicalSlice, Pipeline, Recorder,
-    ShaderPacket, Surface, allocation::Span, commands::Op, descriptor::Bound,
+    ShaderPacket, Surface, commands::Op, descriptor::Bound,
 };
 use ash::vk;
 use std::sync::Arc;
+mod buffers;
+mod images;
 mod window_trace;
+pub(crate) use images::ImageUse;
 #[derive(Clone)]
 enum Action {
     Dispatch([u32; 3]),
@@ -25,6 +28,8 @@ pub(crate) struct Launch {
     bound: Option<Arc<Bound>>,
     packet: ShaderPacket,
     action: Action,
+    images: Arc<[ImageUse]>,
+    buffers: Arc<[crate::hazards::Use]>,
 }
 impl Launch {
     pub(crate) fn kind(&self) -> &'static str {
@@ -115,7 +120,11 @@ impl Launch {
         let bound = self
             .pipeline
             .bind(&packet.materials, self.action.binding_layouts())?;
+        let images = images::collect(&self.pipeline, &packet, &self.action);
+        let buffers = buffers::collect(&self.pipeline, &packet, &self.action);
         Ok(Arc::new(Self {
+            images,
+            buffers,
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
             bound,
@@ -147,76 +156,33 @@ impl Launch {
                 });
         }
     }
-    pub fn spans(&self, mut visit: impl FnMut(&Span, bool)) {
-        for u in self.packet.uses.iter() {
-            visit(&u.range.span, u.write)
-        }
-        for stage in self.packet.materials.iter() {
-            for u in stage.buffers() {
-                visit(&u.range.span, u.write)
-            }
-        }
-        match &self.action {
-            Action::Draw(d) => {
-                for s in d.inputs() {
-                    visit(&s.span, false)
-                }
-            }
-            Action::Indirect(s) => visit(&s.span, false),
-            _ => {}
-        }
+    pub(crate) fn buffer_uses(&self) -> &[crate::hazards::Use] {
+        &self.buffers
     }
     pub fn images(&self, mut visit: impl FnMut(&Surface, bool)) {
-        self.image_dependencies(|surface, write, _| visit(surface, write));
+        for image in self.images.iter() {
+            visit(&image.surface, image.guest_write);
+        }
     }
 
-    pub fn image_dependencies(&self, mut visit: impl FnMut(&Surface, bool, bool)) {
-        if let Action::Draw(d) = &self.action
-            && let Some(rate) = &d.rate
-        {
-            visit(rate.source().surface(), false, false)
-        }
-        // A writer in any stage must leave the surface in write state even
-        // when another stage sees the same surface through a sampled view.
-        for stage in self.packet.materials.iter() {
-            stage
-                .read_surfaces()
-                .iter()
-                .for_each(|s| visit(s, false, true));
-        }
-        for stage in self.packet.materials.iter() {
-            stage
-                .written_surfaces()
-                .iter()
-                .for_each(|s| visit(s, true, false));
-        }
-        if let Action::Draw(d) = &self.action {
-            self.pipeline
-                .0
-                .output
-                .as_ref()
-                .unwrap()
-                .attachments(d, |v, _, w| visit(v.surface(), w, false));
+    pub(crate) fn image_uses(&self) -> &[ImageUse] {
+        &self.images
+    }
+
+    pub(crate) fn draw(&self) -> Option<&Draw> {
+        match &self.action {
+            Action::Draw(draw) => Some(draw),
+            _ => None,
         }
     }
-    pub fn written_images(&self, mut visit: impl FnMut(&Surface)) {
-        for stage in self.packet.materials.iter() {
-            stage.written_surfaces().iter().for_each(&mut visit);
-        }
-        if let Action::Draw(d) = &self.action {
-            self.pipeline
-                .0
-                .output
-                .as_ref()
-                .unwrap()
-                .attachments(d, |v, _, w| {
-                    if w {
-                        visit(v.surface());
-                    }
-                });
+
+    pub(crate) fn physical_image_writes(&self, mut visit: impl FnMut(&Surface)) {
+        for image in self.images.iter().filter(|image| image.writes()) {
+            visit(&image.surface);
         }
     }
-    pub fn encode(&self, cmd: vk::CommandBuffer) -> Result<(), Error> {
+
+    pub fn encode(&self, cmd: vk::CommandBuffer, continue_rendering: bool) -> Result<(), Error> {
         let p = &self.pipeline.0;
         if p.heap.is_some() && !matches!(self.bound.as_deref(), Some(Bound::Heap(_))) {
             return Err(Error::Invalid(
@@ -250,7 +216,12 @@ impl Launch {
                 Action::Indirect(s) => {
                     vk.cmd_dispatch_indirect(cmd, s.span.buffer.handle, s.span.offset)
                 }
-                Action::Draw(d) => d.encode(&p.ctx, cmd, p.dynamic_vertex_input),
+                Action::Draw(d) => {
+                    if !continue_rendering {
+                        d.begin(&p.ctx, cmd);
+                    }
+                    d.encode(&p.ctx, cmd, p.dynamic_vertex_input);
+                }
             }
         }
         Ok(())
@@ -308,7 +279,11 @@ impl Recorder<'_> {
             }
             _ => {}
         }
+        let images = images::collect(p, packet, &action);
+        let buffers = buffers::collect(p, packet, &action);
         self.ops.push(Op::Launch(Arc::new(Launch {
+            images,
+            buffers,
             samples: samples.cloned(),
             pipeline: p.clone(),
             bound,

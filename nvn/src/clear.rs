@@ -213,6 +213,21 @@ impl Clear {
             true,
         )
     }
+    pub(crate) fn destination(&self) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+        use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
+        if self.aspects == vk::ImageAspectFlags::COLOR {
+            (
+                P::COLOR_ATTACHMENT_OUTPUT,
+                A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE,
+            )
+        } else {
+            (
+                P::EARLY_FRAGMENT_TESTS | P::LATE_FRAGMENT_TESTS,
+                A::DEPTH_STENCIL_ATTACHMENT_READ | A::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            )
+        }
+    }
+
     pub fn encode(&self, cmd: vk::CommandBuffer) {
         let image = &self.view.surface().0;
         let attachment = vk::RenderingAttachmentInfo::default()

@@ -2,6 +2,7 @@
 use super::super::descriptors::{Descriptors, Directories};
 use super::*;
 use std::sync::OnceLock;
+mod executable;
 mod shared_sampled;
 
 pub(in crate::graphics::guest_shaders) struct Material {
@@ -9,6 +10,7 @@ pub(in crate::graphics::guest_shaders) struct Material {
     qualify: Option<Arc<qualification::Plan>>,
     native: [OnceLock<Native>; 2],
     directory: [OnceLock<Lookup>; 2],
+    executables: executable::Executables,
 }
 
 pub(super) struct Native {
@@ -34,6 +36,7 @@ impl Material {
             qualify,
             native: Default::default(),
             directory: Default::default(),
+            executables: Default::default(),
         }
     }
 

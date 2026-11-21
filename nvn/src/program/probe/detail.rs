@@ -56,6 +56,7 @@ pub(super) struct Detail {
     labels: Vec<(&'static str, String)>,
     pub slot: usize,
     pub cmd: vk::CommandBuffer,
+    body: Option<stream::Recorded>,
 }
 
 impl Detail {
@@ -89,6 +90,7 @@ impl Detail {
             labels,
             slot,
             cmd: vk::CommandBuffer::null(),
+            body: None,
         };
         unsafe {
             detail.cmd = ctx.vk.allocate_command_buffers(
@@ -104,7 +106,14 @@ impl Detail {
                 None,
             )?;
         }
-        stream::record(ctx, p.streams(), detail.cmd, None, Some(detail.marks))?;
+        detail.body = Some(stream::record(
+            ctx,
+            p.streams(),
+            detail.cmd,
+            None,
+            Some(detail.marks),
+            Some(&p.encoding()?.samples.slots),
+        )?);
         Ok(detail)
     }
 
