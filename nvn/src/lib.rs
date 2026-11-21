@@ -34,9 +34,9 @@ pub mod metadata;
 mod physical;
 mod texture_copy;
 pub use descriptor::{
-    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledGroup, SampledImage,
-    SampledRow, SampledRows, Sampler, ShaderPacket, TextureInput, TextureInputOrigin,
-    TextureQualifier,
+    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledArrayOwner,
+    SampledGroup, SampledImage, SampledRow, SampledRows, Sampler, ShaderPacket, TextureInput,
+    TextureInputOrigin, TextureQualifier,
 };
 mod pipeline;
 mod preparation;

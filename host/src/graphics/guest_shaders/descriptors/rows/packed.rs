@@ -10,6 +10,7 @@ pub(in crate::graphics::guest_shaders) struct PackedRows {
     pub(super) keys: Arc<[u32]>,
     pub(super) policies: Option<Arc<[u32]>>,
     pub(super) values: Mutex<VecDeque<(u32, Arc<[u8]>)>>,
+    pub(in crate::graphics::guest_shaders) arrays: nvn::SampledArrayOwner,
 }
 
 #[derive(Default)]
@@ -69,6 +70,7 @@ impl PackedRows {
             keys: keys.collect(),
             policies: policies.map(Iterator::collect),
             values: Default::default(),
+            arrays: Default::default(),
         });
         // A collision is only a miss: exact scalar equality above authorizes
         // reuse. Weak entries retain neither the recipe bytes nor resources.

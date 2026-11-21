@@ -60,6 +60,7 @@ impl nvn::metadata::ScalarOwner for PackedRows {
         for (_, bytes) in values.iter() {
             visit(bytes.as_ptr() as usize, bytes.len() + ARC, 0);
         }
+        self.arrays.visit_metadata(visit);
     }
 }
 impl SamplerRows {

@@ -30,7 +30,11 @@ pub struct SampledRows {
 }
 
 impl SampledRows {
-    pub fn new(rows: Vec<SampledRow>, lookup: Arc<dyn crate::metadata::ScalarOwner>) -> Self {
+    pub fn new(
+        rows: Vec<SampledRow>,
+        lookup: Arc<dyn crate::metadata::ScalarOwner>,
+        arrays: &SampledArrayOwner,
+    ) -> Self {
         let mut surfaces = HashMap::new();
         let mut deferred = 0;
         for row in &rows {
@@ -46,9 +50,7 @@ impl SampledRows {
         }
         Self {
             lookup,
-            heap: Arc::new(native_vk::graphics::GraphicsHeapArrayOwner::new(
-                rows.len() as u32
-            )),
+            heap: arrays.lend(rows.len() as u32),
             rows: rows.into_boxed_slice(),
             surfaces: surfaces.into_values().collect(),
             deferred,

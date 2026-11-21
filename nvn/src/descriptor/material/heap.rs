@@ -4,6 +4,33 @@ use super::*;
 use native_vk::graphics::{
     GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapPlan, RetainedDevice,
 };
+/// One resource-free scalar catalogue nominates its current ordinal table.
+#[derive(Default)]
+pub struct SampledArrayOwner {
+    owner: std::sync::OnceLock<Arc<GraphicsHeapArrayOwner>>,
+}
+impl SampledArrayOwner {
+    pub(super) fn lend(&self, count: u32) -> Arc<GraphicsHeapArrayOwner> {
+        let owner = self
+            .owner
+            .get_or_init(|| Arc::new(GraphicsHeapArrayOwner::new(count)));
+        if owner.count() == count {
+            owner.clone()
+        } else {
+            // A foreign count cannot acquire this scalar owner's ordinal proof.
+            Arc::new(GraphicsHeapArrayOwner::new(count))
+        }
+    }
+    pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
+        if let Some(owner) = self.owner.get() {
+            visit(
+                Arc::as_ptr(owner) as usize,
+                owner.metadata_bytes() + 2 * std::mem::size_of::<usize>(),
+                0,
+            );
+        }
+    }
+}
 pub(super) type Arrays = Arc<Owners>;
 #[derive(Default)]
 pub(super) struct Owners {

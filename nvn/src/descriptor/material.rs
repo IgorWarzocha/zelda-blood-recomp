@@ -15,6 +15,7 @@ mod heap;
 mod linked;
 mod plan;
 mod sampled;
+pub use heap::SampledArrayOwner;
 pub use sampled::{SampledGroup, SampledRow, SampledRows};
 
 /// A checked sampled view whose backing can be realized during ordered alias

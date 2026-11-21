@@ -6,6 +6,10 @@ static SHARED_ARRAYS: AtomicU64 = AtomicU64::new(0);
 static PRIVATE_ARRAYS: AtomicU64 = AtomicU64::new(0);
 static ORDINALS: AtomicU64 = AtomicU64::new(0);
 static LENDS: AtomicU64 = AtomicU64::new(0);
+static GENERATIONS: AtomicU64 = AtomicU64::new(0);
+static GENERATION_LENDS: AtomicU64 = AtomicU64::new(0);
+static GENERATION_FORKS: AtomicU64 = AtomicU64::new(0);
+static WRITE_BATCHES: AtomicU64 = AtomicU64::new(0);
 static CONFLICTS: AtomicU64 = AtomicU64::new(0);
 static HEAP_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static CELLS: AtomicU64 = AtomicU64::new(0);
@@ -26,8 +30,18 @@ pub(super) struct Work {
     pub private: u64,
     pub published: u64,
     pub lent: u64,
+    pub write_batches: u64,
     pub conflicts: u64,
     pub fallback: bool,
+}
+pub(super) fn array_generation() {
+    GENERATIONS.fetch_add(1, Ordering::Relaxed);
+}
+pub(super) fn array_generation_lent() {
+    GENERATION_LENDS.fetch_add(1, Ordering::Relaxed);
+}
+pub(super) fn array_generation_forked() {
+    GENERATION_FORKS.fetch_add(1, Ordering::Relaxed);
 }
 pub(super) fn cell_published(resident: bool) {
     if resident {
@@ -86,6 +100,7 @@ pub(super) fn snapshot(work: Option<&Work>) {
         PRIVATE_ARRAYS.fetch_add(w.private, Ordering::Relaxed);
         ORDINALS.fetch_add(w.published, Ordering::Relaxed);
         LENDS.fetch_add(w.lent, Ordering::Relaxed);
+        WRITE_BATCHES.fetch_add(w.write_batches, Ordering::Relaxed);
         CONFLICTS.fetch_add(w.conflicts, Ordering::Relaxed);
         HEAP_FALLBACKS.fetch_add(u64::from(w.fallback), Ordering::Relaxed);
     }
@@ -97,7 +112,7 @@ pub(super) fn snapshot(work: Option<&Work>) {
     platform::frame_trace::event(
         "nvn_resident_heap",
         format_args!(
-            "requests={requests} indexed={} shared_arrays={} private_arrays={} ordinal_publications={} ordinal_lends={} ordinal_conflicts={} private_heaps={} cell_publications={} live_cells={} array_bytes={} array_peak_bytes={} heap_binds={} heap_bind_lends={} array_metadata_bytes={} heap_storage_bytes={} resident_heap_storage_bytes={} array_budget_refusals={} cell_capacity_refusals={} resident_cell_publications={}",
+            "requests={requests} indexed={} shared_arrays={} private_arrays={} ordinal_publications={} ordinal_lends={} ordinal_conflicts={} private_heaps={} cell_publications={} live_cells={} array_bytes={} array_peak_bytes={} heap_binds={} heap_bind_lends={} array_metadata_bytes={} heap_storage_bytes={} resident_heap_storage_bytes={} array_budget_refusals={} cell_capacity_refusals={} resident_cell_publications={} array_generations={} array_generation_lends={} array_generation_forks={} ordinal_write_batches={}",
             load(&INDEXED),
             load(&SHARED_ARRAYS),
             load(&PRIVATE_ARRAYS),
@@ -116,7 +131,11 @@ pub(super) fn snapshot(work: Option<&Work>) {
             load(&RESIDENT_HEAP_BYTES),
             load(&ARRAY_REFUSALS),
             load(&CELL_REFUSALS),
-            load(&RESIDENT_CELLS)
+            load(&RESIDENT_CELLS),
+            load(&GENERATIONS),
+            load(&GENERATION_LENDS),
+            load(&GENERATION_FORKS),
+            load(&WRITE_BATCHES)
         ),
     );
 }

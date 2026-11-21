@@ -10,7 +10,9 @@ mod heap;
 mod material;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
-pub use material::{MaterialBinding, SampledGroup, SampledImage, SampledRow, SampledRows};
+pub use material::{
+    MaterialBinding, SampledArrayOwner, SampledGroup, SampledImage, SampledRow, SampledRows,
+};
 
 #[derive(Clone)]
 pub struct Sampler(Arc<SampleState>);

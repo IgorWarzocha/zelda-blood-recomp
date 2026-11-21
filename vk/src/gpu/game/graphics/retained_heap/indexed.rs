@@ -5,10 +5,7 @@ use super::{
 };
 use crate::Error;
 use ash::vk;
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) struct Indexed {
     heap: Arc<ResidentHeap>,
@@ -33,17 +30,21 @@ impl Indexed {
                 return Err(Error::Pipeline);
             }
         }
-        let mut used = HashSet::with_capacity(rows.len());
         for &(binding, element, descriptor) in rows {
             let (end, group) = groups.get_mut(&binding).ok_or(Error::Missing)?;
             if element >= *end
                 || descriptor.owner != device.owner.owner
                 || descriptor.kind != plan.0.bindings[&binding].kind
-                || !used.insert((binding, element))
             {
                 return Err(Error::Pipeline);
             }
             group.push((element, descriptor));
+        }
+        for (_, rows) in groups.values_mut() {
+            rows.sort_unstable_by_key(|row| row.0);
+            if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err(Error::Pipeline);
+            }
         }
         let heap = plan.0.resident.as_ref().ok_or(Error::Phase)?.clone();
         let mut work = Work::default();
@@ -91,15 +92,17 @@ impl Indexed {
                 .iter()
                 .find(|(b, a)| *b == binding && a.count() >= *end && Arc::ptr_eq(a.heap(), &heap))
                 .map(|(_, a)| a.clone());
-            let array = if let Some(array) = shared
-                && array.publish(rows, work)?
-            {
+            let prepared = shared
+                .map(|array| array.prepare(device, rows, work))
+                .transpose()?
+                .flatten();
+            let array = if let Some(array) = prepared {
                 work.shared += 1;
                 array
             } else {
                 let array = GraphicsHeapArray::new(device, heap.clone(), *end, false)?
                     .ok_or(Error::Memory)?;
-                if !array.publish(rows, work)? {
+                if !matches!(array.publish(rows, work)?, super::array::Publication::Ready) {
                     return Ok(None);
                 }
                 snapshot.private_bytes += array.allocation_bytes();
