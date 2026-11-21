@@ -33,6 +33,10 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
     // initialization/finalization changes no physical mapping or allocation;
     // point watches independently revoke reuse of affected pointer recipes.
     let buffer_wrapper = matches!(name, "nvnBufferInitialize" | "nvnBufferFinalize");
+    // Recorded commands and registered descriptors own their exact texture
+    // incarnation. Removing its SDK lookup changes neither those bindings nor
+    // physical pool lifetime. Initialization separately qualifies its package.
+    let texture_wrapper = name == "nvnTextureFinalize";
     // These resource label handlers have no metadata or execution effects.
     let label = matches!(
         name,
@@ -46,6 +50,7 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
         && !visibility
         && !observation
         && !buffer_wrapper
+        && !texture_wrapper
         && !label)
         || matches!(
             name,

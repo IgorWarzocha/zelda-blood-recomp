@@ -7,6 +7,7 @@ pub(in crate::graphics) use preparation::{Preparation, lock_preparation_device};
 mod metadata;
 mod mutation;
 mod submission;
+mod texture_initialization;
 pub(crate) use operand::try_zero_pair;
 pub(crate) use submission::Worker as SubmissionWorker;
 mod route;
@@ -294,6 +295,8 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
                 !retry,
                 |book, call| guest_commands::record_local(book, call, name),
             )?
+        } else if name == "nvnTextureInitialize" {
+            texture_initialization::invoke(cpu, &device, !retry)?
         } else if mutation::required(owner, name) {
             mutation::invoke(cpu, &device, owner, name, !retry)?
         } else {

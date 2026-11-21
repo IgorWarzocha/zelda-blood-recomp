@@ -40,6 +40,7 @@ pub(super) use descriptor::{
 pub(in crate::graphics) use pool::BufferDirectory;
 pub(super) use pool::EventWord;
 pub(super) use residency::SceneImageKey;
+pub(in crate::graphics) use texture::UnpackagedTexture;
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};
 
 pub(super) fn invoke(
