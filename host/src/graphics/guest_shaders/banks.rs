@@ -9,12 +9,42 @@ pub(crate) struct Range {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Bindings {
-    pub ubo: [Range; 18],
-    pub ssbo: [Range; 16],
-    pub textures: [u64; 128],
-    pub samplers: [u64; 128],
-    pub images: [u64; 32],
-    pub roots: [[u32; 64]; 8],
+    pub ubo: Table<Range, 18>,
+    pub ssbo: Table<Range, 16>,
+    pub textures: Table<u64, 128>,
+    pub samplers: Table<u64, 128>,
+    pub images: Table<u64, 32>,
+    pub roots: Table<Table<u32, 64>, 8>,
+}
+
+// Recorded launches retain snapshots. A write forks only its own table;
+// unchanged tables carry their identity into the next recipe comparison.
+#[derive(Clone)]
+pub(crate) struct Table<T, const N: usize>(Arc<[T; N]>);
+
+impl<T: Default, const N: usize> Default for Table<T, N> {
+    fn default() -> Self {
+        Self(Arc::new(std::array::from_fn(|_| T::default())))
+    }
+}
+
+impl<T: PartialEq, const N: usize> PartialEq for Table<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.as_ref() == other.0.as_ref()
+    }
+}
+
+impl<T, const N: usize> std::ops::Deref for Table<T, N> {
+    type Target = [T; N];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 impl Default for Bindings {
@@ -22,10 +52,10 @@ impl Default for Bindings {
         Self {
             ubo: Default::default(),
             ssbo: Default::default(),
-            textures: [0; 128],
-            samplers: [0; 128],
-            images: [0; 32],
-            roots: [[0; 64]; 8],
+            textures: Default::default(),
+            samplers: Default::default(),
+            images: Default::default(),
+            roots: Default::default(),
         }
     }
 }
