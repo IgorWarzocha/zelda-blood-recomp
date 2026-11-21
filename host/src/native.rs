@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use compiled_guest::{CallbackError, Event, Host, RunError};
 
 use crate::{active, fault::BootFault};
+mod lease;
 pub(crate) mod statistics;
 
 /// `compiled-guest` rejects a larger checkpoint grant than this.
@@ -100,15 +101,21 @@ impl Callbacks {
         }
         let start = Instant::now();
         let remaining = active::with_rest(|r| {
-            r.dispatch_lease.as_ref().map_or(0, |lease| lease.remaining(self.workers.now()))
-        }).min(GRANT_NS);
+            r.dispatch_lease
+                .as_ref()
+                .map_or(0, |lease| lease.remaining(self.workers.now()))
+        })
+        .min(GRANT_NS);
         if remaining == 0 {
             return Ok(None);
         }
         self.workers.check_stop(pc)?;
         self.covered_until = start + Duration::from_nanos(remaining);
         if platform::frame_trace::event_enabled("guest_core_lease") {
-            platform::frame_trace::event("guest_core_lease", format_args!("peer_grant_ns={remaining}"));
+            platform::frame_trace::event(
+                "guest_core_lease",
+                format_args!("peer_grant_ns={remaining}"),
+            );
         }
         Ok(Some(remaining))
     }
@@ -129,6 +136,10 @@ impl Host for Callbacks {
 
     fn cpu_statistics(&mut self, counters: compiled_guest::CpuCounters) {
         statistics::record(counters);
+    }
+
+    fn lease_service(&self) -> Option<compiled_guest::LeaseService> {
+        Some(lease::service())
     }
 
     fn integer_services(&self) -> Option<compiled_guest::IntegerServices> {
@@ -173,14 +184,20 @@ impl Host for Callbacks {
                     if matches!(imm, 0x0b | 0x10) {
                         let start = Instant::now();
                         let service = active::with_rest(|r| {
-                            r.dispatch_lease.as_ref()?.service(imm, cpu.x[0], self.workers.now())
+                            r.dispatch_lease
+                                .as_ref()?
+                                .service(imm, cpu.x[0], self.workers.now())
                         });
                         if let Some((value, remaining)) = service {
                             self.workers.check_stop(pc)?;
                             cpu.x[0] = value;
-                            self.covered_until = start + Duration::from_nanos(remaining.min(GRANT_NS));
+                            self.covered_until =
+                                start + Duration::from_nanos(remaining.min(GRANT_NS));
                             if platform::frame_trace::event_enabled("guest_core_service") {
-                                platform::frame_trace::event("guest_core_service", format_args!("svc={imm}"));
+                                platform::frame_trace::event(
+                                    "guest_core_service",
+                                    format_args!("svc={imm}"),
+                                );
                             }
                             return Ok(value);
                         }

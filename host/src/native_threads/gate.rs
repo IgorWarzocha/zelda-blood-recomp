@@ -42,9 +42,13 @@ impl Workers {
         loop {
             let observed = wake.snapshot();
             self.check_stop(cpu.pc)?;
-            if let Some((handled, result)) = ticket.as_ref().and_then(kernel::NativeReturn::consume) {
+            if let Some((handled, result)) = ticket.as_ref().and_then(kernel::NativeReturn::consume)
+            {
                 *regs = result;
-                platform::frame_trace::event("guest_gate_handoff", format_args!("guest={} svc={imm}", thread.raw()));
+                platform::frame_trace::event(
+                    "guest_gate_handoff",
+                    format_args!("guest={} svc={imm}", thread.raw()),
+                );
                 return Ok((handled, true));
             }
             let (step, retained, deadline) = active::with_kernel(|kernel| {
@@ -213,6 +217,16 @@ impl Workers {
         .flatten()
         .min();
         wake.wait(observed, timeout);
+    }
+
+    /// Nonallocating mirror of check_stop for the integer-only lease probe.
+    /// A miss returns to the original callback, which reports its exact error.
+    /// now is from this worker's epoch; this observation never drives time.
+    pub(crate) fn integer_service_ready(&self, now: u64) -> bool {
+        !input::GameWindow::attached().close_requested()
+            && self.failure.get().is_none()
+            && !self.stopping.load(Ordering::Acquire)
+            && self.run_limit_ms.is_none_or(|ms| now / 1_000_000 < ms)
     }
 
     pub(crate) fn check_stop(&self, pc: u64) -> Result<(), BootFault> {

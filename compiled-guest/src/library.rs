@@ -25,6 +25,7 @@ pub struct FileHash {
 pub struct NativeGuest {
     pub(crate) handle: *mut c_void,
     enter: abi::Enter,
+    enter_leased: Option<abi::EnterLeased>,
     modules: Vec<Module>,
     hashes: Vec<FileHash>,
     patches: Vec<ImagePatch>,
@@ -65,6 +66,9 @@ impl NativeGuest {
         } else {
             fused
         };
+        // This optional entry adds a capability argument without extending
+        // Call or changing the protocol of an already accepted guest library.
+        let leased = unsafe { libc::dlsym(handle, c"cg_enter_leased".as_ptr()) };
         let describe = unsafe { std::mem::transmute::<*mut c_void, abi::Describe>(describe) };
         let pointer = unsafe { describe() };
         if pointer.is_null() {
@@ -156,6 +160,8 @@ impl NativeGuest {
         Ok(Self {
             handle,
             enter: unsafe { std::mem::transmute::<*mut c_void, abi::Enter>(enter) },
+            enter_leased: (!leased.is_null())
+                .then(|| unsafe { std::mem::transmute::<*mut c_void, abi::EnterLeased>(leased) }),
             modules,
             hashes,
             patches,
@@ -229,7 +235,10 @@ impl NativeGuest {
             tick_hz: services.map(|s| s.tick_hz),
             pacga: services.map(|s| s.pacga),
         };
-        unsafe { (self.enter)(&mut call) };
+        match (self.enter_leased, host.lease_service()) {
+            (Some(enter), Some(service)) => unsafe { enter(&mut call, Some(service.invoke)) },
+            _ => unsafe { (self.enter)(&mut call) },
+        }
         match call.reply.kind {
             0 => Ok(call.reply.value),
             1 => Err(RunError::Stopped(call.reply.code)),

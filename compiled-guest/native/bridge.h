@@ -16,6 +16,9 @@ typedef struct {
 } CgReply;
 
 typedef void (*CgCallback)(void *, Cpu *, uint32_t, uint64_t, uint64_t, CgReply *);
+// Private opt-in entry capability; the established CgCall ABI stays unchanged.
+typedef struct { uint64_t value, remaining_ns; } CgServiceLease;
+typedef CgServiceLease (*CgLeaseService)(void *, uint32_t, uint64_t, uint64_t);
 typedef struct {
     Cpu *cpu;
     uint64_t entry;
@@ -75,6 +78,7 @@ typedef struct CgFrame {
     CgCounters counters;
     CgOverrideEntry override_cache[64];
     int fused_dispatch;
+    CgLeaseService lease_service;
     int native_leaf_clock_failed;
 } CgFrame;
 
@@ -86,11 +90,13 @@ GuestFn cg_cached_lookup(uint64_t);
 int cg_overridden(uint64_t);
 int cg_native_leaf_admit(uint64_t);
 void cg_checkpoint(Cpu *);
+int cg_try_service(Cpu *, uint32_t);
 int cg_checkpoint_host_call(Cpu *, uint64_t);
 void cg_stop_check(Cpu *);
 CG_EXPORT const CgDescriptor *cg_describe(void);
 CG_EXPORT void cg_enter(CgCall *);
 CG_EXPORT void cg_enter_fused(CgCall *);
+CG_EXPORT void cg_enter_leased(CgCall *, CgLeaseService);
 
 _Static_assert(sizeof(CgReply) == 272, "reply ABI");
 _Static_assert(offsetof(CgCall, stop) == 32, "stop ABI");
@@ -106,3 +112,5 @@ _Static_assert(offsetof(CgDispatch, prepare) == 104, "fused dispatch prepare ABI
 _Static_assert(sizeof(CgDispatch) == 120, "fused dispatch ABI");
 _Static_assert(sizeof(_Atomic uint32_t) == 4, "stop atomic ABI");
 _Static_assert(sizeof(jmp_buf) >= 64, "private native continuation storage");
+
+_Static_assert(sizeof(CgServiceLease) == 16, "leased service ABI");

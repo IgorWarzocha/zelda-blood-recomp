@@ -72,6 +72,11 @@ pub trait Host {
     fn integer_services(&self) -> Option<IntegerServices> {
         None
     }
+    /// Opt-in capability for the separately negotiated leased entry. Old
+    /// libraries keep the ordinary callback and complete host FP transition.
+    fn lease_service(&self) -> Option<crate::LeaseService> {
+        None
+    }
     fn cpu_statistics(&mut self, _counters: CpuCounters) {}
 }
 
