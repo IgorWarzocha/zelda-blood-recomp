@@ -21,7 +21,7 @@ impl Material {
                 + native
                     .materials
                     .iter()
-                    .map(DescriptorMaterial::retained_metadata_bytes)
+                    .map(DescriptorMaterial::private_metadata_bytes)
                     .sum::<usize>()
                 + native
                     .selector
@@ -33,6 +33,15 @@ impl Material {
                 lookup.template.capacity() + lookup.guards.capacity() * size_of::<(u64, u64)>();
         }
         bytes
+    }
+    pub(in crate::graphics::guest_shaders) fn shared_texture_effects(
+        &self,
+    ) -> impl Iterator<Item = &Arc<nvn::TextureEffects>> {
+        self.native
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|native| native.materials.iter())
+            .flat_map(DescriptorMaterial::shared_texture_effects)
     }
     pub(in crate::graphics::guest_shaders) fn storage(&self) -> Vec<nvn::AllocationWitness> {
         let mut storage = Vec::<nvn::AllocationWitness>::new();

@@ -2,7 +2,12 @@ use crate::{
     Device, Error, Preparation, Surface, allocation::Buffer, commands::Op, surface::Image,
 };
 use ash::vk;
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
+mod effects;
+pub use effects::TextureEffects;
 
 #[derive(Clone, Copy)]
 pub struct TextureInfo {
@@ -32,6 +37,7 @@ pub(crate) struct View {
     pub handle: vk::ImageView,
     pub info: TextureViewInfo,
     pub heap: [Option<native_vk::graphics::HeapDescriptor>; 2],
+    effects: [OnceLock<Arc<TextureEffects>>; 2],
 }
 impl Drop for View {
     fn drop(&mut self) {
@@ -161,6 +167,7 @@ impl Preparation {
             handle,
             info,
             heap,
+            effects: Default::default(),
         })))
     }
 }

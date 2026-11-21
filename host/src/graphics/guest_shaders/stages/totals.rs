@@ -10,6 +10,24 @@ impl Cache {
         self.requests += 1;
         if self.requests % 1024 == 0 {
             self.templates.report(self.requests - 1);
+            let [
+                effect_builds,
+                effect_lends,
+                effect_rows_built,
+                effect_rows_lent,
+                effect_materials,
+                effect_segments,
+                effect_merges,
+                effect_merge_inputs,
+                effect_merge_outputs,
+            ] = nvn::DescriptorMaterial::texture_effect_totals();
+            platform::frame_trace::event(
+                "nvn_view_effects",
+                format_args!(
+                    "previous_requests={} view_builds={effect_builds} view_lends={effect_lends} rows_built={effect_rows_built} rows_lent={effect_rows_lent} materials={effect_materials} segments={effect_segments} overlap_merges={effect_merges} overlap_input_rows={effect_merge_inputs} overlap_output_rows={effect_merge_outputs}",
+                    self.requests - 1,
+                ),
+            );
             let (selections, builds, rows) = self.selections.totals();
             let (slot_receipts, directory_receipts, exact_material_hits, directory_material_hits) =
                 self.selections.receipt_totals();

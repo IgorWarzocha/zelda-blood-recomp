@@ -178,7 +178,7 @@ impl Audit {
             for g in point.materials.iter() {
                 let rows = g.texture_accesses();
                 let matched: HashSet<_> = rows
-                    .iter()
+                    .clone()
                     .map(|r| r.surface.identity())
                     .filter(|id| surfaces.contains(id))
                     .collect();

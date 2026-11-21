@@ -348,7 +348,7 @@ pub(super) fn collect(
                     || launch
                         .materials()
                         .iter()
-                        .any(|m| !m.texture_accesses().is_empty()))
+                        .any(|m| m.texture_accesses().len() != 0))
                 .then(|| launch.materials())
             }
             _ => None,

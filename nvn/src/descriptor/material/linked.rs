@@ -128,8 +128,7 @@ fn charge(material: &Material) -> usize {
     size_of::<Material>()
         + 4 * size_of::<usize>()
         + size_of_val(material.descriptors.as_ref())
-        + material.textures.capacity() * size_of::<TextureAccess>()
-        + material.texture_writers.capacity() * size_of::<usize>()
+        + material.textures.retained_bytes()
         + size_of_val(material.surfaces.as_ref())
         + material.buffers.capacity() * size_of::<PhysicalUse>()
         + material.sparse.len() * 64

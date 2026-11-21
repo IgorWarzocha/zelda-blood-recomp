@@ -22,6 +22,7 @@ enum SharedOwner {
     Native(Weak<nvn::SampledRows>),
     Samplers(Weak<SamplerRows>),
     Packed(Weak<PackedRows>),
+    TextureEffects(Weak<nvn::TextureEffects>),
 }
 struct Shared {
     owner: SharedOwner,
@@ -35,6 +36,7 @@ impl Shared {
             SharedOwner::Native(owner) => owner.as_ptr() as usize,
             SharedOwner::Samplers(owner) => owner.as_ptr() as usize,
             SharedOwner::Packed(owner) => owner.as_ptr() as usize,
+            SharedOwner::TextureEffects(owner) => owner.as_ptr() as usize,
         }
     }
 
@@ -144,6 +146,18 @@ impl Charge {
         // revision to refresh, never stamp an older snapshot as current.
         let revision = material.metadata_revision();
         let mut charge = Self::new(&material.descriptors, key.words.len());
+        // Native effects are immutable original-view products. Charge one
+        // allocation across all resident material borrowers, without keeping it alive.
+        for owner in material.shared_texture_effects() {
+            let id = Arc::as_ptr(owner) as usize;
+            if !charge.shared.iter().any(|old| old.identity() == id) {
+                charge.shared.push(Shared {
+                    owner: SharedOwner::TextureEffects(Arc::downgrade(owner)),
+                    bytes: owner.retained_metadata_bytes(),
+                    rows: 0,
+                });
+            }
+        }
         charge.storage = material.storage();
         charge.owner = Arc::downgrade(material);
         charge.revision = revision;

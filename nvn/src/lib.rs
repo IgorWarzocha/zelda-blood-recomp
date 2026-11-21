@@ -70,7 +70,7 @@ mod timeline;
 mod timestamp;
 pub use ash::vk as abi;
 pub use surface::{ColourFormat, Surface, WeakSurface};
-pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};
+pub use texture::{TextureEffects, TextureInfo, TextureUpload, TextureView, TextureViewInfo};
 
 pub use allocation::Pool;
 pub use commands::{Recorder, Recording};

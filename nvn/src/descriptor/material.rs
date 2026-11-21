@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 mod charge;
+mod effects;
 mod footprint;
 mod linked;
 mod plan;
@@ -50,8 +51,7 @@ pub struct DescriptorMaterial(Arc<Material>);
 
 struct Material {
     descriptors: Box<[Descriptor]>,
-    textures: Vec<TextureAccess>,
-    texture_writers: Vec<usize>,
+    textures: effects::Effects,
     surfaces: Arc<[Surface]>,
     first_writer: usize,
     buffers: Vec<PhysicalUse>,
@@ -120,7 +120,7 @@ impl DescriptorMaterial {
         ordinals: Option<Box<[usize]>>,
         groups: Vec<SampledGroup>,
     ) -> Self {
-        let mut textures = ImageFootprint::default();
+        let mut textures = effects::Builder::default();
         let mut surfaces = HashMap::new();
         let mut buffers = Vec::new();
         let mut slots = Vec::new();
@@ -141,7 +141,7 @@ impl DescriptorMaterial {
                 | DescriptorValue::OrderedSampled(view)
                 | DescriptorValue::Combined(view, _) => {
                     if !matches!(d.value, DescriptorValue::OrderedSampled(_)) || d.write {
-                        textures.view(view, None, u32::MAX, view.info().aspects, d.write, false);
+                        textures.view(view, d.write);
                     }
                     surfaces
                         .entry(view.surface().identity())
@@ -196,15 +196,9 @@ impl DescriptorMaterial {
         surfaces.sort_unstable_by_key(|(_, w, _)| *w);
         let first_writer = surfaces.partition_point(|(_, w, _)| !w);
         let textures = textures.finish();
-        let texture_writers = textures
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| a.write.then_some(i))
-            .collect();
         Self(Arc::new(Material {
             descriptors: descriptors.into_boxed_slice(),
             textures,
-            texture_writers,
             surfaces: surfaces
                 .into_iter()
                 .map(|(surface, _, _)| surface)
@@ -409,12 +403,12 @@ impl DescriptorMaterial {
         )
     }
 
-    pub fn texture_accesses(&self) -> &[TextureAccess] {
-        &self.0.textures
+    pub fn texture_accesses(&self) -> impl ExactSizeIterator<Item = &TextureAccess> + Clone {
+        self.0.textures.iter(false)
     }
 
-    pub fn texture_writes(&self) -> impl ExactSizeIterator<Item = &TextureAccess> {
-        self.0.texture_writers.iter().map(|&i| &self.0.textures[i])
+    pub fn texture_writes(&self) -> impl ExactSizeIterator<Item = &TextureAccess> + Clone {
+        self.0.textures.iter(true)
     }
 
     pub(crate) fn surfaces(&self) -> &Arc<[Surface]> {

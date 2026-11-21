@@ -6,11 +6,18 @@ use std::mem::{size_of, size_of_val};
 
 impl DescriptorMaterial {
     pub fn retained_metadata_bytes(&self) -> usize {
+        self.private_metadata_bytes()
+            + self
+                .shared_texture_effects()
+                .map(|e| e.retained_metadata_bytes())
+                .sum::<usize>()
+    }
+
+    pub fn private_metadata_bytes(&self) -> usize {
         let m = &self.0;
         let mut bytes = arc(m)
             + size_of_val(m.descriptors.as_ref())
-            + m.textures.capacity() * size_of::<TextureAccess>()
-            + m.texture_writers.capacity() * size_of::<usize>()
+            + m.textures.private_bytes()
             + arc(&m.surfaces)
             + m.buffers.capacity() * size_of::<PhysicalUse>()
             + tree::<u32, ()>(m.sparse.len())

@@ -14,8 +14,7 @@ pub(super) fn material(value: &Arc<Material>, visit: &mut impl FnMut(usize, usiz
     let bytes = size_of::<Material>()
         + ARC
         + size_of_val(value.descriptors.as_ref())
-        + value.textures.capacity() * size_of::<TextureAccess>()
-        + value.texture_writers.capacity() * size_of::<usize>()
+        + value.textures.segment_bytes()
         + value.buffers.capacity() * size_of::<PhysicalUse>()
         + value
             .ordinals
@@ -28,6 +27,7 @@ pub(super) fn material(value: &Arc<Material>, visit: &mut impl FnMut(usize, usiz
     ) {
         return;
     }
+    value.textures.visit_metadata(visit);
     visit(
         value.surfaces.as_ptr() as usize,
         size_of_val(value.surfaces.as_ref()) + ARC,

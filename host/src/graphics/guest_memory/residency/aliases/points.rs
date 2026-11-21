@@ -66,7 +66,6 @@ impl Entries {
         let ordered = source.ordered_count() != 0;
         let reads = source
             .texture_accesses()
-            .iter()
             .take(if ordered { 0 } else { usize::MAX });
         let writers = source
             .texture_writes()
@@ -120,7 +119,7 @@ impl Registry {
             for dir in point
                 .materials
                 .iter()
-                .filter(|dir| !dir.texture_accesses().is_empty() || dir.ordered_count() != 0)
+                .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
                 writers_complete &= dir
                     .texture_writes()
