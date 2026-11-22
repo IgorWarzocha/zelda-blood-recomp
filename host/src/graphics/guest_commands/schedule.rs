@@ -124,6 +124,12 @@ impl Batch {
                         let operands = if self.predicate.pending() {
                             None
                         } else {
+                            // Prepare earlier unconditional work once before
+                            // optional admission, preserving its first fault.
+                            if !native.prepare(gpu)? {
+                                flush(queue, gpu, native, "guarded-image-import")?;
+                                continue;
+                            }
                             native.prefix.classify(
                                 gpu.resources,
                                 gpu.space,
@@ -144,6 +150,7 @@ impl Batch {
                                         &list.programs[self.program],
                                         &native.programs,
                                         queue.tail.as_ref().map(nvn::Submission::value),
+                                        &mut native.preparation,
                                     ) =>
                             {
                                 platform::frame_trace::event(
@@ -154,7 +161,7 @@ impl Batch {
                                         native.programs.len()
                                     ),
                                 );
-                                native.push_gate(gated, inputs);
+                                native.push_gate(gated, inputs, gpu)?;
                                 self.program += 1;
                                 self.point += 1;
                                 continue;
@@ -286,7 +293,7 @@ impl Batch {
                             } => {
                                 let receipt =
                                     gpu.resources.submit_on(gpu.device, gpu.space, &[program])?;
-                                gpu.issued_programs += 1;
+                                gpu.accepted_submission = true;
                                 queue.tail = Some(receipt.clone());
                                 gpu.scene.as_mut().unwrap().accepted(gpu.device, receipt)?;
                                 None
@@ -335,15 +342,15 @@ pub(super) struct Gpu<'a> {
     pub progress: &'a crate::graphics::Progress,
     pub wake: &'a crate::native_threads::Wake,
     pub recording_pool: Option<&'a nvn::RecordingPool>,
-    pub issued_programs: usize,
+    pub accepted_submission: bool,
 }
 
 impl Gpu<'_> {
     fn completed_cut(&self, native: &Ready) -> bool {
-        // submit_on has committed alias/guard/receipt authority before the
+        // Successful submission commits alias/guard/receipt authority before the
         // accumulator becomes empty. Never lend an unsubmitted Ready across
         // SDK admission: its grouping proof excludes new fragment observers.
-        self.issued_programs != 0 && native.is_empty()
+        self.accepted_submission && native.is_empty()
     }
 
     fn publish(&self, issue: &Issue, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
@@ -442,7 +449,7 @@ pub(super) fn pump_one(
         progress,
         wake,
         recording_pool: recording_pool.as_deref(),
-        issued_programs: 0,
+        accepted_submission: false,
     }
     .advance(queue)?;
     if matches!(&advance, Advance::Complete) {

@@ -1,7 +1,7 @@
 //! Keep immediately ready Native prefixes together until a real issue cut.
 //! Original completion identities and admitted owners remain with this prefix.
 use super::*;
-use crate::graphics::guest_memory::{PredicateInputs, PredicatePrefix};
+use crate::graphics::guest_memory::{GateInputs, IssuePreparation, PredicatePrefix};
 
 // These bound retained ready work; they never delay publication until full.
 // Fine-grained source publication can carry several original ends per program.
@@ -16,12 +16,12 @@ pub(super) struct Ready {
     owners: Vec<Arc<Native>>,
     owned_programs: usize,
     gpu_gates: usize,
-    predicate_inputs: Vec<(usize, PredicateInputs)>,
+    pub preparation: IssuePreparation,
 }
 
 impl Ready {
     pub fn is_empty(&self) -> bool {
-        self.programs.is_empty()
+        self.programs.is_empty() && self.preparation.is_empty()
     }
 
     pub fn full(&self) -> bool {
@@ -32,11 +32,31 @@ impl Ready {
         self.programs.push(program);
     }
 
-    pub fn push_gate(&mut self, pair: [nvn::Program; 2], inputs: PredicateInputs) {
-        self.predicate_inputs
-            .push((self.programs.len() + 1, inputs));
+    pub fn prepare(&mut self, gpu: &mut Gpu<'_>) -> Result<bool, BootFault> {
+        gpu.resources.prepare_issue_prefix(
+            gpu.device,
+            gpu.space,
+            &self.programs,
+            &mut self.preparation,
+        )
+    }
+
+    pub fn push_gate(
+        &mut self,
+        pair: [nvn::Program; 2],
+        inputs: GateInputs,
+        gpu: &mut Gpu<'_>,
+    ) -> Result<(), BootFault> {
+        gpu.resources.accept_gpu_gated_draw(
+            gpu.device,
+            gpu.space,
+            &mut self.preparation,
+            &pair,
+            inputs,
+        )?;
         self.programs.extend(pair);
         self.gpu_gates += 1;
+        Ok(())
     }
 
     pub fn completed(
@@ -114,18 +134,16 @@ pub(super) fn flush(
     cause: &'static str,
 ) -> Result<(), BootFault> {
     if batch.is_empty() {
-        debug_assert!(
-            batch.ends.is_empty() && batch.owners.is_empty() && batch.predicate_inputs.is_empty()
-        );
+        debug_assert!(batch.ends.is_empty() && batch.owners.is_empty());
         return Ok(());
     }
-    let receipt = gpu.resources.submit_prepared_on(
+    let receipt = gpu.resources.submit_issue_on(
         gpu.device,
         gpu.space,
         &batch.programs,
-        std::mem::take(&mut batch.predicate_inputs),
+        std::mem::take(&mut batch.preparation),
     )?;
-    gpu.issued_programs += batch.programs.len();
+    gpu.accepted_submission = true;
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(

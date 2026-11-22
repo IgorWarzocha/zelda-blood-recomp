@@ -20,6 +20,15 @@
   condition without exposing a skipped-body failure. Actual deferred realization,
   unsupported CPU image-plane captures, scene observations and first CPU write
   authority retain their named conditional dependencies.
+- Ready retains one incremental input/alias preparation under its original SDK
+  owner interval. Prepare earlier unconditional work before optional predicate
+  admission so its failures retain order. Keep logical guest program indices
+  separate from the physical sequence containing operation-local upload seeds.
+  A selected material and its captured inputs are consumed by the same admitted
+  gate; a cold candidate may leave valid seed-only work but grants no body writes.
+  Seed-only work still requires real submission and physical retirement. Flush
+  the retained chunk before a guarded-image import, then resume the same original
+  condition without replacing a partially observed CPU continuation.
 - A started CPU predicate observer belongs to its original Batch list/point and
   Condition until both operands complete. Preserve an already observed first
   word and any pending readback across publication, physical waits and sweeps.
