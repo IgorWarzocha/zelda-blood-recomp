@@ -32,7 +32,6 @@ use crate::graphics::{
 };
 use nvn::{BindingLayout, DrawArgs, Recording, ShaderPacket, abi as vk};
 pub(in crate::graphics::guest_commands) use pipelines::Demand;
-pub(super) use stages::planning_requests;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
