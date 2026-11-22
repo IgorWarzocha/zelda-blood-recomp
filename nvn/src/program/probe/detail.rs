@@ -18,6 +18,18 @@ pub(super) fn score(
     draw_detail: bool,
     query_detail: bool,
 ) -> Option<usize> {
+    if p.encoding().ok()?.generated_use().is_some() {
+        // Expanding a generated region into original per-draw queries changes
+        // the aggregate result consumed by its physical sample ledger.
+        static DECLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let count = DECLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if count.is_power_of_two() {
+            eprintln!(
+                "nvn.gpu_op_ineligible reason=generated-region count={count}; whole-program timing preserves generated execution and aggregate sample queries"
+            );
+        }
+        return None;
+    }
     let (mut dispatches, mut indirect, mut draws, mut tiles) = (0, 0, 0, false);
     let mut query_outputs = false;
     let mut shared_readonly_draws = 0;
