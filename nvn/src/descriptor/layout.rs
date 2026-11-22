@@ -1,4 +1,5 @@
 //! The original immutable live layout owns its schema qualification.
+mod graphics;
 use super::heap::HeapPlan;
 use crate::{BindingLayout, Error};
 use std::{
@@ -20,6 +21,7 @@ pub struct DescriptorLayout(Arc<Layout>);
 struct Layout {
     rows: Arc<[BindingLayout]>,
     qualified: Mutex<VecDeque<Arc<Qualified>>>,
+    graphics: Mutex<graphics::Combinations>,
 }
 pub(super) struct Qualified {
     schema: Weak<HeapPlan>,
@@ -117,6 +119,7 @@ impl From<Arc<[BindingLayout]>> for DescriptorLayout {
         Self(Arc::new(Layout {
             rows,
             qualified: Mutex::new(VecDeque::with_capacity(QUALIFICATIONS)),
+            graphics: Mutex::default(),
         }))
     }
 }
@@ -161,7 +164,8 @@ pub(super) fn totals() -> impl std::fmt::Display {
             let [builds, qualified, lends, rows] = self.0;
             write!(
                 f,
-                "typed_layout_builds={builds} typed_layout_qualifications={qualified} typed_layout_lends={lends} typed_layout_qualified_rows={rows}"
+                "typed_layout_builds={builds} typed_layout_qualifications={qualified} typed_layout_lends={lends} typed_layout_qualified_rows={rows} {}",
+                graphics::totals()
             )
         }
     }

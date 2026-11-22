@@ -19,7 +19,6 @@ pub(in crate::graphics::guest_commands) struct DrawTemplate {
 
 #[derive(Default)]
 pub(super) struct State {
-    structure: Option<Arc<Structure>>,
     pub(super) pipeline: pipelines::Retained,
     inputs: Option<Arc<InputLayout>>,
     stages: [Option<Arc<StageOwner>>; 4],
@@ -42,17 +41,6 @@ impl Default for DrawTemplate {
 }
 
 impl DrawTemplate {
-    pub(super) fn assembly(
-        &self,
-        stages: pipelines::StageSet<Arc<StagePacket>>,
-        caps: &nvn::GpuCaps,
-    ) -> Arc<Assembly> {
-        let retained = self.state.lock().unwrap().structure.clone();
-        let assembly = Arc::new(Assembly::new(stages, caps, retained));
-        self.state.lock().unwrap().structure = Some(assembly.structure.clone());
-        assembly
-    }
-
     fn stage(
         &self,
         output: usize,

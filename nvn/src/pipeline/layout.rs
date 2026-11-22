@@ -15,8 +15,8 @@ impl BindingLayout {
         rows.into()
     }
 
-    /// Reserve capacity on a changed graphics assembly, never per draw on a
-    /// retained assembly. The directory, not this reservation, controls lookup.
+    /// Reserve capacity once in the original stage combination's scalar schema.
+    /// The invocation directory, not this reservation, controls lookup.
     pub fn bucket_arrays(rows: &mut [Self], caps: &crate::GpuCaps) {
         if !caps.partial_descriptors || !rows.iter().any(|b| b.runtime) {
             return;

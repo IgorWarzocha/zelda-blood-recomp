@@ -1,56 +1,15 @@
 //! Immutable executable layout survives each invocation's new root values.
 use super::*;
 
-pub(super) struct Structure {
-    artifacts: pipelines::StageSet<Arc<shader::native::Artifact>>,
-    stages: pipelines::StageSet<nvn::DescriptorLayout>,
-    selector: nvn::graphics::rate_palette::Selector,
-    layouts: nvn::DescriptorLayout,
-    schema: Arc<[BindingLayout]>,
-}
-
-impl Structure {
-    fn new(stages: &pipelines::StageSet<Arc<StagePacket>>, caps: &nvn::GpuCaps) -> Self {
-        let layouts: nvn::DescriptorLayout = stages
-            .iter()
-            .flatten()
-            .flat_map(|s| s.layout.iter().cloned())
-            .collect();
-        Self {
-            artifacts: stages
-                .each_ref()
-                .map(|s| s.as_ref().map(|s| s.artifact.clone())),
-            stages: stages
-                .each_ref()
-                .map(|s| s.as_ref().map(|s| s.layout.clone())),
-            selector: rate::selector(stages),
-            schema: BindingLayout::graphics_schema(&layouts, caps),
-            layouts,
-        }
-    }
-
-    fn matches(&self, stages: &pipelines::StageSet<Arc<StagePacket>>) -> bool {
-        self.artifacts.iter().zip(&self.stages).zip(stages).all(
-            |((artifact, layout), stage)| match (artifact, layout, stage) {
-                (Some(a), Some(l), Some(s)) => {
-                    Arc::ptr_eq(a, &s.artifact) && (l.same_owner(&s.layout) || l == &s.layout)
-                }
-                (None, None, None) => true,
-                _ => false,
-            },
-        )
-    }
-}
-
 impl Assembly {
-    pub(super) fn new(
-        stages: pipelines::StageSet<Arc<StagePacket>>,
-        caps: &nvn::GpuCaps,
-        retained: Option<Arc<Structure>>,
-    ) -> Self {
-        let structure = retained
-            .filter(|s| s.matches(&stages))
-            .unwrap_or_else(|| Arc::new(Structure::new(&stages, caps)));
+    pub(super) fn new(stages: pipelines::StageSet<Arc<StagePacket>>, caps: &nvn::GpuCaps) -> Self {
+        let (layouts, schema) = nvn::DescriptorLayout::graphics_combination(
+            stages
+                .each_ref()
+                .map(|stage| stage.as_ref().map(|stage| &stage.layout)),
+            caps,
+        );
+        let selector = rate::selector(&stages);
         let mut uses = Vec::new();
         let materials = stages
             .iter()
@@ -73,7 +32,7 @@ impl Assembly {
             qualifiers.extend_from_slice(&stage.qualifiers);
         }
         Self {
-            selector: structure.selector,
+            selector,
             stages,
             packet: ShaderPacket {
                 null_checks: null_checks.into(),
@@ -82,9 +41,8 @@ impl Assembly {
                 materials,
                 qualifiers: qualifiers.into(),
             },
-            layouts: structure.layouts.clone(),
-            schema: structure.schema.clone(),
-            structure,
+            layouts,
+            schema,
         }
     }
 
